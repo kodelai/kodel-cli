@@ -820,6 +820,12 @@ describe("the cursor", () => {
       expect(unwrapCursor(text)).toBe(cursor);
       expect(decodeMonitorCursor(text, deps)).toEqual(good);
     }
+    // A long run of quotes inside the text is taken in linear time (CodeQL: polynomial regex).
+    const quotes = '"'.repeat(200_000);
+    const started = performance.now();
+    expect(unwrapCursor(`m1${quotes}x`)).toBe(`m1${quotes}x`);
+    expect(unwrapCursor(`${quotes}${cursor}${quotes}`)).toBe(cursor);
+    expect(performance.now() - started).toBeLessThan(1000);
     // Nothing else is forgiven.
     expect(refusal(`${cursor} id=ev_000000000000`)).toBe(notOne);
     expect(refusal(`--since ${cursor}`)).toBe(notOne);

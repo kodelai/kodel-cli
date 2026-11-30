@@ -349,10 +349,21 @@ export function unwrapCursor(text: string): string {
   let out = text.replace(/\s+/g, "");
   for (let again = true; again; ) {
     const before = out;
-    out = out.replace(/^["'`]+|["'`]+$/g, "").replace(/^cursor[:=]?(?=["'`]*m\d)/, "");
+    out = trimQuotes(out).replace(/^cursor[:=]?(?=["'`]*m\d)/, "");
     again = out !== before;
   }
   return out;
+}
+
+const QUOTES = new Set(['"', "'", "`"]);
+
+// A scan, not a regular expression: an end-anchored `["'`]+$` is quadratic on a run of quotes.
+function trimQuotes(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && QUOTES.has(text.charAt(start))) start++;
+  while (end > start && QUOTES.has(text.charAt(end - 1))) end--;
+  return text.slice(start, end);
 }
 
 const ids = (text: string | undefined): string[] =>
