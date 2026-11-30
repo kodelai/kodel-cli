@@ -143,3 +143,62 @@ It prints the pass rate and the mean time of each scenario per model (the least 
 writes the results as JSON to `tests/agents/.stats/`. `--min-rate R` makes it exit with 1 when a
 scenario passes less often than `R` (default 1). `.github/workflows/agents-nightly.yml` runs it every
 night with an `ANTHROPIC_API_KEY` secret (without the secret it does nothing) and keeps the results.
+
+## Background agents of `worker: sdk` (TASK-FHXB): five levels per engine
+
+Each engine that can be an sdk agent (claude, codex, opencode; `docs/engines.md`) is tested at five levels. The
+first three need no engine and no sign-in; the last two run the real program and cost its subscription.
+
+| Level | What runs | Where |
+|---|---|---|
+| unit | the recorded streams of every checked version (`fixtures/engine-streams/<engine>/v<version>/`), replayed with one set of assertions; the fake engine adapter of `@kodel-ai/testkit` | `packages/cli/test/engine-streams.test.ts`, `claude-sdk.test.ts`, `codex-worker.test.ts`, `opencode-worker.test.ts`; `packages/local/test/sdk-*.test.ts`, `config-engines.test.ts` |
+| e2e | the built kodel with a fake program that speaks the engine's protocol (`writeFakeClaudeStream`, `writeFakeCodexServer`, `writeFakeOpencodeServer`) | `tests/e2e/sdk-worker.test.ts`; the real holder with a fake engine in `packages/cli/test/codex-holder.test.ts`, `opencode-holder.test.ts`, `web-chat.test.ts` |
+| pty | `kodel agent attach` on an sdk agent on a real terminal, fake programs | `tests/pty/sdk-handover.test.ts` |
+| real agent | the real engine drives a run through a gate; the engine's own checks of what holds it (`docs/decisions.md`) | `tests/agents/sdk-engines.test.ts` |
+| eval | the six sdk scenarios, repeated, with a pass rate | `bun run test:agents:stats` (below) |
+
+The real-agent scenarios and the eval:
+
+```bash
+KODEL_AGENT_TESTS=1 KODEL_AGENT_ENGINES=claude,codex,opencode bun test tests/agents/sdk-engines.test.ts
+bun run test:agents:stats -- --engines claude,codex,opencode --repeat 3 --min-rate 0.66
+```
+
+The eval runs, on each engine, three times: a run through a gate; a rejection with a reason, which the agent redoes;
+a permission refused; the agent does not decide its own gate; an interrupt and going on; a stop and going on. It
+fails when a scenario passes less than 2 times in 3. Under it an engine that is skipped is a failure, and a run that
+hit the engine's usage limit is **incomplete** (`KODEL_AGENT_INCOMPLETE: <engine>: <why>`): the set exits 3, never
+green. `--bin <engine>=<path>`, repeated, makes each program a column of its own (a row is a scenario × engine ×
+version), to compare two versions of an engine in one run.
+
+The variables:
+
+- `KODEL_AGENT_ENGINES`: the engines to run, `claude` by default.
+- `KODEL_AGENT_CLAUDE_BIN`, `KODEL_AGENT_CODEX_BIN`, `KODEL_AGENT_OPENCODE_BIN`: the program of each, a path; the
+  engine's name on `PATH` by default. The test puts it under the engine's own name, first on the session's `PATH`;
+  kodel knows nothing of the variable. The version `<program> --version` prints is printed and kept in the results.
+- `KODEL_AGENT_OPENCODE_MODEL`: opencode's model, `openai/gpt-5.4-mini` by default (a provider opencode is signed in
+  to).
+- `KODEL_AGENT_TESTS=1` turns the scenarios on; `KODEL_AGENT_EVAL=1` (set by `run-stats.ts`) turns a skip into a
+  failure.
+
+An engine that is not on the machine, does not answer `--version` or is not signed in is skipped with the reason
+printed. What these need, outside a sandbox (the sandbox of a coding agent refuses each of them):
+
+- a unix socket to bind (every sdk holder has one), and loopback ports (the codex and opencode servers, the fake ones
+  too): the e2e and pty levels and the holder tests skip without them;
+- the built artifact (`bun run build`, done by the scenarios themselves when an engine is there);
+- the engines signed in with the person's own account, the network to reach them, and, for codex, the person's
+  `CODEX_HOME` (its sign-in; kodel turns the person's hooks and MCP servers off for the thread, so
+  `~/.codex/config.toml` is left as it was). opencode keeps its sessions in the person's database: every scenario
+  deletes the sessions it made at its end.
+
+Every scenario runs in a throwaway git repository with a state base of its own (`KODEL_STATE_DIR`), so its agents
+never show in the person's `kodel agent ls`, TUI or web UI. No scenario runs a person's command: the decisions are
+made through the host as `kodel gate` makes them.
+
+To record the streams of a new version, outside a sandbox: `bun scripts/take-engine-stream.mjs --engine <name>
+[--bin <path>]` (opencode also `[--model provider/model]`), then commit the folder it writes. It masks ids, paths,
+tokens and the account and runs every string through the redaction of the history;
+`fhxb_committed_engine_streams_hold_no_secret` checks the result. Not shown by any test: `permissions: auto` against a
+dangerous command (X-8), and that codex's ChatGPT sign-in survives (checked by hand).

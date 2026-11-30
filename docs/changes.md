@@ -130,22 +130,39 @@ can start here.
 
 ## New keys: a background agent driven over the engine's protocol (`worker: sdk`, TASK-FHXB)
 
-The `engines` block takes three new things for `claude`: `worker: sdk`, and, only with it, `permissions`
-(`dontAsk`, the default, or `auto`) and `model` (`docs/engines.md`). Nothing changes for a project that does not
-write them: `terminal` stays the default and `print` works as before; runs in flight, their agents and their
-records are not touched, and the run format, the journal and the MCP tools do not change.
+The `engines` block takes new things (`docs/engines.md`):
+
+- `engines.<engine>.worker: sdk` for `claude`, `codex` and `opencode`. codex and opencode can be the agent of a run
+  only this way (`engines.codex.worker: codex can be a worker only with worker: sdk`), and only where their profile
+  says so; claude stays one with no profile at all, with `terminal` as the default.
+- Only with `worker: sdk`: `permissions` (`dontAsk`, the default, or `auto`) and `model` (`opus` for claude,
+  `provider/model` for opencode: `openai/gpt-5.4-mini`).
+- `serve.start[].engine`: which engine a rule of the daemon starts (`docs/serve.md`); without it, claude. It must
+  name a profile that can be a worker (`serve.start[<n>].engine: "<name>" has no profile in engines that can be a
+  worker`).
 
 ```yaml
-engines: { claude: { worker: sdk } }
+engines:
+  claude: { worker: sdk }
+  codex: { worker: sdk }
+  opencode: { worker: sdk, model: openai/gpt-5.4-mini }
+serve:
+  start:
+    - { pipeline: dev, engine: codex }
 ```
 
-Like the rest of the block, the new keys are used by a start nobody watches only as committed (`permissions: auto`
-is refused while git does not track the config).
+Nothing changes for a project that does not write them: `terminal` stays the default and `print` works as before;
+runs in flight, their agents and their records are not touched, and the run format, the journal and the MCP tools
+do not change (`manager_start_task` takes the engine of the rule, or claude). Like the rest of the block, the new keys
+are used by a start nobody watches only as committed (`permissions: auto` is refused while git does not track the
+config), and so is the `engine` of a serve rule (`serve.start[<n>].engine is used only as committed: commit
+.kodel/config.yaml or put the rule back as it was`). Before you turn codex or opencode on, read what holds their
+agent and what does not (`docs/decisions.md`, "What holds a background agent of `worker: sdk`").
 
 **What an older kodel says.** A build from before these keys does not load a config that has them: it refuses
 it and names the key by its path (`worker: sdk` as a value it does not know, `permissions` and `model` as unknown
-keys). Its hint to upgrade kodel is given only for an unknown key at the top level of the config, so for these it
-says only what is wrong; upgrade kodel, or remove the keys. A session record of an sdk agent (`mode: sdk`) is one
+keys, `engine` as an unknown key of `serve.start.<n>`). Its hint to upgrade kodel is given only for an unknown
+key at the top level of the config, so for these it says only what is wrong; upgrade kodel, or remove the keys. A session record of an sdk agent (`mode: sdk`) is one
 `CANNOT_READ` row of that build's `kodel agent ls`; the other sessions are listed as before. While the agent's
 holder or its process lives, that build's `agent rm` refuses the record, its `agent prune` leaves it, and its
 `kodel serve` counts the run's place as taken (`docs/session-formats.md`). The version of the session records is

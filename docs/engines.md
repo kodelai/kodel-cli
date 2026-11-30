@@ -311,10 +311,38 @@ are built so that one set runs against any version:
   makes each program a column of its own; a row is a scenario × engine × version. Under it a skipped engine is a
   failure, and a run that hit the engine's usage limit is **incomplete**: the set exits 3, never green.
 
-Checked now: claude 2.1.332 and codex 0.165.0 (`fixtures/engine-streams/claude/v2.1.332/`,
-`fixtures/engine-streams/codex/v0.165.0/`, recorded from the real engines; `unknown` of each is written by hand).
-For codex the recording is the messages of its socket, and its answers to kodel's own requests keep only the ids the
-replay reads: `config/read` and `thread/start` answer with the person's own config.
+To run the scenarios on another version, point the variable at its program, for example
+`KODEL_AGENT_ENGINES=codex KODEL_AGENT_CODEX_BIN=/opt/codex-0.170/bin/codex KODEL_AGENT_TESTS=1 bun test
+tests/agents/sdk-engines.test.ts`, or compare two in one eval with two `--bin` of the same engine. To check a new
+version for good, record its streams (`bun scripts/take-engine-stream.mjs --engine codex --bin <path>`, outside a
+sandbox, signed in) and commit the folder it writes; nothing else changes. Where to run what: `tests/README.md`.
+
+### The engines and the versions checked
+
+| | claude | codex | opencode |
+|---|---|---|---|
+| Checked version | 2.1.332 | 0.165.0 | 2.0.32 |
+| Recorded streams | `claude/v2.1.332/`: gate, permission, interrupt, resume; unknown by hand | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
+| Mechanisms | `terminal` (default), `print`, `sdk` | `sdk` only | `sdk` only |
+| Protocol | `claude -p` stream-json on stdin and stdout | `codex app-server`, JSON-RPC over a WebSocket on a loopback port, bearer token | `opencode serve --stdio`, HTTP and server-sent events on a loopback port, Basic auth |
+| Conversation id | chosen by kodel (`--session-id`) | named by codex (`agent.json` written by the holder, `source: "observed"`) | chosen by kodel (`ses_<uuid>`) |
+| `model` | `--model` | `thread/start` | `provider/model` of the session (required: a model without a provider fails the start) |
+| `interrupt` | yes | yes | yes |
+| `steer` (a message enters a running turn) | no: it waits for the turn's end | yes (`turn/steer`) | yes, at the next step of the turn |
+| `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
+| `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
+| `setModel`, `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
+| What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
+| `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |
+
+`session.started` of the feed carries all ten keys of these capabilities, and the web UI shows only what the engine
+has (no Interrupt without `interrupt`; with `steer` off a message sent during a turn is queued and the box says so).
+Every `yes` is shown by a recorded stream of every checked version (`fhxb_recorded_streams_replay_for_every_version`).
+Only the versions in the table were tried; another version is started all the same (D-8), and `kodel agent doctor`
+prints the one it finds. For codex the recording is the messages of its socket, and its answers to kodel's own
+requests keep only the ids the replay reads: `config/read` and `thread/start` answer with the person's own config.
+For opencode, `outside` is a session changed by a request that did not come from kodel (TASK-3BXC): the holder ends
+it.
 
 ## The node
 

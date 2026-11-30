@@ -197,15 +197,8 @@ What stays open, stated and not closed:
 - Inside codex's sandbox the second guard finds the session by its record only (a holder's command line cannot be
   read there): a command of a session whose record is under another state base, with the mark stripped and a
   terminal of its own (`env -u KODEL_ENGINE script -q /dev/null kodel …`), passes all three.
-- **An opencode agent can lift its own rules (TASK-3BXC).** A command of the agent reads the password of its own
-  `opencode serve` in its parent's environment (`ps -E -p $PPID`, `/proc/<pid>/environ`), and with it the server's
-  whole API is open to it: it can replace the rules of its session (`PATCH /api/session/<id>`: the deny list of the
-  person's files and commands is gone), add an MCP server without the session's mark (`env -u KODEL_ENGINE kodel
-  mcp`: with `decisions.agent` on, that server serves the decision tools), run commands outside the rules (`POST
-  /api/shell`) and read every provider's credential with its secret (`GET /api/credential`). The holder ends the
-  session as soon as its stream shows the rules changed by anyone else or an MCP server other than kodel's; that is
-  after the fact, and a command through `/api/shell` or a credential read leaves no event. Nothing else closes it in
-  this version (`docs/engines.md`, "What holds an opencode agent"; `kodel agent doctor` says so for opencode).
+- **An opencode agent can lift its own rules (TASK-3BXC)**: see "What holds a background agent of `worker: sdk`"
+  below.
 - An agent whose holder is gone, in a session that was started under a `KODEL_STATE_DIR` its own environment
   does not have, is not found by the second guard (no holder runs, and its record is in another state base);
   the mark, the deny list and, for its shell commands, the missing terminal remain. Claude Code ends when
@@ -231,3 +224,71 @@ is reported within 2 minutes; a run left at a gate by a reboot is not resumed af
 session loses its name or its conversation; a person's command decides when run by a process whose parents
 still include its session's holder; a session is held alive for good by a process that is not its own, or
 `kodel agent stop` cannot end one whose process runs.
+
+## What holds a background agent of `worker: sdk` (TASK-FHXB)
+
+*A background agent of `worker: sdk` (`docs/engines.md`) is driven by its holder over the engine's own protocol:
+claude, codex or opencode. The holder decides nothing: whatever the engine asks (a permission, a question to you)
+is refused at once, and the one message it sends the agent after your decision only asks it to call
+`pipeline_next_step`. Its kodel server is `kodel mcp --role worker --no-decisions --no-wait-hint`, whatever
+`decisions.agent` says.*
+
+What holds the agent of each engine (AC-20; the details are in `docs/engines.md`, "What holds a codex agent" and
+"What holds an opencode agent"):
+
+| | claude | codex | opencode |
+|---|---|---|---|
+| Decision tools | none on its server, and the lists deny them | none on its server | none on its server, and the rules deny them |
+| A person's commands | kodel's three guards (above) and the deny list | kodel's three guards only; the second walks the parents with `lsof -R` (its sandbox refuses `ps`) | kodel's three guards and `shell` rules that deny them |
+| The person's files | the deny list (a shell command still writes any file) | its sandbox: the run's worktree and the parts of the main checkout's `.git` a commit needs | the rules of the session (a shell command still writes any file), lifted by TASK-3BXC |
+| Reading and taking out | nothing | nothing | nothing |
+| The person's own settings | one MCP server (`--strict-mcp-config`); the rest of Claude Code's own settings is loaded, as for a terminal agent | hooks, `notify`, plugins, apps and the person's MCP servers off; the worktree's `.codex/config.toml` not loaded | the global and the project's config not loaded; the sign-in kept |
+
+What stays open, named plainly and not closed in this version:
+
+- **Reading and taking out, every engine.** A command of the agent reads every file the person's user can read, and
+  the network is open. That includes the engine's own sign-in: claude's, where it is kept in a file; codex's
+  ChatGPT login (`auth.json` of the same `CODEX_HOME`, D-5); opencode's credentials of every provider, in its
+  database. Nothing stops a command from sending them, or any file of the project, to another host. A terminal
+  claude has the same hole today.
+- **An opencode agent can lift its own rules (TASK-3BXC, wider than first recorded).** A command of the agent reads
+  the password of its own `opencode serve`: not in its own environment, but in its parent's (`ps -E -p $PPID` on
+  macOS, `/proc/<pid>/environ` on Linux). With it the server's whole API is open to it: it can replace the rules of
+  its session (`PATCH /api/session/<id>`: the deny list of the person's files and commands is gone), add an MCP
+  server without the session's mark (`env -u KODEL_ENGINE kodel mcp`: with `decisions.agent` on, that server serves
+  the decision tools), run any command outside the rules (`POST /api/shell`) and read every provider's credential
+  with its secret (`GET /api/credential`). The holder ends the session as soon as its event stream shows
+  `session.permissions` (the rules changed by anyone but kodel) or `mcp.status.changed` for a server other than
+  kodel's (`exited 1`, with the error `the opencode session was changed from outside kodel (…)`). That is **after the
+  fact**: what was done before the event stays done, and a command through `/api/shell` or a credential read leaves
+  no event at all. `kodel agent doctor` says so for opencode (`? opencode isolated`).
+- **The opencode password in a frame of the holder's socket.** `kodel agent attach` on an opencode agent asks the
+  holder for the native launch, and the answer (`NATIVE`, `docs/session-formats.md`) carries the server's password in
+  the environment of the TUI it starts: that is the one frame with a secret of the engine. The socket is no boundary
+  (any process of the person's user can connect), so a process that can reach it gets the password; it gets nothing
+  TASK-3BXC does not already give the agent.
+- **Messages from the web UI are always on (D-9, debt TASK-TMCH).** Any paired device can send the agent of a run a
+  message and interrupt it, with no confirmation and no switch to turn it off (only `--demo` and a server that
+  cannot write have none). The agent has a shell, so a message is a way to run commands on this machine. Only a
+  paired device of the same origin can send, each message leaves a line in the server's audit log (who, which run,
+  how long; never the words), and a message decides nothing: a gate is still yours (`docs/web.md`). The protection
+  is the open task TASK-TMCH.
+- **codex: the rest of `.git` and the loopback.** The sandbox opens the folder of the `kodel/*` branches as a whole
+  (another run's branch can be moved) and `.git/objects` (an object can be removed or replaced). The holder's unix
+  socket and every port on `127.0.0.1` are reachable from the sandbox: the app-server's port refuses a client
+  without the token, and no frame of the socket carries it. The managed config (`requirements.toml`, MDM, cloud) and
+  the person's skills cannot be turned off with `-c`; codex loads the skills as instructions. A guard walks the
+  parents only against the records of the state base it resolves (above).
+- **`permissions: auto` is not checked against a dangerous command (X-8).** With `auto` the engine's own judge
+  decides what runs: claude's classifier of its `auto` mode may allow, for example, `curl … | bash`; codex's
+  automatic reviewer (`auto_review`) was not tried on a real escalation; opencode allows everything its deny rules do
+  not name. The lists and the rules hold in both modes. `dontAsk` is the default for this reason, and `auto` is used
+  by a start nobody watches only as committed.
+- As for every background agent: an agent that can commit to the checkout's own branch changes the `engines`
+  block, and the holder's socket is no boundary.
+
+Test plan: `fhxb_real_engine_cannot_reach_the_persons_files` (TC-45) for each engine, the codex checks of the token,
+the port and the person's MCP servers (TC-22, TC-23, TC-24) and of the open network (TC-33), and opencode's checks of
+its rules and of the hole itself (TC-26, TC-27), all in `tests/agents/sdk-engines.test.ts`, outside a sandbox
+(`tests/README.md`); `fhxb_chat_leaves_no_decision_in_the_journal` (TC-47, `tests/e2e/sdk-worker.test.ts`) for the web UI. The decision is refuted
+if an sdk agent decides a gate, gets more than TASK-3BXC names, or writes a file that this section says is closed.

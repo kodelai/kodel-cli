@@ -11,6 +11,30 @@ are written to the agents' documented formats and not checked yet (their hooks a
 
 The `kodel-run` launcher and `kodel-design` skills are installed for every agent by `kodel init`, into its `skillsDir` (`.claude/skills`, `.agents/skills`, `.opencode/skills`).
 
+## Background agents driven over the engine's protocol (`worker: sdk`)
+
+A background agent of `worker: sdk` (`docs/engines.md`) is a different kind of adapter from the ones above: kodel does
+not configure the agent for a person, it starts the engine itself and speaks its protocol. Its pieces, until they move
+here:
+
+- The contract: `EngineAdapter` and `EngineSession` in `packages/local/src/session-sdk.ts` (start, send, steer,
+  interrupt, end; the listener gets the events, the raw events, the engine's requests to refuse, the exit). The
+  holder numbers the turns, redacts, keeps the feed and refuses what the engine asks.
+- One adapter per engine in `packages/cli/src/`: `claude-sdk.ts` (stream-json on stdin and stdout), `codex-worker.ts`
+  (app-server over a WebSocket), `opencode-worker.ts` (`opencode serve`, HTTP and server-sent events). Each declares
+  its capabilities, which raw events are whole (only those reach the native channel), how a kodel tool call is
+  named, and replays a recorded stream for the tests.
+- The engines that are on: `SDK_ENGINES` in `packages/cli/src/engine-adapters.ts`; the profile (argv, environment,
+  the doctor's rows, the text of `kodel agent attach`) in `AGENT_PROFILES` (`packages/cli/src/agent-profiles.ts`);
+  which mechanisms the config lets an engine have in `WORKER_ENGINES` (`packages/local/src/engines.ts`).
+
+An engine is listed as an sdk agent only after its spike showed what holds it (`docs/decisions.md`) and it passes the
+five levels of tests (`tests/README.md`). To add one: the adapter and its profile, an entry in each of the three
+tables, a recorder `scripts/take-<engine>-stream.mjs` called by `take-engine-stream.mjs` and its recorded streams in
+`fixtures/engine-streams/<engine>/v<version>/`, a fake program in `@kodel-ai/testkit` that speaks its protocol, a
+`SHOWN_BY` entry in `packages/cli/test/engine-streams-check.ts` for each capability it declares that no engine
+declared before, and an entry of `SDK_ENGINE_CASES` in `tests/agents/sdk-engines.test.ts`.
+
 ## Hooks
 
 `kodel hook <agent>` is how an agent tells Kodel what happens in its sessions. The agent's configuration names only
