@@ -586,5 +586,7 @@ writeFileSync(
     2,
   )}\n`,
 );
+// Lint checks the committed fixtures, and Biome lays short arrays out on one line.
+spawnSync("bunx", ["biome", "format", "--write", join(out, "meta.json")], { stdio: "ignore" });
 console.log(`wrote ${out} (${Object.keys(scenarios).join(", ")})`);
 process.exit(0);

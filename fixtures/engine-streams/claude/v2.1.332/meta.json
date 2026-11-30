@@ -4,14 +4,6 @@
   "taken": "2026-11-30",
   "source": "recorded with scripts/take-engine-stream.mjs",
   "format": "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths, tokens and the account are masked, the person's own skills, commands, agents and plugins left out; text went through kodel's redaction.",
-  "scenarios": [
-    "gate",
-    "interrupt",
-    "permission",
-    "resume",
-    "unknown"
-  ],
-  "hand_written": [
-    "unknown"
-  ]
+  "scenarios": ["gate", "interrupt", "permission", "resume", "unknown"],
+  "hand_written": ["unknown"]
 }
