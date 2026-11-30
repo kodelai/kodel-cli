@@ -165,6 +165,86 @@ describe("vakc the event source", () => {
     expect(edited[0]?.id).not.toBe(made[0]?.id);
   });
 
+  test("vakc_task_approval_has_one_id_while_its_record_cannot_be_read", async () => {
+    // AC-27: the time of the agent's edit is the key, and it is in the record alone.
+    const clock = fakeClock();
+    const tracker = fakeTracker();
+    const unreadable = new Set<string>();
+    const port: NonNullable<EventSourceDeps["tasks"]> = {
+      list: tracker.port.list,
+      async get(key) {
+        if (unreadable.has(key)) throw new Error(`EIO: ${key}.yaml`);
+        return tracker.port.get(key);
+      },
+    };
+    const make = () =>
+      createEventSource({
+        project: PROJECT,
+        host: fakeHost([]).host,
+        tasks: port,
+        now: clock.now,
+      });
+    const source = make();
+    const watch = consumer(source, "now");
+    await watch.look();
+    const id = factId("task_approval", monitorKey.task_approval("KDL-A", T0), monitorDeps);
+
+    // The task begins to wait while its record cannot be read: no id is made up for it, and the
+    // watch says that it does not vouch for the tracker.
+    tracker.waiting = [summary("KDL-A")];
+    tracker.known.set("KDL-A", task("KDL-A"));
+    unreadable.add("KDL-A");
+    clock.move(MIN);
+    const blind = await watch.look();
+    expect(blind.events).toEqual([]);
+    expect(blind.look.parts.tracker).toEqual({ read: "partial", facts: [] });
+    expect(blind.said).toEqual([
+      { part: "tracker", detail: expect.stringContaining("KDL-A waits for approval") },
+    ]);
+
+    // Read: one event, with the id of the record's time.
+    unreadable.clear();
+    const read = await watch.look();
+    expect(read.events).toEqual([expect.objectContaining({ kind: "task_approval", id })]);
+    expect(read.events[0]?.at).toBe(iso(T0));
+
+    // Unreadable again: the fact stays as it was, nothing is said twice, and no second id comes
+    // when the record is read again.
+    unreadable.add("KDL-A");
+    const again = await watch.look();
+    expect(again.events).toEqual([]);
+    expect(again.said).toEqual([]);
+    expect(again.look.parts.tracker.read).toBe("partial");
+    expect(again.look.parts.tracker.facts.map((f) => [f.id, f.at])).toEqual([[id, iso(T0)]]);
+    // A new process with the cursor, the record still unreadable: the id of the cursor is kept.
+    const fresh = consumer(make(), watch.base());
+    const carried = await fresh.look();
+    expect(carried.events).toEqual([]);
+    expect(carried.look.parts.tracker).toEqual({ read: "partial", facts: [] });
+    unreadable.clear();
+    expect((await fresh.look()).events).toEqual([]);
+    expect((await watch.look()).events).toEqual([]);
+
+    // A record that is not there has no time: the id is the same at every read and in every
+    // process, and the time is the look that saw it first, not 1970.
+    tracker.waiting = [summary("KDL-A"), summary("KDL-GONE")];
+    const timeless = factId("task_approval", monitorKey.task_approval("KDL-GONE", 0), monitorDeps);
+    const seenAt = clock.now();
+    const gone = await watch.look();
+    expect(gone.events).toEqual([
+      expect.objectContaining({ kind: "task_approval", id: timeless, at: iso(seenAt) }),
+    ]);
+    expect(gone.look.parts.tracker.read).toBe("full");
+    clock.move(MIN);
+    const later = await watch.look();
+    expect(later.events).toEqual([]);
+    expect(later.look.parts.tracker.facts.find((f) => f.key === "KDL-GONE")).toMatchObject({
+      id: timeless,
+      at: iso(seenAt),
+    });
+    expect((await consumer(make(), watch.base()).look()).events).toEqual([]);
+  });
+
   test("vakc_tasks_off_is_not_a_blind_part", async () => {
     const fake = fakeHost([{ id: runAt(T0), status: "running", gate: { node: "g", attempt: 1 } }]);
     const { port } = fakeSessions();

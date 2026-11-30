@@ -214,10 +214,19 @@ export const shimDir = (stateDir: string) => join(stateDir, "bin");
  * agent's shell gets one that runs this checkout on the sandbox. `KODEL_TEST_WAIT_TIMEOUT` makes
  * `kodel wait` give up sooner, so a scenario about the timeout does not take hours, and
  * `KODEL_TEST_MONITOR_TIMEOUT` does the same for `kodel monitor --once` (a stream takes no timeout
- * and is left as it is). It keeps no log
+ * and is left as it is). A manager's server spells the monitor as its own build's full command line,
+ * which would pass this file by: a scenario about the monitor starts its server with
+ * `MONITOR_VIA_SHIM`, so that the instructions say `kodel monitor`. It keeps no log
  * of its calls: the agent's own sandbox may forbid writing one, so what was run is read from the
  * stream (`kodelCommands`) and what runs now from the processes (`waitProcesses`).
  */
+/**
+ * Flags for `kodel mcp --role manager` (`TurnOptions.mcpArgs`) that make its instructions spell the
+ * monitor as `kodel monitor`: the agent's shell then runs it through the shim, where
+ * `KODEL_TEST_MONITOR_TIMEOUT` applies and `monitorStarts` finds it in the stream.
+ */
+export const MONITOR_VIA_SHIM = ["--monitor-command", "kodel monitor"];
+
 function writeKodelShim(stateDir: string, root: string): void {
   mkdirSync(shimDir(stateDir), { recursive: true });
   const run = `bun "${MAIN_TS}" --root "${root}"`;
@@ -696,6 +705,11 @@ export const nestedAgentCalls = (turn: AgentTurn): ToolCall[] =>
  * same commands). `topLevel` (the default) keeps only the orchestrator's text, not its subagents'.
  */
 export function assistantText(turn: AgentTurn, options: { topLevel?: boolean } = {}): string {
+  return assistantTexts(turn, options).join("\n");
+}
+
+/** The same text, one entry for each text block: what the agent said in one go. */
+export function assistantTexts(turn: AgentTurn, options: { topLevel?: boolean } = {}): string[] {
   const topLevel = options.topLevel !== false;
   const stdout = turn.transcript.split("\n--- stderr ---\n")[0] ?? "";
   const texts: string[] = [];
@@ -715,7 +729,7 @@ export function assistantText(turn: AgentTurn, options: { topLevel?: boolean } =
       if (block.type === "text" && typeof block.text === "string") texts.push(block.text);
     }
   }
-  return texts.join("\n");
+  return texts;
 }
 
 /**
@@ -747,6 +761,15 @@ export function kodelCommands(calls: readonly ToolCall[]): KodelCommand[] {
       ? kodelArgsOf(String(call.input.command ?? "")).map((args) => ({ args, call, index }))
       : [],
   );
+}
+
+/** The `kodel monitor` commands in a list of calls, as their arguments (`monitor --once --since m1.…`). */
+export const monitorStarts = (calls: readonly ToolCall[]): KodelCommand[] =>
+  kodelCommands(calls).filter((c) => /^monitor\b/.test(c.args));
+
+/** The cursor a monitor command was handed with `--since`, quotes and a copied `cursor ` word taken off. */
+export function sinceOf(args: string): string | undefined {
+  return /--since[ \t=]+["']?(?:cursor[ \t]+)?(m1\.[A-Za-z0-9_-]+)/.exec(args)?.[1];
 }
 
 /** The ids of the `kodel wait <run>` processes running now, whoever started them. */

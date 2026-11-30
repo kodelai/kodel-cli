@@ -361,16 +361,33 @@ export function runFailedFact(run: EndedRun, task: Task, deps: FactsDeps): Monit
 
 const APPROVAL_PAGES = 5;
 
+/** What `approvalFacts` needs besides the hash: what the reader said of a task before, and when it first saw a fact. */
+export interface ApprovalDeps extends MonitorHash {
+  /** The fact of a task as the last read that succeeded gave it: kept while the record cannot be read. */
+  previous?: (key: string) => MonitorFact | undefined;
+  /** As `FactsDeps.seenAt`, for a record that carries no time of its own. */
+  seenAt?: (id: string) => number;
+}
+
+const timeOf = (text: string | undefined): number | undefined => {
+  const time = Date.parse(text ?? "");
+  return Number.isFinite(time) ? time : undefined;
+};
+
 /**
  * The tasks an agent made or changed that wait for a person's approval. The whole record is read for
- * the time of the agent's edit: a task changed again waits anew. Bounded: a tracker with thousands of
- * tasks is not read to its end, and `truncated` says that not all were seen.
+ * the time of the agent's edit: a task changed again waits anew. A record that cannot be read gives no
+ * new id: what was said of the task before is kept, and `unread` names it, so the caller does not vouch
+ * for the part. A record that is not there, or has no time, has the key of time 0 at every read, and
+ * the time of the look that saw it first. Bounded: a tracker with
+ * thousands of tasks is not read to its end, and `truncated` says that not all were seen.
  */
 export async function approvalFacts(
   tasks: Pick<ServeTasksPort, "list" | "get">,
-  deps: MonitorHash,
-): Promise<{ facts: MonitorFact[]; truncated: boolean }> {
+  deps: ApprovalDeps,
+): Promise<{ facts: MonitorFact[]; truncated: boolean; unread: string[] }> {
   const facts: MonitorFact[] = [];
+  const unread: string[] = [];
   let cursor: string | undefined;
   let truncated = false;
   for (let page = 0; ; page++) {
@@ -385,24 +402,36 @@ export async function approvalFacts(
     });
     for (const summary of answer.tasks) {
       if (summary.needs_approval !== true) continue;
-      const task = await tasks.get(summary.key).catch(() => undefined);
-      const edited = Date.parse(task?.agent_edited_at ?? task?.created_at ?? "");
-      const time = Number.isFinite(edited) ? edited : 0;
+      let task: Task | undefined;
+      try {
+        task = await tasks.get(summary.key);
+      } catch {
+        // The time of the edit is in the record alone: an id made without it would be a second id of this wait.
+        unread.push(summary.key);
+        const kept = deps.previous?.(summary.key);
+        if (kept !== undefined) facts.push(kept);
+        continue;
+      }
+      const edited = timeOf(task?.agent_edited_at) ?? timeOf(task?.created_at);
+      const id = factId("task_approval", monitorKey.task_approval(summary.key, edited ?? 0), deps);
+      const stored = edited ?? timeOf(task?.updated_at);
       facts.push({
         kind: "task_approval",
-        id: factId("task_approval", monitorKey.task_approval(summary.key, time), deps),
+        id,
         key: summary.key,
         title: summary.title,
         status: summary.status,
         command: `kodel task approve ${summary.key}`,
-        at: iso(time),
+        at: iso(stored ?? deps.seenAt?.(id) ?? 0),
+        // A time of this reader's own is no time two processes agree on.
+        ...(stored === undefined ? { rank: 0 } : {}),
         part: "tracker",
       });
     }
     if (answer.next === undefined) break;
     cursor = answer.next;
   }
-  return { facts, truncated };
+  return { facts, truncated, unread };
 }
 
 /** The pipelines proposed outside a run that wait for a person. Throws when the proposals cannot be listed. */

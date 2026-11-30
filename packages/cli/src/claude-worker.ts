@@ -194,21 +194,40 @@ export function shellQuote(part: string): string {
 const RUN_PLACE = "{run}";
 
 /**
- * The command a worker in a terminal starts in the background to be woken by the person's decision:
- * this very build, the project by its root, and the state base the starter has (the worker's shell has no
- * `KODEL_*` of its own, so `KODEL_STATE_DIR` is spelled out). A template: `{run}` is the run id. It gives
- * up when the session does. Every part is quoted by `shellQuote`.
+ * This very build with the project by its root, as a POSIX shell line up to and with the verb, and the
+ * state base the starter has (the shell of an agent has no `KODEL_*` of its own, so `KODEL_STATE_DIR` is
+ * spelled out). Every part is quoted by `shellQuote`.
  */
-export function workerWaitCommand(input: Omit<McpConfigInput, "waitCommand">): string {
+function selfCommand(input: Omit<McpConfigInput, "waitCommand">, verb: string): string[] {
   const state =
     input.stateDir === undefined ? [] : ["env", shellQuote(`KODEL_STATE_DIR=${input.stateDir}`)];
+  return [...state, ...[input.exec, ...input.args, "--root", input.root, verb].map(shellQuote)];
+}
+
+/**
+ * The command a worker in a terminal starts in the background to be woken by the person's decision
+ * (`selfCommand`). A template: `{run}` is the run id. It gives up when the session does.
+ */
+export function workerWaitCommand(input: Omit<McpConfigInput, "waitCommand">): string {
   return [
-    ...state,
-    ...[input.exec, ...input.args, "--root", input.root, "wait"].map(shellQuote),
+    ...selfCommand(input, "wait"),
     RUN_PLACE,
     "--timeout",
     String(WORKER_TERMINAL_TIMEOUT_MS / 1000),
   ].join(" ");
+}
+
+/**
+ * The command a manager keeps running to be woken by what waits for the person (`kodel monitor`), without
+ * its flags: the instructions of the manager's server add them. `spelled` (`--monitor-command`) takes the
+ * place of this build's own line. None on Windows, however it is spelled: the line is one of a POSIX
+ * shell, and the monitor's own end with its parent is not proven there.
+ */
+export function monitorCommand(
+  input: Omit<McpConfigInput, "waitCommand"> & { platform?: string; spelled?: string },
+): string | undefined {
+  if ((input.platform ?? process.platform) === "win32") return undefined;
+  return input.spelled ?? selfCommand(input, "monitor").join(" ");
 }
 
 /** Whether a `Bash(<glob>)` pattern covers a command: `*` is any text, the rest is literal. */

@@ -174,6 +174,11 @@ export interface EventSourceDeps {
   daemon?: (now: number) => Promise<{ active: boolean; free: boolean } | undefined>;
   /** `serve.stalled_after_s` of the project; 0 turns the rule off. */
   stalledAfterS?: number;
+  /**
+   * Why `stalledAfterS` is not known (a project config that cannot be read): the rule is off, and the
+   * consumer is told so once (`not_watching config`).
+   */
+  stalledOff?: string;
   now?: () => number;
   /** The pause before a confirming read. */
   sleep?: (ms: number) => Promise<void>;
@@ -198,11 +203,13 @@ export interface EventSource {
   /**
    * Look at the disk. Without an argument everything; with runs named, those runs (and any run not
    * seen before); `"tasks"`, the tracker. `quietFrom` is the earliest moment the caller vouches for
-   * (`agentFacts`). It does not throw: a list of runs that cannot be read is a look with `runs.read: false`.
+   * (`agentFacts`). `tracker: "ask"` asks the tracker whatever its kind and however lately it was asked
+   * (the inbox: a person reads the answer now). It does not throw: a list of runs that cannot be read
+   * is a look with `runs.read: false`.
    */
   look(
     part?: { runs?: readonly string[] } | "tasks",
-    options?: { quietFrom?: number },
+    options?: { quietFrom?: number; tracker?: "ask" },
   ): Promise<EventLook>;
   /** Read a cursor of this project. The runs it knows as open are read by the next look, whatever their age. */
   open(cursor: string): CursorDecoded;
@@ -488,7 +495,15 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         }
         return task;
       };
-      const approvals = await approvalFacts({ list: (filter) => tasks.list(filter), get }, hash);
+      const said = new Map(
+        tracker.state.facts
+          .filter((fact) => fact.kind === "task_approval")
+          .map((fact) => [String(fact.key), fact]),
+      );
+      const approvals = await approvalFacts(
+        { list: (filter) => tasks.list(filter), get },
+        { sha256: hash.sha256, previous: (key) => said.get(key), seenAt },
+      );
       const found: MonitorFact[] = [...approvals.facts];
 
       /** The newest run of each task, by the time in the run ids, over every checkout of the store. */
@@ -543,9 +558,15 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         const kept = taskCache.get(key);
         if (kept !== undefined) kept.fact = true;
       }
+      // A task whose record could not be read is not vouched for: the ids of the cursor stay.
+      const unread =
+        approvals.unread.length === 0
+          ? undefined
+          : `the task ${approvals.unread.slice(0, 3).join(", ")}${approvals.unread.length > 3 ? ` and ${approvals.unread.length - 3} more` : ""} waits for approval and cannot be read`;
+      const off = [...(approvals.truncated ? [MANY_TASKS] : []), ...(unread ? [unread] : [])];
       tracker = {
-        state: { read: approvals.truncated ? "partial" : "full", facts: found },
-        ...(approvals.truncated ? { off: MANY_TASKS } : {}),
+        state: { read: off.length === 0 ? "full" : "partial", facts: found },
+        ...(off.length === 0 ? {} : { off: off.join("; ") }),
         readAt: at,
       };
     } catch (error) {
@@ -563,6 +584,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
   const doLook = async (
     part: { runs?: readonly string[] } | "tasks" | undefined,
     quietFrom: number,
+    askTracker: boolean,
   ): Promise<EventLook> => {
     // Taken before the list of runs is read: a run made during the look is of the next window.
     const at = now();
@@ -662,12 +684,13 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
 
     const trackerDue =
       part === "tasks" ||
+      askTracker ||
       sawEnd ||
       (full &&
         (localTracker ||
           tracker.readAt === undefined ||
           at - tracker.readAt >= MONITOR_LIMITS.trackerGapMs));
-    if (trackerDue) await readTracker(at, part === "tasks");
+    if (trackerDue) await readTracker(at, part === "tasks" || askTracker);
 
     const runFacts: MonitorFact[] = [];
     const unconfirmed: UnconfirmedFact[] = [];
@@ -731,9 +754,14 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
     if (proposals.off !== undefined) off.push({ part: "runs", detail: proposals.off });
     if (tracker.off !== undefined) off.push({ part: "tracker", detail: tracker.off });
     if (agents.off !== undefined) off.push({ part: "agents", detail: agents.off });
+    if (deps.stalledOff !== undefined && deps.agents !== undefined) {
+      off.push({ part: "config", detail: deps.stalledOff });
+    }
     if (fsOff !== undefined) off.push({ part: "fs", detail: fsOff });
 
     if (full) {
+      // The tracker is not asked at every whole look: what it said last still holds its first time.
+      for (const fact of tracker.state.facts) touched.add(fact.id);
       for (const id of firstSeen.keys()) if (!touched.has(id)) firstSeen.delete(id);
       for (const watcher of watchers) watcher.tick();
     }
@@ -768,7 +796,9 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
     project: deps.project,
     look(part, options = {}) {
       // One look at a time: two would read the same runs twice and count one edit as two.
-      const next = chain.then(() => doLook(part, options.quietFrom ?? 0));
+      const next = chain.then(() =>
+        doLook(part, options.quietFrom ?? 0, options.tracker === "ask"),
+      );
       chain = next.catch(() => undefined);
       return next;
     },
@@ -810,6 +840,12 @@ export interface EventBatch {
   /** The cursor that has these events and everything before them. */
   cursor: string;
   base: CursorBase;
+  /**
+   * The base the events were new against. With `snapshot` it is what `advanceMonitorCursor` needs to
+   * write the cursor of a batch only a part of which reached the consumer (a stream's batch is one
+   * look's; that of `once` spans several, and `before` is the base of its first).
+   */
+  before: CursorBase;
   /** The `not_watching` lines owed since the last batch: written with this one. */
   said: MonitorOff[];
   snapshot: EventLook;
@@ -884,6 +920,7 @@ export async function followEvents(
   let cursor = encodeCursorBase(base, monitorDeps);
   let owed: MonitorOff[] = [...(options.owed ?? [])];
   let held: MonitorFact[] = [];
+  let heldBefore = base;
   let lastLook: EventLook | undefined;
   let firstEventAt = 0;
   let lastEventAt = 0;
@@ -913,16 +950,16 @@ export async function followEvents(
     const took = now() - from;
     lived += took > L.sleepGapMs ? L.safetyMs : Math.max(0, took);
   };
-  const deliver = async (events: MonitorFact[]) => {
+  const deliver = async (events: MonitorFact[], before: CursorBase) => {
     if (events.length === 0 || lastLook === undefined) return;
     const said = owed;
     owed = [];
-    await options.onBatch({ events, cursor, base, said, snapshot: lastLook });
+    await options.onBatch({ events, cursor, base, before, said, snapshot: lastLook });
   };
   const flush = async () => {
     const events = held;
     held = [];
-    await deliver(events);
+    await deliver(events, heldBefore);
   };
   const end = (why: FollowEnd["why"], detail?: string): FollowEnd => ({
     why,
@@ -963,6 +1000,7 @@ export async function followEvents(
         downSince ??= startedAt;
         downWhy = look.off.find((line) => line.part === "runs")?.detail;
       }
+      const before = base;
       const events = monitorEvents(base, look, monitorDeps);
       const advanced = advanceMonitorCursor(base, look, monitorDeps);
       base = advanced.base;
@@ -970,11 +1008,14 @@ export async function followEvents(
       owed.push(...advanced.said);
       if (events.length > 0) {
         if (once) {
-          if (held.length === 0) firstEventAt = now();
+          if (held.length === 0) {
+            firstEventAt = now();
+            heldBefore = before;
+          }
           lastEventAt = now();
           held.push(...events);
         } else {
-          await deliver(events);
+          await deliver(events, before);
         }
       }
       if (downSince !== undefined && now() - downSince >= L.sourceDownMs) {

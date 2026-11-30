@@ -5,12 +5,14 @@
  * CLI builds it, over a real project.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type EventLook,
   type EventSource,
+  LocalPipelineHost,
   monitorDeps,
   openTaskService,
   projectPlace,
@@ -771,9 +773,108 @@ describe("vakc kodel monitor, the command", () => {
       expect(await probe()).toEqual({ changed: "config" });
     }
   });
+
+  test("vakc_rules_that_cannot_be_read_leave_titles_out", async () => {
+    // TC-12 at the command: the host's redaction fails on a title, and from that batch on no free
+    // text is written; the lines keep their shape and their ids, and the person is told once.
+    const key = "sk-ant-abcdefghijklmnopqrstuvwxyz0123";
+    const failing = (text: string): string => {
+      if (text.includes("trips the rule")) throw new Error(`a project rule failed on ${key}`);
+      return text;
+    };
+    for (const json of [false, true]) {
+      const sim = simulation();
+      const script = scripted(sim);
+      const m = monitor(script, sim, { json }, { redact: failing });
+      sim.at(6_000, () => script.add(1, "a customer's name"));
+      sim.at(20_000, () => {
+        script.add(2, "another customer");
+        script.add(3, `this one trips the rule ${key}`);
+      });
+      sim.at(40_000, () => script.add(4, "a third customer"));
+      sim.at(60_000, () => m.stop.abort());
+      expect(await m.done).toBe(0);
+      const [first, second, third] = m.writes.map((w) => linesOf(w.text));
+      if (json) {
+        expect(JSON.parse(first?.[0] ?? "{}")).toMatchObject({ title: "a customer's name" });
+        for (const line of [...(second ?? []), ...(third ?? [])].slice(0, -1)) {
+          expect(JSON.parse(line)).not.toHaveProperty("title");
+        }
+        expect((second ?? []).slice(0, 2).map((line) => JSON.parse(line).id)).toEqual([
+          gateId(2),
+          gateId(3),
+        ]);
+      } else {
+        // While the rules worked the title was shown.
+        expect(first?.[0]).toBe(`gate ${R} approve#1 "a customer's name" id=${gateId(1)}`);
+        // The whole batch in which they failed has none, the line before the failing one too.
+        expect(second?.slice(0, 2)).toEqual([GATE(2), GATE(3)]);
+        expect(third?.[0]).toBe(GATE(4));
+      }
+      const out = m.writes.map((w) => w.text).join("");
+      expect(out).not.toContain("another customer");
+      expect(out).not.toContain("third customer");
+      expect(out).not.toContain(key);
+      expect(m.err()).toBe(
+        "kodel: the project's redaction rules cannot be applied: titles and other free text are left out of the lines\n",
+      );
+    }
+    // A caller that knows from the start says so, and nothing more is said of it.
+    const sim = simulation();
+    const script = scripted(sim);
+    script.add(1, "a customer's name");
+    const m = monitor(script, sim, { once: true, initial: true }, { titles: false });
+    expect(await m.done).toBe(0);
+    expect(m.lines().find((line) => line.startsWith("waiting "))).toBe(
+      `waiting 1: gate ${R} approve#1 id=${gateId(1)}`,
+    );
+    expect(m.err()).toBe("");
+  });
 });
 
 describe("vakc kodel monitor over a real project", () => {
+  test("vakc_a_config_that_cannot_be_read_says_stalls_are_not_watched", async () => {
+    const root = temp("kodel-monitor-config-");
+    const stateDir = temp("kodel-monitor-config-state-");
+    const dataDir = join(root, ".kodel");
+    mkdirSync(join(dataDir, "pipelines"), { recursive: true });
+    const config = join(dataDir, "config.yaml");
+    writeFileSync(config, "worktree:\n  mode: off\n");
+    const open = () =>
+      openMonitorSource({
+        host: new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir: stateDir }),
+        root,
+        dataDir,
+        place: projectPlace(dataDir),
+        environment: { KODEL_STATE_DIR: stateDir, HOME: stateDir },
+        launcher: { exec: process.execPath, args: ["kodel"] },
+      });
+    const configOff = async () =>
+      (await (await open()).look()).off.filter((line) => line.part === "config");
+    expect(await configOff()).toEqual([]);
+
+    // `stalled_after_s` cannot be read: the rule is off, and the consumer is told that it is.
+    writeFileSync(config, "worktree:\n  mode: off\nserve:\n  stalled_after_s: soon\n");
+    const off = await configOff();
+    expect(off).toHaveLength(1);
+    expect(off[0]?.detail).toStartWith("an agent that goes quiet is not reported as stalled");
+    expect(off[0]?.detail).toContain("the project config cannot be read");
+
+    // Through the command: one `not_watching config` line with the start cursor, whatever the
+    // command's own look at the config says of it afterwards.
+    const sim = simulation(Date.now());
+    const m = monitor(
+      { source: await open() } as unknown as Script,
+      sim,
+      { once: true, timeoutS: 1 },
+      { restart: restartProbe({ configFile: config }) },
+    );
+    expect(await m.done).toBe(MONITOR_EXIT.gaveUp);
+    const said = m.lines().filter((line) => line.startsWith("not_watching config "));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toStartWith('not_watching config "an agent that goes quiet is not reported');
+  }, 60_000);
+
   test("vakc_monitor_writes_nothing", async () => {
     const tmp = temp("kodel-monitor-states-");
     const states = await makeStates(tmp);
@@ -910,4 +1011,65 @@ describe("vakc kodel monitor over a real project", () => {
     expect(nextStep).toContain("kodel wait");
     expect(nextStep).not.toMatch(/\bmonitor\b/);
   }, 60_000);
+
+  test("vakc_event_id_is_stable", async () => {
+    // TC-50, the monitor's half: the gate that waits has one id in the summary of `--initial`, after
+    // a cursor that was refused, as an event of a cursor that holds nothing, and in every new process.
+    const tmp = temp("kodel-monitor-ids-");
+    const states = await makeStates(tmp);
+    const run = states.runs.gate;
+    const id = factId("gate", monitorKey.gate(run, "approve", 1), monitorDeps);
+    const environment = {
+      PATH: process.env.PATH ?? "",
+      HOME: join(tmp, "home"),
+      KODEL_STATE_DIR: join(tmp, "state"),
+    };
+    mkdirSync(environment.HOME);
+    const main = resolve(import.meta.dir, "../src/main.ts");
+    // Each call is a process of its own: nothing is carried from one to the next but the disk.
+    const cli = (...args: string[]) => {
+      const done = spawnSync(process.execPath, [main, "--root", states.root, "monitor", ...args], {
+        cwd: states.root,
+        env: environment,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      return { code: done.status, out: done.stdout, err: done.stderr };
+    };
+    const idsOf = (line: string | undefined) =>
+      [...(line ?? "").matchAll(new RegExp(`gate ${run} approve#1 .*?id=(ev_[0-9a-f]+)`, "g"))].map(
+        (match) => match[1],
+      );
+    const summaryOf = (out: string) => linesOf(out).find((line) => line.startsWith("waiting "));
+
+    const first = cli("--once", "--initial");
+    expect(`${first.code}: ${first.err}`).toBe("0: ");
+    expect(idsOf(summaryOf(first.out))).toEqual([id]);
+
+    // A cursor that cannot be used gives nothing; the start it advises names the gate by the same id.
+    const refused = cli("--once", "--since", "m1.nonsense");
+    expect(refused.code).toBe(1);
+    expect(refused.out).toBe("");
+    expect(refused.err).toContain("kodel monitor --once --initial");
+    const again = cli("--once", "--initial");
+    expect(`${again.code}: ${again.err}`).toBe("0: ");
+    expect(idsOf(summaryOf(again.out))).toEqual([id]);
+
+    // As an event, not a summary: from a cursor of this project that holds nothing.
+    const project = (
+      await openMonitorSource({
+        host: states.reader(),
+        root: states.root,
+        dataDir: join(states.root, ".kodel"),
+        place: projectPlace(join(states.root, ".kodel")),
+        environment,
+        launcher: { exec: process.execPath, args: [main] },
+      })
+    ).project;
+    const everything = cli("--once", "--since", encodeEmpty(project));
+    expect(`${everything.code}: ${everything.err}`).toBe("0: ");
+    const event = linesOf(everything.out).find((line) => line.startsWith(`gate ${run} `));
+    expect(idsOf(event)).toEqual([id]);
+    expect(event?.endsWith(` id=${id}`)).toBe(true);
+  }, 240_000);
 });

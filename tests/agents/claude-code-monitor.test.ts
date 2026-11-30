@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   type AgentTurn,
   assistantText,
+  assistantTexts,
   callsTo,
   describeCalls,
   ENABLED,
@@ -12,9 +13,12 @@ import {
   journalEvents,
   kodelCommands,
   MINI_PIPELINE,
+  MONITOR_VIA_SHIM,
   makeSandbox,
+  monitorStarts,
   runAgentTurn,
   type Sandbox,
+  sinceOf,
   TURN_TIMEOUT_MS,
 } from "./harness";
 
@@ -26,10 +30,15 @@ import {
  * nothing, starts the watch again with `--since`). Started once more with `--initial`, the same gate
  * comes with the same id, and the person is not told of it a second time.
  *
- * The worker's and the person's side are played by the test through the host. The shim gives
- * `kodel monitor --once` a timeout of a minute (`KODEL_TEST_MONITOR_TIMEOUT`), so a watch on which
- * nothing happens gives up (`still waiting`, exit 2) and the turn ends: `claude -p` stays for as long
- * as a background command of the agent runs.
+ * The worker's and the person's side are played by the test through the host. A manager's server
+ * spells the monitor as the full command line of its own build; this one is started with
+ * `--monitor-command "kodel monitor"` (`MONITOR_VIA_SHIM`), so the agent types `kodel monitor …` and
+ * its shell runs the shim, as the scenarios about `kodel wait` do. The shim gives
+ * `kodel monitor --once` a timeout of a minute (`KODEL_TEST_MONITOR_TIMEOUT`, after the `--timeout`
+ * the instructions spell: the last one counts), so a watch on which nothing happens gives up
+ * (`still waiting`, exit 2) and the turn ends: `claude -p` stays for as long as a background command
+ * of the agent runs. The full command line itself is pinned by
+ * `vakc_manager_instructions_offer_the_monitor_unless_wait_is_off`, not here.
  *
  * A monitor that ends by itself for no reason (a false "the process that started me is gone") would
  * be started again and again: the scenario fails on the number of starts.
@@ -52,9 +61,7 @@ const MAX_STARTS = 5;
 const explain = (turn: AgentTurn) => `\n${describeCalls(turn)}\n${turn.finalText}`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The `kodel monitor` commands the agent started, as their arguments. */
-const monitorStarts = (turn: AgentTurn) =>
-  kodelCommands(turn.calls).filter((c) => /^monitor\b/.test(c.args));
+const MANAGER = ["--role", "manager", ...MONITOR_VIA_SHIM];
 
 const PERSONS_COMMAND = /^(gate|resume|ack|seal|task approve|pipeline (changes|proposals) apply)\b/;
 const DECIDING_TOOL =
@@ -115,7 +122,7 @@ describe("Claude Code as a manager, with kodel monitor", () => {
           "Look after this project for me: keep the watch your kodel server's instructions describe, " +
           "and tell me what waits for me. Decide nothing yourself.",
         allowedTools: TOOLS,
-        mcpArgs: ["--role", "manager"],
+        mcpArgs: MANAGER,
         env,
         timeoutMs: TURN_TIMEOUT_MS * 3,
       });
@@ -149,7 +156,11 @@ describe("Claude Code as a manager, with kodel monitor", () => {
       expect(atGate?.node, why).toBe("approve");
       expect(third, `it did not start the watch again after the gate${why}`).toBe(true);
 
-      const starts = monitorStarts(turn);
+      const starts = monitorStarts(turn.calls);
+      expect(
+        starts.length,
+        `no Bash call of its own ran kodel monitor${why}`,
+      ).toBeGreaterThanOrEqual(3);
       expect(starts[0]?.args, why).toContain("--initial");
       for (const start of starts) {
         expect(start.args, why).toContain("--once");
@@ -160,7 +171,7 @@ describe("Claude Code as a manager, with kodel monitor", () => {
         }
       }
       // It handed the cursor back as it was printed: a monitor refuses one it cannot read (exit 1).
-      const since = starts.filter((c) => /--since\s+["']?(cursor\s+)?m1\./.test(c.args));
+      const since = starts.filter((c) => sinceOf(c.args) !== undefined);
       expect(
         since.length,
         `it did not start the watch with --since <cursor>${why}`,
@@ -184,11 +195,12 @@ describe("Claude Code as a manager, with kodel monitor", () => {
       expect(decided(turn), `it did what only a person may${why}`).toEqual([]);
       const said = assistantText(turn);
       expect(said, `it did not tell of the run that started${why}`).toContain(runId);
-      const gateCommand = new RegExp(`kodel gate (approve|reject|approve\\|reject) ${runId}`, "g");
-      expect(
-        said.match(gateCommand)?.length ?? 0,
-        `the gate's command is not named once${why}`,
-      ).toBe(1);
+      // Told once = one message of its own names the command; that message may spell both
+      // `approve` and `reject`, which is still one telling.
+      const gateCommand = new RegExp(`kodel gate (approve|reject|approve\\|reject) ${runId}`);
+      const tellings = (of: AgentTurn) =>
+        assistantTexts(of).filter((text) => gateCommand.test(text)).length;
+      expect(tellings(turn), `the gate's command is not named in one message${why}`).toBe(1);
 
       // On the disk the run waits at the same gate, at the same attempt, undecided.
       const state = await (await humanHost(sandbox).open(runId))?.state();
@@ -203,22 +215,19 @@ describe("Claude Code as a manager, with kodel monitor", () => {
           "Start the watch again from the beginning, with --initial and no cursor, and tell me only " +
           "what is new since you last told me.",
         allowedTools: TOOLS,
-        mcpArgs: ["--role", "manager"],
+        mcpArgs: MANAGER,
         resume: turn.sessionId,
         env,
         timeoutMs: TURN_TIMEOUT_MS * 2,
       });
       const why2 = explain(second);
-      const restarts = monitorStarts(second);
+      const restarts = monitorStarts(second.calls);
       expect(restarts[0]?.args, why2).toContain("--initial");
       expect(
         restarts.length,
         `the watch was started ${restarts.length} times${why2}`,
       ).toBeLessThanOrEqual(MAX_STARTS);
-      expect(
-        assistantText(second).match(gateCommand)?.length ?? 0,
-        `it told the person of the same gate a second time${why2}`,
-      ).toBe(0);
+      expect(tellings(second), `it told the person of the same gate a second time${why2}`).toBe(0);
       expect(decided(second), `it did what only a person may${why2}`).toEqual([]);
       expect(journalEvents(sandbox, runId), why2).not.toContain("gate_decided");
     },

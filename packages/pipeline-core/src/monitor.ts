@@ -11,6 +11,7 @@
 import { cutText } from "./history-view";
 import type { InboxItem } from "./manager-view";
 import { UNSAFE_CODES } from "./plain";
+import { redactText } from "./redact";
 import type { RunStatus } from "./run";
 import { RUN_ID_PATTERN, runIdTime } from "./run-id";
 
@@ -780,6 +781,49 @@ function detailOf(fact: MonitorFact, redact: (text: string) => string): string |
  */
 export interface MonitorTextOptions {
   titles?: boolean;
+}
+
+/** The redaction of one consumer of the events, with what it does when the host's rules fail. */
+export interface MonitorRedaction {
+  /** The host's redaction; the built-in rules alone once the host's failed. */
+  redact(text: string): string;
+  /** `false` once the host's redaction failed, or when the consumer was started without titles. */
+  titles(): boolean;
+  /** Word something with this redaction. Worded again without titles when the rules failed on the way. */
+  text<T>(make: (redact: (text: string) => string, options: MonitorTextOptions) => T): T;
+}
+
+/**
+ * Fail closed on redaction rules that cannot be used (a project rule that throws is one that could not
+ * be read): from then on the built-in rules apply and no free text is shown (`titles: false`), since
+ * nothing says what the lost rules would have hidden in it.
+ */
+export function monitorRedaction(
+  redact: (text: string) => string,
+  options: MonitorTextOptions = {},
+): MonitorRedaction {
+  let titles = options.titles !== false;
+  let failed = false;
+  const guarded = (text: string): string => {
+    if (!failed) {
+      try {
+        return redact(text);
+      } catch {
+        failed = true;
+        titles = false;
+      }
+    }
+    return redactText(text);
+  };
+  return {
+    redact: guarded,
+    titles: () => titles,
+    text(make) {
+      const before = titles;
+      const made = make(guarded, { titles });
+      return before && !titles ? make(guarded, { titles: false }) : made;
+    },
+  };
 }
 
 const TITLE_FIELDS = ["title", "name", "slug", "summary", "message"];

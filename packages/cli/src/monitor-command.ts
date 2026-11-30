@@ -44,6 +44,7 @@ import {
   monitorLine,
   monitorOffJson,
   monitorOffLine,
+  monitorRedaction,
   monitorText,
   startMonitorBase,
 } from "@kodel-ai/pipeline-core";
@@ -183,8 +184,9 @@ export function restartProbe(input: {
 export interface MonitorDeps {
   source: EventSource;
   flags: MonitorFlags;
+  /** The host's redaction. One that throws is rules that could not be read: titles are left out from then on. */
   redact: (text: string) => string;
-  /** `false` when the redaction rules could not be read: no free text is shown. */
+  /** `false` when the caller knows the redaction rules could not be read: no free text is shown. */
   titles?: boolean;
   /** One write of the output, done when the text is handed over; it rejects when the output is closed. */
   write: (text: string) => Promise<void>;
@@ -203,8 +205,9 @@ const PARENT_GONE = "parent";
 /** The watch. The answer is the exit code. */
 export async function runMonitor(deps: MonitorDeps): Promise<number> {
   const L = MONITOR_LIMITS;
-  const { source, flags, redact, now } = deps;
-  const text = { titles: deps.titles !== false };
+  const { source, flags, now } = deps;
+  const guard = monitorRedaction(deps.redact, { titles: deps.titles !== false });
+  const { redact } = guard;
   const stop = new AbortController();
   const onSignal = () => stop.abort();
   if (deps.signal.aborted) stop.abort();
@@ -215,10 +218,12 @@ export async function runMonitor(deps: MonitorDeps): Promise<number> {
   const line = {
     cursor: (cursor: string) => say({ kind: "cursor", cursor }, `cursor ${cursor}`),
     event: (fact: MonitorFact) =>
-      say(monitorJson(fact, redact, text), monitorLine(fact, redact, text)),
+      guard.text((r, text) => say(monitorJson(fact, r, text), monitorLine(fact, r, text))),
     off: (off: MonitorOff) => say(monitorOffJson(off, redact), monitorOffLine(off, redact)),
     initial: (facts: readonly MonitorFact[]) =>
-      say(monitorInitialJson(facts, redact, text), monitorInitialLine(facts, redact, text)),
+      guard.text((r, text) =>
+        say(monitorInitialJson(facts, r, text), monitorInitialLine(facts, r, text)),
+      ),
     still: (seconds: number) =>
       say(
         { kind: "still_waiting", seconds },
@@ -228,8 +233,16 @@ export async function runMonitor(deps: MonitorDeps): Promise<number> {
 
   let broken = false;
   let lastCursor: string | undefined;
+  let untitled = deps.titles === false;
   /** One record: its lines in one write. After a write that failed nothing is written. */
   const put = async (lines: string[], cursor?: string): Promise<void> => {
+    if (!untitled && !guard.titles()) {
+      // Said once, where the person reads the errors; the lines themselves stay the contract's.
+      untitled = true;
+      deps.err(
+        "kodel: the project's redaction rules cannot be applied: titles and other free text are left out of the lines\n",
+      );
+    }
     if (broken) return;
     const all = cursor === undefined ? lines : [...lines, line.cursor(cursor)];
     if (all.length === 0) return;
@@ -335,7 +348,14 @@ export async function runMonitor(deps: MonitorDeps): Promise<number> {
       timeoutMs: quietOnly ? L.quietMs : flags.once ? flags.timeoutS * 1000 : 0,
       onLook,
       onBatch: (batch) =>
-        put([...batch.said.map(line.off), ...batch.events.map(line.event)], batch.cursor),
+        put(
+          [
+            ...batch.said.map(line.off),
+            // Rules that fail on one line take the titles out of every line of the batch.
+            ...guard.text(() => batch.events.map(line.event)),
+          ],
+          batch.cursor,
+        ),
     });
     if (broken) return MONITOR_EXIT.failed;
 
@@ -409,9 +429,13 @@ export async function openMonitorSource(input: {
     };
     tasks = { list: fail, get: fail };
   }
-  const stalledAfterS = await loadConfig(dataDir).then(
-    (config) => config.serve.stalled_after_s,
-    () => 0,
+  // A config that cannot be read leaves no limit to judge a quiet agent by: the rule is off, and said to be.
+  const stalled = await loadConfig(dataDir).then(
+    (config) => ({ afterS: config.serve.stalled_after_s, off: undefined }),
+    (error: unknown) => ({
+      afterS: 0,
+      off: `an agent that goes quiet is not reported as stalled: the project config cannot be read (${error instanceof Error ? error.message : String(error)})`,
+    }),
   );
   return createEventSource({
     project: input.place.projectId ?? root,
@@ -424,7 +448,8 @@ export async function openMonitorSource(input: {
       statusOf: (entries) => workerStatusOf(entries),
     }),
     daemon: serveDaemonOf(servePlace({ base, root })),
-    stalledAfterS,
+    stalledAfterS: stalled.afterS,
+    ...(stalled.off === undefined ? {} : { stalledOff: stalled.off }),
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,

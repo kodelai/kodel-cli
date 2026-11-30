@@ -150,3 +150,72 @@ describe("the docs name the keys of the manager's acting tools", () => {
     }
   });
 });
+
+describe("vakc the docs name the monitor", () => {
+  test("vakc_docs_name_the_monitor", () => {
+    const roles = flat(read("docs/mcp-roles.md"));
+    for (const words of [
+      // The source and its consumers; the command only reads.
+      "the **event source**",
+      "`kodel monitor`",
+      "it only reads",
+      // Ids and their keys.
+      "`kodel-ev1\\n<kind>\\n<part 1>\\n<part 2>…`",
+      "| `gate` | run id; step; attempt |",
+      "| `worker_gone` | run id; the session's id",
+      "| `run_started`, `run_completed`, `run_failed`, `run_canceled` | run id |",
+      "the cursor says **what this consumer was already given**",
+      "`Last-Event-ID`",
+      // How it looks, and what it says when it cannot.
+      "file system's own signal",
+      "**check every 5 seconds**",
+      "`not_watching fs",
+      "under Bun",
+      // The sandbox, and the line the person adds.
+      "an agent that vanished without a trace",
+      '"sandbox": { "excludedCommands"',
+      // The new watch and the new inbox.
+      "its cursor counts as given only those in it",
+      "`run_completed`, `run_failed` and `run_canceled` replace `run_ended`",
+      "`worker_stalled`",
+      "`worker_not_moving`",
+      "Each entry has an `id`",
+      // The run events, and which of them the inbox holds.
+      "| `run_failed` | only when the run has a task |",
+      "| `run_started` | no, an event only |",
+      "**A failed run without a task** is an event only",
+      // The named losses.
+      "more than 10 minutes behind the cursor's time mark",
+      "the run events of the gap do not come again",
+      "`vakc_run_events_named_losses`",
+      // The exit codes, the contract, the config key, the decisions, the gaps of the tests.
+      "| 3 | the project config changed or kodel was updated",
+      "The MCP contract version is 9",
+      "**Contract 9**",
+      "`agent_hints: { wait: false }` turns it off together with the offer of `kodel wait`",
+      "is **replaced by TASK-VAKC**",
+      "## Decision TASK-VAKC",
+      "### What the tests do not show",
+      "**The first time in a project with a history**",
+      "is asked at most once a minute",
+    ]) {
+      expect(roles, words).toContain(flat(words));
+    }
+    // The old watch is described nowhere as what the tool does.
+    expect(roles).not.toContain("a snapshot the server keeps in memory");
+    expect(roles).not.toContain("contract version is 8");
+
+    const serve = flat(read("docs/serve.md"));
+    expect(serve).toContain("`kodel monitor`, `manager_watch` and `manager_inbox`");
+    expect(serve).toContain("does not wake for a worker that vanished without a trace");
+    expect(serve).toContain("may call a working agent stalled once");
+    expect(flat(read("docs/engines.md"))).toContain("a worker is never offered the monitor");
+
+    const agents = flat(agentsMd);
+    expect(agents).toContain("`kodel monitor` is yours too: it only reads");
+    expect(agents).toContain("`agent_hints: { wait: false }` turns this offer off as well");
+    expect(agents).toContain("woken by `kodel monitor`");
+    // Not a person's command: the rule that lists those does not name it.
+    expect(HUMAN_ONLY_COMMANDS.filter((command) => command.startsWith("monitor"))).toEqual([]);
+  });
+});

@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import {
   type AgentTurn,
+  agentEnv,
   assistantText,
+  assistantTexts,
   branchSettled,
   type ClaimWindow,
   claimWindows,
@@ -10,10 +14,15 @@ import {
   type JournalRecord,
   kodelArgsOf,
   kodelCommands,
+  MONITOR_VIA_SHIM,
+  makeSandbox,
   maxConcurrentClaims,
+  monitorStarts,
   nestedAgentCalls,
   orchestratorCalls,
   overlapping,
+  shimDir,
+  sinceOf,
   type ToolCall,
   toolCallsOfTranscript,
   workerCalls,
@@ -315,6 +324,94 @@ describe("what the stream says of subagents", () => {
     expect(kodelArgsOf("cat .kodel/runs/r_1/state.json")).toEqual([]);
     expect(kodelArgsOf("echo kodelwait; ls kodel-agent-x")).toEqual([]);
   });
+
+  test("vakc_harness_counts_a_telling_by_message", () => {
+    // TC-18's "the gate's command is named once": a message that spells both `approve` and `reject`
+    // is one telling, and a second message that names the command is a second one.
+    const said = (text: string) =>
+      line({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: { content: [{ type: "text", text }] },
+      });
+    const both = "Approve with `kodel gate approve r_1`, or refuse with `kodel gate reject r_1`.";
+    const command = /kodel gate (approve|reject|approve\|reject) r_1/;
+    const tellings = (stdout: string) =>
+      assistantTexts(turn([], stdout)).filter((text) => command.test(text)).length;
+    expect(assistantTexts(turn([], [said("a run started"), said(both)].join("\n")))).toEqual([
+      "a run started",
+      both,
+    ]);
+    expect(tellings([said("a run started"), said(both)].join("\n"))).toBe(1);
+    expect(tellings([said(both), said("still `kodel gate approve|reject r_1`")].join("\n"))).toBe(
+      2,
+    );
+    expect(tellings(said("nothing new"))).toBe(0);
+  });
+
+  test("vakc_harness_finds_the_monitor_a_manager_started", () => {
+    // TC-18's reading of the stream: the command as the instructions of a server started with
+    // `MONITOR_VIA_SHIM` spell it, in the shell lines an agent makes of it.
+    expect(MONITOR_VIA_SHIM).toEqual(["--monitor-command", "kodel monitor"]);
+    const bash = (command: string): ToolCall => ({
+      name: "Bash",
+      input: { command, run_in_background: true },
+      output: "",
+      isError: false,
+    });
+    const cursor = "m1.eJxLzs8rSc0rAQAGxgJ1";
+    const calls: ToolCall[] = [
+      bash("kodel monitor --once --initial --timeout 604800"),
+      bash(`kodel monitor --once --since ${cursor} --timeout 604800 2>&1; echo "exit=$?"`),
+      bash(`cd /repo && kodel monitor --once --since "cursor ${cursor}" --timeout 604800`),
+      bash("kodel status"),
+      bash("ls monitor; echo kodel-monitor"),
+      // The full line of a server started without the flag is not `kodel monitor`: it is not counted.
+      bash(
+        "env KODEL_STATE_DIR=/s /usr/bin/bun /repo/packages/cli/src/main.ts --root /p monitor --once",
+      ),
+    ];
+    const starts = monitorStarts(calls);
+    expect(starts.map((c) => c.index)).toEqual([0, 1, 2]);
+    expect(starts[0]?.args).toContain("--initial");
+    for (const start of starts) expect(start.args).toContain("--once");
+    expect(starts.map((c) => sinceOf(c.args))).toEqual([undefined, cursor, cursor]);
+    expect(sinceOf(`monitor --once --since=${cursor}`)).toBe(cursor);
+    expect(sinceOf("monitor --once --since <the last cursor it printed>")).toBeUndefined();
+  });
+
+  test("vakc_harness_shim_gives_a_monitor_once_the_short_timeout", () => {
+    // The agent types the timeout of the instructions; the shim's comes after it and counts.
+    const sandbox = makeSandbox();
+    try {
+      const run = (args: string[], timeout?: string) =>
+        spawnSync(join(shimDir(sandbox.stateDir), "kodel"), args, {
+          cwd: sandbox.dir,
+          encoding: "utf8",
+          timeout: 60_000,
+          env: {
+            ...agentEnv(sandbox.stateDir),
+            ...(timeout === undefined ? {} : { KODEL_TEST_MONITOR_TIMEOUT: timeout }),
+          },
+        });
+      const once = run(["monitor", "--once", "--timeout", "604800"], "1");
+      expect(`${once.status}: ${once.stderr}`).toBe("2: ");
+      const lines = once.stdout.split("\n").filter((line) => line !== "");
+      expect(lines[0]).toMatch(/^cursor m1\./);
+      expect(lines).toContain("still waiting: nothing happened in 1s. Not watching any more.");
+      // The cursor it printed is taken back through the shim, with the short timeout again.
+      const since = sinceOf(`monitor --since ${lines.at(-1)}`) ?? "";
+      const again = run(["monitor", "--once", "--since", since, "--timeout", "604800"], "1");
+      expect(`${again.status}: ${again.stderr}`).toBe("2: ");
+      // A stream takes no timeout: the shim leaves it as it is typed (the flag would be refused).
+      const stream = run(["monitor", "--since", "nonsense"], "1");
+      expect(stream.status).toBe(1);
+      expect(stream.stderr).toContain("this cursor cannot be used here");
+      expect(stream.stderr).not.toContain("--timeout goes with --once");
+    } finally {
+      sandbox.cleanup();
+    }
+  }, 120_000);
 
   test("t40_harness_finds_kodel_commands_of_the_agent_and_its_workers", () => {
     const bash = (command: string, parent?: string): ToolCall => ({

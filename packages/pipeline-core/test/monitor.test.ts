@@ -30,6 +30,7 @@ import {
   monitorOffJson,
   monitorOffLine,
   monitorProject,
+  monitorRedaction,
   monitorText,
   redactText,
   runEndedId,
@@ -1199,5 +1200,27 @@ describe("the lines", () => {
     expect(monitorLine(started, redact, { titles: false })).toBe(
       `run_started ${R} id=${started.id}`,
     );
+
+    // The consumer's guard: rules that throw are rules that could not be read. What was being worded
+    // is worded again without titles, and the built-in rules still apply to the rest.
+    let broken = false;
+    const guard = monitorRedaction((text) => {
+      if (broken) throw new Error(`a project rule failed on ${text}`);
+      return redact(text);
+    });
+    const titled = gate(R, 1, T0, { title: "a customer's name" });
+    expect(guard.text((r, o) => monitorLine(titled, r, o))).toContain(`"a customer's name"`);
+    expect(guard.titles()).toBe(true);
+    broken = true;
+    const keyed = gate(R, 1, T0, { title: `a customer's name ${SECRET}`, reason: SECRET });
+    expect(guard.text((r, o) => monitorLine(keyed, r, o))).toBe(
+      `gate ${R} plan-approval#1 id=${forged.id}`,
+    );
+    expect(guard.titles()).toBe(false);
+    expect(leaks(JSON.stringify(guard.text((r, o) => monitorJson(keyed, r, o))))).toBe(false);
+    // It stays closed when the rules work again: nothing says what the failed ones let through.
+    broken = false;
+    expect(guard.text((r, o) => monitorLine(titled, r, o))).not.toContain("customer");
+    expect(monitorRedaction(redact, { titles: false }).titles()).toBe(false);
   });
 });

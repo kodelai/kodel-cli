@@ -4,6 +4,7 @@
  * fixes, a write in flight gives no false event, and a new wait never has the id of an old one.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +14,20 @@ import {
   MONITOR_LIMITS,
   type MonitorFact,
   monitorKey,
+  parsePipeline,
+  runEndedId,
+  runStartedId,
   type Task,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
-import { createEventSource, type EventSourceDeps, monitorDeps } from "../src";
+import {
+  createEventSource,
+  type EventSourceDeps,
+  LocalHost,
+  LocalPipelineHost,
+  monitorDeps,
+  projectPlace,
+} from "../src";
 import { consumer, kinds } from "./helpers/fake-events";
 import { askLink, makeStates, type States, snapshotAll, TASK_KEY } from "./helpers/run-states";
 
@@ -399,6 +410,155 @@ describe("vakc the event source over real runs", () => {
       }),
     ]);
   }, 60_000);
+
+  test("vakc_run_start_and_end_are_always_reported", async () => {
+    // TC-60: the runs are made, moved and ended by the real engine; the source only looks.
+    // The store is the project's own, kept as a store that several checkouts share keeps it: each
+    // run records the checkout that made it.
+    const dataDir = join(states.root, ".kodel");
+    const clone = join(tmp, "clone");
+    execFileSync("git", ["clone", "-q", states.root, clone], { stdio: "ignore" });
+    const checkout = (root: string) =>
+      new LocalPipelineHost({
+        root,
+        heartbeatMs: 0,
+        integrityDir: states.integrityDir,
+        isOwnerAlive: () => false,
+        runTaskLink: askLink,
+        storage: { ...projectPlace(dataDir), checkoutRoot: root },
+      });
+    const host = checkout(states.root);
+    const known = new Map<string, Task>();
+    for (const key of ["KDL-TWO", "KDL-FAR"]) {
+      known.set(key, {
+        key,
+        title: `the task ${key}`,
+        status: "in progress",
+        state: "progress",
+        runs: [],
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      });
+    }
+    const tasks: NonNullable<EventSourceDeps["tasks"]> = {
+      list: async () => ({ tasks: [], truncated: false, problems: [] }),
+      get: async (key) => known.get(key),
+    };
+    const { source } = sourceOf({ host, tasks });
+    const watch = consumer(source, "now");
+    expect((await watch.look()).events).toEqual([]);
+
+    // Two runs start, one of them for a task: one `run_started` each.
+    const plain = await host.start({ pipeline: "change", task: "no task here", restart: false });
+    const tasked = await host.start({
+      pipeline: "tasked",
+      task: "for the second task",
+      restart: false,
+      task_key: "KDL-TWO",
+    });
+    const gated = await host.start({ pipeline: "gated", task: "to be canceled", restart: false });
+    const started = (await watch.look()).events;
+    expect(kinds(started)).toEqual(["run_started", "run_started", "run_started"]);
+    expect(of(started, "run_started", tasked.run.runId)).toEqual([
+      expect.objectContaining({
+        id: runStartedId(tasked.run.runId, monitorDeps),
+        pipeline: "tasked",
+        task_key: "KDL-TWO",
+        title: "the task KDL-TWO",
+        part: "runs",
+      }),
+    ]);
+    const bare = of(started, "run_started", plain.run.runId)[0];
+    expect(bare).toMatchObject({ pipeline: "change" });
+    expect(bare).not.toHaveProperty("task_key");
+    expect(bare).not.toHaveProperty("title");
+
+    // A run of another checkout of the same store: nothing, at its start or at its end.
+    const far = await checkout(clone).start({
+      pipeline: "tasked",
+      task: "made elsewhere",
+      restart: false,
+      task_key: "KDL-FAR",
+    });
+    const farMeta = (await host.runSummaries()).find((r) => r.meta.runId === far.run.runId)?.meta;
+    expect(farMeta === undefined ? undefined : host.foreignRootOf(farMeta)).toBe(clone);
+    // A run goes on to its next step: no event.
+    await plain.run.completeStep("write", 1, "written");
+    expect((await plain.run.state()).active.map((v) => v.node)).toEqual(["review"]);
+    expect((await watch.look()).events).toEqual([]);
+
+    // Four ends between two looks: completed (its task is left to the person), failed, canceled
+    // by the engine's own cancel, and the other checkout's run.
+    await tasked.run.completeStep("only", 1, "done");
+    expect((await tasked.run.state()).status).toBe("completed");
+    await far.run.completeStep("only", 1, "done");
+    expect((await far.run.state()).status).toBe("completed");
+    expect((await (await host.open(gated.run.runId))?.cancel())?.ok).toBe(true);
+    expect((await gated.run.state()).status).toBe("canceled");
+    // A run ends `failed` when a branch of a fork dies; the validator lets no pipeline file say
+    // that, so the edge that would catch the failure is taken out of the parsed one.
+    const routed = parsePipeline(
+      [
+        "name: doomed",
+        "nodes:",
+        "  - { slug: plan, kind: agent, prompt: plan }",
+        "  - { slug: a, kind: agent, prompt: a }",
+        "  - slug: c",
+        "    kind: command",
+        '    command: node -e "process.exit(1)"',
+        "  - { slug: merge, kind: agent, prompt: merge, join: all }",
+        "edges:",
+        "  - { from: plan, to: a }",
+        "  - { from: plan, to: c }",
+        "  - { from: a, to: merge }",
+        "  - { from: c, to: merge }",
+        "  - { from: c, to: merge, when: failed }",
+        "",
+      ].join("\n"),
+    );
+    const doomed = new LocalHost(
+      { ...routed, edges: routed.edges.filter((e) => !(e.from === "c" && e.when === "failed")) },
+      { root: states.root, heartbeatMs: 0, integrityDir: states.integrityDir },
+    );
+    const dead = await doomed.start("doomed work");
+    await dead.run.completeStep("plan", 1, "planned");
+    await dead.run.waitForRest(20_000, "c");
+    await dead.run.completeStep("a", 1, "done");
+    await dead.run.waitForRest(20_000);
+    expect((await dead.run.state()).status).toBe("failed");
+
+    const ended = (await watch.look()).events;
+    const about = (runId: string) => kinds(ended.filter((e) => e.run_id === runId));
+    expect(about(tasked.run.runId).sort()).toEqual(["run_completed", "task_open"]);
+    expect(about(gated.run.runId)).toEqual(["run_canceled"]);
+    // The failed run started and ended between two looks: both are told, the start first.
+    expect(about(dead.run.runId)).toEqual(["run_started", "run_failed"]);
+    expect(about(far.run.runId)).toEqual([]);
+    expect(about(plain.run.runId)).toEqual([]);
+    expect(ended).toHaveLength(5);
+    expect(of(ended, "run_completed", tasked.run.runId)[0]).toMatchObject({
+      id: runEndedId(tasked.run.runId, "completed", monitorDeps),
+      task_key: "KDL-TWO",
+      title: "the task KDL-TWO",
+    });
+    expect(of(ended, "task_open")).toEqual([
+      expect.objectContaining({
+        id: factId("task_open", monitorKey.task_open(tasked.run.runId, "KDL-TWO"), monitorDeps),
+        run_id: tasked.run.runId,
+        key: "KDL-TWO",
+        part: "tracker",
+      }),
+    ]);
+    expect(of(ended, "run_failed")[0]?.id).toBe(runEndedId(dead.run.runId, "failed", monitorDeps));
+    expect(of(ended, "run_canceled")[0]?.id).toBe(
+      runEndedId(gated.run.runId, "canceled", monitorDeps),
+    );
+
+    // A second look repeats nothing, and neither does a new process with the cursor.
+    expect((await watch.look()).events).toEqual([]);
+    const fresh = consumer(sourceOf({ host: checkout(states.root), tasks }).source, watch.base());
+    expect((await fresh.look()).events).toEqual([]);
+  }, 90_000);
 
   test("vakc_a_new_wait_never_reuses_an_id", async () => {
     const host = states.reader({ runTaskLink: askLink });
