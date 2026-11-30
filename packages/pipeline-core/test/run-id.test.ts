@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isRunId, RUN_ID_PATTERN } from "../src/run-id";
+import { isRunId, RUN_ID_PATTERN, runIdTime } from "../src/run-id";
 
 // Mirrors newRunId in @kodel-ai/local, which pipeline-core must not import.
 const makeRunId = (now: number, suffix: number): string =>
@@ -74,6 +74,17 @@ describe("RUN_ID_PATTERN", () => {
     for (let i = 0; i < 3; i++) {
       expect(RUN_ID_PATTERN.test("r_000000000_0000")).toBe(true);
       expect(RUN_ID_PATTERN.lastIndex).toBe(0);
+    }
+  });
+});
+
+describe("runIdTime", () => {
+  test("vakc_run_id_carries_its_time", () => {
+    expect(runIdTime(makeRunId(1_795_000_000_000, 7))).toBe(1_795_000_000_000);
+    expect(runIdTime("r_000000000_0000")).toBe(0);
+    expect(runIdTime("r_0mx0dhxwy_xwk7")).toBe(Number.parseInt("0mx0dhxwy", 36));
+    for (const value of ["", "kw-r_000000000_0000", "r_00000000_0000", "../r_000000000_0000"]) {
+      expect(runIdTime(value)).toBeUndefined();
     }
   });
 });

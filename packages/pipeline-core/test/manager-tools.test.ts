@@ -11,6 +11,7 @@ import {
   MANAGER_LIMITS,
   MAX_WAIT_S,
   type ManagerHost,
+  MONITOR_LIMITS,
   type RunReport,
 } from "../src";
 import { CONTRACT_VERSION, invokeManagerTool, MANAGER_TOOLS } from "../src/mcp";
@@ -82,7 +83,20 @@ const full: ManagerHost = {
       : undefined,
   watch: async (cursor, waitMs) => ({
     cursor: `${cursor ?? "start"}+${waitMs}`,
-    events: [{ kind: "run_moved", run_id: RUN, note: "hunter2" }],
+    events: [
+      {
+        kind: "gate",
+        id: "ev_3fa9c1d2e4b7",
+        run_id: RUN,
+        node_slug: "approve",
+        prompt: "a long field the event leaves out",
+        note: "hunter2",
+        at: "2026-11-29T10:46:38.305Z",
+        part: "runs",
+        rank: 7,
+      },
+    ],
+    notWatching: [{ part: "agents", detail: "hunter2 hides\nthe processes" }],
     timed_out: false,
   }),
 };
@@ -158,8 +172,21 @@ describe("5m9d the manager tools", () => {
       ok: true,
       cursor: "c1+2000",
       timed_out: false,
-      events: [{ kind: "run_moved", run_id: RUN, note: "[REDACTED]" }],
     });
+    // An event is the inbox entry with `at`: what never leaves the process and the long fields are out.
+    expect(watch.events).toEqual([
+      {
+        kind: "gate",
+        id: "ev_3fa9c1d2e4b7",
+        run_id: RUN,
+        node_slug: "approve",
+        note: "[REDACTED]",
+        at: "2026-11-29T10:46:38.305Z",
+      },
+    ]);
+    expect(watch.not_watching).toEqual([
+      { part: "agents", detail: "[REDACTED] hides the processes" },
+    ]);
 
     for (const answer of [inbox, run, changes, log, watch]) {
       expect(JSON.stringify(answer)).not.toContain("hunter2");
@@ -268,6 +295,139 @@ describe("5m9d the manager tools", () => {
     });
     expect(asked).toBe(1);
   });
+
+  test("vakc_contract_9_names_the_new_watch_and_inbox", async () => {
+    // TC-29: one bump for the watch and the inbox on the shared event source.
+    expect(CONTRACT_VERSION).toBe(9);
+    const tool = (name: string) => {
+      const found = MANAGER_TOOLS.find((t) => t.name === name);
+      if (found === undefined) throw new Error(`no tool ${name}`);
+      return found;
+    };
+    const inbox = tool("manager_inbox").description;
+    for (const word of [
+      "`id`",
+      "`worker_gone`",
+      "`worker_stalled`",
+      "`worker_not_moving`",
+      "`run_failed`",
+      "`task_key`",
+      "kodel monitor",
+    ]) {
+      expect(inbox, word).toContain(word);
+    }
+    const watch = tool("manager_watch").description;
+    for (const word of [
+      "`run_started`",
+      "`run_completed`",
+      "`run_failed`",
+      "`run_canceled`",
+      "`id`",
+      "`events_omitted`",
+      "`not_watching`",
+      "kodel monitor",
+      "INVALID_CURSOR",
+    ]) {
+      expect(watch, word).toContain(word);
+    }
+    // The kinds of the watch of 5M9D are gone with it.
+    for (const old of ["run_moved", "run_ended", "run_unreadable", "proposals_changed"]) {
+      expect(watch).not.toContain(old);
+    }
+    expect(Object.keys(tool("manager_watch").shape).sort()).toEqual(["cursor", "wait_s"]);
+    // A cursor of the longest kind passes the schema; a longer one never reaches the host.
+    const cursors: (string | undefined)[] = [];
+    const host: ManagerHost = {
+      watch: async (cursor) => {
+        cursors.push(cursor);
+        return { cursor: "c", events: [], timed_out: true };
+      },
+    };
+    const longest = "m".repeat(MONITOR_LIMITS.cursorChars);
+    expect(await call(host, "manager_watch", { cursor: longest })).toMatchObject({ ok: true });
+    expect(await call(host, "manager_watch", { cursor: `${longest}m` })).toMatchObject({
+      ok: false,
+      code: "INVALID_ARGUMENTS",
+    });
+    expect(cursors).toEqual([longest]);
+
+    // An answer that cannot hold every event says how many it left out, and its cursor is the one
+    // of the events it holds (AC-39).
+    const many = Array.from({ length: MANAGER_LIMITS.events + 50 }, (_, i) => ({
+      kind: "gate",
+      id: `ev_${i.toString(16).padStart(12, "0")}`,
+      run_id: RUN,
+      at: "2026-11-29T10:46:38.305Z",
+      part: "runs" as const,
+    }));
+    const asked: string[][] = [];
+    const full: ManagerHost = {
+      watch: async () => ({
+        cursor: "all",
+        events: many,
+        cursorFor: (delivered) => {
+          asked.push([...delivered]);
+          return `first-${delivered.length}`;
+        },
+        timed_out: false,
+      }),
+    };
+    const cut = await call(full, "manager_watch", {});
+    expect(cut).toMatchObject({
+      ok: true,
+      cursor: `first-${MANAGER_LIMITS.events}`,
+      events_omitted: 50,
+    });
+    expect(asked).toEqual([many.slice(0, MANAGER_LIMITS.events).map((event) => event.id)]);
+    const fits = await call(
+      { watch: async () => ({ cursor: "all", events: many.slice(0, 3), timed_out: false }) },
+      "manager_watch",
+      {},
+    );
+    expect(fits).toMatchObject({ ok: true, cursor: "all" });
+    expect(fits.events_omitted).toBeUndefined();
+  });
+
+  test("vakc_watch_shows_no_titles_when_the_rules_cannot_be_read", async () => {
+    // TC-12, the server's half: a host whose redaction fails answers without free text, and what
+    // the built-in rules know is still taken out.
+    const key = "sk-ant-abcdefghijklmnopqrstuvwxyz0123";
+    const event = (n: number, title: string) => ({
+      kind: "gate",
+      id: `ev_${n.toString(16).padStart(12, "0")}`,
+      run_id: RUN,
+      node_slug: "approve",
+      title,
+      slug: "a-customers-name",
+      command: `kodel gate approve ${RUN} # ${key}`,
+      at: "2026-11-29T10:46:38.305Z",
+      part: "runs" as const,
+    });
+    const host: ManagerHost = {
+      historyRedact: (text) => {
+        if (text.includes("trips the rule")) throw new Error("a project rule failed");
+        return redact(text);
+      },
+      watch: async () => ({
+        cursor: "c",
+        events: [event(1, "a customer's name"), event(2, "this one trips the rule")],
+        notWatching: [{ part: "tracker", detail: `the tracker said ${key}` }],
+        timed_out: false,
+      }),
+    };
+    const answer = await call(host, "manager_watch", {});
+    expect(answer).toMatchObject({ ok: true, cursor: "c", timed_out: false });
+    const events = answer.events as Record<string, unknown>[];
+    expect(events.map((e) => e.id)).toEqual(["ev_000000000001", "ev_000000000002"]);
+    // The first event too: it was worded before the rules failed, and is worded again.
+    for (const shown of events) {
+      expect(shown).not.toHaveProperty("title");
+      expect(shown).not.toHaveProperty("slug");
+      expect(shown.node_slug).toBe("approve");
+    }
+    expect(JSON.stringify(answer)).not.toContain(key);
+    expect(JSON.stringify(answer)).not.toContain("customer");
+  });
 });
 
 describe("the acting tools", () => {
@@ -288,7 +448,7 @@ describe("the acting tools", () => {
     expect(result).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
 
   test("mstart_tool_contract", async () => {
-    expect(CONTRACT_VERSION).toBe(8);
+    expect(CONTRACT_VERSION).toBe(9);
     for (const name of ["manager_start_task", "manager_stop_agent"]) {
       const tool = MANAGER_TOOLS.find((t) => t.name === name);
       expect(tool?.readOnly).toBe(false);
