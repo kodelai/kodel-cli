@@ -4,10 +4,12 @@
  * stream-json, and a shell in a terminal of the test's own. There is no terminal to connect: the command prints how
  * to take the conversation over and leaves the person's terminal as it was.
  */
-import { afterEach, describe, expect } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentProfile } from "../../packages/cli/src/agent-profiles";
+import { insideSessionOf } from "../../packages/local/src";
 import {
   writeFakeClaudeStream,
   writeFakeCodexServer,
@@ -16,7 +18,17 @@ import {
 import { Host, KODEL, realPtyTests, type Term, until, type World, world } from "./harness";
 
 const real = realPtyTests();
-const ptyTest = real.test;
+// A person's `agent attach` is refused inside a kodel agent session (a pipeline worked by a background agent runs
+// its checks there): what a person sees cannot be shown from in there.
+const insideAgent = insideSessionOf(tmpdir()) === "inside";
+const ptyTest: typeof real.test = insideAgent
+  ? (name, body) => {
+      console.log(
+        `skipped ${name}: this test runs inside a kodel agent session, where agent attach is refused`,
+      );
+      test.skip(name, body);
+    }
+  : real.test;
 
 const UUID = "0b9f2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
 const RUN = "r_0mx0abcde_q1w2";

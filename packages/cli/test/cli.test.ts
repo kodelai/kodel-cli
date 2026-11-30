@@ -4,11 +4,17 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LocalPipelineHost, parseWatchLine, WATCH_GAVE_UP_CODE } from "@kodel-ai/local";
+import {
+  insideSessionOf,
+  LocalPipelineHost,
+  parseWatchLine,
+  WATCH_GAVE_UP_CODE,
+} from "@kodel-ai/local";
 import { defaultRegistry, docTopics } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { plain, runCli } from "../src/cli";
+import { INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { SKILLS } from "../src/init/skills";
 
 let dir: string;
@@ -154,6 +160,14 @@ describe("a change of the pipeline that waits for a person", () => {
   });
 });
 
+/**
+ * What a person's command run from this test with no terminal is refused for. When the test itself runs inside a
+ * kodel agent session (a pipeline worked by a background agent runs its checks there), the session guard refuses
+ * it first, for that reason.
+ */
+const NO_TERMINAL_REFUSAL =
+  insideSessionOf(tmpdir()) === "inside" ? INSIDE_SESSION_REFUSAL : "for a person at a terminal";
+
 describe("pipeline changes", () => {
   const hostOf = () => new LocalPipelineHost({ root: dir, heartbeatMs: 0 });
   const journalOf = async (id: string) =>
@@ -181,7 +195,7 @@ describe("pipeline changes", () => {
         child.on("close", (code) => done({ code, err }));
       });
       expect(result.code, sub).toBe(1);
-      expect(result.err, sub).toContain("for a person at a terminal");
+      expect(result.err, sub).toContain(NO_TERMINAL_REFUSAL);
     }
     expect((await journalOf(id)).some((r) => r.event === "pipeline_accepted")).toBe(false);
     expect((await cli("status", id)).out).toContain("pipeline_changed");
@@ -1163,7 +1177,7 @@ describe("pipeline proposals", () => {
         child.on("close", (code) => done({ code, err }));
       });
       expect(result.code, sub).toBe(1);
-      expect(result.err, sub).toContain("for a person at a terminal");
+      expect(result.err, sub).toContain(NO_TERMINAL_REFUSAL);
     }
     expect(await hostOf().pipelineProposals()).toHaveLength(1);
   });
