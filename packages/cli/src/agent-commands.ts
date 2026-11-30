@@ -294,6 +294,8 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
   const head = `${ref} is the agent of a run`;
   const { state, reason, childAlive, stoppedBy } = entry.status;
   const terminal = entry.mode === "pty";
+  // An sdk session stays alive at a wait like one in a terminal, and has no terminal to attach to.
+  const staysAtWait = terminal || entry.mode === "sdk";
   if (state === "starting" || state === "running") {
     return terminal
       ? `${head} and still runs: kodel agent attach ${ref}`
@@ -306,14 +308,14 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
   if (stoppedBy === "finish") {
     return `${head} that kodel ended when the run was over: nothing resumes it`;
   }
-  const mayHaveWaited = terminal
+  const mayHaveWaited = staysAtWait
     ? !(state === "killed" && reason !== undefined && NEVER_AT_A_WAIT.includes(reason))
     : state === "exited";
   // A print worker never waits alive: a stop of one found it at work, like any other kill.
   if (mayHaveWaited && entry.status.stoppedVia === "manager" && stoppedByPerson(entry.status)) {
     return `${head} that a manager stopped: kodel serve leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision. kodel agent start --resume does not continue it`;
   }
-  if (mayHaveWaited && terminal && stoppedByPerson(entry.status)) {
+  if (mayHaveWaited && staysAtWait && stoppedByPerson(entry.status)) {
     return `${head} that you stopped: kodel serve leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision`;
   }
   return mayHaveWaited
@@ -459,6 +461,33 @@ export async function resolveTarget(
 /** How a question or an answer names the session found: its name with its id, or the id alone. */
 export const targetLabel = (target: { id: string; name?: string }): string =>
   target.name === undefined ? target.id : `${target.name} (${target.id})`;
+
+/**
+ * What `kodel agent attach` says of a session kodel drives over its agent's own protocol (`worker: sdk`): it has
+ * no terminal, and how a person takes the conversation over, in the words of the agent's profile. Nothing for a
+ * session of another mode.
+ */
+export async function sdkHandover(
+  sessions: SessionAdapter,
+  ref: string,
+): Promise<string | undefined> {
+  const found = await resolveSession(sessions, ref);
+  const entry = (await sessions.list()).find((row) => row.id === found.id);
+  if (entry?.mode !== "sdk") return undefined;
+  const name = plain(found.name ?? found.id);
+  // Loaded here: the profiles import this module's lists.
+  const { agentProfile } = await import("./agent-profiles");
+  const profile = entry.agent === undefined ? undefined : agentProfile(entry.agent.engine);
+  if (profile === undefined) {
+    return `${name} is driven by kodel over its agent's own protocol (worker: sdk): it has no terminal to connect. kodel agent logs ${name} shows what it does`;
+  }
+  const session = entry.agent?.session;
+  return profile.attachHint({
+    name,
+    ...(session === undefined ? {} : { session: plain(session) }),
+    ...(entry.cwd === undefined ? {} : { workdir: plain(entry.cwd) }),
+  });
+}
 
 /**
  * Connects a terminal to the session a person named and stays until they detach or it ends. The one way a
@@ -706,6 +735,8 @@ export function registerAgentCommands(
       platform();
       ctx.requireHuman();
       const all = await sessions();
+      const handover = await guard(() => sdkHandover(all, ref));
+      if (handover !== undefined) ctx.fail(handover);
       const result = await guard(() =>
         attachSession(ctx, all, ref, opts.keepScreen ? { keepScreen: true } : {}),
       );

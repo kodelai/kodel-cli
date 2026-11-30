@@ -3331,3 +3331,93 @@ describe("t47 the o key, the words of a terminal worker and the TUI's own finish
     expect(raw.replace(OWN_STYLE, "")).not.toContain(ESC);
   });
 });
+
+describe("fhxb an sdk worker on the TUI's run card", () => {
+  const sdk = (runId: string, over: Partial<WorkerStatus> = {}) =>
+    worker(runId, { mode: "sdk", staysAtWait: true, engine: "claude", ...over });
+
+  test("fhxb_tui_shows_the_feed_and_explains_o", async () => {
+    const RUN_ID = "r_0mx0abcde_q1w2";
+    // The card shows the feed: the readable lines of its tail, as the launcher reads them.
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher({
+      adapter,
+      self: { exec: "/usr/local/bin/node", args: ["/opt/kodel/dist/kodel.js"] },
+      root: "/proj",
+      stateBase: "/home/u/.kodel",
+      environment: { HOME: "/home/u", PATH: "/usr/bin" },
+      rules: [],
+      servedTools: ["pipeline_next_step"],
+      which: async () => "/usr/bin/claude",
+      exec: async (_file, args) => {
+        const rows: SessionListEntry[] = [...adapter.sessions.values()].map((s) => ({
+          id: s.id,
+          ...(s.name === undefined ? {} : { name: s.name }),
+          status: { ...s.status },
+          ...(s.spec.mode === undefined ? {} : { mode: s.spec.mode }),
+          ...(s.spec.agent === undefined ? {} : { agent: s.spec.agent }),
+        }));
+        return args.includes("ls")
+          ? { stdout: JSON.stringify(rows), stderr: "", code: 0 }
+          : { stdout: "", stderr: "not here", code: 2 };
+      },
+      platform: "darwin",
+      clock: () => NOW,
+      uuid: () => UUID,
+      engines: async () => ({ ok: true, engines: { claude: { worker: "sdk" } } }),
+      ptyProbe: () => ({ ok: false, reason: "no terminal here" }),
+    });
+    await launcher.start({ runId: RUN_ID, workdir: "/proj", title: "t" });
+    const [only] = adapter.sessions.values();
+    if (only === undefined) throw new Error("no session");
+    only.stdout =
+      "turn 1 started (start)\nCalling pipeline_next_step\n\nAt the gate: plan-approval\n";
+    const progress = await launcher.progress(RUN_ID);
+    expect(progress.lines).toEqual([
+      "turn 1 started (start)",
+      "Calling pipeline_next_step",
+      "At the gate: plan-approval",
+    ]);
+    const status = (await launcher.statuses([RUN_ID])).get(RUN_ID);
+    expect(status).toMatchObject({ mode: "sdk", staysAtWait: true, engine: "claude" });
+    expect(status?.terminal).toBeUndefined();
+
+    // A run that goes on shows the feed on its card, with the command for the whole of it.
+    const going = withWorkers(
+      model([session("r_1", "running")]),
+      statuses(["r_1", sdk("r_1")]),
+      false,
+    );
+    const feed = screen(withProgress(going, "r_1", progress), WIDER);
+    expect(feed).toContain("At the gate: plan-approval");
+    expect(feed).toContain("$ kodel agent logs kw-r_1");
+    // At a wait it waits with the person like an agent in a terminal: its holder tells it of the decision.
+    const shown = withWorkers(
+      model([session("r_1", "waiting")]),
+      statuses(["r_1", sdk("r_1")]),
+      false,
+    );
+    expect(screen(shown, WIDER)).toContain(WAITS_WITH_YOU_LINE);
+
+    // `o`: nothing to open, and where to look instead; no effect, no key offered for it.
+    const pressed = update(shown, "o", WIDE);
+    expect(effects(pressed)).toEqual([]);
+    expect(pressed.notice).toBe(
+      "Nothing to open: kw-r_1 has no terminal (worker: sdk): kodel agent logs kw-r_1",
+    );
+    expect(footer(shown, WIDER)).not.toContain("o agent");
+    expect(await launcher.attachable(RUN_ID)).toEqual({
+      ok: false,
+      reason: `kw-${RUN_ID} has no terminal (worker: sdk): kodel agent logs kw-${RUN_ID}`,
+    });
+
+    // No input and no control of the session from the TUI (D-13): nothing there sends or interrupts.
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const tuiDir = join(import.meta.dir, "../src/tui");
+    for (const file of readdirSync(tuiDir).filter((f) => f.endsWith(".ts"))) {
+      const text = readFileSync(join(tuiDir, file), "utf8");
+      expect(text, file).not.toMatch(/\.(send|interrupt|subscribe)\??\.?\(/);
+    }
+  });
+});

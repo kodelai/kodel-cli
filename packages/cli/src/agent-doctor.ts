@@ -14,9 +14,14 @@
  * without it.
  */
 import { readFile } from "node:fs/promises";
-import { type EnginesAgainstHead, enginesQuestion } from "@kodel-ai/local";
+import { type EnginesAgainstHead, enginesQuestion, type WorkerSettings } from "@kodel-ai/local";
 import type { AgentContext, AgentProject } from "./agent-commands";
-import { agentProfile, workerMechanismOf, workerProgramOf } from "./agent-profiles";
+import {
+  type AgentProfile,
+  agentProfile,
+  workerMechanismOf,
+  workerProgramOf,
+} from "./agent-profiles";
 import { plain } from "./plain";
 import { probePty } from "./pty-loader";
 import type { PreflightResult } from "./worker-launcher";
@@ -100,71 +105,90 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   const found: EnginesAgainstHead = await project
     .engines()
     .catch((error: unknown) => ({ state: "failed", engines: {}, reason: reasonOf(error) }));
-  const settings = Object.hasOwn(found.engines, profile.name)
-    ? found.engines[profile.name]
-    : undefined;
+  const settingsOf = (p: AgentProfile): WorkerSettings | undefined =>
+    Object.hasOwn(found.engines, p.name) ? found.engines[p.name] : undefined;
+  const settings = settingsOf(profile);
   const mechanism = workerMechanismOf(settings);
-  const program = workerProgramOf(profile, settings, mechanism);
+  // The engines this report is about: the one a worker starts from, and every other one the block makes a worker.
+  const engines = [
+    profile,
+    ...Object.keys(found.engines)
+      .filter((name) => name !== profile.name && found.engines[name]?.worker === "sdk")
+      .map((name) => agentProfile(name))
+      .filter((p): p is AgentProfile => p !== undefined),
+  ];
+  const sdkOnly = engines.every((p) => workerMechanismOf(settingsOf(p)) === "sdk");
 
-  // 2. Can a terminal run.
+  // 2. Can a terminal run. A worker of `worker: sdk` needs none: the line only informs then.
   const pty = (ctx.ptyProbe ?? probePty)();
   say({
     check: "a terminal session can run",
-    answer: pty.ok ? "yes" : "no",
-    ...(pty.ok ? {} : { value: pty.reason }),
-    fix: `run the installed kodel on Node (reinstall it if its terminal module is missing), or commit engines.${profile.name}.worker: print in ${CONFIG}`,
+    answer: pty.ok ? "yes" : sdkOnly ? "unknown" : "no",
+    ...(pty.ok
+      ? {}
+      : { value: sdkOnly ? `not needed by worker: sdk (${pty.reason})` : pty.reason }),
+    fix: sdkOnly
+      ? "nothing to do for worker: sdk; a worker in a terminal of its own would need it"
+      : `run the installed kodel on Node (reinstall it if its terminal module is missing), or commit engines.${profile.name}.worker: print in ${CONFIG}`,
   });
 
-  // 3. The program: found, its version, signed in.
+  // 3. Each engine's program: found, its version (only printed: it never decides anything), signed in.
   const which = ctx.which ?? ((name: string) => findOnPath(name, environment));
   const exec = ctx.exec ?? execChild;
-  const at = program.includes("/") ? program : await which(program);
-  const own = program === profile.program;
-  say({
-    check: `${profile.name} found`,
-    answer: at === undefined ? "no" : "yes",
-    value: at ?? `${program} is not on PATH`,
-    fix: own
-      ? `install ${profile.program} and make sure it is on PATH`
-      : `put ${program} on PATH, or change engines.${profile.name}.terminal.command in ${CONFIG}`,
-  });
-  const signedIn = (auth: Awaited<ReturnType<typeof profile.authProbe>> | undefined): Check => ({
-    check: `${profile.name} signed in`,
-    answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
-    fix:
-      auth?.known === true
-        ? `run ${profile.program} auth login`
-        : `${profile.program} did not say: run ${profile.program} auth status, and ${profile.program} auth login if it is signed out`,
-  });
-  // A worker's shell can write the config, and a person runs this command: a program the block names is
-  // run only when the block is the committed one. The profile's own program is not the block's choice.
-  if (at !== undefined && !own && found.state !== "committed") {
+  for (const p of engines) {
+    const own = workerProgramOf(p, settingsOf(p), workerMechanismOf(settingsOf(p)));
+    await programRows(p, own);
+  }
+
+  async function programRows(p: AgentProfile, program: string): Promise<void> {
+    const at = program.includes("/") ? program : await which(program);
+    const own = program === p.program;
     say({
-      check: `${profile.name} version`,
-      answer: "unknown",
-      value: `${program} is not run: engines.${profile.name}.terminal.command is not as committed`,
-      fix: `commit ${CONFIG} or put its engines block back, then run kodel agent doctor again`,
+      check: `${p.name} found`,
+      answer: at === undefined ? "no" : "yes",
+      value: at ?? `${program} is not on PATH`,
+      fix: own
+        ? `install ${p.program} and make sure it is on PATH`
+        : `put ${program} on PATH, or change engines.${p.name}.terminal.command in ${CONFIG}`,
     });
-    // The sign-in probe is the profile's own program, never the block's.
-    say(
-      signedIn(
-        (await which(profile.program)) === undefined
-          ? undefined
-          : await profile.authProbe(exec, ctx.now ?? Date.now),
-      ),
-    );
-  } else if (at !== undefined) {
-    const printed = await exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS }).then(
-      (result) => VERSION.exec(result.stdout)?.[0],
-      () => undefined,
-    );
-    say({
-      check: `${profile.name} version`,
-      answer: printed === undefined ? "unknown" : "yes",
-      ...(printed === undefined ? {} : { value: printed }),
-      fix: `${program} --version printed no version: run it yourself and see what it says`,
+    const signedIn = (auth: Awaited<ReturnType<typeof p.authProbe>> | undefined): Check => ({
+      check: `${p.name} signed in`,
+      answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
+      fix:
+        auth?.known === true
+          ? `run ${p.program} auth login`
+          : `${p.program} did not say: run ${p.program} auth status, and ${p.program} auth login if it is signed out`,
     });
-    say(signedIn(await profile.authProbe(exec, ctx.now ?? Date.now)));
+    // A worker's shell can write the config, and a person runs this command: a program the block names is
+    // run only when the block is the committed one. The profile's own program is not the block's choice.
+    if (at !== undefined && !own && found.state !== "committed") {
+      say({
+        check: `${p.name} version`,
+        answer: "unknown",
+        value: `${program} is not run: engines.${p.name}.terminal.command is not as committed`,
+        fix: `commit ${CONFIG} or put its engines block back, then run kodel agent doctor again`,
+      });
+      // The sign-in probe is the profile's own program, never the block's.
+      say(
+        signedIn(
+          (await which(p.program)) === undefined
+            ? undefined
+            : await p.authProbe(exec, ctx.now ?? Date.now),
+        ),
+      );
+    } else if (at !== undefined) {
+      const printed = await exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS }).then(
+        (result) => VERSION.exec(result.stdout)?.[0],
+        () => undefined,
+      );
+      say({
+        check: `${p.name} version`,
+        answer: printed === undefined ? "unknown" : "yes",
+        ...(printed === undefined ? {} : { value: printed }),
+        fix: `${program} --version printed no version: run it yourself and see what it says`,
+      });
+      say(signedIn(await p.authProbe(exec, ctx.now ?? Date.now)));
+    }
   }
 
   // 4. Trust of the folder the worktrees are made in.

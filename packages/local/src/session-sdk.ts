@@ -1,0 +1,1276 @@
+/**
+ * An sdk session (TASK-FHXB): the holder drives a coding agent over the engine's own protocol, through an
+ * `EngineAdapter` that the starter of the holder hands in (as the PTY module is handed in). No terminal: one stream
+ * of events (`sessions/events.ts`), a feed file of the completed ones, a readable tail made from it, and the
+ * socket of the session for live readers, `SEND` and `INTERRUPT`.
+ *
+ * Every output goes through one release function and the one rule of redaction: the feed, the tail, the frames of
+ * the socket and the native channel get only what it has released. What the engine asks for (a permission) is
+ * refused at once (D-1).
+ */
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+  AGENT_SESSION_PATTERN,
+  ATTACH_PROTOCOL_VERSION,
+  type AttachStream,
+  type ByeMessage,
+  capEventsLog,
+  createFrameDecoder,
+  decodeEvents,
+  decodeRecord,
+  EVENTS_LOG_LIMIT,
+  encodeBye,
+  encodeEventFrame,
+  encodeRecord,
+  encodeSdkWelcome,
+  encodeSent,
+  eventLine,
+  eventText,
+  FRAME,
+  type Frame,
+  isFeedEvent,
+  parseHello,
+  parseSend,
+  type RedactRule,
+  redactCompleted,
+  redactNativeEvent,
+  SDK_TERMINAL_HELLO_BYE,
+  type SdkCapabilities,
+  type SdkPermissions,
+  SESSION_EVENT_VERSION,
+  SessionError,
+  type SessionEvent,
+  type SessionEventOf,
+  type StreamRedactor,
+  streamMargin,
+  streamRedactor,
+} from "@kodel-ai/pipeline-core";
+import { type AttachTimers, realAttachTimers } from "./attach-server";
+import { KILL_GRACE_MS } from "./command";
+import { processIdentity } from "./process-table";
+import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
+import type { HolderInput } from "./session-holder";
+import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
+import {
+  AGENT_FILE,
+  readStatus,
+  replaceRecord,
+  STATUS_FILE,
+  STOP_FILE,
+  type StatusRecord,
+  TAIL_FILE,
+} from "./session-records";
+import {
+  type BoundSocket,
+  bindSessionSocket,
+  type SocketBinder,
+  type SocketRoots,
+} from "./session-socket";
+
+// ── the trait ───────────────────────────────────────────────────────────────
+
+type Bare<E> = E extends unknown ? Omit<E, "v" | "seq" | "ts" | "turn"> : never;
+
+/**
+ * What an engine adapter says, normalized: an event without `v`, `seq`, `ts` and `turn` (the holder numbers them)
+ * and without the events only the holder makes (`session.started`, `session.status`, `turn.started`,
+ * `log.truncated`, `native`). `permission.denied` here is the engine's own refusal (`by: "engine"`).
+ */
+export type EngineEvent = Bare<
+  | SessionEventOf<"message.delta">
+  | SessionEventOf<"message.completed">
+  | SessionEventOf<"tool.started">
+  | SessionEventOf<"tool.output.delta">
+  | SessionEventOf<"tool.completed">
+  | SessionEventOf<"permission.denied">
+  | SessionEventOf<"turn.completed">
+  | SessionEventOf<"usage.limits">
+  | SessionEventOf<"error">
+>;
+
+export interface EngineStart {
+  /** The engine's program and arguments, as the starter built them. */
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  permissions: SdkPermissions;
+  model?: string;
+  /** A new conversation with this id, or one to continue. */
+  session?: string;
+  resume?: string;
+}
+
+export interface EngineReady {
+  /** The id of the engine's conversation. */
+  nativeId: string;
+  /** The engine named the id itself (the starter could not choose it): the holder writes it into `agent.json` once. */
+  observed?: boolean;
+  /** Only for showing (D-8). */
+  engineVersion?: string;
+}
+
+export interface EngineSession {
+  /** The engine's process; it leads a process group of its own (`spawnEngine`). */
+  readonly pid: number;
+  /** The engine answered and its conversation is known; a rejection ends the session. */
+  readonly ready: Promise<EngineReady>;
+  /** Begins a turn with this text. The holder calls it only between turns. */
+  send(text: string): void;
+  /** Ends the turn that runs; the adapter then reports `turn.completed` with `interrupted`. */
+  interrupt(): void;
+  /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
+  end(): void;
+}
+
+/** Something the engine asks for. The holder refuses it at once (D-1). */
+export interface PermissionRequest {
+  name: string;
+  detail?: string;
+  refuse(): void;
+}
+
+export interface EngineListener {
+  event(event: EngineEvent): void;
+  /** A raw event of the engine, for the native channel: released only when `isWhole` says so. */
+  native(raw: Record<string, unknown>): void;
+  permission(request: PermissionRequest): void;
+  /** An event the adapter cannot read (unknown, broken): the holder shows one line and goes on. */
+  unknown(why: string): void;
+  /** The engine's process ended. */
+  exit(exit: { code: number | null; signal: string | null }): void;
+}
+
+export interface EngineAdapter {
+  readonly engine: string;
+  /** All ten keys (`sdkCapabilities`). */
+  readonly capabilities: SdkCapabilities;
+  /** Whether a raw event carries a finished value (the native channel releases no other). */
+  isWhole(raw: Record<string, unknown>): boolean;
+  /** Whether a tool's name is a call of a kodel tool (the watcher's `lastCall`). */
+  isKodelCall(name: string): boolean;
+  /** Starts the engine; resolves once its process runs, rejects when it could not start. */
+  start(request: EngineStart, listener: EngineListener): Promise<EngineSession>;
+}
+
+/** The adapters a holder knows, by engine name; made only for the engine a session runs. */
+export type EngineAdapters = Readonly<Record<string, () => EngineAdapter>>;
+
+/**
+ * Starts an engine's program as the leader of its own process group (so the holder can end all of it), with the
+ * session's mark in its environment. Resolves when it runs.
+ */
+export const spawnEngine = (
+  request: Pick<EngineStart, "argv" | "cwd" | "env">,
+  stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe"],
+): Promise<ChildProcess> =>
+  new Promise((resolve, reject) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(request.argv[0] as string, request.argv.slice(1), {
+        cwd: request.cwd,
+        env: { ...request.env, KODEL_ENGINE: "1" },
+        detached: true,
+        stdio: stdio as ["pipe" | "ignore", "pipe" | "ignore", "pipe" | "ignore"],
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    child.once("spawn", () => resolve(child));
+    child.once("error", reject);
+  });
+
+// ── the agent record ────────────────────────────────────────────────────────
+
+/**
+ * The one replacement of `agent.json` (TASK-FHXB): the id of a conversation the engine named after the start is
+ * written once, atomically, with `source: "observed"`. A record that names a conversation already is left as it
+ * is; so is one that cannot be read. Returns whether the file was replaced.
+ */
+export const recordObservedConversation = (dir: string, id: string): boolean => {
+  if (!AGENT_SESSION_PATTERN.test(id)) return false;
+  const path = join(dir, AGENT_FILE);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+  const read = decodeRecord("agent", raw);
+  if (!read.ok || read.record.session !== undefined) return false;
+  const { resumes, ...rest } = read.record;
+  replaceRecord(
+    path,
+    encodeRecord("agent", {
+      ...rest,
+      session: id,
+      source: "observed",
+      ...(resumes !== undefined ? { resumes } : {}),
+    }),
+  );
+  return true;
+};
+
+export const UNKNOWN_CONVERSATION_TEXT = "the id of the agent's conversation is not known";
+
+/** The conversation a new session continues, from the agent record of the one before it; refused without an id. */
+export const conversationToResume = (agent: { session?: string }): string => {
+  if (agent.session === undefined) throw new SessionError("UNSUPPORTED", UNKNOWN_CONVERSATION_TEXT);
+  return agent.session;
+};
+
+// ── the feed file ───────────────────────────────────────────────────────────
+
+export const FEED_FILE = "events.jsonl";
+
+/**
+ * A reader that follows a feed file as it grows. The holder replaces the file when it caps it (one rename): the
+ * reader reads the file it holds to its end, opens the new one and goes on after the last `seq` it gave, so no
+ * line written after the cut is lost and none is given twice. A line not finished yet waits for the next read.
+ */
+export class FeedFollower {
+  private fd: number | undefined;
+  private ino: number | undefined;
+  private carry = "";
+  private lastSeq = 0;
+  /** Set when a line of a newer kodel stopped the reading. */
+  newer: string | undefined;
+
+  constructor(private readonly path: string) {}
+
+  read(): SessionEvent[] {
+    if (this.newer !== undefined) return [];
+    const events: SessionEvent[] = [];
+    if (this.fd !== undefined) events.push(...this.drain());
+    let current: number | undefined;
+    try {
+      current = statSync(this.path).ino;
+    } catch {
+      return events; // not there yet, or the session was removed
+    }
+    if (this.fd === undefined || current !== this.ino) {
+      this.close();
+      try {
+        this.fd = openSync(this.path, "r");
+        this.ino = fstatSync(this.fd).ino;
+      } catch {
+        return events;
+      }
+      this.carry = "";
+      // A reader that read the old file to its end lost nothing at the cut: the marker is not news to it.
+      const fresh = this.lastSeq === 0;
+      events.push(...this.drain().filter((e) => fresh || e.type !== "log.truncated"));
+    }
+    return events;
+  }
+
+  close(): void {
+    if (this.fd !== undefined) {
+      try {
+        closeSync(this.fd);
+      } catch {
+        // closed
+      }
+    }
+    this.fd = undefined;
+  }
+
+  private drain(): SessionEvent[] {
+    const fd = this.fd as number;
+    const chunks: Buffer[] = [];
+    const buf = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    const text = this.carry + Buffer.concat(chunks).toString("utf8");
+    const end = text.lastIndexOf("\n");
+    this.carry = text.slice(end + 1);
+    const read = decodeEvents(text.slice(0, end + 1));
+    const events = read.events.filter((event) => event.seq > this.lastSeq);
+    if (!read.ok) this.newer = read.why;
+    for (const event of events) this.lastSeq = Math.max(this.lastSeq, event.seq);
+    return events;
+  }
+}
+
+// ── the release ─────────────────────────────────────────────────────────────
+/** Unknown events of the engine shown as a line each, at most this many different ones. */
+const UNKNOWN_LINES = 20;
+/** A delta is sent in pieces of at most this many characters: a frame holds 64 KiB. */
+const DELTA_PIECE = 8 * 1024;
+const LABEL_BYTES = 512;
+const TURN_TYPES = new Set(["turn.", "message.", "tool.", "permission."]);
+const isTurnEvent = (type: string): boolean =>
+  [...TURN_TYPES].some((prefix) => type.startsWith(prefix));
+const SECRET_NAME = /token|secret|password|passwd|key|auth|credential/i;
+
+/** One frame of an event; a text that does not fit is cut until it does (escapes can make JSON longer than the text). */
+const frameOf = (event: SessionEvent): Uint8Array | undefined => {
+  let current: SessionEvent = event;
+  for (let i = 0; i < 8; i++) {
+    try {
+      return encodeEventFrame(current);
+    } catch {
+      if (!("text" in current) || typeof current.text !== "string") return undefined;
+      const text = current.text.slice(0, Math.floor(current.text.length / 2));
+      current = (
+        current.type === "message.completed"
+          ? { ...current, text, truncated: true }
+          : { ...current, text }
+      ) as SessionEvent;
+    }
+  }
+  return undefined;
+};
+
+/** A delta text cut into pieces a frame holds. */
+const pieces = (text: string): string[] => {
+  const out: string[] = [];
+  for (let at = 0; at < text.length; at += DELTA_PIECE) out.push(text.slice(at, at + DELTA_PIECE));
+  return out;
+};
+
+// ── the socket ──────────────────────────────────────────────────────────────
+
+export const SDK_MAX_CLIENTS = 8;
+export const SDK_HELLO_TIMEOUT_MS = 5_000;
+/** What one client may leave unread before it is dropped. */
+export const SDK_LAG_BYTES = 4 * 1024 * 1024;
+
+interface SdkClient {
+  stream: AttachStream;
+  state: "new" | "ready" | "gone";
+  native: boolean;
+  cancelHello: () => void;
+  decoder: ReturnType<typeof createFrameDecoder>;
+}
+
+export interface SdkServerOptions {
+  timers?: AttachTimers;
+  maxClients?: number;
+  helloTimeoutMs?: number;
+  lagBytes?: number;
+  /** The last `seq` and the capabilities, for a `WELCOME`. */
+  welcome(): { seq: number; capabilities: SdkCapabilities };
+  /** The feed after `from`, then the text the open streams have released (one delta each). */
+  replay(from: number): SessionEvent[];
+  /** A person's message: queued while a turn runs. Returns the bytes taken. */
+  send(text: string): number;
+  interrupt(): void;
+}
+
+/** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
+export class SdkServer {
+  private readonly clients = new Set<SdkClient>();
+  private ended: ByeMessage | undefined;
+  private readonly timers: AttachTimers;
+
+  constructor(private readonly options: SdkServerOptions) {
+    this.timers = options.timers ?? realAttachTimers;
+  }
+
+  clientCount(): number {
+    return this.clients.size;
+  }
+
+  accept(stream: AttachStream): void {
+    if (this.ended) {
+      this.refuse(stream, this.ended);
+      return;
+    }
+    const max = this.options.maxClients ?? SDK_MAX_CLIENTS;
+    if (this.clients.size >= max) {
+      this.refuse(stream, { reason: "full", text: `${max} clients are connected already` });
+      return;
+    }
+    const client: SdkClient = {
+      stream,
+      state: "new",
+      native: false,
+      cancelHello: () => {},
+      decoder: createFrameDecoder(),
+    };
+    this.clients.add(client);
+    client.cancelHello = this.timers.setTimeout(() => {
+      if (client.state === "new")
+        this.drop(client, { reason: "hello_timeout", text: "no hello in time" });
+    }, this.options.helloTimeoutMs ?? SDK_HELLO_TIMEOUT_MS);
+    stream.onClose(() => this.forget(client));
+    // Asked again after every frame: handling one may have dropped the client.
+    const gone = (): boolean => client.state === "gone";
+    stream.onData((data) => {
+      try {
+        if (gone()) return;
+        const { frames, problem } = client.decoder.push(data);
+        for (const frame of frames) {
+          if (gone()) return;
+          this.frame(client, frame);
+        }
+        if (problem && !gone()) {
+          this.drop(client, {
+            reason: "protocol",
+            text: problem === "oversize" ? "the frame is too long" : "the frame type is not known",
+          });
+        }
+      } catch {
+        this.drop(client, { reason: "protocol", text: "the frame could not be handled" });
+      }
+    });
+  }
+
+  /** An event to every client that is ready; `native` only to those that asked for it. */
+  broadcast(event: SessionEvent): void {
+    const frame = frameOf(event);
+    if (frame === undefined) return;
+    for (const client of [...this.clients]) {
+      if (client.state !== "ready") continue;
+      if (event.type === "native" && !client.native) continue;
+      this.deliver(client, frame);
+    }
+  }
+
+  end(bye: ByeMessage): void {
+    if (this.ended) return;
+    this.ended = bye;
+    for (const client of [...this.clients]) this.drop(client, bye);
+  }
+
+  private frame(client: SdkClient, frame: Frame): void {
+    if (client.state === "new") {
+      if (frame.type !== FRAME.HELLO) {
+        this.drop(client, { reason: "protocol", text: "the first frame must be a hello" });
+        return;
+      }
+      const hello = parseHello(frame.payload);
+      if (!hello) {
+        this.drop(client, { reason: "protocol", text: "the hello cannot be read" });
+        return;
+      }
+      if (hello.v !== ATTACH_PROTOCOL_VERSION) {
+        this.drop(client, {
+          reason: "version",
+          text: `this holder speaks version ${ATTACH_PROTOCOL_VERSION} of the attach protocol, the client ${hello.v}`,
+        });
+        return;
+      }
+      if (hello.mode !== "sdk") {
+        this.drop(client, SDK_TERMINAL_HELLO_BYE);
+        return;
+      }
+      client.cancelHello();
+      client.state = "ready";
+      client.native = hello.native === true;
+      client.stream.write(encodeSdkWelcome(this.options.welcome()));
+      for (const event of this.options.replay(hello.from ?? 0)) {
+        const out = frameOf(event);
+        if (out !== undefined) this.deliver(client, out);
+      }
+      return;
+    }
+    switch (frame.type) {
+      case FRAME.SEND: {
+        const message = parseSend(frame.payload);
+        if (!message) {
+          this.drop(client, { reason: "protocol", text: "the send cannot be read" });
+          return;
+        }
+        const bytes = this.options.send(message.text);
+        if (client.state === "ready") client.stream.write(encodeSent(bytes));
+        return;
+      }
+      case FRAME.INTERRUPT:
+        this.options.interrupt();
+        return;
+      default:
+        this.drop(client, { reason: "protocol", text: "a client may not send this frame" });
+    }
+  }
+
+  private deliver(client: SdkClient, frame: Uint8Array): void {
+    if (client.stream.pending() + frame.length > (this.options.lagBytes ?? SDK_LAG_BYTES)) {
+      this.drop(client, { reason: "lagging", text: "the client does not read; connect again" });
+      return;
+    }
+    try {
+      client.stream.write(frame);
+    } catch {
+      this.forget(client);
+    }
+  }
+
+  private refuse(stream: AttachStream, bye: ByeMessage): void {
+    try {
+      stream.write(encodeBye(bye));
+      stream.close();
+    } catch {
+      // gone
+    }
+  }
+
+  private forget(client: SdkClient): void {
+    if (client.state === "gone") return;
+    client.state = "gone";
+    client.cancelHello();
+    this.clients.delete(client);
+  }
+
+  private drop(client: SdkClient, bye: ByeMessage): void {
+    if (client.state === "gone") return;
+    this.forget(client);
+    this.refuse(client.stream, bye);
+  }
+}
+
+// ── the holder's branch ─────────────────────────────────────────────────────
+
+/** What the sdk branch needs of the outside; every part has a real default except the engines. */
+export interface SdkHolderParts {
+  engines?: EngineAdapters;
+  bind?: SocketBinder;
+  roots?: SocketRoots;
+  timers?: AttachTimers;
+  /** How often the tail is written and the folder looked at. */
+  watchMs?: number;
+  /** How long the holder waits, at its end, for the clients to take what was queued for them. */
+  flushMs?: number;
+  onSignal?: (signal: HolderSignal, listener: () => void) => () => void;
+  /** How long an engine that was told to end has before its group is killed. */
+  killGraceMs?: number;
+  /** The most the feed file holds (`EVENTS_LOG_LIMIT`). */
+  eventsLimit?: number;
+  /** The watcher's process and clock. */
+  watch?: { spawn?: WatchSpawner; timers?: WatchTimers };
+}
+
+export interface SdkHolderContext {
+  input: HolderInput;
+  boot: (line: string) => void;
+  now: () => number;
+  first: StatusRecord;
+  rules: RedactRule[];
+  safe: (text: string) => string;
+  failBoot: (reason: "holder_error" | "rules_unknown", text: string) => number;
+  tailBytes: number;
+  statusEveryMs: number;
+  lastBytes: (text: string, bytes: number) => string;
+  parts: SdkHolderParts;
+}
+
+const onProcessSignal = (signal: HolderSignal, listener: () => void): (() => void) => {
+  process.on(signal, listener);
+  return () => process.off(signal, listener);
+};
+
+type End = Pick<StatusRecord, "state" | "reason" | "signal" | "exitCode">;
+
+/**
+ * Runs one sdk session to its end, after the holder created its `starting` record. As in a terminal session the
+ * socket is bound before the engine exists, `ready` is said only when the socket listens and the engine runs, and
+ * every way out tells the clients, closes the socket and ends the engine's process group.
+ */
+export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
+  const { input, boot, now, first, failBoot, parts, rules } = context;
+  const sdk = input.sdk;
+  const statusPath = join(input.dir, STATUS_FILE);
+  if (sdk === undefined) return failBoot("holder_error", "the input of an sdk session has no sdk");
+  const make = parts.engines?.[sdk.engine];
+  if (make === undefined) {
+    return failBoot("holder_error", `this holder has no adapter for the engine ${sdk.engine}`);
+  }
+  let adapter: EngineAdapter;
+  try {
+    adapter = make();
+  } catch (error) {
+    return failBoot("holder_error", (error as Error).message);
+  }
+  const argv = input.argv;
+  if (argv === undefined || argv.length === 0) {
+    return failBoot("holder_error", "an sdk session needs argv");
+  }
+
+  // ── state
+  let seq = 0;
+  let turn = 0;
+  let inTurn: { origin: "start" | "person" | "wake"; calledKodel: boolean } | undefined;
+  const queue: string[] = [];
+  let lastCall: number | undefined;
+  let lastOutputAt: number | undefined;
+  let engine: EngineSession | undefined;
+  let started = false; // session.started was said
+  let over = false;
+  let endAs: End | undefined;
+  let timedOut = false;
+  let signalled: HolderSignal | undefined;
+  let exited = false;
+  const unknownSeen = new Set<string>();
+  const secrets = Object.entries(input.env)
+    .filter(([name, value]) => SECRET_NAME.test(name) && value.length >= 8)
+    .map(([, value]) => value.length);
+  const margin = streamMargin(secrets);
+  const streams = new Map<
+    string,
+    {
+      redactor: StreamRedactor;
+      type: "message.delta" | "tool.output.delta";
+      turn: number;
+      tool?: string;
+      released: string;
+    }
+  >();
+
+  // ── the feed and the tail
+  const feedPath = join(input.dir, FEED_FILE);
+  const limit = parts.eventsLimit ?? EVENTS_LOG_LIMIT;
+  let feed: { seq: number; line: string; event: SessionEvent }[] = [];
+  let feedBytes = 0;
+  let tail = "";
+  let tailDirty = true;
+  const addTail = (event: SessionEvent): void => {
+    const text = eventText(event);
+    if (text === undefined) return;
+    tail += `${text}\n`;
+    if (tail.length > context.tailBytes * 4) tail = context.lastBytes(tail, context.tailBytes * 2);
+    tailDirty = true;
+  };
+  const writeFeed = (event: SessionEvent): void => {
+    const line = eventLine(event);
+    feed.push({ seq: event.seq, line, event });
+    feedBytes += Buffer.byteLength(line);
+    try {
+      appendFileSync(feedPath, line, { mode: 0o600 });
+    } catch {
+      // the folder is gone; the watcher below ends the session
+    }
+    if (feedBytes <= limit) return;
+    const ts = now();
+    const capped = capEventsLog(feed.map((f) => f.line).join(""), { seq: seq + 1, ts }, limit);
+    if (capped === undefined) return;
+    seq++;
+    // One rename: a reader that holds the old file reads it to its end, then finds the new one.
+    try {
+      writeFileSync(`${feedPath}.tmp`, capped.text, { mode: 0o600 });
+      renameSync(`${feedPath}.tmp`, feedPath);
+    } catch {
+      // gone
+    }
+    // The cut keeps whole lines at the end: the marker, then as many of the last lines as are left.
+    const keptLines = capped.text.split("\n").filter((l) => l !== "").length - 1;
+    const markerEvent: SessionEvent = {
+      v: SESSION_EVENT_VERSION,
+      seq,
+      ts,
+      type: "log.truncated",
+      dropped: capped.dropped,
+    };
+    feed = [
+      { seq, line: eventLine(markerEvent), event: markerEvent },
+      ...feed.slice(feed.length - keptLines),
+    ];
+    feedBytes = Buffer.byteLength(capped.text);
+    addTail(markerEvent);
+    server.broadcast(markerEvent);
+  };
+  const flushTail = (): void => {
+    if (!tailDirty) return;
+    tailDirty = false;
+    try {
+      const target = join(input.dir, TAIL_FILE);
+      writeFileSync(`${target}.tmp`, context.lastBytes(tail, context.tailBytes), { mode: 0o600 });
+      renameSync(`${target}.tmp`, target);
+    } catch {
+      // gone
+    }
+  };
+
+  /** The one way out: every event is redacted before this, and goes to the feed (if completed) and the clients. */
+  const out = (event: SessionEvent): void => {
+    if (isFeedEvent(event)) {
+      try {
+        eventLine(event);
+      } catch {
+        return; // an adapter gave a value the schema does not hold: nothing of it goes anywhere
+      }
+      writeFeed(event);
+      addTail(event);
+    }
+    if (isTurnEvent(event.type)) lastOutputAt = event.ts;
+    server.broadcast(event);
+  };
+  const head = () => ({ v: SESSION_EVENT_VERSION as 1, seq: ++seq, ts: now() });
+  const done = (text: string) => redactCompleted(text, rules);
+  const label = (text: string) => redactCompleted(text, rules, LABEL_BYTES).text;
+
+  const closeStream = (key: string): void => {
+    const stream = streams.get(key);
+    if (!stream) return;
+    streams.delete(key);
+    const rest = stream.redactor.flush();
+    if (rest === "") return;
+    for (const piece of pieces(rest)) {
+      out(
+        stream.type === "message.delta"
+          ? { ...head(), type: "message.delta", turn: stream.turn, text: piece }
+          : {
+              ...head(),
+              type: "tool.output.delta",
+              turn: stream.turn,
+              tool: stream.tool ?? "",
+              text: piece,
+            },
+      );
+    }
+  };
+  const delta = (
+    type: "message.delta" | "tool.output.delta",
+    key: string,
+    text: string,
+    tool?: string,
+  ): void => {
+    let stream = streams.get(key);
+    if (!stream) {
+      stream = {
+        redactor: streamRedactor(rules, margin),
+        type,
+        turn,
+        ...(tool !== undefined ? { tool } : {}),
+        released: "",
+      };
+      streams.set(key, stream);
+    }
+    const released = stream.redactor.push(text);
+    if (released === "") return;
+    stream.released += released;
+    for (const piece of pieces(released)) {
+      out(
+        type === "message.delta"
+          ? { ...head(), type, turn, text: piece }
+          : { ...head(), type, turn, tool: tool ?? "", text: piece },
+      );
+    }
+  };
+
+  /** An event of the engine, redacted by the rule of its kind. */
+  const release = (event: EngineEvent): void => {
+    switch (event.type) {
+      case "message.delta":
+        delta("message.delta", `m:${turn}`, event.text);
+        return;
+      case "tool.output.delta": {
+        const tool = label(event.tool);
+        delta("tool.output.delta", `t:${tool}`, event.text, tool);
+        return;
+      }
+      case "message.completed": {
+        closeStream(`m:${turn}`);
+        const text = done(event.text);
+        out({ ...head(), type: "message.completed", turn, ...text });
+        return;
+      }
+      case "tool.started": {
+        if (adapter.isKodelCall(event.name)) {
+          lastCall = now();
+          if (inTurn) inTurn.calledKodel = true;
+        }
+        out({
+          ...head(),
+          type: "tool.started",
+          turn,
+          tool: label(event.tool),
+          name: label(event.name),
+          ...(event.summary !== undefined ? { summary: done(event.summary).text } : {}),
+        });
+        return;
+      }
+      case "tool.completed": {
+        const tool = label(event.tool);
+        closeStream(`t:${tool}`);
+        out({
+          ...head(),
+          type: "tool.completed",
+          turn,
+          tool,
+          ok: event.ok,
+          ...(event.summary !== undefined ? { summary: done(event.summary).text } : {}),
+        });
+        return;
+      }
+      case "permission.denied":
+        out({
+          ...head(),
+          type: "permission.denied",
+          turn,
+          name: label(event.name),
+          by: event.by,
+          ...(event.detail !== undefined ? { detail: done(event.detail).text } : {}),
+        });
+        return;
+      case "usage.limits":
+        out({
+          ...head(),
+          type: "usage.limits",
+          windows: event.windows.map((w) => ({ ...w, name: label(w.name) })),
+        });
+        return;
+      case "error":
+        out({ ...head(), type: "error", message: done(event.message).text });
+        return;
+      case "turn.completed":
+        turnCompleted(event);
+        return;
+    }
+  };
+
+  // ── turns
+  const beginTurn = (text: string, origin: "start" | "person" | "wake"): void => {
+    if (over || engine === undefined) return;
+    turn++;
+    inTurn = { origin, calledKodel: false };
+    out({ ...head(), type: "turn.started", turn, origin });
+    out({ ...head(), type: "session.status", status: "working" });
+    try {
+      engine.send(text);
+    } catch (error) {
+      release({
+        type: "error",
+        message: `the message could not be given to the engine: ${(error as Error).message}`,
+      });
+      turnCompleted({ type: "turn.completed", status: "error" });
+    }
+  };
+  const turnCompleted = (event: Bare<SessionEventOf<"turn.completed">>): void => {
+    if (inTurn === undefined) return; // a turn nobody began: nothing to end
+    for (const key of [...streams.keys()]) closeStream(key);
+    const ended = inTurn;
+    inTurn = undefined;
+    out({
+      ...head(),
+      type: "turn.completed",
+      turn,
+      status: event.status,
+      ...(event.cost !== undefined ? { cost: event.cost } : {}),
+      ...(event.tokens !== undefined ? { tokens: event.tokens } : {}),
+    });
+    out({ ...head(), type: "session.status", status: event.status === "error" ? "error" : "idle" });
+    if (over) return;
+    if (watcher !== undefined && turnEndsSession(ended.origin, event.status, ended.calledKodel)) {
+      finish({
+        code: 1,
+        error:
+          event.status === "error"
+            ? "the turn ended in an error; the agent is not left waiting"
+            : "the turn ended without a call of kodel; the agent is not left waiting",
+      });
+      return;
+    }
+    const next = queue.shift();
+    if (next !== undefined) beginTurn(next, "person");
+    else watcher?.idle();
+  };
+
+  const server = new SdkServer({
+    ...(parts.timers ? { timers: parts.timers } : {}),
+    welcome: () => ({ seq, capabilities: adapter.capabilities }),
+    replay: (from) => {
+      const kept = feed.filter((f) => f.seq > from).map((f) => f.event);
+      const open: SessionEvent[] = [];
+      for (const stream of streams.values()) {
+        if (stream.released === "") continue;
+        for (const piece of pieces(stream.released)) {
+          open.push(
+            stream.type === "message.delta"
+              ? { v: 1, seq, ts: now(), type: "message.delta", turn: stream.turn, text: piece }
+              : {
+                  v: 1,
+                  seq,
+                  ts: now(),
+                  type: "tool.output.delta",
+                  turn: stream.turn,
+                  tool: stream.tool ?? "",
+                  text: piece,
+                },
+          );
+        }
+      }
+      return [...kept, ...open];
+    },
+    send: (text) => {
+      if (inTurn === undefined && started && !over) beginTurn(text, "person");
+      else if (!over) queue.push(text);
+      return Buffer.byteLength(text);
+    },
+    interrupt: () => {
+      if (inTurn !== undefined && engine !== undefined && !over) {
+        try {
+          engine.interrupt();
+        } catch {
+          // the engine is going
+        }
+      }
+    },
+  });
+
+  // ── the end
+  const cleanups: (() => void)[] = [];
+  let escalate: (() => void) | undefined;
+  const timers = parts.timers ?? realAttachTimers;
+  const signalGroup = (signal: NodeJS.Signals): void => {
+    if (engine === undefined || exited) return;
+    try {
+      process.kill(-engine.pid, signal);
+    } catch {
+      try {
+        process.kill(engine.pid, signal);
+      } catch {
+        // gone
+      }
+    }
+  };
+  const stopEngine = (): void => {
+    if (engine === undefined || exited) return;
+    over = true;
+    try {
+      engine.end();
+    } catch {
+      // going
+    }
+    signalGroup("SIGTERM");
+    escalate ??= timers.setTimeout(() => {
+      if (!exited) signalGroup("SIGKILL");
+    }, parts.killGraceMs ?? KILL_GRACE_MS);
+  };
+  /** The holder ends the session: the run is over, or nobody would wake the agent any more. */
+  const finish = (how: { code: number; error?: string }): void => {
+    if (endAs !== undefined || exited) return;
+    if (how.error !== undefined) out({ ...head(), type: "error", message: done(how.error).text });
+    endAs = { state: "exited", exitCode: how.code };
+    watcher?.stop();
+    stopEngine();
+  };
+
+  const watcher =
+    sdk.wake !== undefined
+      ? new SdkWatcher({
+          wake: sdk.wake,
+          ...(parts.watch?.spawn ? { spawn: parts.watch.spawn } : {}),
+          ...(parts.watch?.timers ? { timers: parts.watch.timers } : {}),
+          sessionStarted: input.started,
+          busy: () => inTurn !== undefined || queue.length > 0 || !started,
+          lastCall: () => lastCall,
+          tell: (text) => beginTurn(text, "wake"),
+          end: finish,
+        })
+      : undefined;
+
+  // ── the socket, then the signals
+  let socket: BoundSocket;
+  try {
+    socket = await (parts.bind ?? bindSessionSocket)(
+      candidatesOf(input, parts.roots ?? {}),
+      input.socket?.uid ?? -1,
+    );
+  } catch (error) {
+    return failBoot("holder_error", `the socket could not be bound: ${(error as Error).message}`);
+  }
+  let left = false;
+  const leave = (bye: ByeMessage): void => {
+    if (left) return;
+    left = true;
+    server.end(bye);
+    socket.close();
+  };
+  for (const signal of HOLDER_SIGNALS) {
+    cleanups.push(
+      (parts.onSignal ?? onProcessSignal)(signal, () => {
+        if (exited) return;
+        signalled ??= signal;
+        watcher?.stop();
+        stopEngine();
+      }),
+    );
+  }
+  let readySaid = false;
+  try {
+    socket.onClient((stream) => server.accept(stream));
+    if (signalled !== undefined) {
+      leave({ reason: "killed", text: "the holder was stopped" });
+      try {
+        replaceRecord(
+          statusPath,
+          encodeRecord("status", {
+            ...first,
+            state: "killed",
+            ...(existsSync(join(input.dir, STOP_FILE))
+              ? { reason: "stopped" as const }
+              : { signal: signalled }),
+            since: now(),
+          }),
+        );
+      } catch {
+        // gone
+      }
+      boot(
+        `HOLDER_BOOT_FAILED:${context.safe("the holder was stopped before the engine started")}`,
+      );
+      return 1;
+    }
+
+    // ── the engine
+    let exitInfo: { code: number | null; signal: string | null } = { code: null, signal: null };
+    let resolveExit: () => void = () => {};
+    const exitedPromise = new Promise<void>((resolve) => {
+      resolveExit = resolve;
+    });
+    const listener: EngineListener = {
+      event: (event) => {
+        if (!exited) release(event);
+      },
+      native: (raw) => {
+        if (exited) return;
+        const event = redactNativeEvent(raw, (r) => adapter.isWhole(r), rules);
+        if (event !== undefined) out({ ...head(), type: "native", engine: adapter.engine, event });
+      },
+      permission: (request) => {
+        try {
+          request.refuse();
+        } catch {
+          // the engine went; the denial is shown all the same
+        }
+        out({
+          ...head(),
+          type: "permission.denied",
+          turn,
+          name: label(request.name),
+          by: "holder",
+          ...(request.detail !== undefined ? { detail: done(request.detail).text } : {}),
+        });
+      },
+      unknown: (why) => {
+        const text = label(why);
+        if (unknownSeen.has(text) || unknownSeen.size >= UNKNOWN_LINES) return;
+        unknownSeen.add(text);
+        out({
+          ...head(),
+          type: "error",
+          message: `cannot show an event of ${adapter.engine}: ${text}`,
+        });
+      },
+      exit: (exit) => {
+        if (exited) return;
+        exited = true;
+        exitInfo = exit;
+        escalate?.();
+        // What the leader left in its group goes with it, at once: while one of them lives the number is the group's.
+        if (engine !== undefined) {
+          try {
+            process.kill(-engine.pid, "SIGKILL");
+          } catch {
+            // the group is empty
+          }
+        }
+        resolveExit();
+      },
+    };
+    try {
+      engine = await adapter.start(
+        {
+          argv,
+          cwd: input.cwd,
+          env: input.env,
+          permissions: sdk.permissions,
+          ...(sdk.model !== undefined ? { model: sdk.model } : {}),
+          ...(sdk.session !== undefined ? { session: sdk.session } : {}),
+          ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
+        },
+        listener,
+      );
+    } catch (error) {
+      leave({ reason: "holder_error", text: "the engine could not be started" });
+      return failBoot("holder_error", (error as Error).message);
+    }
+    const pid = engine.pid;
+    const childId = processIdentity(pid);
+    const withoutSock: StatusRecord = {
+      ...first,
+      state: "running",
+      child: childId ? { pid, identity: childId } : { pid },
+      since: now(),
+    };
+    const running: StatusRecord = { ...withoutSock, sock: socket.path };
+    const current = readStatus(input.dir);
+    if (typeof current === "string" || current.by !== "holder") {
+      signalGroup("SIGKILL");
+      leave({ reason: "holder_error", text: "the session was given up" });
+      boot("HOLDER_BOOT_FAILED:tombstone");
+      return 1;
+    }
+    try {
+      replaceRecord(statusPath, encodeRecord("status", running));
+    } catch {
+      signalGroup("SIGKILL");
+      leave({ reason: "holder_error", text: "the session was given up" });
+      return 1;
+    }
+    boot("ready");
+    readySaid = true;
+    // A signal that came while the engine was starting found nothing to end: it is acted on now.
+    if (signalled !== undefined) stopEngine();
+
+    let cancelTimeout: (() => void) | undefined;
+    if (input.timeoutMs !== undefined) {
+      cancelTimeout = timers.setTimeout(() => {
+        timedOut = true;
+        watcher?.stop();
+        stopEngine();
+      }, input.timeoutMs);
+    }
+    let lastWritten = now();
+    let written = lastOutputAt;
+    const tick = setInterval(() => {
+      flushTail();
+      if (!existsSync(input.dir)) {
+        watcher?.stop();
+        stopEngine();
+        return;
+      }
+      if (lastOutputAt !== written && now() - lastWritten >= context.statusEveryMs) {
+        lastWritten = now();
+        written = lastOutputAt;
+        try {
+          replaceRecord(
+            statusPath,
+            encodeRecord("status", {
+              ...running,
+              ...(lastOutputAt !== undefined ? { lastOutputAt } : {}),
+            }),
+          );
+        } catch {
+          // gone
+        }
+      }
+    }, parts.watchMs ?? 1_000);
+    cleanups.push(() => clearInterval(tick));
+
+    // The conversation, then the first turn; the watcher from then on.
+    engine.ready.then(
+      (ready) => {
+        if (exited || over) return;
+        if (ready.observed) {
+          try {
+            recordObservedConversation(input.dir, ready.nativeId);
+          } catch {
+            // the folder is gone
+          }
+        }
+        out({
+          ...head(),
+          type: "session.started",
+          engine: adapter.engine,
+          nativeId: label(ready.nativeId),
+          permissions: sdk.permissions,
+          ...(sdk.model !== undefined ? { model: label(sdk.model) } : {}),
+          ...(ready.engineVersion !== undefined
+            ? { engineVersion: label(ready.engineVersion) }
+            : {}),
+          capabilities: adapter.capabilities,
+        });
+        started = true;
+        if (sdk.prompt !== "") beginTurn(sdk.prompt, "start");
+        else {
+          const next = queue.shift();
+          if (next !== undefined) beginTurn(next, "person");
+        }
+        watcher?.start();
+      },
+      (error: unknown) => {
+        if (exited || over) return;
+        finish({ code: 1, error: `the engine did not answer: ${(error as Error).message}` });
+      },
+    );
+
+    await exitedPromise;
+    cancelTimeout?.();
+    watcher?.stop();
+    clearInterval(tick);
+    if (inTurn !== undefined) {
+      for (const key of [...streams.keys()]) closeStream(key);
+      out({ ...head(), type: "turn.completed", turn, status: "error" });
+      inTurn = undefined;
+    }
+    flushTail();
+
+    const stopped = existsSync(join(input.dir, STOP_FILE));
+    const end: End = timedOut
+      ? { state: "killed", reason: "timeout" }
+      : stopped
+        ? { state: "killed", reason: "stopped" }
+        : signalled !== undefined
+          ? { state: "killed", signal: signalled }
+          : endAs !== undefined
+            ? endAs
+            : exitInfo.signal !== null
+              ? { state: "killed", signal: exitInfo.signal }
+              : { state: "exited", exitCode: exitInfo.code ?? 0 };
+    leave(
+      end.state === "exited"
+        ? { reason: "exited", exitCode: end.exitCode ?? 0 }
+        : { reason: "killed", ...(end.signal !== undefined ? { signal: end.signal } : {}) },
+    );
+    await socket.flushed(parts.flushMs ?? ATTACH_FLUSH_MS);
+    const final: StatusRecord = {
+      ...withoutSock,
+      since: now(),
+      ...(lastOutputAt !== undefined ? { lastOutputAt } : {}),
+      ...end,
+    };
+    try {
+      const check = readStatus(input.dir);
+      if (typeof check !== "string" && check.by === "holder") {
+        replaceRecord(statusPath, encodeRecord("status", final));
+      }
+    } catch {
+      // gone
+    }
+    return 0;
+  } catch (error) {
+    // Nothing here is expected to throw; if something does, the engine does not run on without a holder.
+    signalGroup("SIGKILL");
+    try {
+      const check = readStatus(input.dir);
+      if (typeof check !== "string" && check.by === "holder" && check.state !== "killed") {
+        const { sock: _sock, ...rest } = check;
+        replaceRecord(
+          statusPath,
+          encodeRecord("status", {
+            ...rest,
+            state: "killed",
+            reason: existsSync(join(input.dir, STOP_FILE)) ? "stopped" : "holder_error",
+            since: now(),
+          }),
+        );
+      }
+    } catch {
+      // gone
+    }
+    if (!readySaid) boot(`HOLDER_BOOT_FAILED:${context.safe((error as Error).message)}`);
+    return 1;
+  } finally {
+    watcher?.stop();
+    for (const cleanup of cleanups) cleanup();
+    leave({ reason: "holder_error", text: "the holder ended" });
+  }
+}

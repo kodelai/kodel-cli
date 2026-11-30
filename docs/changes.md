@@ -127,3 +127,26 @@ The refusal spells the same line. It must be committed: the daemon and the TUI u
 as it is in `HEAD` (`docs/engines.md`). A worker that was already running or waiting at a gate when kodel was
 updated is listed and resumed as before (`docs/run-formats.md`). `kodel agent doctor` says whether an agent
 can start here.
+
+## New keys: a background agent driven over the engine's protocol (`worker: sdk`, TASK-FHXB)
+
+The `engines` block takes three new things for `claude`: `worker: sdk`, and, only with it, `permissions`
+(`dontAsk`, the default, or `auto`) and `model` (`docs/engines.md`). Nothing changes for a project that does not
+write them: `terminal` stays the default and `print` works as before; runs in flight, their agents and their
+records are not touched, and the run format, the journal and the MCP tools do not change.
+
+```yaml
+engines: { claude: { worker: sdk } }
+```
+
+Like the rest of the block, the new keys are used by a start nobody watches only as committed (`permissions: auto`
+is refused while git does not track the config).
+
+**What an older kodel says.** A build from before these keys does not load a config that has them: it refuses
+it and names the key by its path (`worker: sdk` as a value it does not know, `permissions` and `model` as unknown
+keys). Its hint to upgrade kodel is given only for an unknown key at the top level of the config, so for these it
+says only what is wrong; upgrade kodel, or remove the keys. A session record of an sdk agent (`mode: sdk`) is one
+`CANNOT_READ` row of that build's `kodel agent ls`; the other sessions are listed as before. While the agent's
+holder or its process lives, that build's `agent rm` refuses the record, its `agent prune` leaves it, and its
+`kodel serve` counts the run's place as taken (`docs/session-formats.md`). The version of the session records is
+not bumped for this (it is not frozen yet).

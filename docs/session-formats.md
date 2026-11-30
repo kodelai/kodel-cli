@@ -7,14 +7,16 @@ The state base is `KODEL_STATE_DIR` or `~/.kodel`. A session folder holds:
 | File | Written by | When |
 |------|------------|------|
 | `session.json` | the starter | once, in a temporary folder that is renamed into place |
-| `agent.json` | the starter | once, before `session.json` in the same temporary folder; only for a session that runs a coding agent (see "The agent record" below) |
+| `agent.json` | the starter (and, once, the holder of an sdk session whose engine names its own conversation) | once, before `session.json` in the same temporary folder; only for a session that runs a coding agent (see "The agent record" below) |
 | `status.json` | the holder (or once, as a `lost` tombstone, by the first reader that finds no holder) | at start, when the child runs, at the end |
 | `stop.json` | whoever asks for the stop: `agent stop` (a person, `by: "stop"`), or kodel ending the session of a run that is over (`by: "finish"`) | before the child is signalled; a person's record is never replaced, and it replaces a `finish` |
-| `tail.txt`, `stdout.txt`, `stderr.txt` | the holder | redacted output tails (interleaved, and each stream alone), replaced while output arrives; `kodel agent logs <id> [--stdout\|--stderr]` prints them. A terminal session (`mode: pty`) has `tail.txt` only: a terminal has one stream, and `--stdout` and `--stderr` answer `UNSUPPORTED` |
+| `tail.txt`, `stdout.txt`, `stderr.txt` | the holder | redacted output tails (interleaved, and each stream alone), replaced while output arrives; `kodel agent logs <id> [--stdout\|--stderr]` prints them. A terminal session (`mode: pty`) and an sdk session (`mode: sdk`) have `tail.txt` only: they have one stream, and `--stdout` and `--stderr` answer `UNSUPPORTED` |
+| `events.jsonl` | the holder of an sdk session (`mode: sdk`) | the feed: one completed event per line, appended as it is released, replaced whole when it is cut (see "Sessions driven over a protocol" below) |
 | `boot.txt` | the holder | the boot report: `ready` or `HOLDER_BOOT_FAILED:<why>` |
 | `in.fifo` | the holder | only for a session started with `input` |
 
-A terminal session also has an **attach socket**, outside its folder (see "Terminal sessions" below).
+A terminal session and an sdk session also have a **socket**, outside the folder (see "Terminal sessions" and
+"Sessions driven over a protocol" below).
 
 A **name marker** (`<checkout key>.names/<name>.json`) is written once by `start`. For a session a host started
 (`origin: host`) it stays after `rm`: a name that was used and is gone answers `NAME_USED`, so a retried step never runs
@@ -44,7 +46,9 @@ status, and takes a manager's stop as a person's, so its daemon and its resume s
 A record written by this build is read by an older one without any change; a dev build from before the field keeps
 working on a record that has it. Golden files: `session-started.json` and `stop-manager.json`.
 
-Golden fixtures: `fixtures/session-formats/v1/` (`scripts/take-session-fixtures.mjs`).
+Golden fixtures: `fixtures/session-formats/v1/` (`scripts/take-session-fixtures.mjs`), the sdk ones among them
+(`session-sdk.json`, `status-running-sdk.json`, `status-exited-sdk.json`, `status-stopped-sdk.json`,
+`events-sdk.jsonl`, `agent-observed.json`).
 
 ## The agent record (`agent.json`)
 
@@ -53,18 +57,24 @@ A session that runs a coding agent says which one in a record of its own:
 
 - `engine` is the name of the engine's profile (`claude`).
 - `session` is the id of the agent's own conversation, and `source` says who named it: `chosen` (the starter chose
-  it and gave it to the program) or `observed` (read from the engine's own files after the start; no build writes
-  that yet, the schema holds it so that such an engine needs no change of the format).
+  it and gave it to the program) or `observed` (the engine named it itself after the start, and the holder of an
+  sdk session wrote it down; see the one exception below).
 - `resumes` is the id of the session whose conversation this one continues.
 
 The starter writes it once, before `session.json`, and both appear with the folder in one rename, so no session
-exists without the id of its conversation. Nothing rewrites it. It holds validated shapes only: never a prompt,
+exists without the id of its conversation. Nothing rewrites it, with **one exception**: an engine that names its
+conversation only once it runs (codex, whose thread id comes in its server's answer) gets a record without
+`session` from the starter, and the holder of its sdk session replaces the file **once**, atomically (a new file
+renamed over it), with the same record plus `session` and `source: "observed"`. A record that already names a
+conversation, or that cannot be read, is never replaced; a session of such an engine whose holder ended before the
+id came has a record without `session`, and continuing it is refused with `the id of the agent's conversation is
+not known`. The golden file is `agent-observed.json`. It holds validated shapes only: never a prompt,
 never an argv, and nothing the agent printed. The id says which conversation to continue, never whether anything
 is done. `SessionSpec.agent` (`{ engine, session?, resumes? }`) is how a starter gives it; the stored `spec` of
 `session.json` does not repeat it.
 
 It is a file of its own, and not a field of `session.json`, because `session.json` is written once and an
-engine's id may be known only later. `kodel agent ls` shows it in two columns beside `MODE` (`pipes` or `pty`):
+engine's id may be known only later. `kodel agent ls` shows it in two columns beside `MODE` (`pipes`, `pty` or `sdk`):
 `AGENT` is the engine (`claude`) and `CONVERSATION` the id of its conversation (`-` when there is none; an id
 longer than a UUID is cut). The table is `ID NAME STATE MODE AGENT CONVERSATION`; the command a session runs is
 not a column, `--json` has it whole, with `mode` and `agent`.
@@ -359,3 +369,63 @@ remove no socket and it cannot attach; nothing else differs.
 **Tests on a real terminal** are in `tests/pty/` and run against the built artifact on Node. Where no terminal can
 be opened they are skipped with a printed, counted reason; `KODEL_REQUIRE_PTY=1` (the CI `pty` job, on Linux and
 macOS) makes a skip, and a build older than the sources, a failure.
+
+## Sessions driven over a protocol (`mode: sdk`)
+
+A background agent of `worker: sdk` (`docs/engines.md`, TASK-FHXB) is a session whose holder drives the engine over
+the engine's own protocol (for claude, `claude -p` with stream-json on its input and output). There is no terminal:
+the holder turns what the engine writes into one stream of events, refuses at once whatever the engine asks for
+(a permission, a question), and lives between turns, also while the run waits at a gate. `session.json` says
+`mode: "sdk"` (and `spec.mode` the same); the engine is the one `agent.json` names, so `spec` has no field for it.
+`v` stays 1 (version 1 is not frozen yet; it is bumped when it is, X-7).
+
+What the folder holds besides the common files:
+
+- **`events.jsonl`, the feed.** One event per line, each `{"v":1,"seq":…,"ts":…,"type":…}` with the fields of its
+  type, read and written through one codec (`decodeEvents`, `encodeEvent` in
+  `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
+  engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
+  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.completed`,
+  `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
+  `log.truncated`. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
+  go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then
+  cut to 32 KiB (`truncated: true`).
+  - **Its cap.** Past 4 MiB the older half goes: the file is replaced atomically by one whose first line is
+    `log.truncated` with the count of events dropped since the session began; `seq` is never reset, so a reader's
+    cursor (`from`) that points into the dropped part starts at that line. A reader that kept the old file open
+    opens the new one and loses no new line.
+  - **A torn line.** A last line with no line end is a write that is not finished: it is not read.
+  - **A newer line.** A line with `v` above 1 stops the reading, with `the events of this session were written by
+    a newer kodel; upgrade kodel`; the events before it are given. A line of an unknown `type`, or one with a field
+    that does not fit, is skipped and counted; an unknown key of a known type is ignored.
+- **`tail.txt`** is made from the feed: one readable line an event, what `kodel agent logs` prints and the TUI's
+  card shows. There are no `stdout.txt` and `stderr.txt`.
+- **`status.json`** has `sock` while the session runs, as a terminal session's does (the same lifetime, the same
+  name and place of the socket), and `lastOutputAt` is the time of the last event of a turn, not of the holder's
+  own events.
+
+The prompt, the session's environment and the watcher's command (`kodel wait <run> --json --timeout 600`, which
+the holder runs while the session lives, `docs/serve.md`) are given to the holder on its input and are never
+written to the folder. `agent rm` and `prune` remove the folder whole, the feed with it.
+
+**The socket.** The frames of a terminal session, with `mode: "sdk"` in `HELLO` and `WELCOME`: a client says
+`HELLO {"v":1,"mode":"sdk","from"?:<seq>,"native"?:true}` and gets `WELCOME` with the last `seq` and the
+`capabilities`, then the feed after `from`, the released text of an open turn as one delta, and then every
+event as an `EVENT` frame (`native` only to a client that asked); `SEND {"text"}` gives the agent a message (a
+message sent during a turn waits for its end), `INTERRUPT {}` ends the turn (`turn.completed` with `status:
+"interrupted"`). A terminal client's `HELLO` gets `BYE` with the reason `protocol` (`this session has no terminal
+(mode sdk)`); `kodel agent attach` says how to take the conversation over instead (`docs/engines.md`). As for a
+terminal session, the socket is not a security boundary.
+
+**Builds of different age.** A build from before `mode: sdk` cannot read the record: the session is one
+`CANNOT_READ` row of `kodel agent ls`, and every other session is listed as before (TC-43 pins that path of the
+code in this build; a real older build was not run against it). While its holder or its process lives, that
+build's `agent rm` refuses it (`STILL_RUNNING`, "still runs; stop it first"), its `agent prune` leaves it and its
+name is not freed; its `kodel serve` counts the run's place as taken. Once the session is over, the person removes
+it with this build. The feed is a file such a build never opens.
+
+**Golden files** (taken from a real holder with a scripted engine adapter, `fixtures/session-formats/README.md`):
+`session-sdk.json`, `status-running-sdk.json` (with `sock`), `status-exited-sdk.json`, `status-stopped-sdk.json`,
+`events-sdk.jsonl`, and `agent-observed.json` for the one replacement of `agent.json`. The tests open each one,
+write it back byte for byte, refuse a newer `v` (`fhxb_sdk_record_and_events_round_trip`), and check that the
+golden files of the other modes are unchanged (`fhxb_older_session_goldens_are_unchanged`).

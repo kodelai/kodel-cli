@@ -1,0 +1,82 @@
+/**
+ * `kodel agent attach` on a background agent of `worker: sdk` (TASK-FHXB, AC-10), as a person runs it in a real
+ * terminal: the built artifact on Node, a live sdk session held by the built holder with the fake `claude` of
+ * stream-json, and a shell in a terminal of the test's own. There is no terminal to connect: the command prints how
+ * to take the conversation over and leaves the person's terminal as it was.
+ */
+import { afterEach, describe, expect } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { writeFakeClaudeStream } from "../../packages/testkit/src";
+import { Host, KODEL, realPtyTests, type Term, until, type World, world } from "./harness";
+
+const real = realPtyTests();
+const ptyTest = real.test;
+
+const UUID = "0b9f2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
+const RUN = "r_0mx0abcde_q1w2";
+
+const worlds: World[] = [];
+const hosts: Host[] = [];
+afterEach(async () => {
+  for (const host of hosts.splice(0)) host.close();
+  for (const w of worlds.splice(0)) await w.dispose();
+});
+
+const settings = async (term: Term): Promise<string> => {
+  const { shown } = await term.sh('echo "S<$(stty -g)>"');
+  const found = /S<([^$>][^>]*)>/.exec(shown)?.[1];
+  if (!found) throw new Error(`stty gave nothing: ${JSON.stringify(shown)}`);
+  return found;
+};
+
+describe("fhxb kodel agent attach on an sdk agent", () => {
+  ptyTest("fhxb_attach_on_sdk_prints_the_handover_and_leaves_the_terminal", async () => {
+    const w = world();
+    worlds.push(w);
+    const bin = join(w.state, "bin");
+    mkdirSync(bin, { recursive: true });
+    // Its one turn calls nothing for real (no server): the session stays alive and idle after it.
+    const fake = writeFakeClaudeStream({ dir: bin, turns: [{ steps: [{ say: "ready" }] }] });
+    const name = `kw-${RUN}`;
+    const started = await w.adapter().start({
+      argv: [
+        "claude",
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--session-id",
+        UUID,
+      ],
+      cwd: w.root,
+      mode: "sdk",
+      name,
+      timeoutMs: 120_000,
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: w.state },
+      agent: { engine: "claude", session: UUID },
+      sdk: { engine: "claude", permissions: "dontAsk", prompt: "say ready", session: UUID },
+    });
+    await until(
+      () => (fake.events().some((e) => e.event === "turn") ? true : undefined),
+      "the fake claude's first turn",
+    );
+    expect((await w.adapter().status(started.id)).state).toBe("running");
+
+    const host = new Host();
+    hosts.push(host);
+    const term = await host.shell(w);
+    const before = await settings(term);
+    const attached = await term.sh(`${KODEL} agent attach ${name}`);
+    expect(attached.code).toBe(1);
+    expect(attached.shown.replace(/\r?\n/g, " ")).toContain(
+      `${name} is driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop ${name}, then claude --resume ${UUID} in ${w.root}. kodel agent logs ${name} shows what it does`,
+    );
+    // Nothing of the terminal changed, and the agent goes on.
+    expect(await settings(term)).toBe(before);
+    expect((await term.sh("echo shell-is-clean")).shown).toContain("shell-is-clean");
+    expect((await w.adapter().status(started.id)).state).toBe("running");
+  });
+});

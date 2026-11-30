@@ -13,7 +13,14 @@ if (process.argv[2] === "hook") {
     process.exit(0);
   }
   // The PTY module is loaded here, in the holder, and only for a terminal session; the session code imports none.
-  process.exit(await holderMain({ loadPty: async () => (await import("./pty-loader")).loadPty() }));
+  // The engine adapters of sdk sessions are small and have no native part: loaded with the holder, made per session.
+  const { sdkEngineAdapters } = await import("./engine-adapters");
+  process.exit(
+    await holderMain({
+      loadPty: async () => (await import("./pty-loader")).loadPty(),
+      engines: sdkEngineAdapters(),
+    }),
+  );
 } else if (process.argv[2] === "pty-check") {
   // Not a command of the CLI: the packaging checks ask an installed kodel whether its PTY module works.
   const { ptyCheckMain } = await import("./pty-loader");

@@ -8,8 +8,9 @@
 
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
-import type { AttachStream } from "./session-frames";
+import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
+import type { SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 1;
 
@@ -55,7 +56,12 @@ export const isSessionName = (value: string): boolean => SESSION_NAME_PATTERN.te
 /** Names are case-folded before they become a marker: `Foo` and `foo` are one name on every file system. */
 export const foldSessionName = (name: string): string => name.toLowerCase();
 
-export type SessionMode = "pipes" | "pty";
+/**
+ * `pipes` and `pty` run a program; `sdk` drives a coding agent over the engine's own protocol (TASK-FHXB): no
+ * terminal, one stream of events (`sessions/events.ts`).
+ */
+export type SessionMode = "pipes" | "pty" | "sdk";
+export const SESSION_MODES: readonly SessionMode[] = ["pipes", "pty", "sdk"];
 export type SessionLifetime = "detached" | "with-starter";
 export type SessionOrigin = "cli" | "host";
 
@@ -98,6 +104,73 @@ export const agentProblem = (agent: unknown): string | undefined => {
   return undefined;
 };
 
+/** How an engine of an sdk session may act without asking (D-1): what it still asks is refused by the holder. */
+export type SdkPermissions = "dontAsk" | "auto";
+
+/**
+ * What an sdk session (`mode: sdk`) needs beyond its argv. It goes to the holder on its stdin and is never
+ * stored: the prompt, the environment of the watcher and its command stay out of every file.
+ */
+export interface SessionSdk {
+  /** The engine's profile name: which adapter of the holder drives the program. */
+  engine: string;
+  permissions: SdkPermissions;
+  model?: string;
+  /** The text of the first turn. */
+  prompt: string;
+  /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
+  session?: string;
+  resume?: string;
+  /**
+   * The watcher (`kodel wait <run> --json --timeout 600`): started by the holder, again and again, to tell the
+   * agent of a person's decision. Absent: nobody is told.
+   */
+  wake?: { argv: string[]; env: Record<string, string> };
+}
+
+const sdkProblem = (sdk: unknown): string | undefined => {
+  if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
+  const { engine, permissions, model, prompt, session, resume, wake, ...rest } = sdk as Record<
+    string,
+    unknown
+  >;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) return `sdk.${unknown} is not known`;
+  if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
+    return "sdk.engine is not a profile name";
+  }
+  if (permissions !== "dontAsk" && permissions !== "auto") return "sdk.permissions is not valid";
+  if (model !== undefined && (typeof model !== "string" || model === "" || model.length > 256)) {
+    return "sdk.model is not valid";
+  }
+  if (typeof prompt !== "string") return "sdk.prompt is not a string";
+  for (const [key, id] of [
+    ["session", session],
+    ["resume", resume],
+  ] as const) {
+    if (id !== undefined && (typeof id !== "string" || !AGENT_SESSION_PATTERN.test(id))) {
+      return `sdk.${key} is not valid`;
+    }
+  }
+  if (session !== undefined && resume !== undefined)
+    return "give at most one of sdk.session or sdk.resume";
+  if (wake !== undefined) {
+    if (typeof wake !== "object" || wake === null) return "sdk.wake is not an object";
+    const { argv, env } = wake as { argv?: unknown; env?: unknown };
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) {
+      return "sdk.wake.argv is not valid";
+    }
+    if (
+      typeof env !== "object" ||
+      env === null ||
+      Object.entries(env).some(([k, v]) => !ENV_NAME.test(k) || typeof v !== "string")
+    ) {
+      return "sdk.wake.env is not valid";
+    }
+  }
+  return undefined;
+};
+
 export interface SessionSpec {
   /** One of `command` (run through a shell) or `argv` (no shell). */
   command?: string;
@@ -111,7 +184,7 @@ export interface SessionSpec {
   timeoutMs?: number;
   name?: string;
   mode?: SessionMode;
-  /** The first size of the terminal of a `pty` session. Never stored: the size is the attached terminal's. */
+  /** The first size of the terminal of a `pty` session (only `pty`). Never stored: the size is the attached terminal's. */
   size?: { cols: number; rows: number };
   lifetime?: SessionLifetime;
   origin?: SessionOrigin;
@@ -120,6 +193,8 @@ export interface SessionSpec {
   agent?: SessionAgent;
   /** Who started the session, as a kind; kept at the top level of `session.json` (`startedBy`), never in the stored spec. */
   startedBy?: Started;
+  /** Only with `mode: sdk`, and needed by it. Never stored. */
+  sdk?: SessionSdk;
 }
 
 /** The longest timer a process can set (Node fires at once above it). */
@@ -162,8 +237,17 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
     const problem = agentProblem(spec.agent);
     if (problem !== undefined) return problem;
   }
-  if (spec.mode !== undefined && spec.mode !== "pipes" && spec.mode !== "pty")
-    return "mode is not valid";
+  if (spec.mode !== undefined && !SESSION_MODES.includes(spec.mode)) return "mode is not valid";
+  if (spec.mode === "sdk") {
+    if (spec.sdk === undefined) return "mode sdk needs sdk";
+    const problem = sdkProblem(spec.sdk);
+    if (problem !== undefined) return problem;
+    if (!hasArgv) return "mode sdk needs argv";
+    if (spec.input) return "mode sdk takes no input: messages go over its socket";
+    if (spec.agent !== undefined && spec.agent.engine !== spec.sdk.engine) {
+      return "sdk.engine is not agent.engine";
+    }
+  } else if (spec.sdk !== undefined) return "sdk needs mode sdk";
   if (spec.size !== undefined) {
     if (spec.mode !== "pty") return "size needs mode pty";
     if (!isTerminalSize(spec.size)) return "size is not valid";
@@ -431,6 +515,8 @@ export interface SessionCapabilities {
    * adapter that says `true` still has one stream and answers `UNSUPPORTED` for one of the two.
    */
   streams: boolean;
+  /** The adapter can start a session of mode `sdk` (an engine driven over its protocol). */
+  sdk: boolean;
 }
 
 export interface StartResult {
@@ -453,8 +539,10 @@ export interface SessionListEntry {
   /** The command as the starter gave it, redacted (a shell command, or the argv joined by spaces). */
   command?: string;
   status: SessionStatus;
-  /** `pipes` or `pty`, as the record says; absent for an entry that could not be read. */
+  /** `pipes`, `pty` or `sdk`, as the record says; absent for an entry that could not be read. */
   mode?: SessionMode;
+  /** The folder an sdk session runs in: the handover of `kodel agent attach` names it. Absent for other modes. */
+  cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
   /** The entry could not be read (`CANNOT_READ`), was written by a newer kodel (`NEWER_FORMAT`) or by another machine (`FOREIGN`); its status is not real. */
@@ -487,4 +575,20 @@ export interface SessionAdapter {
   attach?(id: string): Promise<AttachStream>;
   /** Whether `attach` would connect now, with the reason when not. Never throws for a session that exists. */
   attachable?(id: string): Promise<Attachable>;
+  /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */
+  interrupt?(id: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
+   * feed kept, then the text an open stream has released so far, then each new event as it comes).
+   */
+  subscribe?(id: string, opts?: { from?: number; native?: boolean }): Promise<SdkSubscription>;
+}
+
+/** A reader of the live stream of an sdk session. */
+export interface SdkSubscription {
+  welcome: SdkWelcome;
+  onEvent(listener: (event: SessionEvent) => void): void;
+  /** Called once: the holder said `BYE` (its reason), or the connection closed (no reason). */
+  onEnd(listener: (bye?: ByeMessage) => void): void;
+  close(): void;
 }

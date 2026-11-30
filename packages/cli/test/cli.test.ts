@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LocalPipelineHost } from "@kodel-ai/local";
+import { LocalPipelineHost, parseWatchLine, WATCH_GAVE_UP_CODE } from "@kodel-ai/local";
 import { defaultRegistry, docTopics } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -1426,6 +1426,62 @@ describe("wait", () => {
     const result = await cliAs(FAST, "wait", "r_000000000_0000");
     expect(result.code).toBe(1);
     expect(result.err).toContain("there is no run");
+  });
+
+  test("fhxb_wait_json_reports_outcomes_and_plain_output_is_unchanged", async () => {
+    const json = (out: string) => {
+      const lines = out.split("\n").filter((l) => l !== "");
+      expect(lines).toHaveLength(1);
+      // What the holder's watcher reads is exactly what it parses.
+      expect(parseWatchLine(out)).toEqual(JSON.parse(lines[0] as string));
+      return JSON.parse(lines[0] as string) as Record<string, unknown>;
+    };
+    // At the gate, nothing decided yet: the watcher gives up with the gave-up code and no decision.
+    const id = await runAtGate();
+    const gaveUp = await cliAs(FAST, "wait", id, "--json", "--timeout", "1");
+    expect(gaveUp.code).toBe(WATCH_GAVE_UP_CODE);
+    expect(json(gaveUp.out)).toEqual({ run: id, outcome: "gave_up", run_over: false });
+
+    // Rejected: the run works again and waits for nobody; the rejection is the last decision.
+    expect((await cli("gate", "reject", id, "--reason", "again")).code).toBe(0);
+    const rejected = json((await cliAs(FAST, "wait", id, "--json")).out);
+    expect(rejected).toMatchObject({
+      run: id,
+      outcome: "not_waiting",
+      run_over: false,
+      last_decision: { what: 'rejected at "approve"' },
+    });
+    const run = await hostOf().open(id);
+    await run?.completeStep("write", 2);
+    await run?.waitForRest(5_000);
+
+    // Decided while it watches: the decision with its line of the journal and its time.
+    const wait = started(FAST, "wait", id, "--json");
+    await wait.ready();
+    expect((await cli("gate", "approve", id)).code).toBe(0);
+    const decided = await wait.result;
+    expect(decided.code).toBe(0);
+    const answer = json(decided.out);
+    const record = (await run?.journal())?.filter((r) => r.event === "gate_decided").at(-1);
+    expect(answer).toEqual({
+      run: id,
+      outcome: "decided",
+      // the engine's own step after the gate may still run
+      run_over: answer.run_over,
+      last_decision: { seq: record?.seq, at: record?.ts, what: 'approved at "approve"' },
+    });
+
+    // The run is over: not waiting, at once, with the same last decision.
+    await run?.waitForRest(5_000);
+    const after = await cliAs(FAST, "wait", id, "--json");
+    expect(after.code).toBe(0);
+    expect(json(after.out)).toEqual({ ...answer, outcome: "not_waiting", run_over: true });
+
+    // Without the flag the line is the one it always was, byte for byte.
+    expect((await cliAs(FAST, "wait", id)).out).toBe(
+      `${id}: not waiting for a person (completed). Call pipeline_next_step.\n`,
+    );
+    expect((await cli("wait", "--help")).out).toContain("--json");
   });
 
   test("tNN_the_real_program_with_no_terminal_reports_a_decision_and_a_timeout", async () => {

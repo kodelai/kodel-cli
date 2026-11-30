@@ -56,9 +56,19 @@ const envName = z
     if (why !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: why });
   });
 
-/** How a background worker of a run is started: in a terminal of its own, or as a print process that ends at a wait. */
-export const WORKER_MECHANISMS = ["terminal", "print"] as const;
+/**
+ * How a background worker of a run is started: in a terminal of its own, as a print process that ends at a wait,
+ * or driven by kodel over the engine's own protocol (`sdk`, TASK-FHXB), a session that lives on at a wait.
+ */
+export const WORKER_MECHANISMS = ["terminal", "print", "sdk"] as const;
 export type WorkerMechanism = (typeof WORKER_MECHANISMS)[number];
+
+/**
+ * What an sdk worker may do without asking (D-1): the engine's own `dontAsk` (the default) or `auto`; whatever the
+ * engine still asks is refused by the holder either way.
+ */
+export const WORKER_PERMISSIONS = ["dontAsk", "auto"] as const;
+export type WorkerPermissions = (typeof WORKER_PERMISSIONS)[number];
 
 /**
  * The engines that can be a worker (T-47), and the flags the person's `terminal.command` may add for each.
@@ -69,10 +79,14 @@ export const WORKER_ENGINES: Readonly<Record<string, { terminalFlags: readonly s
   claude: { terminalFlags: ["--model", "--effort", "--fallback-model"] },
 };
 
-/** What a profile says about a worker: the two keys only a worker engine may carry. */
+/** What a profile says about a worker: the keys only a worker engine may carry. */
 export interface WorkerSettings {
   worker?: WorkerMechanism;
   terminal?: { command?: readonly string[] };
+  /** Only with `worker: sdk`. */
+  permissions?: WorkerPermissions;
+  /** Only with `worker: sdk`: the engine is told it its own way. */
+  model?: string;
 }
 
 export interface TerminalCommand {
@@ -130,6 +144,10 @@ export const engineProfileSchema = z
     command: z.array(z.string().min(1)).min(1).optional(),
     /** How a background worker of a run is started (T-47). Only on a profile that can be a worker. */
     worker: z.enum(WORKER_MECHANISMS).optional(),
+    /** What an sdk worker may do without asking; `dontAsk` if absent. Only with `worker: sdk`. */
+    permissions: z.enum(WORKER_PERMISSIONS).optional(),
+    /** The model of an sdk worker, as the engine names it. Only with `worker: sdk`. */
+    model: z.string().min(1).optional(),
     /** The program of a terminal worker and the flags the person adds to it (`parseTerminalCommand`). */
     terminal: z
       .object({ command: z.array(z.string().min(1)).min(1).optional() })
@@ -159,7 +177,12 @@ export const enginesSchema = z
   )
   .superRefine((profiles, ctx) => {
     for (const [name, profile] of Object.entries(profiles)) {
-      if (profile.worker === undefined && profile.terminal === undefined) continue;
+      const sdkOnly = (["permissions", "model"] as const).filter(
+        (key) => profile[key] !== undefined,
+      );
+      if (profile.worker === undefined && profile.terminal === undefined && sdkOnly.length === 0) {
+        continue;
+      }
       const engine = Object.hasOwn(WORKER_ENGINES, name) ? WORKER_ENGINES[name] : undefined;
       if (engine === undefined) {
         ctx.addIssue({
@@ -168,6 +191,23 @@ export const enginesSchema = z
           message: `engines.${name}: ${ONLY_CLAUDE_IS_A_WORKER}`,
         });
         continue;
+      }
+      // It is the value of a flag on the engine's command line: never a flag of its own.
+      if (profile.model?.startsWith("-") === true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name, "model"],
+          message: `engines.${name}.model: the value begins with -`,
+        });
+      }
+      if (profile.worker !== "sdk") {
+        for (const key of sdkOnly) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [name, key],
+            message: `engines.${name}.${key}: only with worker: sdk`,
+          });
+        }
       }
       const command = profile.terminal?.command;
       if (command === undefined) continue;

@@ -69,7 +69,14 @@ export class ScriptedSessionAdapter implements SessionAdapter {
   private readonly finished = new Map<string, () => void>();
 
   capabilities(): SessionCapabilities {
-    return { pty: false, send: false, attach: false, lastOutputAt: false, streams: true };
+    return {
+      pty: false,
+      send: false,
+      attach: false,
+      lastOutputAt: false,
+      streams: true,
+      sdk: false,
+    };
   }
 
   async start(spec: SessionSpec): Promise<StartResult> {

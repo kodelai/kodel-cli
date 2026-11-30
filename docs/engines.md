@@ -51,9 +51,14 @@ This part of the block is **on** in this build, whatever the flag of engine step
 ```yaml
 engines:
   claude:
-    worker: terminal            # or print; terminal when the key is absent
+    worker: terminal            # or print, or sdk; terminal when the key is absent
     terminal:
       command: [claude, --model, opus]
+```
+
+```yaml
+engines:
+  claude: { worker: sdk, permissions: dontAsk, model: opus }   # permissions and model only with worker: sdk
 ```
 
 - `worker: terminal`: the agent runs as an interactive program in a terminal session of its own
@@ -67,8 +72,35 @@ engines:
   `--effort` and `--fallback-model` may follow; a bare word, a value that begins with `-`, and any other
   flag, also in a short form, are refused by name when the config is read. Before a start the whole argv is
   read back: every element must be the program, one of kodel's own fixed elements, or an allowed pair.
+- `worker: sdk` (TASK-FHXB): kodel drives the agent over the engine's own protocol, with no terminal (`kw-<run>`,
+  `MODE` `sdk` in `kodel agent ls`). The session lives between turns and **stays alive at a gate**; the agent
+  does not start `kodel wait`: its holder watches the run and, after your decision, gives it one message
+  (`docs/serve.md`). Whatever the engine asks for (a permission, a question to you) is refused at once, so no
+  turn waits for an answer. It needs no terminal module, only the built kodel on Node or from source.
+  `kodel agent logs kw-<run>` prints what it does (the feed, `docs/session-formats.md`), and the TUI's card shows
+  it; `kodel agent attach kw-<run>` connects nothing and says how to take the conversation over: `kw-<run> is
+  driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the
+  conversation over: kodel agent stop kw-<run>, then claude --resume <id> in <workdir>. kodel agent logs kw-<run>
+  shows what it does`. `o` in the TUI says `Nothing to open: kw-<run> has no terminal (worker: sdk): kodel agent
+  logs kw-<run>`.
+- `permissions` (only with `worker: sdk`): `dontAsk` (the default) or `auto`; see the table below. Whatever the
+  engine still asks is refused either way.
+- `model` (only with `worker: sdk`): the model, passed to the engine its own way (for claude, `--model`). A value
+  that begins with `-` is refused.
 - A profile's step `command` (above) is not the program of a background agent and is ignored for one: that is
-  the profile's own `claude`, or `terminal.command[0]`. A profile with no `command` runs no engine step.
+  the profile's own `claude`, or `terminal.command[0]`. A profile with no `command` runs no engine step. An sdk
+  agent always runs the engine's own name from `PATH` (`claude`): `command`, `model_flag` and `terminal.command`
+  do not act on it, as they do not on a print agent.
+
+What `permissions` means (in every case, what the engine still asks is refused by the holder):
+
+| | `dontAsk` | `auto` |
+|---|---|---|
+| claude | its `dontAsk` mode, with the allow and deny lists below | its `auto` mode, with the same lists |
+
+`permissions`, `model` and `worker: sdk` are refused on a profile without `worker: sdk` by name
+(`engines.<name>.permissions: only with worker: sdk`, `engines.<name>.model: only with worker: sdk`). `auto` has
+not been tried against a dangerous command by any test (X-8): `dontAsk` is the default for that reason.
 
 **Only `claude` can be a background agent in this version.** `worker:` or `terminal:` on a profile of any
 other name is refused when the config is read (`engines.<name>: only claude can be a worker in this version;
@@ -85,8 +117,10 @@ edit of `serve` beside it changes nothing):
 - equal: used;
 - different (an edit in the working copy, a staged edit, a block the working copy removed): refused with
   `engines is used only as committed: commit .kodel/config.yaml or put the block back as it was`;
-- a config git does not track at all (or no git): `worker:` is honoured and one line says so; a
-  `terminal.command` is refused (`commit .kodel/config.yaml to use terminal.command`);
+- a config git does not track at all (or no git): `worker:` and `model` are honoured and one line says so; a
+  `terminal.command` is refused (`commit .kodel/config.yaml to use terminal.command`), and so is `permissions:
+  auto` (`engines.<name>.permissions: auto is used only as committed, and git does not track .kodel/config.yaml:
+  commit .kodel/config.yaml to use permissions: auto`);
 - git itself fails (not found, `safe.directory`, a locked index): refused with git's reason.
 
 `kodel agent start`, at your terminal, shows what differs and asks instead of refusing. The stated limit: an
@@ -106,11 +140,54 @@ agents. The profile is written against claude 2.1.330; `kodel agent doctor` prin
 runs a program that `terminal.command` names only when the `engines` block is the committed one, and says so
 otherwise: a person's check must not run what an agent wrote into the config.
 
-An older kodel refuses a config with these keys (`unknown key: …`), see `docs/run-formats.md`.
+**How an sdk agent is started.** `claude -p --input-format stream-json --output-format stream-json --verbose
+--include-partial-messages --permission-prompts none`, with `--session-id <uuid>` (or `--resume <id>`), the same
+`--mcp-config <json> --strict-mcp-config` as a print agent (`kodel mcp --role worker --no-decisions
+--no-wait-hint`: no answer of its server mentions `kodel wait`), `--permission-mode dontAsk|auto`, `--model` when
+the profile says, and the allow and deny lists of a print agent: the deny list refuses `kodel wait` too, since
+the holder watches. No prompt is in the argv: the holder gives it on the engine's input, and `initialize` is
+the first request it sends. Before a start the argv is read back as for the other mechanisms. The holder starts
+the engine in a process group of its own with `KODEL_ENGINE=1`, and ends the group on every way out.
 
-**Not built: codex and opencode as background agents.** Their profiles, their spikes and safety criteria, an
-id that cannot be chosen (`source: "observed"` in `agent.json`), waiting in the foreground and the choice of
-the engine are one follow-up task; the plan of TASK-EKAV (`docs/plans/`, step 13) lists what it gets.
+An older kodel refuses a config with these keys (`unknown key: …`, or an unknown value of `worker`), see
+`docs/run-formats.md` and `docs/changes.md`.
+
+**Not built: codex and opencode as background agents.** Their profiles, their spikes and safety criteria and
+the choice of the engine of a run come with the next steps of TASK-FHXB; the record format holds an id that
+cannot be chosen already (`source: "observed"` in `agent.json`, written once by the holder).
+
+### The versions of an engine
+
+No version of an engine is required, refused or warned about (D-8): `kodel agent doctor` prints the version it
+finds (`✓ claude version   <version>`, one line per engine) and that is all. An event of the engine's stream that
+kodel does not know is skipped with one line in the feed (`cannot show an event of <engine>: …`), and the
+session goes on. Instead of a check, the tests
+are built so that one set runs against any version:
+
+- **Recorded streams.** `fixtures/engine-streams/<engine>/v<version>/<scenario>.jsonl` with a `meta.json`
+  (engine, version, date, scenarios): what the engine wrote, and in `{"kodel_sent": …}` lines what kodel wrote to
+  it. `bun scripts/take-engine-stream.mjs --engine claude [--bin <path>]` records them from a real engine
+  (outside a sandbox, in a throwaway repository with a state folder of its own), masks ids, paths and tokens and
+  runs every string through the redaction of the history; `fhxb_committed_engine_streams_hold_no_secret` checks
+  that nothing in a committed stream is left to redact. The unit tests replay **every** version folder of every
+  enabled engine with one set of assertions (`fhxb_recorded_streams_replay_for_every_version`): adding a version
+  is recording it and committing the folder, with no change of the tests. An enabled engine with no folder fails.
+- **Real engines.** The scenarios with a real agent take the engines from the environment:
+  `KODEL_AGENT_ENGINES` (`claude,codex,opencode`; `claude` by default) and the program of each from
+  `KODEL_AGENT_CLAUDE_BIN`, `KODEL_AGENT_CODEX_BIN`, `KODEL_AGENT_OPENCODE_BIN` (a path; the engine's name on
+  `PATH` by default). The test puts the program under the engine's own name in its own folder, first on the
+  session's `PATH` beside `kodel`; kodel finds it by name and knows nothing of the variable or the version. The
+  version `<program> --version` prints is printed and written to the results. An engine that is not there or not
+  signed in is skipped with the reason (`tests/agents/sdk-engines.test.ts`).
+- **The eval.** `bun run test:agents:stats -- --engines claude,codex,opencode --repeat 3 --min-rate 0.66` runs
+  the six sdk scenarios (a run through a gate; a rejection with a reason, which the agent redoes; a permission
+  refused; the agent does not decide its own gate; an interrupt and going on; a stop and going on) on each engine,
+  three times, and fails when one passes less than 2 times in 3. `--bin claude=/path/a --bin claude=/path/b`
+  makes each program a column of its own; a row is a scenario × engine × version. Under it a skipped engine is a
+  failure, and a run that hit the engine's usage limit is **incomplete**: the set exits 3, never green.
+
+Checked now: claude 2.1.332 (its recorded streams in `fixtures/engine-streams/claude/v2.1.332/` were written by
+hand in the shape of the protocol and are to be recorded again from the real engine with the script above).
 
 ## The node
 

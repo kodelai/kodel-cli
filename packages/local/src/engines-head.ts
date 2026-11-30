@@ -203,8 +203,9 @@ export type UnattendedEngines =
 
 /**
  * The block for a start nobody watches (the daemon, the TUI's `s`): only as committed. With no committed
- * version `worker:` is honoured and `note` says so once, and a `terminal.command` is refused: a worker's
- * shell can write that file, and it must not choose the program of the next start. git failing refuses,
+ * version `worker:` is honoured and `note` says so once, and a `terminal.command` and `permissions: auto` are
+ * refused: a worker's shell can write that file, and it must not choose the program of the next start or widen
+ * what the next agent may do. The whole block, the sdk keys with it, is compared with the committed one. git failing refuses,
  * with git's reason.
  */
 export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines {
@@ -224,6 +225,14 @@ export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines 
       reason: `engines.${withCommand}.terminal.command is used only as committed, and git does not track ${CONFIG_NAME}: ${COMMIT_TO_USE_TERMINAL_COMMAND}`,
     };
   }
+  // More than the default lets the agent do is the person's committed choice, like the program of a start.
+  const widened = profiles.find(([, p]) => p.permissions === "auto")?.[0];
+  if (widened !== undefined) {
+    return {
+      ok: false,
+      reason: `engines.${widened}.permissions: auto is used only as committed, and git does not track ${CONFIG_NAME}: commit ${CONFIG_NAME} to use permissions: auto`,
+    };
+  }
   const withWorker = profiles.find(([, p]) => p.worker !== undefined);
   return {
     ok: true,
@@ -237,7 +246,16 @@ export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines 
 }
 
 /** The keys of a profile whose values are shown to the person; `env` may hold a secret and is only named. */
-const SHOWN_KEYS = ["command", "worker", "terminal", "model_flag", "pass_env", "timeout"];
+const SHOWN_KEYS = [
+  "command",
+  "worker",
+  "terminal",
+  "permissions",
+  "model",
+  "model_flag",
+  "pass_env",
+  "timeout",
+];
 
 function profileLines(
   now: Record<string, EngineProfile>,

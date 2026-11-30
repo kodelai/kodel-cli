@@ -228,8 +228,8 @@ export async function printServeStatus(input: ServeStatusInput): Promise<void> {
       ...(quiet.holdsWorker ? ["a worker place"] : []),
       ...(quiet.holdsRun ? ["a run place"] : []),
     ];
-    // A print worker has no terminal to attach to: its output is all there is to look at.
-    const look = quiet.terminal ? "attach" : "logs";
+    // Only a worker in a terminal of its own can be attached to; a print or sdk worker is read in its logs.
+    const look = quiet.look;
     out(
       `stalled:     ${plain(quiet.worker)} (run ${plain(quiet.runId)}): quiet for ${quiet.quietS} s; it holds ${places.length === 0 ? "no place" : places.join(" and ")}; nothing stops it but you: kodel agent ${look} ${plain(quiet.worker)}, or kodel agent stop ${plain(quiet.worker)}\n`,
     );

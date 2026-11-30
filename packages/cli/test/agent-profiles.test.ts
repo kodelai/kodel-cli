@@ -436,3 +436,179 @@ describe("t47 the lists of a worker", () => {
     expect(print.filter((d) => d.startsWith("Write(")).length).toBe(edits(print).length);
   });
 });
+
+describe("fhxb the argv of an sdk worker", () => {
+  const sdkArgv = (
+    extra: { resume?: string; permissions?: "dontAsk" | "auto"; model?: string } = {},
+  ) =>
+    claude().workerArgv({
+      mechanism: "sdk",
+      prompt: "the holder sends this over stdin",
+      mcpConfig: '{"mcpServers":{}}',
+      ...lists(false),
+      ...(extra.resume === undefined ? { sessionId: ID } : { resume: extra.resume }),
+      ...(extra.permissions === undefined ? {} : { permissions: extra.permissions }),
+      ...(extra.model === undefined ? {} : { model: extra.model }),
+      // `terminal.command` is the terminal's: an sdk worker is the engine's own program.
+      command: ["/opt/wrap", "--model", "x"],
+    });
+
+  test("fhxb_claude_sdk_argv_keeps_the_deny_lists", () => {
+    const { allowed, denied } = lists(false);
+    const argv = sdkArgv();
+    expect(argv).toEqual([
+      "claude",
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--include-partial-messages",
+      "--permission-prompts",
+      "none",
+      "--session-id",
+      ID,
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--strict-mcp-config",
+      "--permission-mode",
+      "dontAsk",
+      "--allowedTools",
+      allowed.join(","),
+      "--disallowedTools",
+      denied.join(","),
+    ]);
+    // No prompt in the argv: the holder sends every turn over stdin.
+    expect(argv.some((a) => a.includes("stdin"))).toBe(false);
+    expect(argv).not.toContain("--");
+    // The print worker's lists, whole: the decision tools, every human-only command (and `kodel wait`, which an
+    // sdk worker never runs: the holder watches its run), every path of the engine.
+    const given = (argv[argv.indexOf("--disallowedTools") + 1] ?? "").split(",");
+    for (const tool of WORKER_DENIED) expect(given).toContain(tool);
+    for (const command of [...HUMAN_ONLY_COMMANDS, "wait"]) {
+      expect(
+        refuses(
+          given.map((d) => d),
+          `kodel ${command} r_0abc_0000`,
+        ),
+        command,
+      ).toBe(true);
+    }
+    for (const path of WORKER_DENIED_PATHS) expect(given).toContain(`Edit(${path})`);
+    expect(argv[argv.indexOf("--allowedTools") + 1]?.split(",")).not.toContain(
+      "mcp__kodel__pipeline_decide_gate",
+    );
+
+    // `auto` and a model only here; a resumed conversation by its id.
+    const auto = sdkArgv({ permissions: "auto", model: "opus", resume: ID });
+    expect(auto.slice(10, 12)).toEqual(["--resume", ID]);
+    expect(auto[auto.indexOf("--permission-mode") + 1]).toBe("auto");
+    expect(auto[auto.indexOf("--model") + 1]).toBe("opus");
+    expect(auto).not.toContain("--session-id");
+    for (const mechanism of ["terminal", "print"] as const) {
+      const other = claude().workerArgv({
+        mechanism,
+        prompt: "go on",
+        mcpConfig: "{}",
+        ...lists(mechanism === "terminal"),
+        sessionId: ID,
+        permissions: "auto",
+        model: "opus",
+      });
+      expect(other[other.indexOf("--permission-mode") + 1], mechanism).toBe("dontAsk");
+      expect(other, mechanism).not.toContain("opus");
+    }
+
+    // Read back: what kodel built passes, anything else is refused.
+    const sdk = { mechanism: "sdk", program: "claude" } as const;
+    const print = { mechanism: "print", program: "claude" } as const;
+    const terminal = { mechanism: "terminal", program: "claude" } as const;
+    expect(claude().workerArgvProblem(argv, sdk)).toBeUndefined();
+    expect(claude().workerArgvProblem(auto, sdk)).toBeUndefined();
+    const without = (list: string[], flag: string, values: number) => {
+      const at = list.indexOf(flag);
+      return [...list.slice(0, at), ...list.slice(at + 1 + values)];
+    };
+    const swapped = (list: string[], flag: string, value: string) => {
+      const out = [...list];
+      out[list.indexOf(flag) + 1] = value;
+      return out;
+    };
+    const printed = claude().workerArgv({
+      mechanism: "print",
+      prompt: "go on",
+      mcpConfig: "{}",
+      ...lists(false),
+      sessionId: ID,
+    });
+    const rows: [string, string[], typeof sdk | typeof print | typeof terminal, string][] = [
+      [
+        "no strict config",
+        without(argv, "--strict-mcp-config", 0),
+        sdk,
+        "--strict-mcp-config is missing",
+      ],
+      ["no deny list", without(argv, "--disallowedTools", 1), sdk, "--disallowedTools is missing"],
+      ["no server", without(argv, "--mcp-config", 1), sdk, "--mcp-config is missing"],
+      [
+        "no permission mode",
+        without(argv, "--permission-mode", 1),
+        sdk,
+        "--permission-mode is missing",
+      ],
+      [
+        "prompts asked of a host",
+        swapped(argv, "--permission-prompts", "host"),
+        sdk,
+        "is not a value kodel gives --permission-prompts",
+      ],
+      [
+        "no prompt rule",
+        without(argv, "--permission-prompts", 1),
+        sdk,
+        "--permission-prompts is missing",
+      ],
+      ["no stream input", without(argv, "--input-format", 1), sdk, "--input-format is missing"],
+      ["a prompt in the argv", [...argv, "go on"], sdk, '("go on") is not the program'],
+      ["a prompt after --", [...argv, "--", "go on\n"], sdk, "belongs to a terminal worker"],
+      [
+        "bypass",
+        swapped(argv, "--permission-mode", "bypassPermissions"),
+        sdk,
+        "is not a value kodel gives --permission-mode",
+      ],
+      [
+        "a model that is a flag",
+        [...argv, "--model", "--add-dir"],
+        sdk,
+        "is not a value kodel gives --model",
+      ],
+      [
+        "a flag nobody allowed",
+        [...argv, "--dangerously-skip-permissions"],
+        sdk,
+        "is not the program",
+      ],
+      [
+        "auto on a print worker",
+        swapped(printed, "--permission-mode", "auto"),
+        print,
+        "is not a value kodel gives --permission-mode",
+      ],
+      [
+        "partial messages on a print worker",
+        [...printed, "--include-partial-messages"],
+        print,
+        "belongs to a sdk worker",
+      ],
+      ["an sdk argv for print", argv, print, '("stream-json") is not the program'],
+      ["an sdk argv in a terminal", argv, terminal, "belongs to a print worker or sdk worker"],
+    ];
+    for (const [name, list, expected, said] of rows) {
+      const problem = claude().workerArgvProblem(list, expected);
+      expect(problem, name).toBeDefined();
+      expect(problem, name).toContain(said);
+    }
+  });
+});

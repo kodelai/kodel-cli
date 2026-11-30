@@ -38,12 +38,30 @@ export type ResumeOffer =
   | { offer: OfferDetail; line: string }
   | { offer?: undefined; line: string; why: string };
 
-/** The card's line for an agent in a terminal of its own that stays alive while its run waits for the person. */
+/**
+ * The card's line for an agent that stays alive while its run waits for the person: in a terminal of its own, or
+ * an sdk session, whose holder tells it of the decision.
+ */
 export const WAITS_WITH_YOU_LINE = "agent waits with you";
 /** The card's line for a live agent that has not called the engine since the person's decision. */
 export const NOT_GONE_ON_LINE = "the agent has not gone on since your decision · o opens it";
+/** The same for an sdk session, which has no terminal to open: its logs show what it does. */
+export const NOT_GONE_ON_SDK_LINE =
+  "the agent has not gone on since your decision · kodel agent logs shows it";
 /** The card's line for a live agent with a step open that has been quiet for long. */
 export const STALLED_LINE = "agent stalled · o opens it";
+/** The same for an sdk session. */
+export const STALLED_SDK_LINE = "agent stalled · kodel agent logs shows it";
+
+/**
+ * The worker as the serve rule reads it: `terminal` there is "stays alive at a wait", which an sdk session does
+ * too; on the card `terminal` is "has a terminal to open".
+ */
+const ruleView = (worker: WorkerStatus) => ({ ...worker, terminal: staysAtWait(worker) });
+
+/** Whether a worker stays alive at a wait: one in a terminal of its own always does, an sdk session too. */
+const staysAtWait = (worker: WorkerStatus): boolean =>
+  worker.staysAtWait === true || worker.terminal === true;
 
 /** After this long without an agent's line since the decision the card says so (the daemon's `not_moving`). */
 export const NOT_MOVING_MS = 120_000;
@@ -63,7 +81,9 @@ function liveTerminalLine(
   worker: WorkerStatus,
   now: number | undefined,
 ): { line: string; why: string } | undefined {
-  if (worker.terminal !== true || worker.state !== "running") return undefined;
+  if (!staysAtWait(worker) || worker.state !== "running") return undefined;
+  const sdk = worker.mode === "sdk";
+  const look = sdk ? `kodel agent logs ${worker.name} shows it` : "o opens it";
   if (session.status === "waiting") {
     return {
       line: WAITS_WITH_YOU_LINE,
@@ -80,15 +100,15 @@ function liveTerminalLine(
     now - decision.ts >= NOT_MOVING_MS
   ) {
     return {
-      line: NOT_GONE_ON_LINE,
-      why: "the agent is alive and has not gone on since your decision: o opens it",
+      line: sdk ? NOT_GONE_ON_SDK_LINE : NOT_GONE_ON_LINE,
+      why: `the agent is alive and has not gone on since your decision: ${look}`,
     };
   }
   const quiet = now - (worker.lastOutputAt ?? worker.started);
   if ((session.quietMs ?? 0) >= STALLED_MS && (worker.idleWrites === true || quiet >= STALLED_MS)) {
     return {
-      line: STALLED_LINE,
-      why: "the agent is alive and has been quiet for long: o opens it",
+      line: sdk ? STALLED_SDK_LINE : STALLED_LINE,
+      why: `the agent is alive and has been quiet for long: ${look}`,
     };
   }
   return undefined;
@@ -110,7 +130,7 @@ const overWord = (worker: WorkerStatus) =>
 
 const notAtGate = (session: Session, worker: WorkerStatus): ResumeOffer => {
   // A worker in a terminal that was alive at the decision, went on and then ended: it died at work.
-  if (worker.terminal === true && session.decision !== undefined && session.moved === true) {
+  if (staysAtWait(worker) && session.decision !== undefined && session.moved === true) {
     return {
       line: "agent died after your decision",
       why: `the agent went on after your decision and then ended (${worker.label}); any agent continues the run with pipeline_next_step ${session.id}`,
@@ -172,7 +192,7 @@ export function resumeOffer(
       why: "the run cannot be read",
     };
   }
-  const verdict = resumeVerdict(runView(session), worker, {
+  const verdict = resumeVerdict(runView(session), ruleView(worker), {
     refuseMoved: false,
     resumeStopped: true,
   });
@@ -289,7 +309,7 @@ export function finishOf(
       continue;
     }
     const worker = workers[session.id];
-    if (worker === undefined || worker.terminal !== true) continue;
+    if (worker === undefined || !staysAtWait(worker)) continue;
     if (worker.state !== "running" && worker.state !== "starting") continue;
     return session.id;
   }

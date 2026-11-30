@@ -14,6 +14,7 @@ import {
   hashSource,
   insideHostSession,
   LocalPipelineHost,
+  type LocalRun,
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
@@ -32,6 +33,7 @@ import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   type Decision,
   deadBranchNote,
+  type JournalRecord,
   KodelError,
   type NewTask,
   needsApproval,
@@ -261,6 +263,171 @@ function describeRun(
   const at = describeVisits(state).join(", ");
   const held = paused ? ` (paused: ${paused})` : "";
   return at ? `${status} at ${at}${held}` : `${status}${held}`;
+}
+
+/** The journal events that are a decision of a person (or of whoever the project lets decide). */
+const DECISION_EVENTS: readonly string[] = ["gate_decided", "run_resumed", "pipeline_accepted"];
+
+/** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
+function decisionWords(record: JournalRecord): string {
+  const node = plain(String(record.node ?? ""));
+  if (record.event === "gate_decided") {
+    return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
+  }
+  return record.event === "run_resumed" ? "resumed" : "change accepted";
+}
+
+/** What `kodel wait` saw: the outcome, the line it prints without `--json`, and what `--json` adds. */
+export interface WaitResult {
+  outcome: "decided" | "not_waiting" | "gave_up";
+  /** The plain line, after `<run>: `. */
+  text: string;
+  /** The run is over (no longer running or paused). */
+  runOver: boolean;
+  /** The last decision of the run's journal, if it has one. */
+  lastDecision?: { seq: number; at: number; what: string };
+}
+
+/** The one line of `kodel wait --json` (the holder's watcher reads it: `parseWatchLine` in `@kodel-ai/local`). */
+export function waitJson(
+  runId: string,
+  result: WaitResult,
+): {
+  run: string;
+  outcome: WaitResult["outcome"];
+  run_over: boolean;
+  last_decision?: { seq: number; at: number; what: string };
+} {
+  return {
+    run: runId,
+    outcome: result.outcome,
+    run_over: result.runOver,
+    ...(result.lastDecision === undefined ? {} : { last_decision: result.lastDecision }),
+  };
+}
+
+/**
+ * Stays until a run stops waiting for a person and says what happened. It only reads. `limitS` 0 is no limit;
+ * `pause` is the time between two looks (a test says when it looks again).
+ */
+async function watchRun(
+  run: LocalRun,
+  opts: {
+    limitS: number;
+    pollMs: number;
+    pause: () => Promise<void>;
+    onWatching?: () => void;
+  },
+): Promise<WaitResult> {
+  const { limitS, pollMs, pause } = opts;
+  const lastSeq = async () => (await run.journal()).reduce((last, r) => Math.max(last, r.seq), 0);
+  /** The last decision and whether the run is over, read when the answer is ready. */
+  const closing = async (): Promise<Pick<WaitResult, "runOver" | "lastDecision">> => {
+    const journal = await run.journal();
+    const last = journal.filter((r) => DECISION_EVENTS.includes(r.event)).at(-1);
+    const state = await run.state();
+    return {
+      runOver: state.status !== "running" && state.status !== "paused",
+      ...(last === undefined
+        ? {}
+        : { lastDecision: { seq: last.seq, at: last.ts, what: decisionWords(last) } }),
+    };
+  };
+  // The journal first: a decision between the reads below is then still after `seen`.
+  const seen = await lastSeq();
+  /**
+   * Every decision a person has to make, as one key: the answer's own, and the others it names
+   * (`also_waiting`: the gates and pauses of the other branches of a fork). Any decision changes
+   * the key, so a decision about any branch ends the wait; a new wait at the same step (a gate
+   * reached again after a rejection) counts as an end too, by the attempt. A pause has no
+   * attempt of its own: a branch resumed and paused again at the same step between two looks
+   * is told apart by the last `run_resumed` of the journal.
+   */
+  const look = async () => {
+    const resumed = (await run.journal()).reduce(
+      (last, r) => (r.event === "run_resumed" ? Math.max(last, r.seq) : last),
+      0,
+    );
+    const step = await run.inspect();
+    const state = await run.state();
+    const attemptOf = (node: string) => state.active.find((v) => v.node === node)?.attempt;
+    const parts: string[] = [];
+    if ("waiting" in step) {
+      const { reason, behind, node_slug } = step.waiting;
+      parts.push([reason, behind, node_slug, attemptOf(node_slug)].join("|"));
+    }
+    const also =
+      "waiting" in step
+        ? step.waiting.also_waiting
+        : "node" in step
+          ? step.node.also_waiting
+          : "running" in step
+            ? step.running.also_waiting
+            : undefined;
+    for (const other of also ?? []) {
+      parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
+    }
+    const key = parts.length === 0 ? undefined : `${parts.sort().join(";")};resumed|${resumed}`;
+    return { step, state, key };
+  };
+  /** The step a `waiting` answer is about, or the first other decision an answer names. */
+  const where = (now: Awaited<ReturnType<typeof look>>) =>
+    "waiting" in now.step
+      ? { node: now.step.waiting.node_slug, reason: now.step.waiting.reason }
+      : (() => {
+          const also =
+            "node" in now.step
+              ? now.step.node.also_waiting
+              : "running" in now.step
+                ? now.step.running.also_waiting
+                : undefined;
+          const first = also?.[0];
+          return first ? { node: first.node_slug, reason: first.reason } : undefined;
+        })();
+  const first = await look();
+  if (first.key === undefined) {
+    return {
+      outcome: "not_waiting",
+      text: `not waiting for a person (${describeRun(first.state)}). Call pipeline_next_step.`,
+      ...(await closing()),
+    };
+  }
+  opts.onWatching?.();
+  const started = Date.now();
+  let now = first;
+  while (now.key === first.key) {
+    await pause();
+    now = await look();
+    if (now.key !== first.key) break;
+    if (limitS > 0 && Date.now() - started >= limitS * 1000) {
+      const at = where(first);
+      return {
+        outcome: "gave_up",
+        text: `still waiting at "${plain(at?.node ?? "?")}" (${at?.reason ?? "?"}), nothing was decided in ${describeDuration(limitS)}. Not watching any more.`,
+        ...(await closing()),
+      };
+    }
+  }
+  // What the person did is in the journal, and the journal is written just after the state, so
+  // the record may come a moment after the change was seen. The first thing they did after we
+  // began is the answer.
+  const decisive = [...DECISION_EVENTS, "run_finished"];
+  let done: JournalRecord | undefined;
+  for (let rounds = 0; !done && rounds <= Math.ceil(JOURNAL_GRACE_MS / pollMs); rounds++) {
+    if (rounds > 0) await pause();
+    done = (await run.journal()).find((r) => r.seq > seen && decisive.includes(r.event));
+  }
+  const at = where(now);
+  const where_ = at
+    ? ` now waits at "${plain(at.node)}" (${at.reason})`
+    : ` is now ${describeRun(now.state)}`;
+  const what =
+    done === undefined
+      ? `no decision, but the run${where_}`
+      : done.event === "run_finished"
+        ? `the run ended: ${plain(String(done.status))}`
+        : decisionWords(done);
+  return { outcome: "decided", text: `${what}. Call pipeline_next_step.`, ...(await closing()) };
 }
 
 /** The run's slug: the one it was started with, or the name its task text would have given an older run. */
@@ -1478,112 +1645,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       `give up after this long with nothing decided (0: never); exit code ${WAIT_GAVE_UP}`,
       String(WAIT_TIMEOUT_S),
     )
-    .action(async (runId: string, opts: { timeout: string }) => {
+    .option(
+      "--json",
+      "print one line of JSON: the outcome, whether the run is over and its last decision (what the holder of an sdk agent reads)",
+    )
+    .action(async (runId: string, opts: { timeout: string; json?: boolean }) => {
       const limitS = wholeSeconds(opts.timeout);
       const run = await openRun(await host(), runId);
-      const say = (what: string) => env.out(`${run.runId}: ${what}\n`);
-      const lastSeq = async () =>
-        (await run.journal()).reduce((last, r) => Math.max(last, r.seq), 0);
-      // The journal first: a decision between the reads below is then still after `seen`.
-      const seen = await lastSeq();
-      /**
-       * Every decision a person has to make, as one key: the answer's own, and the others it names
-       * (`also_waiting`: the gates and pauses of the other branches of a fork). Any decision changes
-       * the key, so a decision about any branch ends the wait; a new wait at the same step (a gate
-       * reached again after a rejection) counts as an end too, by the attempt. A pause has no
-       * attempt of its own: a branch resumed and paused again at the same step between two looks
-       * is told apart by the last `run_resumed` of the journal.
-       */
-      const look = async () => {
-        const resumed = (await run.journal()).reduce(
-          (last, r) => (r.event === "run_resumed" ? Math.max(last, r.seq) : last),
-          0,
-        );
-        const step = await run.inspect();
-        const state = await run.state();
-        const attemptOf = (node: string) => state.active.find((v) => v.node === node)?.attempt;
-        const parts: string[] = [];
-        if ("waiting" in step) {
-          const { reason, behind, node_slug } = step.waiting;
-          parts.push([reason, behind, node_slug, attemptOf(node_slug)].join("|"));
-        }
-        const also =
-          "waiting" in step
-            ? step.waiting.also_waiting
-            : "node" in step
-              ? step.node.also_waiting
-              : "running" in step
-                ? step.running.also_waiting
-                : undefined;
-        for (const other of also ?? []) {
-          parts.push([other.reason, other.node_slug, attemptOf(other.node_slug)].join("|"));
-        }
-        const key = parts.length === 0 ? undefined : `${parts.sort().join(";")};resumed|${resumed}`;
-        return { step, state, key };
-      };
-      /** The step a `waiting` answer is about, or the first other decision an answer names. */
-      const where = (now: Awaited<ReturnType<typeof look>>) =>
-        "waiting" in now.step
-          ? { node: now.step.waiting.node_slug, reason: now.step.waiting.reason }
-          : (() => {
-              const also =
-                "node" in now.step
-                  ? now.step.node.also_waiting
-                  : "running" in now.step
-                    ? now.step.running.also_waiting
-                    : undefined;
-              const first = also?.[0];
-              return first ? { node: first.node_slug, reason: first.reason } : undefined;
-            })();
-      const first = await look();
-      if (first.key === undefined) {
-        say(`not waiting for a person (${describeRun(first.state)}). Call pipeline_next_step.`);
-        return;
-      }
       const pollMs = env.pollMs ?? 1000;
-      const pause =
-        env.betweenLooks ?? (() => new Promise<void>((resolve) => setTimeout(resolve, pollMs)));
-      env.onWatching?.();
-      const started = Date.now();
-      let now = first;
-      while (now.key === first.key) {
-        await pause();
-        now = await look();
-        if (now.key !== first.key) break;
-        if (limitS > 0 && Date.now() - started >= limitS * 1000) {
-          const at = where(first);
-          say(
-            `still waiting at "${plain(at?.node ?? "?")}" (${at?.reason ?? "?"}), nothing was decided in ${describeDuration(limitS)}. Not watching any more.`,
-          );
-          exitCode = WAIT_GAVE_UP;
-          return;
-        }
-      }
-      // What the person did is in the journal, and the journal is written just after the state, so
-      // the record may come a moment after the change was seen. The first thing they did after we
-      // began is the answer.
-      const decisive = ["gate_decided", "run_resumed", "pipeline_accepted", "run_finished"];
-      let done: Awaited<ReturnType<typeof run.journal>>[number] | undefined;
-      for (let rounds = 0; !done && rounds <= Math.ceil(JOURNAL_GRACE_MS / pollMs); rounds++) {
-        if (rounds > 0) await pause();
-        done = (await run.journal()).find((r) => r.seq > seen && decisive.includes(r.event));
-      }
-      const node = plain(String(done?.node ?? ""));
-      const at = where(now);
-      const where_ = at
-        ? ` now waits at "${plain(at.node)}" (${at.reason})`
-        : ` is now ${describeRun(now.state)}`;
-      const what =
-        done?.event === "gate_decided"
-          ? `${done.decision === "approved" ? "approved" : "rejected"} at "${node}"`
-          : done?.event === "run_resumed"
-            ? "resumed"
-            : done?.event === "pipeline_accepted"
-              ? "change accepted"
-              : done?.event === "run_finished"
-                ? `the run ended: ${plain(String(done.status))}`
-                : `no decision, but the run${where_}`;
-      say(`${what}. Call pipeline_next_step.`);
+      const result = await watchRun(run, {
+        limitS,
+        pollMs,
+        pause:
+          env.betweenLooks ?? (() => new Promise<void>((resolve) => setTimeout(resolve, pollMs))),
+        ...(env.onWatching === undefined ? {} : { onWatching: env.onWatching }),
+      });
+      env.out(
+        opts.json === true
+          ? `${JSON.stringify(waitJson(run.runId, result))}\n`
+          : `${run.runId}: ${result.text}\n`,
+      );
+      if (result.outcome === "gave_up") exitCode = WAIT_GAVE_UP;
     });
 
   program

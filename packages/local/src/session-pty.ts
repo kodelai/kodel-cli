@@ -478,7 +478,8 @@ export interface PtyHolderContext {
   parts: PtyHolderParts;
 }
 
-const candidatesOf = (input: HolderInput, roots: SocketRoots): SocketCandidate[] => {
+/** Where the holder of a session that has a socket (`pty`, `sdk`) may bind it. */
+export const candidatesOf = (input: HolderInput, roots: SocketRoots): SocketCandidate[] => {
   const socket = input.socket;
   if (!socket) throw new Error("the input names no place for the socket");
   // The id becomes part of a path that is bound and unlinked.

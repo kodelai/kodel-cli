@@ -20,8 +20,8 @@ import {
 
 const dir = join(import.meta.dir, "../../../fixtures/session-formats/v1");
 const kindOf = (name: string): RecordKind => {
-  // the goldens of a terminal session are the same records, taken from its holder
-  const file = name.replace("-pty.json", ".json");
+  // the goldens of a terminal session and of an sdk session are the same records, taken from their holders
+  const file = name.replace("-pty.json", ".json").replace("-sdk.json", ".json");
   if (file === "session.json" || file === "session-started.json") return "session";
   if (file === "stop.json" || file === "stop-manager.json") return "stop";
   if (file === "name.json") return "name";
@@ -37,22 +37,29 @@ describe("session record codec (format v1)", () => {
   test("tA_session_fixture_directory_is_complete", () => {
     expect(files.sort()).toEqual([
       "agent-chosen.json",
+      "agent-observed.json",
       "agent-resumed.json",
       "name.json",
       "session-pty.json",
+      "session-sdk.json",
       "session-started.json",
       "session.json",
       "status-exited-pty.json",
+      "status-exited-sdk.json",
       "status-exited.json",
       "status-killed-pty.json",
       "status-killed.json",
       "status-lost.json",
       "status-running-pty.json",
+      "status-running-sdk.json",
       "status-running.json",
       "status-stopped-pty.json",
+      "status-stopped-sdk.json",
       "stop-manager.json",
       "stop.json",
     ]);
+    // the feed of an sdk session is the one file of another codec (`sessions/events.ts`)
+    expect(readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual(["events-sdk.jsonl"]);
   });
 
   test("tA_pipes_goldens_byte_identical: taking the goldens of a terminal session left the others as they were", () => {
@@ -69,7 +76,11 @@ describe("session record codec (format v1)", () => {
       "stop-manager.json": "2fb11ad2a3aa183c0b13a944cbd03e1d174de8f4c3e7ab10e5841e98af032257",
       "stop.json": "525d124846be46113236c65c25e0b79f602bea38ce225a580e9e0d916369cbd3",
     };
-    expect(files.filter((f) => !f.includes("-pty")).sort()).toEqual(Object.keys(pinned).sort());
+    // the goldens of the terminal and the sdk holders (`agent-observed.json` is the sdk holder's) are taken apart
+    const pipes = files.filter(
+      (f) => !f.includes("-pty") && !f.includes("-sdk") && f !== "agent-observed.json",
+    );
+    expect(pipes.sort()).toEqual(Object.keys(pinned).sort());
     for (const [file, hash] of Object.entries(pinned)) {
       // a checkout that rewrites line ends would change the bytes, not the golden
       const text = readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n");

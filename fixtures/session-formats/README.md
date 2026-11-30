@@ -33,3 +33,14 @@ d055fd6), with a shell script for `claude`, and masked the same way. It is never
 takes them from a real holder (`bun scripts/take-session-fixtures.mjs`, with a readable process table); the two files in
 the repository were written by hand in the shape the holder writes, in a sandbox that could not read the process table, so
 run `bun scripts/take-session-fixtures.mjs --check` where it can.
+
+The `*-sdk.json` files and `events-sdk.jsonl` are the records and the feed (`events.jsonl`, one JSON per line, its own
+codec) of an sdk session (`mode: sdk`, TASK-FHXB). The script takes them from a real holder run from source with the
+testkit's entry (`packages/testkit/src/fake-engine-holder-entry.ts`), which gives it the scripted engine adapter: no
+real engine runs, and the engine's process is `sleep`. `status-running-sdk.json` is read as soon as the start returns
+(it names the socket, and no turn has been recorded in it yet); `status-exited-sdk.json` is a session whose engine
+ended by itself after a person's message; `status-stopped-sdk.json` one that `stop` ended. `agent-observed.json` is
+`agent.json` of an engine that names its conversation itself (as codex does): the starter wrote it without
+`session`, and the holder replaced it once with the id and `source: "observed"`. The holder binds a unix socket, so
+this part is skipped with a printed reason where none can be bound (a sandbox), and is a failure with
+`KODEL_REQUIRE_PTY=1`.

@@ -5,7 +5,7 @@
  * it. The launcher and the commands reach an agent through `agentProfile(name)` only, so another agent is
  * another entry and no branch. One entry today: `claude` (`claude-worker.ts`).
  */
-import type { WorkerMechanism, WorkerSettings } from "@kodel-ai/local";
+import type { WorkerMechanism, WorkerPermissions, WorkerSettings } from "@kodel-ai/local";
 import type { RedactRule } from "@kodel-ai/pipeline-core";
 import type { DigestOptions } from "./claude-stream";
 import {
@@ -39,6 +39,7 @@ export const terminalRefusal = (reason: string): string =>
 
 export interface ProfileWorkerArgv {
   mechanism: WorkerMechanism;
+  /** Last in a terminal argv, after `-p` in a print one; an sdk worker gets it over its input, never in its argv. */
   prompt: string;
   mcpConfig: string;
   allowed: readonly string[];
@@ -49,6 +50,10 @@ export interface ProfileWorkerArgv {
   resume?: string;
   /** `terminal.command` of the profile's config, for a terminal worker: the program and the flags the person added. */
   command?: readonly string[];
+  /** `permissions` of the config: only an sdk worker takes it (`dontAsk` when absent). */
+  permissions?: WorkerPermissions;
+  /** `model` of the config: only an sdk worker takes it. */
+  model?: string;
 }
 
 export interface ProfileSessionArgv {
@@ -72,6 +77,8 @@ export interface AgentProfile {
   readonly idleWrites: boolean;
   /** Whether a conversation made by one mechanism is continued by the other. */
   readonly resumeAcrossModes: boolean;
+  /** The mechanisms it can be a worker by (`worker:`); a profile with one continues every conversation by it. */
+  readonly mechanisms: readonly WorkerMechanism[];
   /** How it waits for the person: it starts the wait command in the background and ends its turn. */
   readonly wait: "background";
 
@@ -111,6 +118,11 @@ export interface AgentProfile {
     environment: Record<string, string | undefined>,
     readText: (path: string) => Promise<string | undefined>,
   ): Promise<TrustAnswer>;
+  /**
+   * What `kodel agent attach` says of an sdk session of this agent, which has no terminal: how a person takes the
+   * conversation over. `session` is the id of the conversation, `workdir` the folder it runs in.
+   */
+  attachHint(input: { name: string; session?: string; workdir?: string }): string;
   /** A few lines of what a print worker did, from the tail of its output. */
   digest(tail: string, options?: DigestOptions): string[];
 }

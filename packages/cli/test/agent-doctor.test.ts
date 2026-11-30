@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EnginesAgainstHead } from "@kodel-ai/local";
+import { ScriptedSessionAdapter } from "../../testkit/src/engine-fakes";
 import type {
   AgentContext,
   AgentHost,
@@ -27,7 +28,8 @@ import { DOCTOR_MARKS, doctorColour, runAgentDoctor } from "../src/agent-doctor"
 import type { Exec } from "../src/claude-worker";
 import { runCli } from "../src/cli";
 import { HUMAN_ONLY_COMMANDS } from "../src/human-only";
-import type { PreflightInput, PreflightResult } from "../src/worker-launcher";
+import type { PreflightInput, PreflightResult, WorkerLauncher } from "../src/worker-launcher";
+import { createSessionWorkerLauncher } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
 
 const WORKTREES = "/proj/.kodel/worktrees";
@@ -52,6 +54,8 @@ interface Setup {
   /** Whether the output is a terminal, and the environment besides `HOME` and `PATH`. */
   terminal?: boolean;
   env?: Record<string, string>;
+  /** The launcher whose preflight is the verdict, in place of the fake. */
+  launcher?: WorkerLauncher;
 }
 
 const MARKS: Record<string, "yes" | "no" | "unknown"> = { "✓": "yes", "✗": "no", "?": "unknown" };
@@ -122,7 +126,7 @@ async function doctor(setup: Setup = {}) {
       if (setup.engines instanceof Error) throw setup.engines;
       return setup.engines ?? { state: "committed", engines: {} };
     },
-    launcher: async () => launcher,
+    launcher: async () => setup.launcher ?? launcher,
     host: async () =>
       ({
         list: async () => ({
@@ -696,5 +700,71 @@ describe("t47 kodel agent doctor through the command", () => {
     expect(source).not.toContain("requireHuman");
     expect(source).not.toContain("mustConfirm");
     expect(source).not.toMatch(/writeFile|mkdir|rename|appendFile|rmSync|unlink/);
+  });
+});
+
+describe("fhxb kodel agent doctor and worker: sdk", () => {
+  test("fhxb_doctor_rows_per_engine_and_no_version_verdict", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { claude: { worker: "sdk", permissions: "dontAsk" } },
+    };
+    const reason = "a terminal session cannot run under Bun: use the built kodel on Node";
+    // The launcher's own preflight is the verdict: an sdk worker needs no terminal module.
+    const real = (version: string) => {
+      const exec: Exec = async (_file, args) => ({
+        stdout:
+          args[0] === "--version"
+            ? `${version} (Claude Code)\n`
+            : `${JSON.stringify({ loggedIn: true })}\n`,
+        stderr: "",
+        code: 0,
+      });
+      return createSessionWorkerLauncher({
+        adapter: new ScriptedSessionAdapter(),
+        self: { exec: "/usr/local/bin/node", args: ["/opt/kodel/dist/kodel.js"] },
+        root: "/proj",
+        stateBase: "/home/u/.kodel",
+        environment: { HOME: "/home/u", PATH: "/usr/bin" },
+        rules: [],
+        servedTools: ["pipeline_next_step"],
+        which: async () => "/usr/bin/claude",
+        exec,
+        platform: "darwin",
+        clock: () => 1_000,
+        uuid: () => "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c",
+        engines: async () => ({ ok: true, engines: engines.engines }),
+        ptyProbe: () => ({ ok: false, reason }),
+      });
+    };
+    for (const version of ["0.0.1", "99.0.0"]) {
+      const out = await doctor({
+        engines,
+        pty: { ok: false, reason },
+        version: `${version} (Claude Code)`,
+        launcher: real(version),
+      });
+      // One row of each for the engine; the version is printed and judges nothing.
+      expect(out.answer("claude found")).toBe("yes (/usr/bin/claude)");
+      expect(out.answer("claude version")).toBe(`yes (${version})`);
+      expect(out.answer("claude signed in")).toBe("yes");
+      expect(out.checks.filter((c) => c.check === "claude version")).toHaveLength(1);
+      // No terminal: said, and not held against a worker that needs none.
+      expect(out.answer("a terminal session can run")).toBe(
+        `unknown (not needed by worker: sdk (${reason}))`,
+      );
+      expect(out.answer("engines block as committed")).toBe("yes (worker: sdk)");
+      expect(out.answer("a worker can start")).toBe("yes");
+      expect(out.ok, version).toBe(true);
+      expect(out.out).not.toContain("version is");
+    }
+    // The same machine with a terminal worker: the missing terminal is the verdict's.
+    const terminal = await doctor({
+      engines: { state: "committed", engines: { claude: { worker: "terminal" } } },
+      pty: { ok: false, reason },
+      preflight: () => ({ ok: false, reason }),
+    });
+    expect(terminal.answer("a terminal session can run")).toBe(`no (${reason})`);
+    expect(terminal.ok).toBe(false);
   });
 });

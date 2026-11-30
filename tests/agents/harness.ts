@@ -5,10 +5,13 @@
  *
  * These tests spend money and are not deterministic, so they only run when KODEL_AGENT_TESTS=1.
  */
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
+  constants,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -182,6 +185,8 @@ export function makeSandbox(
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   writeKodelShim(stateDir, dir);
+  // The program of `KODEL_AGENT_CLAUDE_BIN` (else `claude` from PATH), under its own name beside `kodel`.
+  engineUnderTest("claude", shimDir(stateDir), process.env, { version: false });
   return {
     dir,
     stateDir,
@@ -233,6 +238,175 @@ function writeKodelShim(stateDir: string, root: string): void {
     ].join("\n"),
   );
   chmodSync(file, 0o755);
+}
+
+// ── the engine under test (TASK-FHXB, D-8) ─────────────────────────────────────
+
+/**
+ * The engines a set of scenarios runs on: `KODEL_AGENT_ENGINES` (`claude,codex,opencode`), `claude` when it is not
+ * set. The same scenarios run on each one named.
+ */
+export function agentEngines(env: Record<string, string | undefined> = process.env): string[] {
+  const named = (env.KODEL_AGENT_ENGINES ?? "claude")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return [...new Set(named)];
+}
+
+/** The variable that names the program of an engine: `KODEL_AGENT_CLAUDE_BIN`, say. */
+export const engineBinVariable = (engine: string): string =>
+  `KODEL_AGENT_${engine.toUpperCase()}_BIN`;
+
+/** The program of an engine as given: the path of `KODEL_AGENT_<ENGINE>_BIN`, else the engine's own name. */
+export const engineBinOf = (
+  engine: string,
+  env: Record<string, string | undefined> = process.env,
+): string => {
+  const given = env[engineBinVariable(engine)]?.trim();
+  return given === undefined || given === "" ? engine : given;
+};
+
+const runnable = (path: string): boolean => {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Where a program given as a path or a bare name is: the path itself, or the first of that name on `PATH` outside
+ * `skip` (the folder the program is about to be placed in, which must not point at itself).
+ */
+export function resolveProgram(
+  bin: string,
+  path: string | undefined,
+  skip?: string,
+): string | undefined {
+  if (bin.includes("/")) return runnable(resolve(bin)) ? resolve(bin) : undefined;
+  for (const dir of (path ?? "").split(delimiter)) {
+    if (dir === "" || (skip !== undefined && resolve(dir) === resolve(skip))) continue;
+    const candidate = join(dir, bin);
+    if (runnable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** The version a program prints for `--version`: its first `x.y.z`, else its first line; nothing when it fails. */
+export function engineVersionOf(
+  program: string,
+  env: Record<string, string | undefined> = process.env,
+): { ok: true; version: string } | { ok: false; why: string } {
+  const answer = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 30_000, env });
+  if (answer.error !== undefined) return { ok: false, why: answer.error.message };
+  if (answer.status !== 0) {
+    return {
+      ok: false,
+      why: `${program} --version exited ${answer.status ?? answer.signal}: ${answer.stderr.trim().split("\n")[0] ?? ""}`,
+    };
+  }
+  const text = answer.stdout.trim();
+  const version = /\d+\.\d+\.\d+[0-9A-Za-z.+-]*/.exec(text)?.[0] ?? text.split("\n")[0] ?? "";
+  return version === ""
+    ? { ok: false, why: `${program} --version printed nothing` }
+    : { ok: true, version };
+}
+
+export type EngineUnderTest =
+  | {
+      ok: true;
+      engine: string;
+      /** The program as given (`KODEL_AGENT_<ENGINE>_BIN` or the engine's name). */
+      bin: string;
+      /** Where the given program is. */
+      program: string;
+      /** The engine's name in the session's own folder, first on its PATH: the program a session starts. */
+      placed: string;
+      /** What `<program> --version` said; absent when it was not asked. */
+      version?: string;
+    }
+  | { ok: false; engine: string; bin: string; reason: string };
+
+/**
+ * Puts the program of an engine, as given from outside, under the engine's own name into `binDir` (the folder that
+ * is first on the session's PATH, beside `kodel`), and reads its version. kodel itself knows nothing of the version
+ * or the variable: it finds the engine by its name on PATH, as it always does. Not ok, with the reason, when the
+ * program is not there or does not answer `--version`.
+ */
+export function engineUnderTest(
+  engine: string,
+  binDir: string,
+  env: Record<string, string | undefined> = process.env,
+  options: { version?: boolean } = {},
+): EngineUnderTest {
+  const bin = engineBinOf(engine, env);
+  const program = resolveProgram(bin, env.PATH, binDir);
+  if (program === undefined) {
+    const where = bin.includes("/") ? bin : `${bin} on PATH`;
+    return { ok: false, engine, bin, reason: `${engine} is not here: no program ${where}` };
+  }
+  mkdirSync(binDir, { recursive: true });
+  const placed = join(binDir, engine);
+  writeFileSync(placed, `#!/bin/sh\nexec "${program}" "$@"\n`);
+  chmodSync(placed, 0o755);
+  if (options.version === false) return { ok: true, engine, bin, program, placed };
+  const version = engineVersionOf(placed, sessionEnvOf(binDir, env));
+  if (!version.ok) {
+    return {
+      ok: false,
+      engine,
+      bin,
+      reason: `${engine} does not answer --version: ${version.why}`,
+    };
+  }
+  return { ok: true, engine, bin, program, placed, version: version.version };
+}
+
+/** An environment with `binDir` first on its PATH, as a session of the scenarios gets it. */
+export function sessionEnvOf(
+  binDir: string,
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  return { ...env, PATH: [binDir, env.PATH].filter(Boolean).join(delimiter) };
+}
+
+/** One line for the results: which engine, which version, which program. */
+export const engineLine = (found: EngineUnderTest): string =>
+  found.ok
+    ? `engine under test: ${found.engine} ${found.version ?? "?"} (${found.program})`
+    : `engine under test: ${found.engine} skipped: ${found.reason}`;
+
+/** The marker a scenario prints when the engine's subscription refused it (`run-stats.ts` reads it). */
+export { INCOMPLETE_MARK } from "./stats";
+
+/**
+ * Why a session's events say its engine hit a usage limit: a window used whole, or an error that says so. Nothing
+ * when they do not.
+ */
+export function usageLimitOf(
+  events: readonly { type: string; [key: string]: unknown }[],
+): string | undefined {
+  for (const event of events) {
+    if (event.type === "usage.limits" && Array.isArray(event.windows)) {
+      for (const window of event.windows as { name?: unknown; used?: unknown }[]) {
+        if (typeof window.used === "number" && window.used >= 1) {
+          return `the ${String(window.name ?? "usage")} limit is used up`;
+        }
+      }
+    }
+    const text =
+      event.type === "error"
+        ? event.message
+        : event.type === "message.completed"
+          ? event.text
+          : undefined;
+    if (typeof text === "string" && /usage limit reached|hit your limit/i.test(text)) {
+      return text.split("\n")[0]?.slice(0, 200);
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -486,7 +660,8 @@ export async function runAgentTurn(options: TurnOptions): Promise<AgentTurn> {
   ];
   const env = { ...agentEnv(sandbox.stateDir), ...options.env };
   env.PATH = [shimDir(sandbox.stateDir), env.PATH].filter(Boolean).join(delimiter);
-  const child: ChildProcess = spawn("claude", args, {
+  const placed = join(shimDir(sandbox.stateDir), "claude");
+  const child: ChildProcess = spawn(existsSync(placed) ? placed : "claude", args, {
     cwd: options.cwd ?? sandbox.dir,
     stdio: ["ignore", "pipe", "pipe"],
     env,

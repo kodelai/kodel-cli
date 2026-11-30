@@ -1439,6 +1439,7 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
         runId: "r_s",
         worker: "kw-r_s",
         terminal: true,
+        look: "attach",
         quietS: 1800,
         holdsWorker: true,
         holdsRun: true,

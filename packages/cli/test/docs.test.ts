@@ -6,8 +6,11 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { UNKNOWN_CONVERSATION_TEXT, WATCH_FAILED_TEXT, wakeText } from "@kodel-ai/local";
+import { NEWER_EVENTS_TEXT, SDK_TERMINAL_HELLO_BYE } from "@kodel-ai/pipeline-core";
 import { AGENT_READ_COMMANDS } from "../src/agent-commands";
 import { terminalRefusal, WORKER_PRINT_MIGRATION_LINE } from "../src/agent-profiles";
+import { sdkAttachHint } from "../src/claude-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 
 const REPO = join(import.meta.dir, "../../..");
@@ -148,5 +151,42 @@ describe("the docs name the keys of the manager's acting tools", () => {
       expect(text, doc).toContain("manager_start_task");
       expect(text, doc).toContain("manager_stop_agent");
     }
+  });
+});
+
+describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
+  test("fhxb_docs_spell_the_texts_of_the_sdk_worker", () => {
+    const engines = flat(read("docs/engines.md"));
+    const serve = flat(read("docs/serve.md"));
+    const formats = flat(read("docs/session-formats.md"));
+    // What `kodel agent attach` prints on a claude sdk session, as the docs quote it.
+    expect(engines).toContain(
+      sdkAttachHint({ name: "kw-<run>", session: "<id>", workdir: "<workdir>" }),
+    );
+    expect(engines).toContain("KODEL_AGENT_CLAUDE_BIN");
+    expect(engines).toContain("fixtures/engine-streams/");
+    expect(engines).toContain("scripts/take-engine-stream.mjs");
+    expect(engines).toContain("--engines claude,codex,opencode --repeat 3 --min-rate 0.66");
+    // The holder's message and the end of a watcher that fails.
+    expect(serve).toContain(wakeText("<run>", "<what>"));
+    expect(serve).toContain(WATCH_FAILED_TEXT);
+    // The format note: the feed, the one replacement of agent.json, what an older build does.
+    expect(formats).toContain(NEWER_EVENTS_TEXT);
+    expect(formats).toContain(UNKNOWN_CONVERSATION_TEXT);
+    expect(formats).toContain(String(SDK_TERMINAL_HELLO_BYE.text));
+    expect(formats).not.toContain("no build writes that yet");
+    for (const file of [
+      "session-sdk.json",
+      "status-running-sdk.json",
+      "status-exited-sdk.json",
+      "status-stopped-sdk.json",
+      "events-sdk.jsonl",
+      "agent-observed.json",
+    ]) {
+      expect(formats, file).toContain(file);
+    }
+    // AGENTS.md: the sdk background agent does not start kodel wait; its holder tells it.
+    expect(flat(agentsMd)).toContain("A background agent of `worker: sdk`");
+    expect(flat(read("docs/changes.md"))).toContain("`worker: sdk`");
   });
 });

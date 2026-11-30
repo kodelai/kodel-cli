@@ -1,10 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { processIdentity, resolveBase, sessionDirOf, sessionPlace } from "@kodel-ai/local";
-import { type SessionAdapter, SessionError, type SessionListEntry } from "@kodel-ai/pipeline-core";
+import {
+  processIdentity,
+  publishSession,
+  replaceRecord,
+  resolveBase,
+  sessionDirOf,
+  sessionPlace,
+} from "@kodel-ai/local";
+import {
+  encodeRecord,
+  type SessionAdapter,
+  SessionError,
+  type SessionListEntry,
+} from "@kodel-ai/pipeline-core";
 import {
   AGENT_HUMAN_COMMANDS,
   AGENT_READ_COMMANDS,
@@ -1110,4 +1123,226 @@ describe("a stop from the web page", () => {
     expect(stopLabel(web)).toBe("stopped (from the web page)");
     expect(stateLabel({ id: "a_000000001_abcd", status: web })).not.toContain("manager");
   });
+});
+
+describe("sdk sessions beside older builds (TASK-FHXB)", () => {
+  const place = () => sessionPlace({ base: resolveBase({ KODEL_STATE_DIR: state }), root: dir });
+  /** A folder as a build that knows a mode this one does not would leave it, with a live holder. */
+  const unknownMode = (id: string, holderPid: number) => {
+    const folder = sessionDirOf(place(), id);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const record = {
+      v: 1,
+      id,
+      name: "future",
+      mode: "hologram",
+      spec: { argv: ["claude"], cwd: dir, name: "future", mode: "hologram", envNames: [] },
+      started: Date.now(),
+      root: dir,
+    };
+    writeFileSync(join(folder, "session.json"), JSON.stringify(record));
+    replaceRecord(
+      join(folder, "status.json"),
+      encodeRecord("status", {
+        v: 1,
+        state: "running",
+        by: "holder",
+        holder: { pid: holderPid },
+        child: { pid: holderPid },
+        since: Date.now(),
+      }),
+    );
+    mkdirSync(place().namesDir, { recursive: true, mode: 0o700 });
+    const marker = join(place().namesDir, "future.json");
+    writeFileSync(marker, JSON.stringify({ v: 1, name: "future", id, started: record.started }));
+    return { folder, marker };
+  };
+
+  unixTest(
+    "fhxb_unknown_mode_is_one_unreadable_row",
+    async () => {
+      const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+      const id = "a_000000000_0f43";
+      const { folder } = unknownMode(id, holder.pid as number);
+      try {
+        const good = await cli(
+          { interactive: true },
+          "agent",
+          "exec",
+          "--name",
+          "plain",
+          "--",
+          "true",
+        );
+        expect(good.code, good.err).toBe(0);
+        const listed = await cli({ interactive: false }, "agent", "ls");
+        expect(listed.code, listed.err).toBe(0);
+        const rows = listed.out.trimEnd().split("\n").slice(1);
+        expect(rows.length).toBe(2);
+        expect(rows.filter((row) => row.includes("cannot be read"))).toEqual([
+          expect.stringMatching(new RegExp(`^${id}\\s+-\\s+unknown \\(cannot be read\\)\\s+-`)),
+        ]);
+        expect(rows.some((row) => row.includes("plain"))).toBe(true);
+        const json = JSON.parse(
+          (await cli({ interactive: false }, "agent", "ls", "--json")).out,
+        ) as SessionListEntry[];
+        expect(json.find((row) => row.id === id)).toEqual({
+          id,
+          status: { state: "lost" },
+          problem: "CANNOT_READ",
+        });
+      } finally {
+        holder.kill("SIGKILL");
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  unixTest(
+    "fhxb_unreadable_live_record_is_not_removed",
+    async () => {
+      const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+      const id = "a_000000000_0f70";
+      const { folder, marker } = unknownMode(id, holder.pid as number);
+      try {
+        const rm = await cli({ interactive: true }, "agent", "rm", id);
+        expect(rm.code).toBe(1);
+        expect(rm.err).toContain("STILL_RUNNING");
+        expect(rm.err).toContain(`session ${id} still runs; stop it first`);
+        const pruned = await cli({ interactive: true }, "agent", "prune");
+        expect(pruned.code, pruned.err).toBe(0);
+        expect(pruned.out).toBe("nothing to remove\n");
+        expect(existsSync(folder)).toBe(true);
+        // the name is not freed
+        expect(existsSync(marker)).toBe(true);
+      } finally {
+        holder.kill("SIGKILL");
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  unixTest(
+    "fhxb_finished_sdk_session_is_removed_whole",
+    async () => {
+      // the holder and the engine are gone; the folder holds the feed and the tail beside the records
+      const finished = (id: string, name: string) => {
+        const folder = sessionDirOf(place(), id);
+        mkdirSync(join(folder, ".."), { recursive: true, mode: 0o700 });
+        publishSession(
+          folder,
+          {
+            v: 1,
+            id,
+            name,
+            mode: "sdk",
+            spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
+            started: Date.now() - 60_000,
+            root: dir,
+          },
+          {
+            v: 1,
+            engine: "claude",
+            session: "00000000-0000-4000-8000-000000000000",
+            source: "chosen",
+          },
+        );
+        replaceRecord(
+          join(folder, "status.json"),
+          encodeRecord("status", {
+            v: 1,
+            state: "exited",
+            by: "holder",
+            holder: { pid: 2 ** 22 + 99 },
+            child: { pid: 2 ** 22 + 98 },
+            exitCode: 0,
+            since: Date.now() - 30_000,
+          }),
+        );
+        writeFileSync(
+          join(folder, "events.jsonl"),
+          `${JSON.stringify({ v: 1, seq: 1, ts: 1, type: "session.status", status: "idle" })}\n`,
+        );
+        writeFileSync(join(folder, "tail.txt"), "idle\n");
+        return folder;
+      };
+      const one = finished("a_000000000_0f71", "sdk-one");
+      const listed = await cli({ interactive: false }, "agent", "ls");
+      expect(listed.out).toMatch(/a_000000000_0f71\s+sdk-one\s+exited \(0\)\s+sdk\s+claude/);
+      const rm = await cli({ interactive: true }, "agent", "rm", "a_000000000_0f71");
+      expect(rm.code, rm.err).toBe(0);
+      expect(existsSync(one)).toBe(false);
+      const two = finished("a_000000000_0f72", "sdk-two");
+      const pruned = await cli({ interactive: true }, "agent", "prune");
+      expect(pruned.code, pruned.err).toBe(0);
+      expect(pruned.out).toContain("removed 1 of 1");
+      expect(existsSync(two)).toBe(false);
+      // that `take-session-fixtures --check` knows the files of an sdk session is the holder's part
+    },
+    30_000,
+  );
+
+  unixTest(
+    "fhxb_attach_on_claude_sdk_explains_the_handover",
+    async () => {
+      const id = "a_000000000_0f81";
+      const name = "kw-r_0mx0abcde_q1w2";
+      const conversation = "0b9f2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
+      const folder = sessionDirOf(place(), id);
+      mkdirSync(join(folder, ".."), { recursive: true, mode: 0o700 });
+      publishSession(
+        folder,
+        {
+          v: 1,
+          id,
+          name,
+          mode: "sdk",
+          spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
+          started: Date.now() - 60_000,
+          root: dir,
+        },
+        { v: 1, engine: "claude", session: conversation, source: "chosen" },
+      );
+      replaceRecord(
+        join(folder, "status.json"),
+        encodeRecord("status", {
+          v: 1,
+          state: "exited",
+          by: "holder",
+          holder: { pid: 2 ** 22 + 97 },
+          child: { pid: 2 ** 22 + 96 },
+          exitCode: 0,
+          since: Date.now() - 30_000,
+        }),
+      );
+      writeFileSync(join(folder, "tail.txt"), "turn 1 started (start)\nidle\n");
+
+      // `agent ls` names the mode.
+      const listed = await cli({ interactive: false }, "agent", "ls");
+      expect(listed.out).toMatch(new RegExp(`${id}\\s+${name}\\s+exited \\(0\\)\\s+sdk\\s+claude`));
+      // `attach` has no terminal to connect: it says how a person takes the conversation over.
+      const attached = await cli({ interactive: true }, "agent", "attach", name);
+      expect(attached.code).toBe(1);
+      expect(attached.err).toContain(
+        `${name} is driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop ${name}, then claude --resume ${conversation} in ${dir}. kodel agent logs ${name} shows what it does`,
+      );
+      // The session has one stream: its readable feed.
+      const stdout = await cli({ interactive: false }, "agent", "logs", name, "--stdout");
+      expect(stdout.code).toBe(1);
+      expect(stdout.err).toContain(
+        `UNSUPPORTED: session ${id} is driven over a protocol: it has one stream`,
+      );
+      const both = await cli({ interactive: false }, "agent", "logs", name);
+      expect(both.code, both.err).toBe(0);
+      expect(both.out).toBe("turn 1 started (start)\nidle\n");
+      // The listing names the folder of an sdk session for the handover, and only of one.
+      const json = JSON.parse(
+        (await cli({ interactive: false }, "agent", "ls", "--json")).out,
+      ) as SessionListEntry[];
+      expect(json.find((row) => row.id === id)?.cwd).toBe(dir);
+    },
+    30_000,
+  );
 });

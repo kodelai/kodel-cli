@@ -214,8 +214,16 @@ export interface ServeWorkerView {
   stopped?: boolean;
   /** The session is over while its process still runs without a holder (`kodel agent ls`: "child still runs"). */
   childAlive?: boolean;
-  /** A session in a terminal of its own: it stays alive at a wait, so its end at one is no death (T-47). */
+  /**
+   * The session stays alive at a wait (T-47), so its end at one is no death: one in a terminal of its own, or one
+   * kodel drives over the agent's protocol (`worker: sdk`, TASK-FHXB).
+   */
   terminal?: boolean;
+  /**
+   * How a person looks at it, for the texts: `attach` (a terminal of its own) or `logs` (no terminal). Absent:
+   * `attach` for a `terminal` one, else `logs`.
+   */
+  look?: "attach" | "logs";
   /** How the record ended: its reason (`stopped`, `timeout`, `holder_error`, `holder_gone`, …), or `signal`. */
   endedBy?: string;
   /** The agent keeps writing to its terminal while idle: output is no sign of work, only engine calls are. */

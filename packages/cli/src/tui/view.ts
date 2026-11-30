@@ -136,9 +136,11 @@ import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "./tasks-load";
 import {
   endedWord,
   NOT_GONE_ON_LINE,
+  NOT_GONE_ON_SDK_LINE,
   type ResumeOffer,
   resumeOffer,
   STALLED_LINE,
+  STALLED_SDK_LINE,
   WAITS_WITH_YOU_LINE,
 } from "./worker-resume";
 
@@ -861,6 +863,13 @@ function openKey(m: Model): Model {
   const w = m.workers[s.id];
   if (w === undefined) return { ...m, notice: "Nothing to open: no agent of kodel on this run." };
   const name = plain(w.name);
+  if (w.mode === "sdk") {
+    // D-13: the card shows its feed; nothing here types into it or controls it.
+    return {
+      ...m,
+      notice: `Nothing to open: ${name} has no terminal (worker: sdk): kodel agent logs ${name}`,
+    };
+  }
   if (w.terminal !== true) {
     return {
       ...m,
@@ -977,8 +986,12 @@ function workerTag(m: Model, s: Session): string | undefined {
   if (isServeResumesLine(offer?.line)) return `${WORKER_MARK} serve resumes`;
   if (offer?.line === "agent waiting for you") return `${WORKER_MARK} for you`;
   if (offer?.line === WAITS_WITH_YOU_LINE) return `${WORKER_MARK} with you`;
-  if (offer?.line === STALLED_LINE) return `${WORKER_MARK} stalled`;
-  if (offer?.line === NOT_GONE_ON_LINE) return `${WORKER_MARK} not moving`;
+  if (offer?.line === STALLED_LINE || offer?.line === STALLED_SDK_LINE) {
+    return `${WORKER_MARK} stalled`;
+  }
+  if (offer?.line === NOT_GONE_ON_LINE || offer?.line === NOT_GONE_ON_SDK_LINE) {
+    return `${WORKER_MARK} not moving`;
+  }
   if (w.state === "killed")
     return `${WORKER_MARK} ${w.label.startsWith("stopped") ? "stopped" : "killed"}`;
   return `${WORKER_MARK} ${w.state}`;
@@ -987,7 +1000,14 @@ function workerTag(m: Model, s: Session): string | undefined {
 function workerStyle(m: Model, s: Session, line: string): string {
   if (m.offers[s.id]?.offer !== undefined) return bold(green(line));
   if (line === "agent waiting for you") return yellow(line);
-  if (line === STALLED_LINE || line === NOT_GONE_ON_LINE) return yellow(line);
+  if (
+    line === STALLED_LINE ||
+    line === NOT_GONE_ON_LINE ||
+    line === STALLED_SDK_LINE ||
+    line === NOT_GONE_ON_SDK_LINE
+  ) {
+    return yellow(line);
+  }
   if (line === WAITS_WITH_YOU_LINE) return cyan(line);
   if (
     line.startsWith("agent starting") ||

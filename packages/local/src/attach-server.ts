@@ -389,6 +389,14 @@ export class AttachServer {
         });
         return;
       }
+      // A client of an sdk session speaks another protocol over the same frames: a terminal serves it nothing.
+      if (hello.mode === "sdk") {
+        this.drop(client, {
+          reason: "protocol",
+          text: "this session is a terminal: it has no stream of events",
+        });
+        return;
+      }
       client.cancelHello();
       client.state = "ready";
       if (hello.size) {

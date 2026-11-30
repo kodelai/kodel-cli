@@ -83,6 +83,12 @@ This repository adds these rules:
   background) and end your turn, whatever `agent_hints.wait` says for other agents, and you go on when it
   reports. You cannot decide: your server serves no decision tool, and the person's commands refuse inside
   your session (`docs/decisions.md`).
+- A background agent of `worker: sdk` (`docs/engines.md`) is driven by kodel over its engine's own protocol, with
+  no terminal, and lives at a gate like one in a terminal. It never starts `kodel wait`, and no answer of its
+  server names one (its deny list refuses it too): at a `waiting` answer you tell what waits and end your turn, and
+  you stay alive. Your holder watches the run and, after the person's decision, gives you one message
+  (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
+  from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
 
 A step may keep a file with the run instead of in the project (a plan, a screenshot) with
 `pipeline_attachment_write`; a pipeline can require one with an `attachment` check, and the person sees

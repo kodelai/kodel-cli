@@ -14,13 +14,20 @@ export interface TestResult {
 
 export interface RunRecord {
   model: string;
+  /** The engine of the sdk scenarios (`--engines`), and the version its program printed. */
+  engine?: string;
+  version?: string;
   run: number;
   results: TestResult[];
+  /** Why the run is incomplete (the engine's subscription refused it): never counted as green. */
+  incomplete?: string;
 }
 
 export interface Row {
   name: string;
   model: string;
+  engine?: string;
+  version?: string;
   runs: number;
   passes: number;
   /** passes over runs that were not skipped, 0..1; `undefined` when every run was skipped. */
@@ -57,24 +64,42 @@ export function dedupe(results: TestResult[]): TestResult[] {
   return [...byName.values()];
 }
 
+/** The column of a row: the engine and its version when the run had them, and the model. */
+export const columnOf = (row: Pick<Row, "model" | "engine" | "version">): string =>
+  [row.engine, row.version, row.model].filter((part) => part !== undefined).join(" ");
+
+/** One row per scenario × engine × version × model. */
 export function aggregate(records: RunRecord[]): Row[] {
-  const groups = new Map<string, { name: string; model: string; results: TestResult[] }>();
+  const groups = new Map<
+    string,
+    { name: string; model: string; engine?: string; version?: string; results: TestResult[] }
+  >();
   for (const record of records) {
     for (const result of dedupe(record.results)) {
-      const key = `${record.model}\u0000${result.name}`;
-      const group = groups.get(key) ?? { name: result.name, model: record.model, results: [] };
+      const key = [record.engine ?? "", record.version ?? "", record.model, result.name].join(
+        "\u0000",
+      );
+      const group = groups.get(key) ?? {
+        name: result.name,
+        model: record.model,
+        ...(record.engine === undefined ? {} : { engine: record.engine }),
+        ...(record.version === undefined ? {} : { version: record.version }),
+        results: [],
+      };
       group.results.push(result);
       groups.set(key, group);
     }
   }
   return [...groups.values()]
-    .map(({ name, model, results }): Row => {
+    .map(({ name, model, engine, version, results }): Row => {
       const counted = results.filter((r) => r.verdict !== "skip");
       const passed = counted.filter((r) => r.verdict === "pass");
       const timed = passed.filter((r) => r.ms !== undefined);
       return {
         name,
         model,
+        ...(engine === undefined ? {} : { engine }),
+        ...(version === undefined ? {} : { version }),
         runs: counted.length,
         passes: passed.length,
         rate: counted.length === 0 ? undefined : passed.length / counted.length,
@@ -84,7 +109,7 @@ export function aggregate(records: RunRecord[]): Row[] {
             : timed.reduce((sum, r) => sum + (r.ms ?? 0), 0) / timed.length / 1000,
       };
     })
-    .sort((a, b) => a.name.localeCompare(b.name) || a.model.localeCompare(b.model));
+    .sort((a, b) => a.name.localeCompare(b.name) || columnOf(a).localeCompare(columnOf(b)));
 }
 
 /** A table for a terminal, the least reliable scenarios first. */
@@ -98,8 +123,10 @@ export function formatTable(rows: Row[]): string {
     const time = row.mean_s === undefined ? "" : `  ${Math.round(row.mean_s)} s`;
     return `${rate}${percent}${time}`;
   };
-  const width = Math.max(8, ...ordered.map((r) => r.model.length));
-  const lines = ordered.map((r) => `${r.model.padEnd(width)}  ${cell(r).padEnd(18)}  ${r.name}`);
+  const width = Math.max(8, ...ordered.map((r) => columnOf(r).length));
+  const lines = ordered.map(
+    (r) => `${columnOf(r).padEnd(width)}  ${cell(r).padEnd(18)}  ${r.name}`,
+  );
   return `${lines.join("\n")}\n`;
 }
 
@@ -117,10 +144,35 @@ export function neverRun(rows: Row[]): Row[] {
 }
 
 /** A run of the test command that left nothing to count (it crashed, or timed out), as a failure. */
-export function crashed(model: string, run: number, detail: string): RunRecord {
+export function crashed(
+  model: string,
+  run: number,
+  detail: string,
+  column: Pick<RunRecord, "engine" | "version"> = {},
+): RunRecord {
   return {
     model,
+    ...column,
     run,
     results: [{ name: `(the test command itself) ${detail}`, verdict: "fail" }],
   };
 }
+
+/**
+ * What a scenario prints when the engine's subscription refused it (`KODEL_AGENT_INCOMPLETE: <why>`): the run is
+ * then incomplete, not green, whatever its verdicts say.
+ */
+export const INCOMPLETE_MARK = "KODEL_AGENT_INCOMPLETE:";
+
+/** Why the output of a run says it is incomplete, or nothing. */
+export function incompleteOf(text: string): string | undefined {
+  for (const line of text.split("\n")) {
+    const at = line.indexOf(INCOMPLETE_MARK);
+    if (at >= 0) return line.slice(at + INCOMPLETE_MARK.length).trim() || "incomplete";
+  }
+  return undefined;
+}
+
+/** The runs that are incomplete. */
+export const incompleteRuns = (records: readonly RunRecord[]): RunRecord[] =>
+  records.filter((r) => r.incomplete !== undefined);

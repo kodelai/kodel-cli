@@ -211,6 +211,52 @@ export function workerWaitCommand(input: Omit<McpConfigInput, "waitCommand">): s
   ].join(" ");
 }
 
+/**
+ * How long one watcher of an sdk session watches (`kodel wait --timeout`): the holder starts it again when it gives
+ * up, so a watcher left behind by a holder that was killed ends within this long (TASK-FHXB, AC-19).
+ */
+export const WORKER_WATCH_TIMEOUT_S = 600;
+
+/**
+ * The argv of the watcher of an sdk session: `kodel wait <run> --json --timeout 600` by this very build and the
+ * project's root, as the wait command of a terminal worker spells them. No shell: the state base the starter has
+ * goes into the watcher's environment (`workerWatchEnv`), not into a word of the command.
+ */
+export function workerWatchArgv(
+  input: Omit<McpConfigInput, "waitCommand">,
+  runId: string,
+): string[] {
+  return [
+    input.exec,
+    ...input.args,
+    "--root",
+    input.root,
+    "wait",
+    runId,
+    "--json",
+    "--timeout",
+    String(WORKER_WATCH_TIMEOUT_S),
+  ];
+}
+
+/** The watcher's environment: the agent's own (no `KODEL_*`), and the starter's state base when it has one. */
+export function workerWatchEnv(
+  agentEnv: Record<string, string>,
+  stateDir: string | undefined,
+): Record<string, string> {
+  return {
+    ...agentEnv,
+    ...(stateDir === undefined || stateDir === "" ? {} : { KODEL_STATE_DIR: stateDir }),
+  };
+}
+
+/** What `kodel agent attach` says of a claude sdk session: it has no terminal, and how a person takes it over. */
+export function sdkAttachHint(input: { name: string; session?: string; workdir?: string }): string {
+  const resume =
+    input.session === undefined ? `${CLAUDE} --resume <id>` : `${CLAUDE} --resume ${input.session}`;
+  return `${input.name} is driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop ${input.name}, then ${resume} in ${input.workdir ?? "its folder"}. kodel agent logs ${input.name} shows what it does`;
+}
+
 /** Whether a `Bash(<glob>)` pattern covers a command: `*` is any text, the rest is literal. */
 function bashPatternMatches(pattern: string, command: string): boolean {
   const glob = /^Bash\((.*)\)$/s.exec(pattern)?.[1];
@@ -333,29 +379,89 @@ export function sessionArgv(input: ProfileSessionArgv): string[] {
   ];
 }
 
-/** kodel's own elements of a worker argv: how many values follow, the one value allowed, and whose it is. */
-const FIXED: Readonly<
-  Record<string, { values: 0 | 1; only?: string | RegExp; mechanism?: WorkerMechanism }>
-> = {
-  "-p": { values: 1, mechanism: "print" },
-  "--output-format": { values: 1, only: "stream-json", mechanism: "print" },
-  "--verbose": { values: 0, mechanism: "print" },
-  "--session-id": { values: 1, only: UUID },
-  "--resume": { values: 1, only: UUID },
-  "--mcp-config": { values: 1 },
-  "--strict-mcp-config": { values: 0 },
-  "--permission-mode": { values: 1, only: "dontAsk" },
-  "--allowedTools": { values: 1 },
-  "--disallowedTools": { values: 1 },
+/**
+ * The argv of a worker driven by kodel over claude's own protocol (`worker: sdk`, TASK-FHXB): a print process that
+ * reads its turns as stream-json on its input and writes every event (partial text too) as stream-json; a prompt
+ * nobody would answer is refused by claude at once (`--permission-prompts none`, claude 2.1.332), and whatever it
+ * still asks over the protocol the holder refuses. The same server, lists and strict MCP config as the print
+ * worker; no prompt in the argv (the holder sends each turn). `auto` and `--model` only here.
+ */
+export function sdkWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism" | "command">): string[] {
+  return [
+    CLAUDE,
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompts",
+    "none",
+    ...conversation(input),
+    "--mcp-config",
+    input.mcpConfig,
+    "--strict-mcp-config",
+    "--permission-mode",
+    input.permissions ?? "dontAsk",
+    ...(input.model === undefined ? [] : ["--model", input.model]),
+    "--allowedTools",
+    input.allowed.join(","),
+    "--disallowedTools",
+    input.denied.join(","),
+  ];
+}
+
+interface FixedElement {
+  /** How many values follow it. */
+  values: 0 | 1;
+  /** The one value (or the values) kodel gives it. */
+  only?: string | RegExp;
+}
+
+const EVERY = (element: FixedElement): Partial<Record<WorkerMechanism, FixedElement>> => ({
+  terminal: element,
+  print: element,
+  sdk: element,
+});
+
+/** kodel's own elements of a worker argv, by the mechanism they belong to: how many values follow, and which. */
+const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElement>>>> = {
+  // A print worker's prompt follows `-p`; an sdk worker's comes over its input.
+  "-p": { print: { values: 1 }, sdk: { values: 0 } },
+  "--input-format": { sdk: { values: 1, only: "stream-json" } },
+  "--output-format": {
+    print: { values: 1, only: "stream-json" },
+    sdk: { values: 1, only: "stream-json" },
+  },
+  "--verbose": { print: { values: 0 }, sdk: { values: 0 } },
+  "--include-partial-messages": { sdk: { values: 0 } },
+  "--permission-prompts": { sdk: { values: 1, only: "none" } },
+  "--session-id": EVERY({ values: 1, only: UUID }),
+  "--resume": EVERY({ values: 1, only: UUID }),
+  "--mcp-config": EVERY({ values: 1 }),
+  "--strict-mcp-config": EVERY({ values: 0 }),
+  "--permission-mode": {
+    terminal: { values: 1, only: "dontAsk" },
+    print: { values: 1, only: "dontAsk" },
+    sdk: { values: 1, only: /^(dontAsk|auto)$/ },
+  },
+  // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
+  "--model": { sdk: { values: 1, only: /^[^-]/ } },
+  "--allowedTools": EVERY({ values: 1 }),
+  "--disallowedTools": EVERY({ values: 1 }),
 };
 
 /** What every worker argv holds, whatever else it has: without one of these the lists do not hold. */
 const REQUIRED = ["--mcp-config", "--strict-mcp-config", "--permission-mode", "--disallowedTools"];
 
+/** What an sdk argv holds besides: without these claude would wait for a prompt nobody answers, or read no turn. */
+const SDK_REQUIRED = ["-p", "--input-format", "--output-format", "--permission-prompts"];
+
 /**
  * Reads a built worker argv back, before the start: why it must not be started, or nothing. Every
- * element is the program, one of kodel's own fixed elements with its value, or (in a terminal) a flag
- * `terminal.command` may add with its value, and the prompt alone after `--`.
+ * element is the program, one of kodel's own fixed elements of its mechanism with its value, or (in a terminal) a
+ * flag `terminal.command` may add with its value, and the prompt alone after `--` (an sdk argv has none).
  */
 export function workerArgvProblem(
   argv: readonly string[],
@@ -378,11 +484,9 @@ export function workerArgvProblem(
       prompt = true;
       break;
     }
-    const fixed = Object.hasOwn(FIXED, element) ? FIXED[element] : undefined;
+    const entry = Object.hasOwn(FIXED, element) ? FIXED[element] : undefined;
+    const fixed = entry?.[expected.mechanism];
     if (fixed !== undefined) {
-      if (fixed.mechanism !== undefined && fixed.mechanism !== expected.mechanism) {
-        return `${at(i)} belongs to a ${fixed.mechanism} worker`;
-      }
       if (seen.has(element)) return `${at(i)} is there twice`;
       seen.add(element);
       if (fixed.values === 1) {
@@ -406,13 +510,19 @@ export function workerArgvProblem(
         continue;
       }
     }
+    // A flag a person may add in a terminal (`--model`) is named as such, not as kodel's own of another mechanism.
+    if (entry !== undefined && !TERMINAL_FLAGS.includes(element)) {
+      const owners = Object.keys(entry).map((mechanism) => `${mechanism} worker`);
+      return `${at(i)} belongs to a ${owners.join(" or ")}`;
+    }
     return `${at(i)} is not the program, an element of kodel's own, or an allowed flag with its value`;
   }
-  if (!prompt) return "the prompt is missing";
+  if (expected.mechanism !== "sdk" && !prompt) return "the prompt is missing";
   if (seen.has("--session-id") && seen.has("--resume")) {
     return "both --session-id and --resume are there";
   }
-  const missing = REQUIRED.find((flag) => !seen.has(flag));
+  const required = expected.mechanism === "sdk" ? [...REQUIRED, ...SDK_REQUIRED] : REQUIRED;
+  const missing = required.find((flag) => !seen.has(flag));
   return missing === undefined ? undefined : `${missing} is missing`;
 }
 /** A worker whose server did not start has Bash and Edit and no kodel tool: it must not go on without them. */
@@ -623,9 +733,14 @@ export const claudeProfile: AgentProfile = {
   idleWrites: false,
   // `--resume` continues a print conversation in a terminal and the reverse (spike criterion 9).
   resumeAcrossModes: true,
+  mechanisms: ["terminal", "print", "sdk"],
   wait: "background",
   workerArgv: ({ mechanism, ...input }) =>
-    mechanism === "terminal" ? terminalWorkerArgv(input) : workerArgv(input),
+    mechanism === "terminal"
+      ? terminalWorkerArgv(input)
+      : mechanism === "sdk"
+        ? sdkWorkerArgv(input)
+        : workerArgv(input),
   sessionArgv,
   workerArgvProblem,
   mcpConfig: workerMcpConfig,
@@ -639,5 +754,6 @@ export const claudeProfile: AgentProfile = {
   sessionIdOf,
   authProbe,
   trustProbe,
+  attachHint: sdkAttachHint,
   digest,
 };

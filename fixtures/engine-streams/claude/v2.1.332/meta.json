@@ -1,0 +1,13 @@
+{
+  "engine": "claude",
+  "version": "2.1.332",
+  "taken": "2026-11-30",
+  "source": "hand-written, retake with scripts/take-engine-stream.mjs",
+  "format": "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths and tokens are masked; text went through kodel's redaction.",
+  "scenarios": [
+    "gate",
+    "interrupt",
+    "permission",
+    "unknown"
+  ]
+}

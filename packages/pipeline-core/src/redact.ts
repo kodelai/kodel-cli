@@ -149,3 +149,176 @@ export function compileRules(custom: { name: string; pattern: string }[]): Redac
     }
   });
 }
+
+const utf8 = new TextEncoder();
+const utf8Length = (text: string): number => utf8.encode(text).length;
+
+/** The most a completed text (a message, a tool's summary, an error) carries after it was redacted. */
+export const COMPLETED_TEXT_LIMIT = 32 * 1024;
+
+/** The longest prefix of `text` that is at most `limit` bytes of UTF-8 and cuts no character. */
+const cutToBytes = (text: string, limit: number): string => {
+  const bytes = utf8.encode(text);
+  if (bytes.length <= limit) return text;
+  let end = limit;
+  // a continuation byte (10xxxxxx) is inside a character: step back to its first byte
+  while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end));
+};
+
+/**
+ * A completed text as it may leave the holder (TASK-FHXB): redacted whole, then cut to `limit` bytes. The cut
+ * comes after the redaction, so it can neither split a secret nor leave half of one.
+ */
+export function redactCompleted(
+  text: string,
+  extra: RedactRule[] = [],
+  limit: number = COMPLETED_TEXT_LIMIT,
+): { text: string; truncated?: true } {
+  const redacted = redactText(text, extra);
+  const cut = cutToBytes(redacted, limit);
+  return cut.length === redacted.length ? { text: cut } : { text: cut, truncated: true };
+}
+
+/** The least a stream keeps back before the end of what arrived. */
+export const STREAM_MIN_MARGIN = 1024;
+/** Unreleased text of one stream past which no more of it is released at all (the completed event carries it). */
+export const STREAM_HOLD_LIMIT = 64 * 1024;
+/** How many places to cut a release tries before it waits for more text. */
+const STREAM_CUT_TRIES = 8;
+/** Characters a stream must grow by before a search that found no place to cut is made again. */
+const STREAM_RETRY_GROWTH = 64;
+
+/** The margin a stream keeps: 1024 bytes, or the longest secret of the environment and one more. */
+export const streamMargin = (secretLengths: readonly number[]): number =>
+  Math.max(STREAM_MIN_MARGIN, ...secretLengths.map((length) => length + 1));
+
+export interface StreamRedactor {
+  /** Takes raw text of the stream; returns what may be released now, redacted (often nothing). */
+  push(chunk: string): string;
+  /** The end of the stream: what is left, redacted whole. Nothing once the stream has `stopped`. */
+  flush(): string;
+  /** The stream held `STREAM_HOLD_LIMIT` unreleased: nothing more of it is released, nothing more is kept. */
+  stopped(): boolean;
+  /** Characters kept and not released yet. */
+  held(): number;
+}
+
+const WHITESPACE = /\s/;
+
+/**
+ * Streamed text (`*.delta`, for live readers only) released piece by piece under the one rule of the holder
+ * (TASK-FHXB): a piece ends at a place that (1) is a whitespace character, (2) stands at least `margin` before the
+ * end of what arrived, and (3) cuts no match: the redaction of the whole equals the redactions of the two parts
+ * put together. Otherwise the place moves back, and when none fits the text waits. A private key header that has
+ * no footer yet holds everything from it on. Once `STREAM_HOLD_LIMIT` bytes wait unreleased the stream stops:
+ * what is held is dropped and nothing more of it goes out (the completed text, redacted whole, comes with the
+ * completed event). The margin is counted in UTF-16 units, never more than the bytes it stands for.
+ */
+export function streamRedactor(
+  extra: RedactRule[] = [],
+  margin: number = STREAM_MIN_MARGIN,
+): StreamRedactor {
+  let buffer = "";
+  let stopped = false;
+  // A failed search is not repeated for every small delta: only once the text grew by this much more.
+  let triedAt = -STREAM_RETRY_GROWTH;
+  const release = (): string => {
+    if (buffer.length - triedAt < STREAM_RETRY_GROWTH) return "";
+    // nothing at or after an open private key header may go
+    let limit = buffer.length - margin;
+    const header = openKeyHeader(buffer);
+    if (header !== undefined) limit = Math.min(limit, header);
+    let whole: string | undefined;
+    let tries = 0;
+    for (let at = limit - 1; at >= 0 && tries < STREAM_CUT_TRIES; at--) {
+      if (!WHITESPACE.test(buffer[at] as string)) continue;
+      tries++;
+      whole ??= redactText(buffer, extra);
+      const left = buffer.slice(0, at + 1);
+      const right = buffer.slice(at + 1);
+      const redactedLeft = redactText(left, extra);
+      if (redactedLeft + redactText(right, extra) !== whole) continue;
+      buffer = right;
+      triedAt = -STREAM_RETRY_GROWTH;
+      return redactedLeft;
+    }
+    triedAt = buffer.length;
+    return "";
+  };
+  return {
+    push(chunk) {
+      if (stopped) return "";
+      buffer += chunk;
+      const out = release();
+      if (utf8Length(buffer) >= STREAM_HOLD_LIMIT) {
+        stopped = true;
+        buffer = "";
+      }
+      return out;
+    },
+    flush() {
+      if (stopped) return "";
+      const out = redactText(buffer, extra);
+      buffer = "";
+      return out;
+    },
+    stopped: () => stopped,
+    held: () => buffer.length,
+  };
+}
+
+const KEY_HEADER = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+
+/** Where the first private key header with no footer after it starts, if there is one. */
+const openKeyHeader = (text: string): number | undefined => {
+  let open: number | undefined;
+  for (const match of text.matchAll(KEY_HEADER)) {
+    const after = text.slice((match.index ?? 0) + match[0].length);
+    if (!PRIVATE_KEY_END.test(after)) {
+      open = match.index;
+      break;
+    }
+  }
+  return open;
+};
+
+/** The most one raw event of the native channel may be, redacted. */
+export const NATIVE_EVENT_LIMIT = 32 * 1024;
+
+/** Every string redacted whole, keys too: a raw event of an engine names nothing kodel can trust. */
+const redactAll = (value: unknown, extra: RedactRule[]): unknown => {
+  if (typeof value === "string") return redactText(value, extra);
+  if (Array.isArray(value)) return value.map((v) => redactAll(v, extra));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [redactText(k, extra), redactAll(v, extra)]),
+    );
+  }
+  return value;
+};
+
+/**
+ * A raw event of the engine as the native channel may release it (D-12), or `undefined`. Only a kind the engine's
+ * adapter calls whole (`isWhole`: the event carries a finished value, not a part of a text) is released; any
+ * other kind, partial or unknown (a newer engine), is not. Every string is redacted whole, and an event longer
+ * than `NATIVE_EVENT_LIMIT` is not released.
+ */
+export function redactNativeEvent(
+  raw: unknown,
+  isWhole: (raw: Record<string, unknown>) => boolean,
+  extra: RedactRule[] = [],
+): Record<string, unknown> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const event = raw as Record<string, unknown>;
+  if (!isWhole(event)) return undefined;
+  let size: number;
+  try {
+    size = utf8Length(JSON.stringify(event));
+  } catch {
+    return undefined; // a cycle or a value JSON cannot carry
+  }
+  if (size > NATIVE_EVENT_LIMIT) return undefined;
+  const redacted = redactAll(event, extra) as Record<string, unknown>;
+  return utf8Length(JSON.stringify(redacted)) > NATIVE_EVENT_LIMIT ? undefined : redacted;
+}

@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   aggregate,
+  columnOf,
   crashed,
   dedupe,
   formatTable,
+  INCOMPLETE_MARK,
+  incompleteOf,
+  incompleteRuns,
   neverRun,
   parseBunOutput,
   type RunRecord,
@@ -142,5 +146,48 @@ describe("what makes a nightly run honest", () => {
     ]);
     expect(neverRun(rows).map((r) => r.name)).toEqual(["a"]);
     expect(unreliable(rows)).toEqual([]); // so "nothing was unreliable" alone would pass a skipped night
+  });
+});
+
+describe("the sdk scenarios by engine and version (TASK-FHXB, TC-63)", () => {
+  const on = (engine: string, version: string, n: number, verdict: "pass" | "fail") =>
+    ({
+      model: "sonnet",
+      engine,
+      version,
+      run: n,
+      results: [{ name: "fhxb_eval_sdk_run_through_a_gate", verdict }],
+    }) satisfies RunRecord;
+
+  test("fhxb_stats_row_is_scenario_by_engine_and_version", () => {
+    const rows = aggregate([
+      on("claude", "2.1.332", 1, "pass"),
+      on("claude", "2.1.332", 2, "fail"),
+      on("claude", "2.1.400", 1, "pass"),
+      on("codex", "0.165.0", 1, "pass"),
+    ]);
+    expect(rows.map((r) => [columnOf(r), r.passes, r.runs])).toEqual([
+      ["claude 2.1.332 sonnet", 1, 2],
+      ["claude 2.1.400 sonnet", 1, 1],
+      ["codex 0.165.0 sonnet", 1, 1],
+    ]);
+    expect(formatTable(rows)).toContain("claude 2.1.332 sonnet  1/2 (50%)");
+    // A record without an engine keeps the old column: the model alone.
+    expect(columnOf({ model: "opus" })).toBe("opus");
+    expect(crashed("sonnet", 1, "x", { engine: "codex", version: "0.165.0" })).toMatchObject({
+      engine: "codex",
+      version: "0.165.0",
+    });
+  });
+
+  test("fhxb_stats_used_up_subscription_makes_the_run_incomplete", () => {
+    const output = `(pass) a [1.00ms]\n${INCOMPLETE_MARK} claude: the five_hour limit is used up\n`;
+    expect(incompleteOf(output)).toBe("claude: the five_hour limit is used up");
+    expect(incompleteOf("(pass) a [1.00ms]\n")).toBeUndefined();
+    const records: RunRecord[] = [
+      { ...on("claude", "2.1.332", 1, "pass"), incomplete: "claude: the limit is used up" },
+      on("claude", "2.1.332", 2, "pass"),
+    ];
+    expect(incompleteRuns(records)).toHaveLength(1);
   });
 });

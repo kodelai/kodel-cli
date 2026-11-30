@@ -39,6 +39,7 @@ export * from "./session";
 export * from "./session-frames";
 export * from "./session-socket-path";
 export * from "./session-terminal";
+export * from "./sessions/events";
 export * from "./sessions/records";
 export * from "./slug";
 export * from "./task-service";

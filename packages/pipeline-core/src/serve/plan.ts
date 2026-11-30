@@ -198,8 +198,10 @@ export interface ServePlan {
   stalled: {
     runId: string;
     worker: string;
-    /** In a terminal of its own (`kodel agent attach` opens it); a print worker has none. */
+    /** It stays alive at a wait (a terminal of its own, or `worker: sdk`); a print worker does not. */
     terminal: boolean;
+    /** How a person looks at it: `kodel agent attach` for a terminal of its own, else `kodel agent logs`. */
+    look: "attach" | "logs";
     quietS: number;
     holdsWorker: boolean;
     holdsRun: boolean;
@@ -299,6 +301,16 @@ function holdsWorker(worker: ServeWorkerView | undefined, run?: { idleAtWait?: b
   if (!isLive(worker)) return false;
   return !(worker.terminal === true && worker.state === "running" && run?.idleAtWait === true);
 }
+
+/** How a person looks at a worker: its own `look`, else `attach` for one in a terminal and `logs` for one without. */
+export const lookOf = (worker: ServeWorkerView): "attach" | "logs" =>
+  worker.look ?? (worker.terminal === true ? "attach" : "logs");
+
+/** The words that send a person to a live worker: open its terminal, or read what it does. */
+const lookAt = (worker: ServeWorkerView): string =>
+  lookOf(worker) === "attach"
+    ? `open it: kodel agent attach ${worker.id}`
+    : `see what it does: kodel agent logs ${worker.id}`;
 
 /** A worker process that is alive, working or not; a record that cannot be read counts (fail closed). */
 const isAlive = (worker: ServeWorkerView | undefined): boolean =>
@@ -706,6 +718,7 @@ export function planServe(input: ServeInput): ServePlan {
         runId: run.runId,
         worker: worker.name,
         terminal,
+        look: lookOf(worker),
         quietS,
         holdsWorker: holdsWorker(worker, run),
         holdsRun: holdsRun(run),
@@ -732,7 +745,7 @@ export function planServe(input: ServeInput): ServePlan {
       lines.once(`no_first_call:${worker.id}`, {
         problem: "no_first_call",
         runId: run.runId,
-        detail: `${worker.name} has not called the engine ${Math.floor((now - worker.started) / 1000)} s after its start; open it: kodel agent attach ${worker.id}`,
+        detail: `${worker.name} has not called the engine ${Math.floor((now - worker.started) / 1000)} s after its start; ${lookAt(worker)}`,
       });
     }
     const decision = run.marks?.decision;
@@ -748,7 +761,7 @@ export function planServe(input: ServeInput): ServePlan {
       lines.once(`not_moving:${run.runId}:${decision.seq}`, {
         problem: "not_moving",
         runId: run.runId,
-        detail: `${worker.name} has not gone on since your decision (${Math.floor((now - decision.ts) / 1000)} s); nothing is typed for you, open it: kodel agent attach ${worker.id}`,
+        detail: `${worker.name} has not gone on since your decision (${Math.floor((now - decision.ts) / 1000)} s); nothing is typed for you, ${lookAt(worker)}`,
       });
     }
   }
