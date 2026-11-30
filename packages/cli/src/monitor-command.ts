@@ -46,9 +46,12 @@ import {
   monitorOffLine,
   monitorRedaction,
   monitorText,
+  type SessionListEntry,
   startMonitorBase,
 } from "@kodel-ai/pipeline-core";
+import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
+import { serveWorkerOf } from "./worker-factory";
 import { workerRunOf } from "./worker-launcher";
 import { workerStatusOf } from "./worker-launcher-session";
 
@@ -445,7 +448,7 @@ export async function openMonitorSource(input: {
     agents: sessionAgents({
       sessions: pipesAdapter({ root, environment, launcher: input.launcher }),
       runOf: (name) => workerRunOf(name)?.runId,
-      statusOf: (entries) => workerStatusOf(entries),
+      statusOf: monitorWorkerOf,
     }),
     daemon: serveDaemonOf(servePlace({ base, root })),
     stalledAfterS: stalled.afterS,
@@ -459,6 +462,15 @@ export async function openMonitorSource(input: {
       sessionsDir: sessionPlace({ base, root }).dir,
     },
   });
+}
+
+/**
+ * A run's records as the rules of `serve` read them, the way the daemon reads them (`serveWorkerOf`): an sdk agent
+ * stays alive at a wait like one in a terminal, so it is not called stalled while the run waits for the person.
+ */
+export function monitorWorkerOf(entries: readonly SessionListEntry[]): ServeWorkerView | undefined {
+  const status = workerStatusOf(entries);
+  return status === undefined ? undefined : serveWorkerOf(status);
 }
 
 /** The file of the project config, for `restartProbe`. */

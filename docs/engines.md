@@ -101,8 +101,10 @@ What `permissions` means (in every case, what the engine still asks is refused b
 | opencode | the rules of its session deny everything but a list equal to claude's (`read`, `edit`, `glob`, `grep`, `shell`, `subagent`, `external_directory` and kodel's tools but the decision ones), then the deny list | they allow everything that the deny list does not deny |
 
 `permissions`, `model` and `worker: sdk` are refused on a profile without `worker: sdk` by name
-(`engines.<name>.permissions: only with worker: sdk`, `engines.<name>.model: only with worker: sdk`). `auto` has
-not been tried against a dangerous command by any test (X-8): `dontAsk` is the default for that reason.
+(`engines.<name>.permissions: only with worker: sdk`, `engines.<name>.model: only with worker: sdk`). With `auto`
+the engine's own reviewer decides, and no automated test checks it against a dangerous command (X-8). When it
+was tried by hand (2026-11-30), claude with `auto` ran a `curl … | bash` and a `git push --force` it was asked
+for; codex's `auto_review` was never tried on a real escalation. `dontAsk` is the default for that reason.
 
 **`claude`, `codex` and `opencode` can be a background agent in this version; codex and opencode only with
 `worker: sdk`.** `worker:`, `terminal:`, `permissions` or `model` on a profile of another name is refused when the

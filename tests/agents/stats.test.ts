@@ -8,6 +8,7 @@ import {
   columnOf,
   crashed,
   dedupe,
+  engineModelOf,
   formatTable,
   INCOMPLETE_MARK,
   incompleteOf,
@@ -223,5 +224,15 @@ describe("the test command's environment", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("fhxb the label of an engine's runs", () => {
+  test("fhxb_stats_label_names_the_model_the_engine_ran_on", () => {
+    expect(engineModelOf("claude", "sonnet", {})).toBe("sonnet");
+    expect(engineModelOf(undefined, "opus", {})).toBe("opus");
+    expect(engineModelOf("opencode", "sonnet", {})).toBe("openai/gpt-5.4-mini");
+    expect(engineModelOf("opencode", "sonnet", { KODEL_AGENT_OPENCODE_MODEL: "x/y" })).toBe("x/y");
+    expect(engineModelOf("codex", "sonnet", {})).not.toContain("sonnet");
   });
 });

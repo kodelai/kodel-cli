@@ -64,6 +64,23 @@ export function dedupe(results: TestResult[]): TestResult[] {
   return [...byName.values()];
 }
 
+/** opencode's model when `KODEL_AGENT_OPENCODE_MODEL` names none (tests/agents/sdk-engines.test.ts). */
+export const OPENCODE_DEFAULT_MODEL = "openai/gpt-5.4-mini";
+
+/**
+ * The model a run of an engine works on, for its label: `--models` is claude's; opencode takes its own variable, and
+ * codex the model of its own config, which the run does not name.
+ */
+export function engineModelOf(
+  engine: string | undefined,
+  model: string,
+  env: Record<string, string | undefined>,
+): string {
+  if (engine === "opencode") return env.KODEL_AGENT_OPENCODE_MODEL ?? OPENCODE_DEFAULT_MODEL;
+  if (engine === "codex") return "codex's default model";
+  return model;
+}
+
 /** The column of a row: the engine and its version when the run had them, and the model. */
 export const columnOf = (row: Pick<Row, "model" | "engine" | "version">): string =>
   [row.engine, row.version, row.model].filter((part) => part !== undefined).join(" ");

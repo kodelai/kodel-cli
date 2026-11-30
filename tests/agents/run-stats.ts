@@ -27,6 +27,7 @@ import { engineBinOf, engineBinVariable, engineVersionOf, resolveProgram } from 
 import {
   aggregate,
   crashed,
+  engineModelOf,
   formatTable,
   incompleteOf,
   incompleteRuns,
@@ -132,10 +133,11 @@ const columns: Column[] =
       );
 
 const records: RunRecord[] = [];
-for (const model of models) {
+for (const asked of models) {
   for (const column of columns) {
+    const model = engineModelOf(column.engine, asked, process.env);
     const label = [column.engine, column.version, model].filter(Boolean).join(" ");
-    const env = testCommandEnv(process.env, { KODEL_AGENT_TESTS: "1", KODEL_AGENT_MODEL: model });
+    const env = testCommandEnv(process.env, { KODEL_AGENT_TESTS: "1", KODEL_AGENT_MODEL: asked });
     const tag: Pick<RunRecord, "engine" | "version"> = {};
     if (column.engine !== undefined) {
       env.KODEL_AGENT_ENGINES = column.engine;

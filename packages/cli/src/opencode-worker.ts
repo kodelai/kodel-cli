@@ -45,6 +45,7 @@ import {
   type AuthProbe,
   resumePrompt,
   WORKER_BINARY_SPELLINGS,
+  WORKER_DENIED,
   WORKER_DENIED_COMMANDS,
   WORKER_DENIED_PATHS,
   waitCommandProblem,
@@ -155,7 +156,8 @@ export const OPENCODE_TOOLS = [
 /** opencode's own config files in a project: a worker never writes them (they could add a server). */
 const OPENCODE_DENIED_PATHS = ["opencode.json", "opencode.jsonc", ".opencode/**"];
 
-const DECISION_TOOLS = ["pipeline_decide_gate", "pipeline_accept_change"] as const;
+/** The kodel tools a worker never calls, as claude's deny list names them (`mcp__kodel__<tool>`). */
+const DECISION_TOOLS = WORKER_DENIED.map((name) => name.replace(/^mcp__kodel__/, ""));
 
 export interface OpencodeRule {
   action: string;
