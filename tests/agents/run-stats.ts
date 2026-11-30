@@ -33,6 +33,7 @@ import {
   neverRun,
   parseBunOutput,
   type RunRecord,
+  testCommandEnv,
   unreliable,
 } from "./stats";
 
@@ -134,11 +135,7 @@ const records: RunRecord[] = [];
 for (const model of models) {
   for (const column of columns) {
     const label = [column.engine, column.version, model].filter(Boolean).join(" ");
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      KODEL_AGENT_TESTS: "1",
-      KODEL_AGENT_MODEL: model,
-    };
+    const env = testCommandEnv(process.env, { KODEL_AGENT_TESTS: "1", KODEL_AGENT_MODEL: model });
     const tag: Pick<RunRecord, "engine" | "version"> = {};
     if (column.engine !== undefined) {
       env.KODEL_AGENT_ENGINES = column.engine;

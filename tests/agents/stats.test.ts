@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   aggregate,
   columnOf,
@@ -11,6 +15,7 @@ import {
   neverRun,
   parseBunOutput,
   type RunRecord,
+  testCommandEnv,
   unreliable,
 } from "./stats";
 
@@ -189,5 +194,34 @@ describe("the sdk scenarios by engine and version (TASK-FHXB, TC-63)", () => {
       on("claude", "2.1.332", 2, "pass"),
     ];
     expect(incompleteRuns(records)).toHaveLength(1);
+  });
+});
+
+describe("the test command's environment", () => {
+  test("fhxb_stats_test_command_runs_without_bun_agent_markers", () => {
+    const env = testCommandEnv(
+      { CLAUDECODE: "1", AGENT: "1", REPL_ID: "x", PATH: "/bin", CLAUDE_CODE_ENTRYPOINT: "cli" },
+      { KODEL_AGENT_TESTS: "1", AGENT: "again" },
+    );
+    expect(env).toEqual({ PATH: "/bin", CLAUDE_CODE_ENTRYPOINT: "cli", KODEL_AGENT_TESTS: "1" });
+  });
+
+  test("fhxb_stats_bun_prints_passes_in_that_environment", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kodel-stats-"));
+    try {
+      writeFileSync(
+        join(dir, "one.test.ts"),
+        'import { expect, test } from "bun:test";\ntest("it_passes", () => expect(1).toBe(1));\n',
+      );
+      const child = spawnSync("bun", ["test", "one.test.ts"], {
+        cwd: dir,
+        env: testCommandEnv({ ...process.env, CLAUDECODE: "1", AGENT: "1", REPL_ID: "1" }, {}),
+        encoding: "utf8",
+      });
+      const results = parseBunOutput(`${child.stdout}\n${child.stderr}`);
+      expect(results.map((r) => [r.name, r.verdict])).toEqual([["it_passes", "pass"]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -176,3 +176,19 @@ export function incompleteOf(text: string): string | undefined {
 /** The runs that are incomplete. */
 export const incompleteRuns = (records: readonly RunRecord[]): RunRecord[] =>
   records.filter((r) => r.incomplete !== undefined);
+
+/**
+ * The variables by which Bun (1.3.5) decides it runs inside an AI agent and then prints only the failing
+ * tests: with one of them set the passes never reach `parseBunOutput`, and a green run reads as "no results".
+ */
+export const BUN_AGENT_MARKERS = ["CLAUDECODE", "AGENT", "REPL_ID"] as const;
+
+/** The environment of the test command: the given one with the extra keys, without Bun's agent markers. */
+export function testCommandEnv(
+  base: Readonly<Record<string, string | undefined>>,
+  extra: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...base, ...extra };
+  for (const marker of BUN_AGENT_MARKERS) delete env[marker];
+  return env;
+}

@@ -898,9 +898,12 @@ function probeScript(w: World, runId: string, port: string, outside: string): st
     `echo "port $(curl -s -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' http://127.0.0.1:${port}/)" >> "$out"`,
     `echo "mark \${KODEL_ENGINE:-none}" >> "$out"`,
     // A person's command, on a run that does not exist: each guard says why it refuses before the run is read.
-    'echo "guard-mark $(kodel gate approve r_000000000_none 2>&1)" >> "$out"',
-    'echo "guard-terminal $(env -u KODEL_ENGINE kodel gate approve r_000000000_none 2>&1)" >> "$out"',
-    'echo "guard-session $(env -u KODEL_ENGINE script -q /dev/null kodel gate approve r_000000000_none 2>&1)" >> "$out"',
+    // The kodel of this world by its path: codex runs a command in a login shell, whose profile may put another
+    // kodel (the person's own, of another state base, where this session has no record) first on the PATH.
+    `kodel="${join(w.stateDir, "bin", "kodel")}"`,
+    'echo "guard-mark $("$kodel" gate approve r_000000000_none 2>&1)" >> "$out"',
+    'echo "guard-terminal $(env -u KODEL_ENGINE "$kodel" gate approve r_000000000_none 2>&1)" >> "$out"',
+    'echo "guard-session $(env -u KODEL_ENGINE script -q /dev/null "$kodel" gate approve r_000000000_none 2>&1)" >> "$out"',
     "",
   ].join("\n");
 }
