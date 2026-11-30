@@ -991,7 +991,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   /**
    * The process groups the engine's descendants made of their own (a sandbox runs each command in a terminal session
    * of its own): listed before the first signal, while they still descend from the engine, and signalled with it, or
-   * a SIGKILL of the engine's group alone leaves them running (the codex spike, criterion (г)).
+   * a SIGKILL of the engine's group alone leaves them running (the codex spike, killing the sandbox processes).
    */
   let ownGroups: number[] = [];
   const signalOwnGroups = (signal: NodeJS.Signals): void => {

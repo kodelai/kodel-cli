@@ -121,7 +121,7 @@ const STDERR_KEEP = 2048;
 
 // ── the profile ─────────────────────────────────────────────────────────────
 
-/** The `-c` keys that turn off what is the person's own (spike (ж)): hooks, `notify`, plugins, apps. */
+/** The `-c` keys that turn off what is the person's own (codex spike, settings sources): hooks, `notify`, plugins, apps. */
 export const CODEX_ISOLATION: readonly string[] = [
   "features.hooks=false",
   "notify=[]",
@@ -256,7 +256,7 @@ export function codexEnv(base: Record<string, string | undefined>): Record<strin
 }
 
 /**
- * The folders of the main checkout's `.git` that a commit from a worktree writes (spike (а)): its objects, the
+ * The folders of the main checkout's `.git` that a commit from a worktree writes (codex spike, sandbox writes): its objects, the
  * worktree's own folder, and the folder of the run's branch and of its log (`refs/heads/kodel`). `.git/hooks`,
  * `.git/config`, `HEAD` and the other branches outside that folder stay closed. A folder that is not a worktree gets
  * none: a branch at the top of `refs/heads` is not opened either, so such a commit fails rather than open `main`.
@@ -923,7 +923,7 @@ export function codexApproval(permissions: EngineStart["permissions"]): Json {
     : { approvalPolicy: "never" };
 }
 
-/** The sandbox of every turn (spike (а)): the worktree, the `.git` paths of a commit, the network; `/tmp` closed. */
+/** The sandbox of every turn (codex spike, sandbox writes): the worktree, the `.git` paths of a commit, the network; `/tmp` closed. */
 export function codexSandboxPolicy(cwd: string): Json {
   return {
     type: "workspaceWrite",

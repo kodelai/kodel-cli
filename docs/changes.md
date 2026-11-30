@@ -167,3 +167,10 @@ key at the top level of the config, so for these it says only what is wrong; upg
 holder or its process lives, that build's `agent rm` refuses the record, its `agent prune` leaves it, and its
 `kodel serve` counts the run's place as taken (`docs/session-formats.md`). The version of the session records is
 not bumped for this (it is not frozen yet).
+
+**Redaction of a plain value.** The built-in `assignment` rule (a name like `token` or `password` followed by
+`=` or `:` and a value) already left a plain number alone (`max_tokens=100000`). With the sdk feed, which keeps
+the engine's JSON, it also leaves `null`, `true` and `false`, and a plain number that ends at `}`, `]` or a
+backslash (`"cache_tokens":15602}`, `tokens: 5227\n` in JSON text). This applies to every write path, not only
+the feed: a secret made only of digits and followed by one of these characters is no longer redacted, as one
+followed by a space never was.

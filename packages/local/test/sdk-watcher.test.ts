@@ -114,9 +114,15 @@ describe("the watcher of an sdk session (TASK-FHXB, D-10)", () => {
 
     // a decision while a turn runs: it waits for the end of the turn and is judged then
     s.setBusy(true);
+    const looks = s.watch.spawned.length;
     s.watch.answer(decided(44, 6_000));
     await flush();
     expect(s.told.length).toBe(2);
+    // and no look is made while it waits: one would answer `not_waiting` with the same decision at once, over and over
+    expect(s.watch.live).toBe(0);
+    expect(s.watch.spawned.length).toBe(looks);
+    s.timers.advance(WATCH_IDLE_MAX_MS);
+    expect(s.watch.live).toBe(0);
     // the agent called kodel during that turn, after the decision: silence at the end
     lastCall = 7_000;
     s.setBusy(false);

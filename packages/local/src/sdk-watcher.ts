@@ -166,6 +166,7 @@ export class SdkWatcher {
       const { run, decision } = this.pending;
       this.pending = undefined;
       this.judge(run, decision);
+      this.launch();
     }
     if (this.quiet && this.running === undefined) {
       this.quiet = false;
@@ -239,8 +240,13 @@ export class SdkWatcher {
     const decision = answer.last_decision;
     const fresh = decision !== undefined && this.qualifies(decision);
     if (fresh && decision !== undefined) {
-      if (this.deps.busy()) this.pending = { run: answer.run, decision };
-      else this.judge(answer.run, decision);
+      if (this.deps.busy()) {
+        // Parked until the turn ends: a look now would answer the same decision at once, again and again.
+        this.pending = { run: answer.run, decision };
+        this.idleMs = 0;
+        return;
+      }
+      this.judge(answer.run, decision);
     }
     if (answer.outcome === "not_waiting" && !fresh) {
       // Nothing to tell, and nobody to wait for: look again later, less often each time.
