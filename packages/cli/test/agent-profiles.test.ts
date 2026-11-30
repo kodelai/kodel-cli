@@ -58,9 +58,11 @@ const refuses = (denied: readonly string[], command: string) =>
 
 describe("t47 the profile table", () => {
   test("t47_profiles_are_reached_by_name", () => {
-    expect(Object.keys(AGENT_PROFILES)).toEqual(["claude"]);
-    expect(agentProfile("claude")?.name).toBe("claude");
-    for (const name of ["codex", "opencode", "constructor", "__proto__", ""]) {
+    expect(Object.keys(AGENT_PROFILES)).toEqual(["claude", "codex", "opencode"]);
+    for (const name of ["claude", "codex", "opencode"]) {
+      expect(agentProfile(name)?.name).toBe(name);
+    }
+    for (const name of ["gemini", "constructor", "__proto__", ""]) {
       expect(agentProfile(name), name).toBeUndefined();
     }
     // What the spike answered either way, as fields of the entry.

@@ -14,6 +14,7 @@ import { parse } from "yaml";
 import {
   COMMIT_TO_USE_TERMINAL_COMMAND,
   CONFIG_FILE,
+  canBeWorkerEngine,
   configEngineResolver,
   ENGINES_ONLY_AS_COMMITTED,
   engineProfileSchema,
@@ -630,13 +631,32 @@ describe("fhxb codex and opencode as workers", () => {
     // A step profile named codex, with no worker key, loads as before.
     await write("engines:\n  codex:\n    command: [codex, exec]\n");
     expect((await loadConfig(dir)).engines).toEqual({ codex: { command: ["codex", "exec"] } });
-    // opencode: not a worker of this build yet, whatever the mode.
-    for (const keys of ["    worker: sdk\n", "    worker: terminal\n"]) {
+    // opencode: the same rule, and its model as opencode names it (provider/model).
+    for (const keys of ["    worker: terminal\n", "    worker: print\n"]) {
       const error = await refusal(`engines:\n  opencode:\n${keys}`);
       expect(error.message, keys).toContain(
-        "engines.opencode: opencode cannot be a worker in this build of kodel yet",
+        "engines.opencode.worker: opencode can be a worker only with worker: sdk",
       );
     }
+    const terminal = await refusal("engines:\n  opencode:\n    terminal: {}\n");
+    expect(terminal.message).toContain(
+      "engines.opencode.terminal: opencode can be a worker only with worker: sdk",
+    );
+    const loose = await refusal("engines:\n  opencode:\n    model: openai/gpt-5.4-mini\n");
+    expect(loose.message).toContain("engines.opencode.model: only with worker: sdk");
+    await write(
+      "engines:\n  opencode:\n    worker: sdk\n    permissions: auto\n    model: openai/gpt-5.4-mini\n",
+    );
+    expect((await loadConfig(dir)).engines).toEqual({
+      opencode: { worker: "sdk", permissions: "auto", model: "openai/gpt-5.4-mini" },
+    });
+    expect(WORKER_ENGINES.opencode).toEqual({
+      terminalFlags: [],
+      withoutProfile: false,
+      mechanisms: ["sdk"],
+    });
+    expect(canBeWorkerEngine("opencode", {})).toBe(false);
+    expect(canBeWorkerEngine("opencode", { opencode: { worker: "sdk" } })).toBe(true);
   });
 });
 

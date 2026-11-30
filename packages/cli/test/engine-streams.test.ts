@@ -41,6 +41,7 @@ describe("fhxb the recorded streams of the engines", () => {
     expect(committed.problems).toEqual([]);
     expect(committed.versions).toContain("claude/v2.1.332");
     expect(committed.versions).toContain("codex/v0.165.0");
+    expect(committed.versions).toContain("opencode/v2.0.32");
     for (const engine of Object.keys(SDK_ENGINES)) {
       expect(
         committed.versions.some((v) => v.startsWith(`${engine}/`)),

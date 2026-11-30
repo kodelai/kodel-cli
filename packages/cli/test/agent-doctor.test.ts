@@ -799,4 +799,45 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
     const none = await doctor({ engines: { state: "committed", engines: {} } });
     expect(none.answer("codex found")).toBeUndefined();
   });
+
+  test("fhxb_doctor_names_the_opencode_gap", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { opencode: { worker: "sdk", model: "openai/gpt-5.4-mini" } },
+    };
+    const out = await doctor({
+      engines,
+      version: "opencode v2.0.32",
+      pty: { ok: false, reason: "no terminal module" },
+    });
+    // Found and its version (printed only); the sign-in it cannot say, and the gap it leaves open, in the contract's words.
+    expect(out.answer("opencode found")).toBe("yes (/usr/bin/claude)");
+    expect(out.answer("opencode version")).toBe("yes (2.0.32)");
+    expect(out.answer("opencode signed in")).toBe(
+      "unknown (opencode does not say: the provider of the model decides)",
+    );
+    expect(out.fix("opencode signed in")).toBe(
+      "run opencode once with this model and see that it answers",
+    );
+    expect(out.answer("opencode isolated")).toBe(
+      "unknown (no: the agent can read the password of its own server and lift its rules (TASK-3BXC))",
+    );
+    expect(out.fix("opencode isolated")).toBe(
+      "nothing closes it in this version; see docs/engines.md",
+    );
+    expect(out.out).toMatch(
+      /\? opencode isolated +no: the agent can read the password of its own server and lift its rules \(TASK-3BXC\)\n +→ nothing closes it in this version; see docs\/engines\.md\n/,
+    );
+    // Nothing is run to ask opencode of a sign-in; the gap does not decide the verdict.
+    expect(out.execs).toEqual([
+      ["claude", "--version"],
+      ["claude", "auth", "status", "--json"],
+      ["opencode", "--version"],
+    ]);
+    expect(out.answer("a worker can start")).toBe("yes");
+    expect(out.ok).toBe(true);
+    // Without worker: sdk, opencode is no worker: no row of it.
+    const none = await doctor({ engines: { state: "committed", engines: {} } });
+    expect(none.answer("opencode isolated")).toBeUndefined();
+  });
 });

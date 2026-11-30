@@ -455,6 +455,8 @@ export interface StreamReplay {
   subagentKodelCalls: string[];
   /** Messages that entered a running turn (an engine that declares `steer`). */
   steered?: number;
+  /** What made the adapter end the session (opencode: its rules or servers changed from outside kodel). */
+  failed?: string[];
 }
 
 /**

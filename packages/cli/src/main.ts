@@ -30,6 +30,15 @@ if (process.argv[2] === "hook") {
       process.stdout.write(text),
     ),
   );
+} else if (process.argv[2] === "sse-check") {
+  // Not a command of the CLI: the packaging checks ask the built file whether its client of server-sent events, the
+  // one opencode's adapter uses, reaches a server that wants a password (in the environment, never in the argv).
+  const { sseCheckMain } = await import("./opencode-worker");
+  process.exit(
+    await sseCheckMain(process.argv[3] ?? "", process.env.KODEL_SSE_CHECK_PASSWORD ?? "", (text) =>
+      process.stdout.write(text),
+    ),
+  );
 } else if (process.argv[2] === "pty-check") {
   // Not a command of the CLI: the packaging checks ask an installed kodel whether its PTY module works.
   const { ptyCheckMain } = await import("./pty-loader");

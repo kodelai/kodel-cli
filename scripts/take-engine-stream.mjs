@@ -1,6 +1,7 @@
 // Records the streams of a real engine for the replays of the tests (TASK-FHXB, D-8):
 //
 //   bun scripts/take-engine-stream.mjs --engine claude [--bin /path/to/claude] [--raw /tmp/file.json]
+//   bun scripts/take-engine-stream.mjs --engine opencode [--model openai/gpt-5.4-mini]
 //
 // writes fixtures/engine-streams/<engine>/v<version>/<scenario>.jsonl and meta.json, the version read from
 // `<bin> --version`. It spends the engine's subscription (a few short turns) and runs outside any sandbox, in a
@@ -12,10 +13,12 @@
 // the throwaway project, of the state folder and of the home folder are masked, and every string goes through the
 // redaction of the history; a file the redaction would still change is not written (TC-75 checks the same).
 //
-// claude and codex have a recorder; opencode gets its own with its adapter. For codex the lines are the messages of its
+// claude, codex and opencode each have a recorder. For codex the lines are the messages of its
 // app-server's WebSocket (JSON-RPC): what the server sent, and {"kodel_sent": ...} for what kodel sent. Its answers to
 // kodel's own requests are kept only in the shape the replay reads (the thread's id, the turn's id): `config/read`
-// and `thread/start` answer with the person's own config and instruction files (`scripts/take-codex-stream.mjs`).
+// and `thread/start` answer with the person's own config and instruction files (`scripts/take-codex-stream.mjs`). For
+// opencode the lines are the events of its server's stream and {"kodel_sent": {method, path, body}} for each request
+// kodel made (`scripts/take-opencode-stream.mjs`); its sessions are deleted from the person's opencode database again.
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -49,8 +52,10 @@ if (engine === undefined) {
   console.error("usage: bun scripts/take-engine-stream.mjs --engine <name> [--bin <path>]");
   process.exit(2);
 }
-if (engine !== "claude" && engine !== "codex") {
-  console.error(`no recorder for ${engine} in this version: only claude and codex have one`);
+if (engine !== "claude" && engine !== "codex" && engine !== "opencode") {
+  console.error(
+    `no recorder for ${engine} in this version: only claude, codex and opencode have one`,
+  );
   process.exit(2);
 }
 const bin = flag("--bin") ?? engine;
@@ -76,6 +81,11 @@ async function recordAll() {
   if (engine === "codex") {
     const { recordCodex } = await import("./take-codex-stream.mjs");
     return recordCodex({ bin, temp, cleanup, MAIN, REPO, TURN_MS });
+  }
+  if (engine === "opencode") {
+    const { recordOpencode } = await import("./take-opencode-stream.mjs");
+    const model = flag("--model") ?? "openai/gpt-5.4-mini";
+    return recordOpencode({ bin, temp, cleanup, MAIN, REPO, TURN_MS, model });
   }
   // ── a throwaway project with a pipeline that stops at a gate
   const root = temp("kodel-take-stream-");
@@ -364,6 +374,25 @@ const mask = (text) =>
     )
     .replace(/\bcall_[A-Za-z0-9]+/g, (v) =>
       masked("call", v, (n) => `call_${String(n).padStart(2, "0")}`),
+    )
+    // opencode: the ids of its sessions, events, permission requests, items and responses, its project's hash
+    .replace(/\bses_[A-Za-z0-9]+/g, (v) =>
+      masked("ses", v, (n) => `ses_${String(n).padStart(4, "0")}`),
+    )
+    .replace(/\bevt_[A-Za-z0-9]+/g, (v) =>
+      masked("evt", v, (n) => `evt_${String(n).padStart(4, "0")}`),
+    )
+    .replace(/\bper_[A-Za-z0-9]+/g, (v) =>
+      masked("per", v, (n) => `per_${String(n).padStart(2, "0")}`),
+    )
+    .replace(/\bfc_[A-Za-z0-9]+/g, (v) =>
+      masked("fc", v, (n) => `fc_${String(n).padStart(2, "0")}`),
+    )
+    .replace(/\bresp_[A-Za-z0-9]+/g, (v) =>
+      masked("resp", v, (n) => `resp_${String(n).padStart(2, "0")}`),
+    )
+    .replace(/\b[0-9a-f]{40}\b/g, (v) =>
+      masked("hash", v, (n) => `${String(n).padStart(40, "0")}`),
     );
 
 /** What the person set up for themselves (their skills, commands, agents, plugins): left out, the key stays. */
@@ -375,8 +404,11 @@ const PERSONAL_LISTS = new Set([
   "agents",
   "plugins",
 ]);
-/** What codex says of the account: its plan, how it logged in, its credits. */
-const ACCOUNT_KEYS = new Set(["planType", "authMode", "credits"]);
+/**
+ * What codex says of the account: its plan, how it logged in, its credits; and the model's encrypted reasoning that
+ * opencode passes on (opaque to everyone but the provider).
+ */
+const ACCOUNT_KEYS = new Set(["planType", "authMode", "credits", "reasoningEncryptedContent"]);
 /** Who is logged in (the answer to `initialize`) and what they set up: the shape stays, the values do not. */
 const maskAccount = (value) => {
   if (Array.isArray(value)) return value.map(maskAccount);
@@ -480,6 +512,8 @@ const CLAUDE_FORMAT =
   "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths, tokens and the account are masked, the person's own skills, commands, agents and plugins left out; text went through kodel's redaction.";
 const CODEX_FORMAT =
   "One JSON value per line: a message codex's app-server sent on its socket, in order; a line {\"kodel_sent\": ...} is what kodel sent at that point. Its answers to kodel's own requests keep only what the replay reads (the ids of the thread, the turn, a steer). Ids, paths, the account, the host, the person's own MCP servers and the words of warnings about their config are masked; text went through kodel's redaction.";
+const OPENCODE_FORMAT =
+  "One JSON value per line: an event of the stream of opencode's server (`GET /api/event`), in order; a line {\"kodel_sent\": {method, path, body}} is a request kodel made at that point. A request of someone else (the outside scenario's, as an agent with the password could make it) is not a line: only the events it caused are. Ids, paths, the host, the person's providers and the account are masked; text went through kodel's redaction.";
 const out = join(REPO, "fixtures", "engine-streams", engine, `v${version}`);
 const files = {};
 for (const [name, lines] of Object.entries(scenarios)) {
@@ -543,7 +577,8 @@ writeFileSync(
       version,
       taken: new Date().toISOString().slice(0, 10),
       source: "recorded with scripts/take-engine-stream.mjs",
-      format: engine === "codex" ? CODEX_FORMAT : CLAUDE_FORMAT,
+      format:
+        engine === "codex" ? CODEX_FORMAT : engine === "opencode" ? OPENCODE_FORMAT : CLAUDE_FORMAT,
       scenarios: [...Object.keys(scenarios), ...kept].sort(),
       ...(kept.length > 0 ? { hand_written: kept.sort() } : {}),
     },

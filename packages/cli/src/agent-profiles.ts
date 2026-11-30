@@ -3,7 +3,8 @@
  * everything that is one agent's: its argv in a terminal and as a print process, how its conversation is
  * named and resumed, how it is pointed at its kodel server, its tool lists, and what the spike showed of
  * it. The launcher and the commands reach an agent through `agentProfile(name)` only, so another agent is
- * another entry and no branch: `claude` (`claude-worker.ts`) and `codex` (`codex-worker.ts`, `worker: sdk` only).
+ * another entry and no branch: `claude` (`claude-worker.ts`), and `codex` (`codex-worker.ts`) and `opencode`
+ * (`opencode-worker.ts`), each a worker by `worker: sdk` only.
  */
 import {
   DEFAULT_WORKER_ENGINE,
@@ -22,6 +23,7 @@ import {
   type WorkerRecord,
 } from "./claude-worker";
 import { codexProfile } from "./codex-worker";
+import { opencodeProfile } from "./opencode-worker";
 import type { WorkerDecision } from "./worker-launcher";
 
 /**
@@ -90,8 +92,21 @@ export interface AgentProfile {
    * one the engine named (`source: observed`). Otherwise the launcher chooses it.
    */
   readonly namesConversation?: boolean;
+  /** The id of a new conversation the launcher chooses, from a fresh uuid (the uuid itself when absent). */
+  conversationId?(uuid: string): string;
   /** The commands a person runs to see whether it is signed in, and to sign in. */
   readonly auth: { readonly status: string; readonly login: string };
+  /**
+   * An engine that cannot say whether it is signed in: `kodel agent doctor` shows its sign-in row as unknown with these
+   * words, and runs no probe.
+   */
+  readonly signIn?: { readonly value: string; readonly fix: string };
+  /** What `kodel agent doctor` says this engine leaves open, a row each (always unknown: it judges nothing). */
+  readonly gaps?: readonly {
+    readonly check: string;
+    readonly value: string;
+    readonly fix: string;
+  }[];
   /** How it waits for the person: it starts the wait command in the background and ends its turn. */
   readonly wait: "background";
 
@@ -143,6 +158,7 @@ export interface AgentProfile {
 export const AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
   claude: claudeProfile,
   codex: codexProfile,
+  opencode: opencodeProfile,
 };
 
 /** The profile of an agent by name; nothing for a name that has no entry. */

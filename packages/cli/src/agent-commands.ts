@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -29,6 +30,7 @@ import {
   type TerminalSize,
 } from "@kodel-ai/pipeline-core";
 import { type Command, Option } from "commander";
+import type { AgentProfile } from "./agent-profiles";
 import {
   type AttachResult,
   type AttachTerminal,
@@ -140,6 +142,31 @@ export interface AgentContext {
   outIsTerminal?: boolean;
   /** Whether this process runs under Bun (`doctor` says so); the real answer by default. */
   bun?: boolean;
+  /** Runs an engine's own program in this terminal (`agent attach` on an sdk session it can join); `runNative` by default. */
+  runNative?: (
+    native: NativeJoin,
+    environment: Record<string, string | undefined>,
+  ) => Promise<number>;
+}
+
+/** Runs the engine's own program in this terminal, with the person's environment and the session's variables. */
+export function runNative(
+  native: NativeJoin,
+  environment: Record<string, string | undefined>,
+): Promise<number> {
+  return new Promise((resolve) => {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(environment)) {
+      if (value !== undefined && !key.startsWith("KODEL_")) env[key] = value;
+    }
+    const child = spawn(native.program, native.argv, {
+      env: { ...env, ...native.env },
+      stdio: "inherit",
+      ...(native.cwd === undefined ? {} : { cwd: native.cwd }),
+    });
+    child.once("error", () => resolve(127));
+    child.once("close", (code, signal) => resolve(code ?? (signal === null ? 1 : 128)));
+  });
 }
 
 /** How a reason the adapter records reads to a person; a reason this build does not know is shown as it is, spaced. */
@@ -473,6 +500,28 @@ export async function sdkHandover(
   sessions: SessionAdapter,
   ref: string,
 ): Promise<string | undefined> {
+  const said = await sdkAttach(sessions, ref, { native: false });
+  return said === undefined || "text" in said ? said?.text : undefined;
+}
+
+/** How a person's own program of an engine joins its sdk session beside the holder. */
+export interface NativeJoin {
+  program: string;
+  argv: string[];
+  env: Record<string, string>;
+  cwd?: string;
+}
+
+/**
+ * What `kodel agent attach` does with an sdk session: nothing for a session of another mode; the engine's own program
+ * joined beside the holder, where the engine's `nativeAttach` is live and its holder says how (opencode: its TUI on
+ * the session's server); else the words of the handover.
+ */
+export async function sdkAttach(
+  sessions: SessionAdapter,
+  ref: string,
+  options: { native?: boolean } = {},
+): Promise<{ text: string } | { native: NativeJoin } | undefined> {
   const found = await resolveSession(sessions, ref);
   const entry = (await sessions.list()).find((row) => row.id === found.id);
   if (entry?.mode !== "sdk") return undefined;
@@ -480,6 +529,34 @@ export async function sdkHandover(
   // Loaded here: the profiles import this module's lists.
   const { agentProfile } = await import("./agent-profiles");
   const profile = entry.agent === undefined ? undefined : agentProfile(entry.agent.engine);
+  if (
+    options.native !== false &&
+    profile !== undefined &&
+    entry.status.state === "running" &&
+    sessions.nativeLaunch !== undefined
+  ) {
+    // The holder says whether its engine's own program can join, and how; a refusal falls back to the words.
+    const launch = await sessions.nativeLaunch(found.id).catch(() => undefined);
+    if (launch !== undefined) {
+      return {
+        native: {
+          program: profile.program,
+          argv: launch.argv,
+          env: launch.env,
+          ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+        },
+      };
+    }
+  }
+  const text = handoverText(profile, entry, name);
+  return { text };
+}
+
+function handoverText(
+  profile: AgentProfile | undefined,
+  entry: SessionListEntry,
+  name: string,
+): string {
   if (profile === undefined) {
     return `${name} is driven by kodel over its agent's own protocol (worker: sdk): it has no terminal to connect. kodel agent logs ${name} shows what it does`;
   }
@@ -737,8 +814,15 @@ export function registerAgentCommands(
       platform();
       ctx.requireHuman();
       const all = await sessions();
-      const handover = await guard(() => sdkHandover(all, ref));
-      if (handover !== undefined) ctx.fail(handover);
+      const sdk = await guard(() => sdkAttach(all, ref));
+      if (sdk !== undefined && "text" in sdk) ctx.fail(sdk.text);
+      if (sdk !== undefined) {
+        // The engine's own program, in this terminal, beside the holder: it ends when the person leaves it, and the
+        // agent goes on. Its variables (opencode's password) are given to that process only.
+        const code = await (ctx.runNative ?? runNative)(sdk.native, ctx.environment);
+        if (code !== 0) ctx.fail(`${sdk.native.program} ended with exit code ${code}`);
+        return;
+      }
       const result = await guard(() =>
         attachSession(ctx, all, ref, opts.keepScreen ? { keepScreen: true } : {}),
       );

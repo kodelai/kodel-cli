@@ -7,6 +7,7 @@
 import type { EngineAdapter, EngineAdapters } from "@kodel-ai/local";
 import { claudeEngineAdapter, replayClaudeStream, type StreamReplay } from "./claude-sdk";
 import { codexEngineAdapter, replayCodexStream } from "./codex-worker";
+import { opencodeEngineAdapter, replayOpencodeStream } from "./opencode-worker";
 
 export interface SdkEngineEntry {
   adapter: () => EngineAdapter;
@@ -17,6 +18,7 @@ export interface SdkEngineEntry {
 export const SDK_ENGINES: Readonly<Record<string, SdkEngineEntry>> = {
   claude: { adapter: claudeEngineAdapter, replay: replayClaudeStream },
   codex: { adapter: codexEngineAdapter, replay: replayCodexStream },
+  opencode: { adapter: opencodeEngineAdapter, replay: replayOpencodeStream },
 };
 
 /** What `holderMain` is given: an adapter maker per enabled engine. */

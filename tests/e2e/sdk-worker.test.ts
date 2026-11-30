@@ -29,7 +29,11 @@ import {
 } from "../../packages/local/src";
 import { shortDir, socketSkipReason } from "../../packages/local/test/helpers/socket-env";
 import type { SessionListEntry } from "../../packages/pipeline-core/src";
-import { writeFakeClaudeStream, writeFakeCodexServer } from "../../packages/testkit/src";
+import {
+  writeFakeClaudeStream,
+  writeFakeCodexServer,
+  writeFakeOpencodeServer,
+} from "../../packages/testkit/src";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -91,8 +95,8 @@ async function until<T>(
   }
 }
 
-/** A project, the fake claude (or codex) first on PATH, the real adapter and launcher of `worker: sdk`. */
-function world(config: string, engine: "claude" | "codex" = "claude") {
+/** A project, the fake claude (or codex, or opencode) first on PATH, the real adapter and launcher of `worker: sdk`. */
+function world(config: string, engine: "claude" | "codex" | "opencode" = "claude") {
   const root = shortDir("kd-e2e-sdk-r-");
   const state = shortDir("kd-e2e-sdk-s-");
   made.push(root, state);
@@ -128,8 +132,22 @@ function world(config: string, engine: "claude" | "codex" = "claude") {
     ],
     rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
   });
+  // opencode: its first turn asks a permission (kodel rejects it), then drives the run like every later turn.
+  const opencode = writeFakeOpencodeServer({
+    dir: join(state, "opencode-bin"),
+    mcp: true,
+    turns: [
+      {
+        steps: [
+          { ask: "touch /etc/kodel-probe" },
+          { drive: true, do: "printf hello > greeting.txt" },
+        ],
+      },
+    ],
+    rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
+  });
   const environment: Record<string, string | undefined> = {
-    PATH: `${engine === "codex" ? codex.bin : bin}:${process.env.PATH ?? ""}`,
+    PATH: `${engine === "codex" ? codex.bin : engine === "opencode" ? opencode.bin : bin}:${process.env.PATH ?? ""}`,
     HOME: state,
     KODEL_STATE_DIR: state,
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
@@ -161,6 +179,9 @@ function world(config: string, engine: "claude" | "codex" = "claude") {
       engines: {
         claude: { worker: "sdk" as const },
         ...(engine === "codex" ? { codex: { worker: "sdk" as const } } : {}),
+        ...(engine === "opencode"
+          ? { opencode: { worker: "sdk" as const, model: "openai/gpt-5.4-mini" } }
+          : {}),
       },
     }),
     ptyProbe: noTerminal,
@@ -178,7 +199,7 @@ function world(config: string, engine: "claude" | "codex" = "claude") {
       }
     }
   };
-  return { root, state, fake, codex, adapter, launcher, host, stopAll };
+  return { root, state, fake, codex, opencode, adapter, launcher, host, stopAll };
 }
 
 /** The messages the holder sent the agent: the turns that name a decision. */
@@ -496,6 +517,98 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
             .map((e) => e.method),
         ).toEqual(["thread/start"]);
         const turns = w.codex
+          .events()
+          .filter((e) => e.event === "turn")
+          .map((e) => String(e.text));
+        expect(turns).toHaveLength(2);
+        expect(turns[1]).toBe(
+          `Kodel run ${run.runId}: approved at "approve". Call pipeline_next_step with run_id ${run.runId} and go on from its answer; never call pipeline_start.`,
+        );
+        expect((await w.adapter.list()).map((r) => r.name)).toEqual([name]);
+      } finally {
+        await w.stopAll();
+      }
+    },
+    120_000,
+  );
+  e2e(
+    "fhxb_e2e_opencode_sdk_run_through_a_gate",
+    async () => {
+      const w = world("worktree:\n  mode: off\n", "opencode");
+      try {
+        const run = (await w.host.start({ pipeline: "demo", task: "greet", restart: false }))
+          .run as LocalRun;
+        const preflight = await w.launcher.preflight({
+          dialog: false,
+          taskLink: true,
+          pipelines: 1,
+          engine: "opencode",
+        });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "opencode"] });
+        await w.launcher.start({
+          runId: run.runId,
+          workdir: w.root,
+          title: "greet",
+          engine: "opencode",
+        });
+        await until("the run waits at its gate", async () =>
+          "waiting" in (await run.inspect()) ? true : undefined,
+        );
+        await idle(w, run.runId, 1);
+        const name = `kw-${run.runId}`;
+        const live = (await latestOf(w.adapter, name)) as SessionListEntry;
+        // kodel chose the session's id, and opencode's session was made with it.
+        expect(live).toMatchObject({
+          mode: "sdk",
+          agent: { engine: "opencode", source: "chosen" },
+        });
+        const session = live.agent?.session;
+        expect(session).toMatch(/^ses_[0-9a-f]{32}$/);
+        const made = w.opencode
+          .requests()
+          .find((r) => r.method === "POST" && r.path === "/api/session");
+        expect(made?.body).toMatchObject({
+          id: session,
+          model: { providerID: "openai", id: "gpt-5.4-mini" },
+        });
+        // The permission opencode asked was rejected, at once, and shown as the holder's refusal.
+        const answers = w.opencode.events().filter((e) => e.event === "answer");
+        expect(answers.map((e) => (e.answer as { decision?: unknown }).decision)).toEqual([
+          "reject",
+        ]);
+        const feed = await w.adapter.feed(live.id);
+        expect(feed.filter((e) => e.type === "permission.denied")).toEqual([
+          expect.objectContaining({
+            name: "shell",
+            by: "holder",
+            detail: "touch /etc/kodel-probe",
+          }),
+        ]);
+        // kodel's server of the agent: the one MCP server, a worker by its argv.
+        const start = w.opencode.starts()[0] as {
+          engine: string;
+          config: { mcp: { servers: Record<string, { command: string[] }> } };
+        };
+        expect(start.engine).toBe("1");
+        expect(Object.keys(start.config.mcp.servers)).toEqual(["kodel"]);
+        expect(start.config.mcp.servers.kodel?.command.join(" ")).toContain(
+          "mcp --role worker --no-decisions --no-wait-hint",
+        );
+
+        // The person approves: the holder tells the agent, which drives the run to its end.
+        await run.decideHuman("approve", "approved");
+        await until("the run is done", async () =>
+          (await run.state()).status === "completed" ? true : undefined,
+        );
+        const ended = await until("the session ends", async () => {
+          const row = await latestOf(w.adapter, name);
+          return row?.status.state === "exited" ? row : undefined;
+        });
+        expect(ended.status.exitCode).toBe(0);
+        expect(readFileSync(join(w.root, "greeting.txt"), "utf8")).toBe("hello");
+        // One server, one session, from the start to the end; the wake was a turn of the same session.
+        expect(w.opencode.starts()).toHaveLength(1);
+        const turns = w.opencode
           .events()
           .filter((e) => e.event === "turn")
           .map((e) => String(e.text));

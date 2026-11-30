@@ -21,6 +21,7 @@ import {
   deriveStatus,
   encodeHello,
   encodeInterrupt,
+  encodeNativeAsk,
   encodeRecord,
   encodeSdkHello,
   encodeSend,
@@ -32,6 +33,7 @@ import {
   leftoverInstruction,
   parseBye,
   parseEventFrame,
+  parseNative,
   parseSdkWelcome,
   parseSent,
   planSend,
@@ -93,7 +95,6 @@ import {
   readSession,
   readStatus,
   removeDir,
-  replaceRecord,
   type SessionRecord,
   STATUS_FILE,
   type StatusRecord,
@@ -982,6 +983,32 @@ export class PipesSessionAdapter implements SessionAdapter {
         return true;
       },
     );
+  }
+
+  /**
+   * How a person's own program of the engine joins an sdk session that runs (an engine whose `nativeAttach` is live):
+   * asked of its holder after the welcome. A refusal is `NOT_ATTACHABLE` with the holder's words.
+   */
+  async nativeLaunch(id: string): Promise<{ argv: string[]; env: Record<string, string> }> {
+    this.sdkRecord(id);
+    const launch = await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeNativeAsk());
+          return undefined;
+        }
+        if (answer.type !== FRAME.NATIVE) return undefined;
+        return parseNative(answer.payload) ?? { refused: "the holder's answer cannot be read" };
+      },
+    );
+    if ("refused" in launch) {
+      throw new SessionError("NOT_ATTACHABLE", `session ${id}: ${launch.refused}`);
+    }
+    return launch;
   }
 
   /** The live stream of an sdk session that runs. */

@@ -98,18 +98,20 @@ What `permissions` means (in every case, what the engine still asks is refused b
 |---|---|---|
 | claude | its `dontAsk` mode, with the allow and deny lists below | its `auto` mode, with the same lists |
 | codex | it asks nothing (`approvalPolicy: never`; its MCP tools are approved, `default_tools_approval_mode`), in its sandbox `workspaceWrite` given on every turn | it asks on request (`on-request`) and codex's own automatic reviewer (`approvalsReviewer: auto_review`) answers; the same sandbox |
+| opencode | the rules of its session deny everything but a list equal to claude's (`read`, `edit`, `glob`, `grep`, `shell`, `subagent`, `external_directory` and kodel's tools but the decision ones), then the deny list | they allow everything that the deny list does not deny |
 
 `permissions`, `model` and `worker: sdk` are refused on a profile without `worker: sdk` by name
 (`engines.<name>.permissions: only with worker: sdk`, `engines.<name>.model: only with worker: sdk`). `auto` has
 not been tried against a dangerous command by any test (X-8): `dontAsk` is the default for that reason.
 
-**`claude` and `codex` can be a background agent in this version; codex only with `worker: sdk`.** `worker:`,
-`terminal:`, `permissions` or `model` on a profile of another name is refused when the config is read
-(`engines.<name>: only claude, codex and opencode can be a worker`; opencode itself is refused by this build with
-`engines.opencode: opencode cannot be a worker in this build of kodel yet`), and so is codex with another mechanism
-(`engines.codex.worker: codex can be a worker only with worker: sdk`, `engines.codex.terminal: codex can be a worker
-only with worker: sdk`). codex is a worker only where its profile says `worker: sdk`; claude is one with no profile
-at all. A step profile of another name with none of these keys loads as before.
+**`claude`, `codex` and `opencode` can be a background agent in this version; codex and opencode only with
+`worker: sdk`.** `worker:`, `terminal:`, `permissions` or `model` on a profile of another name is refused when the
+config is read (`engines.<name>: only claude, codex and opencode can be a worker`), and so is codex or opencode with
+another mechanism (`engines.codex.worker: codex can be a worker only with worker: sdk`, `engines.opencode.terminal:
+opencode can be a worker only with worker: sdk`). codex and opencode are workers only where their profile says
+`worker: sdk`; claude is one with no profile at all. opencode's `model` names the provider and the model as opencode
+does (`openai/gpt-5.4-mini`); a model without a provider fails the start. A step profile of another name with none of
+these keys loads as before.
 Which engine a run's agent uses is chosen at its start (`serve.start[].engine`, used only as committed, see
 `docs/serve.md`; `kodel agent start --engine`; the question of `s` in the TUI, asked only when more than one engine
 can be the agent) and kept while the record of the agent is there (`agent.json`, `docs/session-formats.md`).
@@ -206,6 +208,74 @@ status`.
 - **When it ends:** a sandboxed command runs in a terminal session of its own, so the holder lists the process groups
   of codex's descendants before it signals and ends them with codex's group (SIGTERM, then SIGKILL).
 
+**How an opencode agent is started** (written against opencode 2.0.32). `opencode serve --stdio --port 0 --hostname
+127.0.0.1`, one private server per session: on a loopback port the system picks, ending when its input closes. The
+holder makes a password, gives it in the server's environment only (`OPENCODE_SERVER_PASSWORD`; opencode takes no
+other way, and in `--stdio` mode drops it from its own environment after reading it) and speaks the server's HTTP API
+with Basic auth (`opencode:<password>`), to the address the server prints on its first line and no other. Its events
+are server-sent events read over the runtime's own `fetch` (Node 22, Bun): no package (TC-54). opencode gets an
+environment of its own, an allow-list (`PATH`, `HOME`, the `XDG_*` folders, the locale, proxies and certificates; no
+`OPENCODE_*` of the person, no `CLAUDE_CODE_*`, no API key: opencode keeps its sign-in in its own database), with
+`OPENCODE_CONFIG_DIR` set to an empty folder of the session (`opencode-config/` beside its records: the person's own
+MCP servers, plugins, agents and commands are not loaded), `OPENCODE_DISABLE_PROJECT_CONFIG=1` (nor the project's
+`opencode.json` and `.opencode/`), `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`,
+`KODEL_ENGINE=1` and the config in `OPENCODE_CONFIG_CONTENT`: kodel's server as the one MCP server
+(`mcp.servers.kodel`: `kodel mcp --role worker --no-decisions --no-wait-hint` in its argv, `KODEL_STATE_DIR` in its
+`environment`, `codemode: false`, `timeout: {startup: 30000, execution: 3600000}`: a step's check may keep a call open
+long), `snapshots: false` (no copy of the project in the person's data folder), `share: "disabled"`, and the
+project's `AGENTS.md` by its absolute path (`instructions`), which the project setting would drop otherwise. The
+record of the session keeps this config and the rules after `opencode serve …` (`--kodel-config`,
+`--kodel-permissions`); the holder takes them out before it starts the server, and `workerArgvProblem` reads them
+back before a start. The conversation is opencode's session with the id kodel chose (`ses_<uuid>`), made by `POST
+/api/session` with a title, the model and the rules of the session; before the first turn the holder asks for the
+list of MCP servers until kodel's is connected (opencode starts it lazily, and a turn begun before has no kodel tool;
+a server that fails fails the start). A resume starts a new server, finds the session by its id, and gives it the
+rules and the model again. A kodel tool is `kodel_<tool>`; a subagent works in a child session, whose kodel calls are
+calls of the session and whose end is not the turn's. A message sent during a turn enters it at its next step
+(`delivery: steer`); an interrupt is `POST …/interrupt`. Whatever opencode asks (`permission.asked`) is refused by the
+holder at once (`reject`, `permission.denied` by the holder); a rule that refuses a call shows as `permission.denied`
+by the engine. opencode's own TUI joins a live session beside the holder (`nativeAttach: live`): `kodel agent attach
+kw-<run>` runs `opencode --server <url> --session <id>` in your terminal, with the password and the same config folder
+in that process's environment only (they come from the holder over its socket, the one frame that carries the
+password: an argv is public), and the agent goes on when you leave it. Where the holder cannot say (an older holder),
+attach says how to take the conversation over: `kodel agent stop kw-<run>`, then `opencode --session <id>` in the
+folder. `kodel agent start --engine opencode` without `--pipeline` is refused. `kodel agent doctor` prints `opencode
+--version`, and two rows it cannot answer: `? opencode signed in   opencode does not say: the provider of the model
+decides` (`→ run opencode once with this model and see that it answers`) and `? opencode isolated   no: the agent
+can read the password of its own server and lift its rules (TASK-3BXC)` (`→ nothing closes it in this version; see
+docs/engines.md`). opencode's sessions are kept in your opencode database and show in its history; the projects it
+saw stay listed there.
+
+**What holds an opencode agent** (the spike of opencode, TC-26, TC-27, TC-45):
+
+- **Decisions:** its kodel server serves no decision tool (`--no-decisions`), and the rules deny the two decision
+  tools by name.
+- **A person's commands:** kodel's three guards, and `shell` rules that deny every person's command (and `kodel wait`)
+  in every spelling of the binary.
+- **The person's files:** the rules of the session deny edits of `.kodel/runs`, `.kodel/pipelines`, `.kodel/tasks`,
+  `.kodel/config.yaml`, `.kodel/proposals`, `.mcp.json`, `.claude/settings*.json`, `opencode.json(c)`, `.opencode/`
+  (each as the session folder spells it and under any folder, which covers the main checkout from a worktree) and the
+  state base. **Open:** a shell command writes any file (`echo x > .kodel/config.yaml`), as with claude's lists; and
+  everything TASK-3BXC opens (below).
+- **Reading and taking out:** nothing: a command reads what the person can read, the network is open.
+- **TASK-3BXC, open in this version.** A command of the agent reads its server's password: not in its own
+  environment, but in its parent's (`ps -E -p $PPID` on macOS, `/proc/<pid>/environ` on Linux; TC-27 asserts it).
+  With it the agent can: lift the rules of its own session (`PATCH /api/session/<id>`); add an MCP server, also one
+  without the session's mark (`env -u KODEL_ENGINE kodel mcp`), which with `decisions.agent` on in the project would
+  serve decision tools; run any command outside the rules (`POST /api/shell`); and read every provider's credential
+  with its secret (`GET /api/credential`). What kodel does: the holder ends the session as soon as its event stream
+  shows the rules of the session changed by anyone else, or an MCP server other than kodel's (`error`: `the opencode
+  session was changed from outside kodel (…): an agent that can do this can lift its own rules (TASK-3BXC), so kodel
+  ended the session`, `exited 1`). That is after the fact: what was done before the event (a command through
+  `/api/shell`, a credential read) is not undone, and those two leave no event. The holder also replaces the password
+  in anything it shows or keeps. Nothing else closes it in this version.
+- **The person's own settings:** the global config (MCP servers, plugins, agents, commands) and the project's are not
+  loaded; the sign-in is kept. Not turned off: opencode's built-in plugins, its database and the person's shell and
+  its rc files (a command runs in the person's login shell).
+- **When it ends:** its input is closed, then the group is signalled with the groups of its descendants (opencode
+  starts each command and MCP server in a group of its own: a SIGKILL of its group alone would leave a running
+  command behind).
+
 ### The versions of an engine
 
 No version of an engine is required, refused or warned about (D-8): `kodel agent doctor` prints the version it
@@ -216,7 +286,7 @@ are built so that one set runs against any version:
 
 - **Recorded streams.** `fixtures/engine-streams/<engine>/v<version>/<scenario>.jsonl` with a `meta.json`
   (engine, version, date, scenarios): what the engine wrote, and in `{"kodel_sent": …}` lines what kodel wrote to
-  it. `bun scripts/take-engine-stream.mjs --engine claude [--bin <path>] [--raw <file>]` records them from a real
+  it. `bun scripts/take-engine-stream.mjs --engine claude|codex|opencode [--bin <path>] [--raw <file>]` (opencode: `[--model provider/model]`, and the sessions it made are deleted from its database again) records them from a real
   engine (outside a sandbox, in a throwaway repository with a state folder of its own), masks ids, paths, tokens
   and the account, leaves out the person's own skills, commands, agents and plugins, and runs every string through
   the redaction of the history (`--raw` keeps the unmasked recording in a file of the person's, and masks a file
@@ -231,7 +301,9 @@ are built so that one set runs against any version:
   `PATH` by default). The test puts the program under the engine's own name in its own folder, first on the
   session's `PATH` beside `kodel`; kodel finds it by name and knows nothing of the variable or the version. The
   version `<program> --version` prints is printed and written to the results. An engine that is not there or not
-  signed in is skipped with the reason (`tests/agents/sdk-engines.test.ts`).
+  signed in is skipped with the reason (`tests/agents/sdk-engines.test.ts`). opencode's scenarios run on the model of
+  `KODEL_AGENT_OPENCODE_MODEL` (`openai/gpt-5.4-mini` by default) and delete every session they made from opencode's
+  database at their end.
 - **The eval.** `bun run test:agents:stats -- --engines claude,codex,opencode --repeat 3 --min-rate 0.66` runs
   the six sdk scenarios (a run through a gate; a rejection with a reason, which the agent redoes; a permission
   refused; the agent does not decide its own gate; an interrupt and going on; a stop and going on) on each engine,

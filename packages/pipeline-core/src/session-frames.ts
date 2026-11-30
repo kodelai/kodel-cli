@@ -24,11 +24,15 @@ export const FRAME = {
   SEND: 0x04,
   /** sdk: end the turn that runs. */
   INTERRUPT: 0x05,
+  /** sdk: how a person's own program of the engine joins the session (an engine whose `nativeAttach` is live). */
+  NATIVE_ASK: 0x06,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
   /** sdk: one event of the session's stream. */
   EVENT: 0x14,
+  /** sdk: the answer to `NATIVE_ASK`. */
+  NATIVE: 0x15,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -41,12 +45,14 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.RESIZE,
   FRAME.SEND,
   FRAME.INTERRUPT,
+  FRAME.NATIVE_ASK,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
   FRAME.OUTPUT,
   FRAME.SENT,
   FRAME.EVENT,
+  FRAME.NATIVE,
   FRAME.BYE,
 ]);
 
@@ -368,6 +374,35 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
 };
 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
+
+/**
+ * How a person's own program of the engine joins a live session beside the holder (`kodel agent attach` on an engine
+ * whose `nativeAttach` is live): the arguments after the program's name, and the variables it needs (opencode: the
+ * password of its server, which this frame is the one way to carry: the argv of a process is public). Or why not.
+ * Asked only after the welcome, by a person's command; a process of the same user can ask it too, as it can read the
+ * engine's environment (TASK-3BXC).
+ */
+export type NativeLaunch = { argv: string[]; env: Record<string, string> } | { refused: string };
+
+export const encodeNativeAsk = (): Uint8Array => encodeFrame(FRAME.NATIVE_ASK, json({}));
+export const encodeNative = (launch: NativeLaunch): Uint8Array =>
+  encodeFrame(FRAME.NATIVE, json(launch));
+
+export const parseNative = (payload: Uint8Array): NativeLaunch | undefined => {
+  const value = parse(payload);
+  if (typeof value !== "object" || value === null) return undefined;
+  const { argv, env, refused } = value as Record<string, unknown>;
+  if (typeof refused === "string") return { refused };
+  if (!Array.isArray(argv) || !argv.every((a): a is string => typeof a === "string")) {
+    return undefined;
+  }
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return undefined;
+  const vars = Object.entries(env as Record<string, unknown>);
+  if (!vars.every(([name, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && typeof v === "string")) {
+    return undefined;
+  }
+  return { argv, env: Object.fromEntries(vars) as Record<string, string> };
+};
 
 /** One event as a frame. Throws for an event that does not fit a frame (the holder cuts texts long before that). */
 export const encodeEventFrame = (event: SessionEvent): Uint8Array =>

@@ -197,6 +197,15 @@ What stays open, stated and not closed:
 - Inside codex's sandbox the second guard finds the session by its record only (a holder's command line cannot be
   read there): a command of a session whose record is under another state base, with the mark stripped and a
   terminal of its own (`env -u KODEL_ENGINE script -q /dev/null kodel …`), passes all three.
+- **An opencode agent can lift its own rules (TASK-3BXC).** A command of the agent reads the password of its own
+  `opencode serve` in its parent's environment (`ps -E -p $PPID`, `/proc/<pid>/environ`), and with it the server's
+  whole API is open to it: it can replace the rules of its session (`PATCH /api/session/<id>`: the deny list of the
+  person's files and commands is gone), add an MCP server without the session's mark (`env -u KODEL_ENGINE kodel
+  mcp`: with `decisions.agent` on, that server serves the decision tools), run commands outside the rules (`POST
+  /api/shell`) and read every provider's credential with its secret (`GET /api/credential`). The holder ends the
+  session as soon as its stream shows the rules changed by anyone else or an MCP server other than kodel's; that is
+  after the fact, and a command through `/api/shell` or a credential read leaves no event. Nothing else closes it in
+  this version (`docs/engines.md`, "What holds an opencode agent"; `kodel agent doctor` says so for opencode).
 - An agent whose holder is gone, in a session that was started under a `KODEL_STATE_DIR` its own environment
   does not have, is not found by the second guard (no holder runs, and its record is in another state base);
   the mark, the deny list and, for its shell commands, the missing terminal remain. Claude Code ends when

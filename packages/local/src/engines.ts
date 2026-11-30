@@ -97,6 +97,8 @@ export const WORKER_ENGINES: Readonly<
   },
   // Driven over its app-server only (TASK-FHXB): no terminal worker, no print worker.
   codex: { terminalFlags: [], withoutProfile: false, mechanisms: ["sdk"] },
+  // Driven over its own server (`opencode serve`) only, the same way.
+  opencode: { terminalFlags: [], withoutProfile: false, mechanisms: ["sdk"] },
 };
 
 /** The engine of a run's agent when nothing chooses another: a `serve.start` rule without `engine`, a start without `--engine`. */
@@ -210,11 +212,6 @@ export const ONLY_WORKER_ENGINES = "only claude, codex and opencode can be a wor
 export const onlySdkWorker = (name: string): string =>
   `${name} can be a worker only with worker: sdk`;
 
-/** opencode is a worker engine of the contract whose adapter this build does not have yet. */
-const NOT_YET_WORKER: Readonly<Record<string, string>> = {
-  opencode: "opencode cannot be a worker in this build of kodel yet",
-};
-
 export const enginesSchema = z
   .record(
     z.string().regex(ENGINE_PROFILE_NAME, "a profile name is lowercase letters, digits, - and _"),
@@ -233,9 +230,7 @@ export const enginesSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [name],
-          message: `engines.${name}: ${
-            Object.hasOwn(NOT_YET_WORKER, name) ? NOT_YET_WORKER[name] : ONLY_WORKER_ENGINES
-          }`,
+          message: `engines.${name}: ${ONLY_WORKER_ENGINES}`,
         });
         continue;
       }

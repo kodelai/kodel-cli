@@ -418,6 +418,13 @@ message sent during a turn waits for its end), `INTERRUPT {}` ends the turn (`tu
 "interrupted"`). A terminal client's `HELLO` gets `BYE` with the reason `protocol` (`this session has no terminal
 (mode sdk)`); `kodel agent attach` says how to take the conversation over instead (`docs/engines.md`). As for a
 terminal session, the socket is not a security boundary.
+`NATIVE_ASK {}` (after the welcome) asks how the engine's own program joins the session beside the holder; the
+holder answers `NATIVE {"argv":[…],"env":{…}}` where the engine's `nativeAttach` is `live` (opencode: `--server
+<url> --session <id>` and, in `env`, the password of its server and its config folder), else `NATIVE
+{"refused":"…"}`. It is the one frame that carries a secret of an engine: `kodel agent attach` gives it to the
+program it starts and to nothing else. Any process of the same user can ask it, as it can read the server's own
+environment (TASK-3BXC). The session's folder holds `opencode-config/` (an empty config folder opencode is pointed
+at) for an opencode session, and `tmp/` for a codex one.
 
 **Builds of different age.** A build from before `mode: sdk` cannot read the record: the session is one
 `CANNOT_READ` row of `kodel agent ls`, and every other session is listed as before (TC-43 pins that path of the

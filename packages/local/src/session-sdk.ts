@@ -34,6 +34,7 @@ import {
   EVENTS_LOG_LIMIT,
   encodeBye,
   encodeEventFrame,
+  encodeNative,
   encodeRecord,
   encodeSdkWelcome,
   encodeSent,
@@ -42,6 +43,7 @@ import {
   FRAME,
   type Frame,
   isFeedEvent,
+  type NativeLaunch,
   parseHello,
   parseSend,
   type RedactRule,
@@ -141,6 +143,12 @@ export interface EngineSession {
    * engine did not take it (the turn had just ended): the holder then gives it as a turn of its own.
    */
   steer?(text: string): Promise<boolean>;
+  /**
+   * How a person's own program of the engine joins the session beside the holder (only where the adapter declares
+   * `nativeAttach: "live"`): the arguments after the program's name and the variables it needs; nothing while the
+   * engine is not ready.
+   */
+  nativeAttach?(): { argv: string[]; env: Record<string, string> } | undefined;
   /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
   end(): void;
 }
@@ -161,6 +169,11 @@ export interface EngineListener {
   unknown(why: string): void;
   /** The engine's process ended. */
   exit(exit: { code: number | null; signal: string | null }): void;
+  /**
+   * The adapter saw what it must not let go on (opencode: rules or servers changed by someone other than kodel): the
+   * holder says why and ends the session (`exited` 1), as it ends one whose agent is not left waiting.
+   */
+  fail?(message: string): void;
 }
 
 export interface EngineAdapter {
@@ -382,6 +395,8 @@ export interface SdkServerOptions {
   /** A person's message: queued while a turn runs. Returns the bytes taken. */
   send(text: string): number;
   interrupt(): void;
+  /** How a person's own program of the engine joins the session (`NATIVE_ASK`), or why not. */
+  native?(): NativeLaunch;
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
@@ -506,6 +521,13 @@ export class SdkServer {
       case FRAME.INTERRUPT:
         this.options.interrupt();
         return;
+      case FRAME.NATIVE_ASK: {
+        const launch = this.options.native?.() ?? {
+          refused: "this session's engine takes no program of its own beside the holder",
+        };
+        if (client.state === "ready") client.stream.write(encodeNative(launch));
+        return;
+      }
       default:
         this.drop(client, { reason: "protocol", text: "a client may not send this frame" });
     }
@@ -942,6 +964,15 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       } else if (!over) queue.push(text);
       return Buffer.byteLength(text);
     },
+    native: () => {
+      if (adapter.capabilities.nativeAttach !== "live") {
+        return {
+          refused: `${adapter.engine}'s own program does not join a session beside its holder`,
+        };
+      }
+      const launch = over || exited ? undefined : engine?.nativeAttach?.();
+      return launch ?? { refused: `${adapter.engine} is not ready` };
+    },
     interrupt: () => {
       if (inTurn !== undefined && engine !== undefined && !over) {
         try {
@@ -1126,6 +1157,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           type: "error",
           message: `cannot show an event of ${adapter.engine}: ${text}`,
         });
+      },
+      fail: (message) => {
+        if (exited) return;
+        finish({ code: 1, error: message });
       },
       exit: (exit) => {
         if (exited) return;

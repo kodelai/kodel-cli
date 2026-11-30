@@ -641,7 +641,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       mechanism: workerMechanismOf(found.settings),
       settings: found.settings,
       allowed,
-      conversation: p.namesConversation === true ? {} : { sessionId: deps.uuid() },
+      conversation:
+        p.namesConversation === true
+          ? {}
+          : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
     });
   };

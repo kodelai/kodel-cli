@@ -50,7 +50,7 @@ export const DOCTOR_MARKS: Record<Answer, string> = { yes: "✓", no: "✗", unk
 const MARK_COLOUR: Record<Answer, string> = { yes: "32", no: "31", unknown: "33" };
 const LABEL_WIDTH = 28;
 
-const VERSION = /\b\d+\.\d+\.\d+\b/;
+const VERSION = /(?<![\d.])\d+\.\d+\.\d+(?![\d.])/;
 const VERSION_TIMEOUT_MS = 10_000;
 const CONFIG = ".kodel/config.yaml";
 
@@ -151,14 +151,25 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
         ? `install ${p.program} and make sure it is on PATH`
         : `put ${program} on PATH, or change engines.${p.name}.terminal.command in ${CONFIG}`,
     });
-    const signedIn = (auth: Awaited<ReturnType<typeof p.authProbe>> | undefined): Check => ({
-      check: `${p.name} signed in`,
-      answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
-      fix:
-        auth?.known === true
-          ? `run ${p.auth.login}`
-          : `${p.program} did not say: run ${p.auth.status}, and ${p.auth.login} if it is signed out`,
-    });
+    const signedIn = (auth: Awaited<ReturnType<typeof p.authProbe>> | undefined): Check =>
+      p.signIn !== undefined
+        ? {
+            check: `${p.name} signed in`,
+            answer: "unknown",
+            value: p.signIn.value,
+            fix: p.signIn.fix,
+          }
+        : {
+            check: `${p.name} signed in`,
+            answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
+            fix:
+              auth?.known === true
+                ? `run ${p.auth.login}`
+                : `${p.program} did not say: run ${p.auth.status}, and ${p.auth.login} if it is signed out`,
+          };
+    // An engine that cannot say it is asked nothing.
+    const probe = async () =>
+      p.signIn !== undefined ? undefined : await p.authProbe(exec, ctx.now ?? Date.now);
     // A worker's shell can write the config, and a person runs this command: a program the block names is
     // run only when the block is the committed one. The profile's own program is not the block's choice.
     if (at !== undefined && !own && found.state !== "committed") {
@@ -169,13 +180,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
         fix: `commit ${CONFIG} or put its engines block back, then run kodel agent doctor again`,
       });
       // The sign-in probe is the profile's own program, never the block's.
-      say(
-        signedIn(
-          (await which(p.program)) === undefined
-            ? undefined
-            : await p.authProbe(exec, ctx.now ?? Date.now),
-        ),
-      );
+      say(signedIn((await which(p.program)) === undefined ? undefined : await probe()));
     } else if (at !== undefined) {
       const printed = await exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS }).then(
         (result) => VERSION.exec(result.stdout)?.[0],
@@ -187,7 +192,11 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
         ...(printed === undefined ? {} : { value: printed }),
         fix: `${program} --version printed no version: run it yourself and see what it says`,
       });
-      say(signedIn(await p.authProbe(exec, ctx.now ?? Date.now)));
+      say(signedIn(await probe()));
+    }
+    // What the engine leaves open is said whatever else is found: it judges nothing.
+    for (const gap of p.gaps ?? []) {
+      say({ check: gap.check, answer: "unknown", value: gap.value, fix: gap.fix });
     }
   }
 

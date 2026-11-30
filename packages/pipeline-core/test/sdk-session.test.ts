@@ -21,6 +21,8 @@ import {
   encodeFrame,
   encodeHello,
   encodeInterrupt,
+  encodeNative,
+  encodeNativeAsk,
   encodeRecord,
   encodeSdkHello,
   encodeSdkWelcome,
@@ -33,6 +35,7 @@ import {
   NATIVE_EVENT_LIMIT,
   parseEventFrame,
   parseHello,
+  parseNative,
   parseSdkWelcome,
   type RecordKind,
   redactNativeEvent,
@@ -422,6 +425,32 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
 });
 
 describe("sdk socket frames (TASK-FHXB)", () => {
+  test("fhxb_native_attach_frames_codec", () => {
+    expect(FRAME.NATIVE_ASK).toBe(0x06);
+    expect(FRAME.NATIVE).toBe(0x15);
+    expect(CLIENT_FRAMES.has(FRAME.NATIVE_ASK)).toBe(true);
+    expect(HOLDER_FRAMES.has(FRAME.NATIVE)).toBe(true);
+    const launch = {
+      argv: ["--server", "http://127.0.0.1:4096", "--session", "ses_x"],
+      env: { OPENCODE_SERVER_PASSWORD: "pw" },
+    };
+    const { frames } = createFrameDecoder().push(
+      new Uint8Array([
+        ...encodeNativeAsk(),
+        ...encodeNative(launch),
+        ...encodeNative({ refused: "no" }),
+      ]),
+    );
+    const [ask, answer, refused] = frames as Frame[];
+    expect(ask?.type).toBe(FRAME.NATIVE_ASK);
+    expect(parseNative((answer as Frame).payload)).toEqual(launch);
+    expect(parseNative((refused as Frame).payload)).toEqual({ refused: "no" });
+    const bad = (value: unknown) => parseNative(new TextEncoder().encode(JSON.stringify(value)));
+    expect(bad({ argv: [1], env: {} })).toBeUndefined();
+    expect(bad({ argv: [], env: { "A B": "x" } })).toBeUndefined();
+    expect(bad({ argv: [], env: { A: 1 } })).toBeUndefined();
+  });
+
   test("fhxb_sdk_socket_frames_codec", () => {
     expect(FRAME.INTERRUPT).toBe(0x05);
     expect(FRAME.EVENT).toBe(0x14);
