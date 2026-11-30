@@ -64,6 +64,13 @@ async function runKodel() {
     cwd: process.cwd(),
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
+    // Awaited by a command that must not lose its last lines to the exit below. A closed output is the
+    // writer's to handle: without a listener the stream's own `error` event would end the process.
+    write: (text) =>
+      new Promise<void>((done, failed) => {
+        if (process.stdout.listenerCount("error") === 0) process.stdout.on("error", () => {});
+        process.stdout.write(text, (error) => (error ? failed(error) : done()));
+      }),
     interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
     outIsTerminal: process.stdout.isTTY === true,
     confirm,

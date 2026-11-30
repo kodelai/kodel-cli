@@ -933,6 +933,14 @@ export class LocalPipelineHost implements PipelineHost {
     );
   }
 
+  /**
+   * The state file of a run as it lies (the hash of its bytes, when it was written), for a reader that
+   * names a state it cannot read or waits for the journal to catch up with it.
+   */
+  stateFile(runId: string): Promise<{ hash: string; mtimeMs: number } | undefined> {
+    return this.store.stateFileInfo(runId);
+  }
+
   /** The redaction of this host, project rules included, for what the history tools send to an agent. */
   historyRedact(text: string): string {
     return redactText(text, this.options.rules ?? []);

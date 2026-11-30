@@ -13,6 +13,7 @@ import {
   findProjectRoot,
   hashSource,
   insideHostSession,
+  interruptibleSleep,
   LocalPipelineHost,
   loadAgentHints,
   loadConfig,
@@ -84,6 +85,16 @@ import {
   serveStdio,
   stopAndWait,
 } from "./mcp-server";
+import {
+  describeDuration,
+  MONITOR_EXIT,
+  MONITOR_TIMEOUT_S,
+  monitorConfigFile,
+  monitorFlags,
+  openMonitorSource,
+  restartProbe,
+  runMonitor,
+} from "./monitor-command";
 import { plain, UNSAFE_CODES } from "./plain";
 import { formatTable } from "./table";
 import {
@@ -127,6 +138,16 @@ export interface CliEnv {
   insideSession?(): "inside" | "outside" | "unknown";
   /** For `serve`: ends the daemon when aborted, in place of the signals of the process (tests). */
   serveSignal?: AbortSignal;
+  /**
+   * For `monitor`: one write of the output, done when the text is handed over, rejected when the output
+   * is closed. The program's entry gives the real one; without it `out` is used.
+   */
+  write?(text: string): Promise<void>;
+  /**
+   * For `monitor`, what a test gives in place of the process's own: the signal that stops it, the pid of
+   * the process that started it, and the file kodel runs from.
+   */
+  monitor?: { signal?: AbortSignal; parent?: () => number; self?: string };
   /** For `agent`: whether a terminal session can be started (a test answers for a machine it is not on). */
   ptyProbe?: () => { ok: true } | { ok: false; reason: string };
   /** Whether `out` is a terminal (stdout is a TTY): `agent doctor` colours its marks only there. */
@@ -197,12 +218,6 @@ function wholeSeconds(text: string): number {
     );
   }
   return Number(text);
-}
-
-function describeDuration(seconds: number): string {
-  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds % 60 === 0) return `${seconds / 60}min`;
-  return `${seconds}s`;
 }
 
 /** Gives a command group its plural alias (`task` -> `tasks`); use it for every new group. */
@@ -1585,6 +1600,78 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 : `no decision, but the run${where_}`;
       say(`${what}. Call pipeline_next_step.`);
     });
+
+  program
+    .command("monitor")
+    .description(
+      "Print one line for each new thing that waits for a person and for each run that starts or ends; it changes nothing",
+    )
+    .option("--once", "exit after the first batch of events (the lines of about two quiet seconds)")
+    .option("--initial", "first print one line with everything that waits now")
+    .option("--since <cursor>", "tell only what the cursor of an earlier monitor has not told")
+    .option(
+      "--timeout <seconds>",
+      `with --once: give up after this long with no event (0: never; default ${MONITOR_TIMEOUT_S}); exit code ${MONITOR_EXIT.gaveUp}`,
+    )
+    .option("--json", "print one JSON object per line")
+    .action(
+      async (opts: {
+        once?: boolean;
+        initial?: boolean;
+        since?: string;
+        timeout?: string;
+        json?: boolean;
+      }) => {
+        const parsed = monitorFlags(opts);
+        if (!parsed.ok) throw new UserError(parsed.message);
+        const { root, dataDir } = await project();
+        const h = await host();
+        const environment = env.environment ?? process.env;
+        const source = await openMonitorSource({
+          host: h,
+          root,
+          dataDir,
+          place: await storagePlace(),
+          environment,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+        });
+        const stop = new AbortController();
+        const onSignal = () => stop.abort();
+        const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+        const given = env.monitor?.signal;
+        if (given === undefined) for (const name of signals) process.on(name, onSignal);
+        else if (given.aborted) stop.abort();
+        else given.addEventListener("abort", onSignal, { once: true });
+        const self = env.monitor?.self ?? process.argv[1];
+        try {
+          exitCode = await runMonitor({
+            source,
+            flags: parsed.flags,
+            redact: (text) => h.historyRedact(text),
+            write:
+              env.write ??
+              (async (text) => {
+                env.out(text);
+              }),
+            err: env.err,
+            now: Date.now,
+            sleep: interruptibleSleep,
+            signal: stop.signal,
+            parent: env.monitor?.parent ?? (() => process.ppid),
+            restart: restartProbe({
+              configFile: monitorConfigFile(dataDir),
+              ...(self === undefined ? {} : { selfFile: self }),
+            }),
+          });
+        } finally {
+          if (given === undefined) for (const name of signals) process.off(name, onSignal);
+          else given.removeEventListener("abort", onSignal);
+        }
+      },
+    );
 
   program
     .command("gate <decision> <run>")

@@ -538,6 +538,21 @@ export class FileStore {
     return undefined;
   }
 
+  /**
+   * The state file as it lies, whether or not it can be read as a run: the hash of its bytes and when
+   * it was last written. Nothing when there is no file.
+   */
+  async stateFileInfo(runId: string): Promise<{ hash: string; mtimeMs: number } | undefined> {
+    const path = join(this.runDir(runId), "state.json");
+    try {
+      const [bytes, info] = await Promise.all([readFile(path), stat(path)]);
+      return { hash: sha256(bytes), mtimeMs: info.mtimeMs };
+    } catch (error) {
+      if (isMissing(error)) return undefined;
+      throw error;
+    }
+  }
+
   /** The `v` and `status` fields of a state file as they are, without reading it as a run; nothing when there is no file or no JSON. */
   async peekState(runId: string): Promise<{ v?: number; status?: string } | undefined> {
     let text: string;

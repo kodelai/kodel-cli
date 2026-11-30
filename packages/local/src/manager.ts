@@ -7,7 +7,6 @@
  */
 import { randomBytes } from "node:crypto";
 import {
-  type AlsoWaiting,
   attachmentAnswer,
   type GateChangesData,
   type InboxData,
@@ -16,15 +15,24 @@ import {
   MANAGER_LIMITS,
   MAX_ATTACHMENTS_SHOWN,
   type ManagerHost,
-  type NextStep,
-  type PipelineChange,
+  type MonitorFact,
   type RunState,
   type RunTaskLink,
-  TASK_LIMITS,
   type WatchData,
   type WatchEvent,
 } from "@kodel-ai/pipeline-core";
-import { capChanges, type LocalRun } from "./host";
+import { capChanges } from "./host";
+import {
+  approvalFacts,
+  errorOf,
+  type FactsDeps,
+  openRunFacts,
+  proposalFacts,
+  type RunExam,
+  taskOpenFact,
+  unreadableFact,
+} from "./inbox-facts";
+import { sha256 } from "./integrity";
 import type { LocalPipelineHost, RunSummary } from "./pipeline-host";
 import type { ServeTasksPort } from "./serve/daemon";
 
@@ -61,26 +69,6 @@ const realSleep = (ms: number, signal: AbortSignal) =>
   });
 
 const isOpen = (state: RunState) => state.status === "running" || state.status === "paused";
-
-/** Which way a run cannot be read, by rule 3: a newer format, a state that does not fit, a changed one. */
-function problemOf(code: string, message: string): string {
-  if (code === "STATE_MODIFIED_EXTERNALLY") return "modified";
-  if (code === "UNSUPPORTED_FORMAT" && message.includes("newer kodel")) return "newer_format";
-  return "cannot_read";
-}
-
-const unreadableItem = (summary: RunSummary, code: string, message: string): InboxItem => ({
-  kind: "unreadable",
-  run_id: summary.meta.runId,
-  pipeline: summary.meta.pipeline,
-  problem: problemOf(code, message),
-  message,
-});
-
-const errorOf = (error: unknown) => ({
-  code: error instanceof KodelError ? error.code : "ERROR",
-  message: error instanceof Error ? error.message : String(error),
-});
 
 interface RunLook {
   key: string;
@@ -209,66 +197,27 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
     return id;
   };
 
-  const attemptOf = (state: RunState, node: string) =>
-    state.active.find((v) => v.node === node)?.attempt;
+  // The facts are the event source's (TASK-VAKC); until the inbox shows ids it lists them as it did.
+  const facts: FactsDeps = { host, sha256, seenAt: () => clock() };
+  const itemOf = ({
+    id: _id,
+    at: _at,
+    part: _part,
+    rank: _rank,
+    ...item
+  }: MonitorFact): InboxItem => item;
 
-  const changeItem = (
-    summary: RunSummary,
-    change: PipelineChange,
-    proposed: string | undefined,
-  ): InboxItem => ({
-    kind: "pipeline_change",
-    run_id: summary.meta.runId,
-    pipeline: summary.meta.pipeline,
-    ...(change.hash === undefined ? {} : { hash: change.hash }),
-    source: change.source,
-    ...(proposed === undefined ? {} : { summary: proposed }),
-    changes: change.changes,
-    redo: change.redo,
-    ...(change.refused === undefined ? {} : { refused: change.refused }),
-    command: change.apply,
-    show: `kodel pipeline changes show ${summary.meta.runId}`,
-  });
-
-  const also = (summary: RunSummary, state: RunState, list: AlsoWaiting[] | undefined) =>
-    (list ?? []).map(
-      (other): InboxItem => ({
-        kind: other.reason,
-        run_id: summary.meta.runId,
-        pipeline: summary.meta.pipeline,
-        node_slug: other.node_slug,
-        ...(other.reason === "gate" ? { attempt: attemptOf(state, other.node_slug) } : {}),
-        prompt: other.prompt,
-        command: other.how_to_decide.cli,
-      }),
-    );
-
-  /** The summary the agent gave with the proposal that waits: the last one the journal has. */
-  const proposedSummary = async (run: LocalRun, change: PipelineChange) => {
-    if (change.source !== "proposal") return undefined;
-    const journal = await run.journal().catch(() => []);
-    const record = journal.findLast(
-      (r) => r.event === "pipeline_change_proposed" && r.withdrawn !== true,
-    );
-    return typeof record?.summary === "string" ? record.summary : undefined;
-  };
-
-  /** A background worker the daemon saw gone, when nothing was served to anyone since. */
-  const workerGone = async (summary: RunSummary, run: LocalRun): Promise<InboxItem[]> => {
-    const journal = await run.journal().catch(() => []);
-    const gone = journal.findLast((r) => r.event === "worker_note" && r.what === "gone");
-    if (gone === undefined) return [];
-    const moved = journal.some(
-      (r) => r.seq > gone.seq && (r.event === "step_served" || r.event === "agent_completed"),
-    );
-    if (moved) return [];
+  /** A background worker the daemon saw gone, when no agent has worked the run since. */
+  const workerGone = (summary: RunSummary, exam: RunExam): InboxItem[] => {
+    const { gone, movedSeq } = exam.agent;
+    if (gone === undefined || (movedSeq !== undefined && movedSeq > gone.seq)) return [];
     return [
       {
         kind: "worker_gone",
         run_id: summary.meta.runId,
         pipeline: summary.meta.pipeline,
-        worker: String(gone.worker ?? ""),
-        reason: typeof gone.reason === "string" ? gone.reason : "unknown",
+        worker: gone.worker,
+        reason: gone.reason,
         command: "kodel agent ls",
         note: "the run is open and has no agent: any agent of the project continues it, or kodel serve resumes it after a decision",
       },
@@ -276,73 +225,12 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
   };
 
   const openRunItems = async (summary: RunSummary, state: RunState): Promise<InboxItem[]> => {
-    const runId = summary.meta.runId;
-    const run = await host.open(runId);
-    if (run === undefined) {
-      return [
-        unreadableItem(
-          summary,
-          "UNSUPPORTED_FORMAT",
-          `run ${runId} cannot be continued by this kodel: its pipeline was not kept with it`,
-        ),
-      ];
-    }
-    if ((await run.integrityStatus()) === "modified") {
-      return [
-        {
-          ...unreadableItem(
-            summary,
-            "STATE_MODIFIED_EXTERNALLY",
-            `the state of run ${runId} was changed outside kodel`,
-          ),
-          command: `kodel ack ${runId}`,
-        },
-      ];
-    }
-    const step: NextStep = await run.inspect();
-    const base = { run_id: runId, pipeline: summary.meta.pipeline, slug: summary.meta.slug };
-    const items: InboxItem[] = [];
-    let change: PipelineChange | undefined;
-    if ("waiting" in step) {
-      const { waiting } = step;
-      change = waiting.pipeline_change;
-      if (waiting.reason !== "pipeline_changed" || waiting.behind === "gate") {
-        // Behind a change the gate still waits: both are the person's.
-        const gate = waiting.reason === "gate" || waiting.behind === "gate";
-        if (gate || waiting.reason === "paused") {
-          items.push({
-            kind: gate ? "gate" : "paused",
-            ...base,
-            node_slug: waiting.node_slug,
-            ...(gate ? { attempt: attemptOf(state, waiting.node_slug) } : {}),
-            ...(waiting.reason === "pipeline_changed" ? {} : { prompt: waiting.prompt }),
-            command:
-              waiting.reason === "pipeline_changed"
-                ? `kodel gate approve ${runId}`
-                : waiting.how_to_decide.cli,
-          });
-        }
-      } else if (waiting.behind === "paused") {
-        items.push({
-          kind: "paused",
-          ...base,
-          node_slug: waiting.node_slug,
-          command: `kodel resume ${runId}`,
-        });
-      }
-      items.push(...also(summary, state, waiting.also_waiting));
-    } else if ("node" in step) {
-      change = step.node.pipeline_change;
-      items.push(...also(summary, state, step.node.also_waiting));
-    } else if ("running" in step) {
-      change = step.running.pipeline_change;
-      items.push(...also(summary, state, step.running.also_waiting));
-    }
-    if (change !== undefined) {
-      items.push(changeItem(summary, change, await proposedSummary(run, change)));
-    }
-    items.push(...(await workerGone(summary, run)));
-    return items;
+    const exam = await openRunFacts(summary, state, facts);
+    const waits = [...exam.facts, ...exam.unlogged.map((pause) => pause.fact), ...exam.edited];
+    // A change of the pipeline is listed after everything else of its run.
+    const changes = waits.filter((fact) => fact.kind === "pipeline_change");
+    const others = waits.filter((fact) => fact.kind !== "pipeline_change");
+    return [...others, ...changes].map(itemOf).concat(workerGone(summary, exam));
   };
 
   /** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`) and that is still open. */
@@ -352,44 +240,13 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
     }
     const task = await tasks.get(state.taskKey).catch(() => undefined);
     if (task === undefined || task.state === "done") return [];
-    return [
-      {
-        kind: "task_open",
-        run_id: summary.meta.runId,
-        pipeline: summary.meta.pipeline,
-        key: task.key,
-        title: task.title,
-        status: task.status,
-        command: `kodel task set ${task.key} --status <the done status of the tracker>`,
-      },
-    ];
-  };
-
-  const approvals = async (): Promise<InboxItem[]> => {
-    if (tasks === undefined) return [];
-    const items: InboxItem[] = [];
-    let cursor: string | undefined;
-    // Bounded: a tracker with thousands of tasks is not read to its end for one answer.
-    for (let page = 0; page < 5; page++) {
-      const answer = await tasks.list({
-        state: ["todo", "progress"],
-        limit: TASK_LIMITS.listMax,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      for (const task of answer.tasks) {
-        if (task.needs_approval !== true) continue;
-        items.push({
-          kind: "task_approval",
-          key: task.key,
-          title: task.title,
-          status: task.status,
-          command: `kodel task approve ${task.key}`,
-        });
-      }
-      if (answer.next === undefined) break;
-      cursor = answer.next;
-    }
-    return items;
+    const run = {
+      runId: summary.meta.runId,
+      status: state.status,
+      pipeline: summary.meta.pipeline,
+      startedAt: state.startedAt,
+    };
+    return [itemOf(taskOpenFact(run, task, facts))];
   };
 
   return {
@@ -403,10 +260,13 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
         const { state, unreadable } = summary;
         if (state === undefined) {
           items.push(
-            unreadableItem(
-              summary,
-              unreadable?.code ?? "ERROR",
-              unreadable?.message ?? "the run cannot be read",
+            itemOf(
+              await unreadableFact(
+                summary,
+                unreadable?.code ?? "ERROR",
+                unreadable?.message ?? "the run cannot be read",
+                facts,
+              ),
             ),
           );
           continue;
@@ -416,28 +276,17 @@ export function createManagerReads(options: ManagerReadsOptions): ManagerHost {
           else if (asks) items.push(...(await taskOpen(summary, state)));
         } catch (error) {
           const { code, message } = errorOf(error);
-          items.push(unreadableItem(summary, code, message));
+          items.push(itemOf(await unreadableFact(summary, code, message, facts)));
         }
       }
       try {
-        for (const record of await host.pipelineProposals()) {
-          const view = await host.pipelineProposal(record.name).catch(() => undefined);
-          items.push({
-            kind: "proposal",
-            name: record.name,
-            proposal: record.kind,
-            summary: record.summary,
-            ...(view?.changes === undefined ? {} : { changes: view.changes }),
-            ...(view?.refused === undefined ? {} : { refused: view.refused }),
-            command: `kodel pipeline proposals apply ${record.name}`,
-            show: `kodel pipeline proposals show ${record.name}`,
-          });
-        }
+        items.push(...(await proposalFacts(facts)).map(itemOf));
       } catch (error) {
         off.proposals = errorOf(error).message;
       }
       try {
-        items.push(...(await approvals()));
+        if (tasks !== undefined)
+          items.push(...(await approvalFacts(tasks, facts)).facts.map(itemOf));
       } catch (error) {
         off.tasks = errorOf(error).message;
       }

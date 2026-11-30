@@ -212,7 +212,9 @@ export const shimDir = (stateDir: string) => join(stateDir, "bin");
 /**
  * The texts the server gives an agent name `kodel`, and a sandbox has no installed binary, so the
  * agent's shell gets one that runs this checkout on the sandbox. `KODEL_TEST_WAIT_TIMEOUT` makes
- * `kodel wait` give up sooner, so a scenario about the timeout does not take hours. It keeps no log
+ * `kodel wait` give up sooner, so a scenario about the timeout does not take hours, and
+ * `KODEL_TEST_MONITOR_TIMEOUT` does the same for `kodel monitor --once` (a stream takes no timeout
+ * and is left as it is). It keeps no log
  * of its calls: the agent's own sandbox may forbid writing one, so what was run is read from the
  * stream (`kodelCommands`) and what runs now from the processes (`waitProcesses`).
  */
@@ -227,6 +229,12 @@ function writeKodelShim(stateDir: string, root: string): void {
       'if [ "$1" = "wait" ] && [ -n "$KODEL_TEST_WAIT_TIMEOUT" ]; then',
       "  shift",
       `  exec ${run} wait "$@" --timeout "$KODEL_TEST_WAIT_TIMEOUT"`,
+      "fi",
+      'if [ "$1" = "monitor" ] && [ -n "$KODEL_TEST_MONITOR_TIMEOUT" ]; then',
+      '  case " $* " in',
+      // The last `--timeout` of a command line is the one that counts.
+      `    *" --once "*) exec ${run} "$@" --timeout "$KODEL_TEST_MONITOR_TIMEOUT" ;;`,
+      "  esac",
       "fi",
       `exec ${run} "$@"`,
       "",
