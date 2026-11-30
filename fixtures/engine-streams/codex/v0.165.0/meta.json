@@ -1,0 +1,17 @@
+{
+  "engine": "codex",
+  "version": "0.165.0",
+  "taken": "2026-11-30",
+  "source": "recorded with scripts/take-engine-stream.mjs",
+  "format": "One JSON value per line: a message codex's app-server sent on its socket, in order; a line {\"kodel_sent\": ...} is what kodel sent at that point. Its answers to kodel's own requests keep only what the replay reads (the ids of the thread, the turn, a steer). Ids, paths, the account, the host, the person's own MCP servers and the words of warnings about their config are masked; text went through kodel's redaction.",
+  "scenarios": [
+    "gate",
+    "interrupt",
+    "permission",
+    "resume",
+    "unknown"
+  ],
+  "hand_written": [
+    "unknown"
+  ]
+}

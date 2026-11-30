@@ -7,7 +7,8 @@
 import { afterEach, describe, expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { writeFakeClaudeStream } from "../../packages/testkit/src";
+import { agentProfile } from "../../packages/cli/src/agent-profiles";
+import { writeFakeClaudeStream, writeFakeCodexServer } from "../../packages/testkit/src";
 import { Host, KODEL, realPtyTests, type Term, until, type World, world } from "./harness";
 
 const real = realPtyTests();
@@ -77,6 +78,60 @@ describe("fhxb kodel agent attach on an sdk agent", () => {
     // Nothing of the terminal changed, and the agent goes on.
     expect(await settings(term)).toBe(before);
     expect((await term.sh("echo shell-is-clean")).shown).toContain("shell-is-clean");
+    expect((await w.adapter().status(started.id)).state).toBe("running");
+  });
+
+  // codex's native TUI is not opened beside the holder (the spike: it would need the server's token in its
+  // environment, which a sandboxed command can read): `nativeAttach` is sequential, and attach says how to take over.
+  ptyTest("fhxb_attach_on_codex_and_opencode_follows_the_spike", async () => {
+    const w = world();
+    worlds.push(w);
+    const bin = join(w.state, "bin");
+    mkdirSync(bin, { recursive: true });
+    const thread = "019a0000-0000-7000-8000-0000000000cc";
+    const fake = writeFakeCodexServer({
+      dir: bin,
+      threadId: thread,
+      turns: [{ steps: [{ say: "ready" }] }],
+    });
+    const profile = agentProfile("codex");
+    if (profile === undefined) throw new Error("no codex profile");
+    const argv = profile.workerArgv({
+      mechanism: "sdk",
+      prompt: "",
+      mcpConfig: profile.mcpConfig({ exec: "node", args: ["kodel.js"], root: w.root }),
+      allowed: [],
+      denied: [],
+    });
+    const name = `kw-${RUN}`;
+    const started = await w.adapter().start({
+      argv,
+      cwd: w.root,
+      mode: "sdk",
+      name,
+      timeoutMs: 120_000,
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: w.state },
+      agent: { engine: "codex" },
+      sdk: { engine: "codex", permissions: "dontAsk", prompt: "say ready" },
+    });
+    await until(
+      () => (fake.events().some((e) => e.event === "turn") ? true : undefined),
+      "the fake codex's first turn",
+    );
+    expect((await w.adapter().status(started.id)).state).toBe("running");
+
+    const host = new Host();
+    hosts.push(host);
+    const term = await host.shell(w);
+    const before = await settings(term);
+    const attached = await term.sh(`${KODEL} agent attach ${name}`);
+    expect(attached.code).toBe(1);
+    expect(attached.shown.replace(/\r?\n/g, " ")).toContain(
+      `${name} is driven by kodel over codex's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop ${name}, then codex resume ${thread} in ${w.root}. kodel agent logs ${name} shows what it does`,
+    );
+    // No second program was started beside the holder, nothing of the terminal changed, and the agent goes on.
+    expect(fake.starts()).toHaveLength(1);
+    expect(await settings(term)).toBe(before);
     expect((await w.adapter().status(started.id)).state).toBe("running");
   });
 });

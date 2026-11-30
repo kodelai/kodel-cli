@@ -7,7 +7,12 @@
  * `agent_failed`) stays one. `by` and `via` are set by the path of the call, never by an argument of a tool.
  */
 
-import { createRunGatherer, type GatherHostPort, PipelineNotCommitted } from "@kodel-ai/local";
+import {
+  createRunGatherer,
+  DEFAULT_WORKER_ENGINE,
+  type GatherHostPort,
+  PipelineNotCommitted,
+} from "@kodel-ai/local";
 import {
   type Caller,
   ChoiceNeeded,
@@ -85,6 +90,11 @@ export interface ManualStartInput {
   key: string;
   /** Absent: the `serve.start` rule's pipeline, else the only one, else `INVALID_ARGUMENTS` with the list. */
   pipeline?: string;
+  /**
+   * The engine a person chose (the TUI's question; the web's choice). Absent: the engine of the `serve.start` rule
+   * that matches the task, used only as committed, else the default (claude). `manager_start_task` gives none.
+   */
+  engine?: string;
   /** Set by the path of the call (TUI: person/tui, web: person/web, manager: agent/manager). */
   by: Started["by"];
   via: Started["via"];
@@ -163,13 +173,23 @@ type Assessed =
       pipelines: string[];
       warnings: { raw: StartWarning; words: ManualWarning }[];
       note?: string;
+      /** The engine of the agent, and the place of the rule it was taken from. */
+      engine: string;
+      rule?: number;
+      /** Every engine a person may choose among here, when there is more than one. */
+      engines?: string[];
     };
 
 /**
  * Reads what a start stands on and admits it: the task, the runs, the pipelines and the environment. Nothing
  * is written. The same reads run inside the lock for a start and outside it for the TUI's question.
  */
-async function assess(deps: ManualStartDeps, key: string, unattended: boolean): Promise<Assessed> {
+async function assess(
+  deps: ManualStartDeps,
+  key: string,
+  unattended: boolean,
+  asked?: string,
+): Promise<Assessed> {
   const notReady = (reason: string): Assessed => ({
     ok: false,
     result: refuse("not_ready", reason),
@@ -235,12 +255,20 @@ async function assess(deps: ManualStartDeps, key: string, unattended: boolean): 
   } catch (error) {
     return notReady(messageOf(error));
   }
+  // The engine a person chose, else the matching rule's, which is held to the commit.
+  const ruled =
+    asked === undefined && serve !== undefined ? ruleFor(task.view, serve.start) : undefined;
+  const rule = ruled === undefined || serve === undefined ? undefined : serve.start.indexOf(ruled);
+  const engine = asked ?? ruled?.engine ?? DEFAULT_WORKER_ENGINE;
   const check = await deps.launcher.preflight({
     dialog: deps.dialog,
     taskLink: linked,
     pipelines: listed.length,
     ...(deps.worktreesDir === undefined ? {} : { worktreesDir: deps.worktreesDir }),
     ...(unattended ? { unattended: true } : {}),
+    // The default engine is named by no field, as before engines could be chosen.
+    ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
+    ...(rule === undefined ? {} : { rules: [rule] }),
   });
   if (!check.ok) return notReady(check.reason);
   return {
@@ -250,6 +278,9 @@ async function assess(deps: ManualStartDeps, key: string, unattended: boolean): 
     pipelines: listed,
     warnings: admitted.warnings.map((raw) => ({ raw, words: warningOf(task.view, raw) })),
     ...(check.note === undefined ? {} : { note: check.note }),
+    engine,
+    ...(rule === undefined ? {} : { rule }),
+    ...(check.engines === undefined || check.engines.length < 2 ? {} : { engines: check.engines }),
   };
 }
 
@@ -263,6 +294,8 @@ export type ManualCheck =
       pipelines: string[];
       warnings: ManualWarning[];
       note?: string;
+      /** The engines to ask the person to choose among; absent when only one can be a worker here. */
+      engines?: string[];
     }
   | { ok: false; result: Extract<ManualStartResult, { status: "refused" }> };
 
@@ -283,6 +316,7 @@ export async function checkManualStart(
     pipelines: found.pipelines,
     warnings: found.warnings.map((w) => w.words),
     ...(found.note === undefined ? {} : { note: found.note }),
+    ...(found.engines === undefined ? {} : { engines: found.engines }),
   };
 }
 
@@ -343,7 +377,7 @@ async function startLocked(
   input: ManualStartInput,
 ): Promise<ManualStartResult> {
   const { key } = input;
-  const found = await assess(deps, key, unattendedFor(input.via));
+  const found = await assess(deps, key, unattendedFor(input.via), input.engine);
   if (!found.ok) return found.result;
   const { task, serve } = found;
   const pipeline = pipelineFor(task.view, input.pipeline, found.pipelines, serve);
@@ -401,6 +435,8 @@ async function startLocked(
       workdir: outcome.workdir?.path ?? deps.root,
       title: task.title,
       startedBy: { by: input.by, via: input.via },
+      ...(found.engine === DEFAULT_WORKER_ENGINE ? {} : { engine: found.engine }),
+      ...(found.rule === undefined ? {} : { rule: found.rule }),
     });
     return {
       status: "started",

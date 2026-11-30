@@ -21,6 +21,15 @@ if (process.argv[2] === "hook") {
       engines: sdkEngineAdapters(),
     }),
   );
+} else if (process.argv[2] === "ws-check") {
+  // Not a command of the CLI: the packaging checks ask the built file whether its WebSocket client, the one codex's
+  // adapter uses, reaches a server that wants a token (the token comes in the environment, never in the argv).
+  const { wsCheckMain } = await import("./codex-worker");
+  process.exit(
+    await wsCheckMain(process.argv[3] ?? "", process.env.KODEL_WS_CHECK_TOKEN ?? "", (text) =>
+      process.stdout.write(text),
+    ),
+  );
 } else if (process.argv[2] === "pty-check") {
   // Not a command of the CLI: the packaging checks ask an installed kodel whether its PTY module works.
   const { ptyCheckMain } = await import("./pty-loader");

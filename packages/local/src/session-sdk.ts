@@ -60,7 +60,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { type AttachTimers, realAttachTimers } from "./attach-server";
 import { KILL_GRACE_MS } from "./command";
-import { processIdentity } from "./process-table";
+import { descendantGroupsOf, processIdentity } from "./process-table";
 import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
 import type { HolderInput } from "./session-holder";
 import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
@@ -111,6 +111,11 @@ export interface EngineStart {
   /** A new conversation with this id, or one to continue. */
   session?: string;
   resume?: string;
+  /**
+   * The session's own folder (its records live there): an adapter may keep the engine's temporary files under it,
+   * never anything a reader of the records reads.
+   */
+  dir?: string;
 }
 
 export interface EngineReady {
@@ -131,6 +136,11 @@ export interface EngineSession {
   send(text: string): void;
   /** Ends the turn that runs; the adapter then reports `turn.completed` with `interrupted`. */
   interrupt(): void;
+  /**
+   * Gives this text to the turn that runs (only where the adapter declares `steer`). Resolves `false` when the
+   * engine did not take it (the turn had just ended): the holder then gives it as a turn of its own.
+   */
+  steer?(text: string): Promise<boolean>;
   /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
   end(): void;
 }
@@ -555,6 +565,8 @@ export interface SdkHolderParts {
   eventsLimit?: number;
   /** The watcher's process and clock. */
   watch?: { spawn?: WatchSpawner; timers?: WatchTimers };
+  /** The process groups of the engine's descendants (`descendantGroupsOf`); a test gives its own. */
+  descendantGroups?: (pid: number) => number[];
 }
 
 export interface SdkHolderContext {
@@ -910,7 +922,24 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     },
     send: (text) => {
       if (inTurn === undefined && started && !over) beginTurn(text, "person");
-      else if (!over) queue.push(text);
+      else if (
+        inTurn !== undefined &&
+        !over &&
+        adapter.capabilities.steer &&
+        engine?.steer !== undefined
+      ) {
+        // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
+        engine.steer(text).then(
+          (taken) => {
+            if (taken || over) return;
+            if (inTurn === undefined && started) beginTurn(text, "person");
+            else queue.push(text);
+          },
+          () => {
+            if (!over) queue.push(text);
+          },
+        );
+      } else if (!over) queue.push(text);
       return Buffer.byteLength(text);
     },
     interrupt: () => {
@@ -928,6 +957,21 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const cleanups: (() => void)[] = [];
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
+  /**
+   * The process groups the engine's descendants made of their own (a sandbox runs each command in a terminal session
+   * of its own): listed before the first signal, while they still descend from the engine, and signalled with it, or
+   * a SIGKILL of the engine's group alone leaves them running (the codex spike, criterion (г)).
+   */
+  let ownGroups: number[] = [];
+  const signalOwnGroups = (signal: NodeJS.Signals): void => {
+    for (const group of ownGroups) {
+      try {
+        process.kill(-group, signal);
+      } catch {
+        // gone
+      }
+    }
+  };
   const signalGroup = (signal: NodeJS.Signals): void => {
     if (engine === undefined || exited) return;
     try {
@@ -939,9 +983,23 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // gone
       }
     }
+    signalOwnGroups(signal);
+  };
+  const listOwnGroups = (): void => {
+    if (engine === undefined || exited) return;
+    const pid = engine.pid;
+    try {
+      const found = (parts.descendantGroups ?? descendantGroupsOf)(pid);
+      ownGroups = [...new Set([...ownGroups, ...found])].filter(
+        (group) => group > 1 && group !== pid && group !== process.pid,
+      );
+    } catch {
+      // the table cannot be read: the engine's group is signalled all the same
+    }
   };
   const stopEngine = (): void => {
     if (engine === undefined || exited) return;
+    if (!over) listOwnGroups();
     over = true;
     try {
       engine.end();
@@ -1082,6 +1140,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             // the group is empty
           }
         }
+        signalOwnGroups("SIGKILL");
         resolveExit();
       },
     };
@@ -1095,6 +1154,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           ...(sdk.model !== undefined ? { model: sdk.model } : {}),
           ...(sdk.session !== undefined ? { session: sdk.session } : {}),
           ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
+          dir: input.dir,
         },
         listener,
       );

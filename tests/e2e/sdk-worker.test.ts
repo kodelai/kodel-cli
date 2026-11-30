@@ -29,7 +29,7 @@ import {
 } from "../../packages/local/src";
 import { shortDir, socketSkipReason } from "../../packages/local/test/helpers/socket-env";
 import type { SessionListEntry } from "../../packages/pipeline-core/src";
-import { writeFakeClaudeStream } from "../../packages/testkit/src";
+import { writeFakeClaudeStream, writeFakeCodexServer } from "../../packages/testkit/src";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -91,8 +91,8 @@ async function until<T>(
   }
 }
 
-/** A project, the fake claude first on PATH, the real adapter and launcher of `worker: sdk`. */
-function world(config: string) {
+/** A project, the fake claude (or codex) first on PATH, the real adapter and launcher of `worker: sdk`. */
+function world(config: string, engine: "claude" | "codex" = "claude") {
   const root = shortDir("kd-e2e-sdk-r-");
   const state = shortDir("kd-e2e-sdk-s-");
   made.push(root, state);
@@ -114,8 +114,22 @@ function world(config: string) {
     mcp: true,
     rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
   });
+  // codex: its first turn asks an approval (kodel declines it), then drives the run like every later turn.
+  const codex = writeFakeCodexServer({
+    dir: join(state, "codex-bin"),
+    mcp: true,
+    turns: [
+      {
+        steps: [
+          { ask: "touch /etc/kodel-probe" },
+          { drive: true, do: "printf hello > greeting.txt" },
+        ],
+      },
+    ],
+    rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
+  });
   const environment: Record<string, string | undefined> = {
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    PATH: `${engine === "codex" ? codex.bin : bin}:${process.env.PATH ?? ""}`,
     HOME: state,
     KODEL_STATE_DIR: state,
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
@@ -142,7 +156,13 @@ function world(config: string) {
     platform: process.platform,
     clock: Date.now,
     uuid: () => randomUUID(),
-    engines: async () => ({ ok: true, engines: { claude: { worker: "sdk" } } }),
+    engines: async () => ({
+      ok: true,
+      engines: {
+        claude: { worker: "sdk" as const },
+        ...(engine === "codex" ? { codex: { worker: "sdk" as const } } : {}),
+      },
+    }),
     ptyProbe: noTerminal,
   });
   const host = new LocalPipelineHost({
@@ -158,7 +178,7 @@ function world(config: string) {
       }
     }
   };
-  return { root, state, fake, adapter, launcher, host, stopAll };
+  return { root, state, fake, codex, adapter, launcher, host, stopAll };
 }
 
 /** The messages the holder sent the agent: the turns that name a decision. */
@@ -293,7 +313,11 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         const live = (await latestOf(w.adapter, name)) as SessionListEntry;
         expect(live).toMatchObject({ mode: "sdk", agent: { engine: "claude" } });
         // The session's feed and tail say what it does, and its record holds no prompt.
-        const tail = (await w.adapter.tail(live.id)).text;
+        // The holder writes the tail at most every second: it may come a moment after the turn's end.
+        const tail = await until("the tail is written", async () => {
+          const text = (await w.adapter.tail(live.id)).text;
+          return text === "" ? undefined : text;
+        });
         expect(tail).not.toBe("");
         const dir = join(w.adapter.place.dir, live.id);
         for (const file of ["session.json", "status.json", "events.jsonl", "tail.txt"]) {
@@ -400,5 +424,90 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       }
     },
     180_000,
+  );
+
+  e2e(
+    "fhxb_e2e_codex_sdk_run_through_a_gate",
+    async () => {
+      const w = world("worktree:\n  mode: off\n", "codex");
+      try {
+        const run = (await w.host.start({ pipeline: "demo", task: "greet", restart: false }))
+          .run as LocalRun;
+        const preflight = await w.launcher.preflight({
+          dialog: false,
+          taskLink: true,
+          pipelines: 1,
+          engine: "codex",
+        });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex"] });
+        await w.launcher.start({
+          runId: run.runId,
+          workdir: w.root,
+          title: "greet",
+          engine: "codex",
+        });
+        await until("the run waits at its gate", async () =>
+          "waiting" in (await run.inspect()) ? true : undefined,
+        );
+        await idle(w, run.runId, 1);
+        const name = `kw-${run.runId}`;
+        const live = (await latestOf(w.adapter, name)) as SessionListEntry;
+        // codex named its thread; the holder wrote it into the record once.
+        expect(live).toMatchObject({ mode: "sdk", agent: { engine: "codex", source: "observed" } });
+        const thread = live.agent?.session;
+        expect(thread).toMatch(/^[0-9a-f-]{36}$/);
+        // The approval codex asked was declined, at once, and shown as the holder's refusal.
+        const answers = w.codex.events().filter((e) => e.event === "answer");
+        expect(answers.map((e) => (e.answer as { result?: unknown }).result)).toEqual([
+          { decision: "decline" },
+        ]);
+        const feed = await w.adapter.feed(live.id);
+        expect(feed.filter((e) => e.type === "permission.denied")).toEqual([
+          expect.objectContaining({
+            name: "shell",
+            by: "holder",
+            detail: "touch /etc/kodel-probe",
+          }),
+        ]);
+        // kodel's server of the agent: a worker by its argv, the state base by its env, approved tools.
+        const start = w.codex.starts()[0] as { overrides: string[]; engine: string };
+        expect(start.engine).toBe("1");
+        expect(start.overrides.find((o) => o.startsWith("mcp_servers.kodel="))).toContain(
+          '"mcp","--role","worker","--no-decisions","--no-wait-hint"',
+        );
+
+        // The person approves: the holder tells the agent, which drives the run to its end.
+        await run.decideHuman("approve", "approved");
+        await until("the run is done", async () =>
+          (await run.state()).status === "completed" ? true : undefined,
+        );
+        const ended = await until("the session ends", async () => {
+          const row = await latestOf(w.adapter, name);
+          return row?.status.state === "exited" ? row : undefined;
+        });
+        expect(ended.status.exitCode).toBe(0);
+        expect(readFileSync(join(w.root, "greeting.txt"), "utf8")).toBe("hello");
+        // One app-server, one thread, from the start to the end; the wake was a turn of the same thread.
+        expect(w.codex.starts()).toHaveLength(1);
+        expect(
+          w.codex
+            .events()
+            .filter((e) => e.event === "thread")
+            .map((e) => e.method),
+        ).toEqual(["thread/start"]);
+        const turns = w.codex
+          .events()
+          .filter((e) => e.event === "turn")
+          .map((e) => String(e.text));
+        expect(turns).toHaveLength(2);
+        expect(turns[1]).toBe(
+          `Kodel run ${run.runId}: approved at "approve". Call pipeline_next_step with run_id ${run.runId} and go on from its answer; never call pipeline_start.`,
+        );
+        expect((await w.adapter.list()).map((r) => r.name)).toEqual([name]);
+      } finally {
+        await w.stopAll();
+      }
+    },
+    120_000,
   );
 });

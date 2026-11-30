@@ -99,6 +99,43 @@ export const descendantsOf = (pid: number): number[] => {
 };
 
 /**
+ * The process groups the descendants of `pid` are in, other than its own: read from a `pid ppid pgid` table. A
+ * descendant that made a group of its own (a terminal session, `setsid`) leaves the group of `pid`, and a signal to
+ * that group no longer reaches it.
+ */
+export const descendantGroupsIn = (table: string, pid: number): number[] => {
+  const rows = new Map<number, { ppid: number; pgid: number }>();
+  const children = new Map<number, number[]>();
+  for (const line of table.split("\n")) {
+    const [p, pp, g] = line.trim().split(/\s+/).map(Number);
+    if (p === undefined || pp === undefined || g === undefined) continue;
+    if (!Number.isInteger(p) || !Number.isInteger(pp) || !Number.isInteger(g)) continue;
+    rows.set(p, { ppid: pp, pgid: g });
+    children.set(pp, [...(children.get(pp) ?? []), p]);
+  }
+  const groups = new Set<number>();
+  const seen = new Set<number>([pid]);
+  const queue = [pid];
+  while (queue.length > 0) {
+    const next = queue.shift() as number;
+    for (const child of children.get(next) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      queue.push(child);
+      const group = rows.get(child)?.pgid;
+      if (group !== undefined && group > 1 && group !== pid) groups.add(group);
+    }
+  }
+  return [...groups];
+};
+
+/** `descendantGroupsIn` of the table read now; nothing when it cannot be read. */
+export const descendantGroupsOf = (pid: number): number[] => {
+  const table = ps(["-A", "-o", "pid=,ppid=,pgid="]);
+  return table === undefined ? [] : descendantGroupsIn(table, pid);
+};
+
+/**
  * The pid is alive and, when an identity was recorded, still the same process. A recycled pid is not the process
  * that was recorded. When the identity cannot be read now the process counts as alive (never declare a session
  * lost on a guess).

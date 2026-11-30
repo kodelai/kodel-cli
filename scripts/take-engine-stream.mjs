@@ -12,7 +12,10 @@
 // the throwaway project, of the state folder and of the home folder are masked, and every string goes through the
 // redaction of the history; a file the redaction would still change is not written (TC-75 checks the same).
 //
-// Only claude has a recorder in this version; codex and opencode get theirs with their adapters.
+// claude and codex have a recorder; opencode gets its own with its adapter. For codex the lines are the messages of its
+// app-server's WebSocket (JSON-RPC): what the server sent, and {"kodel_sent": ...} for what kodel sent. Its answers to
+// kodel's own requests are kept only in the shape the replay reads (the thread's id, the turn's id): `config/read`
+// and `thread/start` answer with the person's own config and instruction files (`scripts/take-codex-stream.mjs`).
 import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -24,7 +27,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentProfile } from "../packages/cli/src/agent-profiles.ts";
@@ -46,8 +49,8 @@ if (engine === undefined) {
   console.error("usage: bun scripts/take-engine-stream.mjs --engine <name> [--bin <path>]");
   process.exit(2);
 }
-if (engine !== "claude") {
-  console.error(`no recorder for ${engine} in this version: only claude has one`);
+if (engine !== "claude" && engine !== "codex") {
+  console.error(`no recorder for ${engine} in this version: only claude and codex have one`);
   process.exit(2);
 }
 const bin = flag("--bin") ?? engine;
@@ -70,6 +73,10 @@ const cleanup = () => {
 
 /** Records every scenario: what the engine wrote, unmasked, and the paths and the run id to mask. */
 async function recordAll() {
+  if (engine === "codex") {
+    const { recordCodex } = await import("./take-codex-stream.mjs");
+    return recordCodex({ bin, temp, cleanup, MAIN, REPO, TURN_MS });
+  }
   // ── a throwaway project with a pipeline that stops at a gate
   const root = temp("kodel-take-stream-");
   const stateDir = temp("kodel-take-state-");
@@ -329,6 +336,7 @@ const mask = (text) =>
         .replaceAll(stateDir.replace(/^\/private\//, "/"), "/work/state"),
     )
     .replaceAll(homedir(), "/home/user")
+    .replaceAll(hostname(), "host.local")
     .replace(
       /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g,
       "user@example.com",
@@ -349,6 +357,13 @@ const mask = (text) =>
     )
     .replace(/\breq_[A-Za-z0-9]+/g, (v) =>
       masked("req", v, (n) => `req_${String(n).padStart(2, "0")}`),
+    )
+    // codex: the ids of the model's reasoning and calls
+    .replace(/\brs_[A-Za-z0-9]+/g, (v) =>
+      masked("rs", v, (n) => `rs_${String(n).padStart(2, "0")}`),
+    )
+    .replace(/\bcall_[A-Za-z0-9]+/g, (v) =>
+      masked("call", v, (n) => `call_${String(n).padStart(2, "0")}`),
     );
 
 /** What the person set up for themselves (their skills, commands, agents, plugins): left out, the key stays. */
@@ -360,6 +375,8 @@ const PERSONAL_LISTS = new Set([
   "agents",
   "plugins",
 ]);
+/** What codex says of the account: its plan, how it logged in, its credits. */
+const ACCOUNT_KEYS = new Set(["planType", "authMode", "credits"]);
 /** Who is logged in (the answer to `initialize`) and what they set up: the shape stays, the values do not. */
 const maskAccount = (value) => {
   if (Array.isArray(value)) return value.map(maskAccount);
@@ -367,15 +384,44 @@ const maskAccount = (value) => {
   return Object.fromEntries(
     Object.entries(value).map(([key, inner]) => [
       key,
-      key === "account" && typeof inner === "object" && inner !== null
-        ? Object.fromEntries(
-            Object.entries(inner).map(([k, v]) => [k, typeof v === "string" ? "MASKED" : v]),
-          )
-        : PERSONAL_LISTS.has(key) && Array.isArray(inner) && value.type !== "stream_event"
-          ? []
-          : maskAccount(inner),
+      ACCOUNT_KEYS.has(key)
+        ? null
+        : key === "account" && typeof inner === "object" && inner !== null
+          ? Object.fromEntries(
+              Object.entries(inner).map(([k, v]) => [k, typeof v === "string" ? "MASKED" : v]),
+            )
+          : PERSONAL_LISTS.has(key) && Array.isArray(inner) && value.type !== "stream_event"
+            ? []
+            : maskAccount(inner),
     ]),
   );
+};
+
+/**
+ * codex: the person's own MCP servers that kodel turns off are named in its `thread/start`, and a warning about their
+ * config names what they set up; the names and the words are not kept, the shape is.
+ */
+const CODEX_WARNINGS = new Set(["configWarning", "warning"]);
+const maskCodex = (value) => {
+  if (typeof value !== "object" || value === null) return value;
+  const sent = value.kodel_sent;
+  if (typeof sent?.params?.config === "object" && sent.params.config !== null) {
+    sent.params.config = Object.fromEntries(
+      Object.values(sent.params.config).map((v, i) => [`mcp_servers.server-${i + 1}.enabled`, v]),
+    );
+  }
+  if (
+    CODEX_WARNINGS.has(value.method) &&
+    typeof value.params === "object" &&
+    value.params !== null
+  ) {
+    for (const key of ["summary", "message", "details"]) {
+      if (typeof value.params[key] === "string") {
+        value.params[key] = "(masked: a warning about the person's own config)";
+      }
+    }
+  }
+  return value;
 };
 
 /**
@@ -397,6 +443,20 @@ const maskDeltas = (values) => {
       at += length;
     });
   };
+  // codex: the deltas of one item (`params.itemId`), joined per item
+  const items = new Map();
+  for (const value of values) {
+    const params = typeof value === "object" && value !== null ? value.params : undefined;
+    if (typeof value?.method !== "string" || !/[Dd]elta$/.test(value.method)) continue;
+    if (typeof params?.itemId !== "string" || typeof params.delta !== "string") continue;
+    const key = `${value.method}:${params.itemId}`;
+    if (!items.has(key)) items.set(key, []);
+    items.get(key).push({ delta: params, field: "delta" });
+  }
+  for (const [key, pieces] of items) {
+    open.set(key, pieces);
+    flush(key);
+  }
   for (const value of values) {
     if (typeof value !== "object" || value === null || value.type !== "stream_event") continue;
     const event = value.event ?? {};
@@ -416,13 +476,17 @@ const maskDeltas = (values) => {
   return values;
 };
 
+const CLAUDE_FORMAT =
+  "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths, tokens and the account are masked, the person's own skills, commands, agents and plugins left out; text went through kodel's redaction.";
+const CODEX_FORMAT =
+  "One JSON value per line: a message codex's app-server sent on its socket, in order; a line {\"kodel_sent\": ...} is what kodel sent at that point. Its answers to kodel's own requests keep only what the replay reads (the ids of the thread, the turn, a steer). Ids, paths, the account, the host, the person's own MCP servers and the words of warnings about their config are masked; text went through kodel's redaction.";
 const out = join(REPO, "fixtures", "engine-streams", engine, `v${version}`);
 const files = {};
 for (const [name, lines] of Object.entries(scenarios)) {
   const values = maskDeltas(
     lines.map((line) => {
       try {
-        return maskAccount(JSON.parse(line));
+        return maskCodex(maskAccount(JSON.parse(line)));
       } catch {
         return line;
       }
@@ -479,8 +543,7 @@ writeFileSync(
       version,
       taken: new Date().toISOString().slice(0, 10),
       source: "recorded with scripts/take-engine-stream.mjs",
-      format:
-        "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths, tokens and the account are masked, the person's own skills, commands, agents and plugins left out; text went through kodel's redaction.",
+      format: engine === "codex" ? CODEX_FORMAT : CLAUDE_FORMAT,
       scenarios: [...Object.keys(scenarios), ...kept].sort(),
       ...(kept.length > 0 ? { hand_written: kept.sort() } : {}),
     },

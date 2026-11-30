@@ -75,9 +75,46 @@ export type WorkerPermissions = (typeof WORKER_PERMISSIONS)[number];
  * Everything else on that command is refused: it is an argv kodel starts unattended, with its own flags
  * (the permission mode, the tool lists, the one MCP server) beside it.
  */
-export const WORKER_ENGINES: Readonly<Record<string, { terminalFlags: readonly string[] }>> = {
-  claude: { terminalFlags: ["--model", "--effort", "--fallback-model"] },
+export const WORKER_ENGINES: Readonly<
+  Record<
+    string,
+    {
+      terminalFlags: readonly string[];
+      /**
+       * Whether it is a worker with no profile in `engines` (the default, a terminal of its own). An engine that is
+       * a worker only by `worker: sdk` is one only where its profile says so.
+       */
+      withoutProfile: boolean;
+      /** The values of `worker:` it can be a worker by; none of the others is accepted on its profile. */
+      mechanisms: readonly WorkerMechanism[];
+    }
+  >
+> = {
+  claude: {
+    terminalFlags: ["--model", "--effort", "--fallback-model"],
+    withoutProfile: true,
+    mechanisms: WORKER_MECHANISMS,
+  },
+  // Driven over its app-server only (TASK-FHXB): no terminal worker, no print worker.
+  codex: { terminalFlags: [], withoutProfile: false, mechanisms: ["sdk"] },
 };
+
+/** The engine of a run's agent when nothing chooses another: a `serve.start` rule without `engine`, a start without `--engine`. */
+export const DEFAULT_WORKER_ENGINE = "claude";
+
+/**
+ * Whether `name` can be the agent of a run under this `engines` block: an engine that can be a worker, with a profile
+ * that says how (`worker:`) where it needs one.
+ */
+export function canBeWorkerEngine(
+  name: string,
+  engines: Readonly<Record<string, { worker?: WorkerMechanism }>>,
+): boolean {
+  const engine = Object.hasOwn(WORKER_ENGINES, name) ? WORKER_ENGINES[name] : undefined;
+  if (engine === undefined) return false;
+  if (engine.withoutProfile) return true;
+  return Object.hasOwn(engines, name) && engines[name]?.worker !== undefined;
+}
 
 /** What a profile says about a worker: the keys only a worker engine may carry. */
 export interface WorkerSettings {
@@ -166,9 +203,17 @@ export const engineProfileSchema = z
 
 export type EngineProfile = z.infer<typeof engineProfileSchema>;
 
-/** Why only some profile names may carry `worker:` or `terminal:` (decision 2 of TASK-EKAV). */
-export const ONLY_CLAUDE_IS_A_WORKER =
-  "only claude can be a worker in this version; codex and opencode are a follow-up task";
+/** Why only some profile names may carry `worker:`, `terminal:`, `permissions` or `model` (TASK-FHXB). */
+export const ONLY_WORKER_ENGINES = "only claude, codex and opencode can be a worker";
+
+/** Why an engine that is driven over its own protocol takes no other `worker:` (TASK-FHXB). */
+export const onlySdkWorker = (name: string): string =>
+  `${name} can be a worker only with worker: sdk`;
+
+/** opencode is a worker engine of the contract whose adapter this build does not have yet. */
+const NOT_YET_WORKER: Readonly<Record<string, string>> = {
+  opencode: "opencode cannot be a worker in this build of kodel yet",
+};
 
 export const enginesSchema = z
   .record(
@@ -188,7 +233,24 @@ export const enginesSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [name],
-          message: `engines.${name}: ${ONLY_CLAUDE_IS_A_WORKER}`,
+          message: `engines.${name}: ${
+            Object.hasOwn(NOT_YET_WORKER, name) ? NOT_YET_WORKER[name] : ONLY_WORKER_ENGINES
+          }`,
+        });
+        continue;
+      }
+      if (profile.worker !== undefined && !engine.mechanisms.includes(profile.worker)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name, "worker"],
+          message: `engines.${name}.worker: ${onlySdkWorker(name)}`,
+        });
+      }
+      if (profile.terminal !== undefined && !engine.mechanisms.includes("terminal")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [name, "terminal"],
+          message: `engines.${name}.terminal: ${onlySdkWorker(name)}`,
         });
         continue;
       }

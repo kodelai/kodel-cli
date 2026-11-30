@@ -24,7 +24,8 @@ import {
   type HeadConfig,
   type HeadConfigReader,
   loadConfig,
-  ONLY_CLAUDE_IS_A_WORKER,
+  ONLY_WORKER_ENGINES,
+  onlySdkWorker,
   unattendedEngines,
   WORKER_ENGINES,
 } from "../src";
@@ -182,11 +183,12 @@ describe("t42 the worker keys of a profile", () => {
     expect(run.ok && run.launch.argv).toEqual(["review", "--", "p"]);
   });
 
-  test("t47_only_claude_is_a_worker", async () => {
-    for (const name of ["codex", "opencode", "reviewer", "claude-2"]) {
+  test("t47_only_the_worker_engines_can_be_a_worker", async () => {
+    for (const name of ["reviewer", "claude-2", "gemini"]) {
       for (const keys of [
         "    worker: terminal\n",
         "    worker: print\n",
+        "    worker: sdk\n",
         "    terminal: {}\n",
         "    terminal:\n      command: [codex]\n",
         "    command: [x]\n    worker: print\n",
@@ -194,11 +196,11 @@ describe("t42 the worker keys of a profile", () => {
         const error = await refusal(`engines:\n  ${name}:\n${keys}`);
         expect(error.code).toBe("CONFIG_INVALID");
         expect(error.message, `${name} ${keys}`).toContain(
-          `engines.${name}: only claude can be a worker in this version; codex and opencode are a follow-up task`,
+          `engines.${name}: only claude, codex and opencode can be a worker`,
         );
       }
     }
-    expect(ONLY_CLAUDE_IS_A_WORKER).toContain("follow-up task");
+    expect(ONLY_WORKER_ENGINES).toBe("only claude, codex and opencode can be a worker");
     // A step profile of another name with neither key loads as it did; `claude` may carry both.
     await write(
       "engines:\n  codex:\n    command: [codex, exec]\n  claude:\n    command: [claude, -p]\n    worker: print\n",
@@ -588,9 +590,53 @@ describe("fhxb the sdk keys of a claude profile", () => {
       const model = await refusal(`engines:\n  claude:\n${worker}    model: opus\n`);
       expect(model.message, worker).toContain("engines.claude.model: only with worker: sdk");
     }
-    // Another profile name carrying them is still no worker.
-    const other = await refusal("engines:\n  codex:\n    worker: sdk\n");
-    expect(other.message).toContain(`engines.codex: ${ONLY_CLAUDE_IS_A_WORKER}`);
+    // codex carries them only with worker: sdk, like claude.
+    const other = await refusal("engines:\n  codex:\n    permissions: auto\n");
+    expect(other.message).toContain("engines.codex.permissions: only with worker: sdk");
+  });
+});
+
+describe("fhxb codex and opencode as workers", () => {
+  test("fhxb_codex_and_opencode_are_workers_only_in_sdk_mode", async () => {
+    // codex: a worker only with worker: sdk, with its keys.
+    for (const keys of ["    worker: terminal\n", "    worker: print\n"]) {
+      const error = await refusal(`engines:\n  codex:\n${keys}`);
+      expect(error.code).toBe("CONFIG_INVALID");
+      expect(error.message, keys).toContain(
+        "engines.codex.worker: codex can be a worker only with worker: sdk",
+      );
+    }
+    for (const keys of [
+      "    terminal: {}\n",
+      "    worker: sdk\n    terminal:\n      command: [codex]\n",
+    ]) {
+      const error = await refusal(`engines:\n  codex:\n${keys}`);
+      expect(error.message, keys).toContain(
+        "engines.codex.terminal: codex can be a worker only with worker: sdk",
+      );
+    }
+    expect(onlySdkWorker("codex")).toBe("codex can be a worker only with worker: sdk");
+    await write(
+      "engines:\n  codex:\n    worker: sdk\n    permissions: auto\n    model: gpt-5.4-mini\n",
+    );
+    expect((await loadConfig(dir)).engines).toEqual({
+      codex: { worker: "sdk", permissions: "auto", model: "gpt-5.4-mini" },
+    });
+    expect(WORKER_ENGINES.codex).toEqual({
+      terminalFlags: [],
+      withoutProfile: false,
+      mechanisms: ["sdk"],
+    });
+    // A step profile named codex, with no worker key, loads as before.
+    await write("engines:\n  codex:\n    command: [codex, exec]\n");
+    expect((await loadConfig(dir)).engines).toEqual({ codex: { command: ["codex", "exec"] } });
+    // opencode: not a worker of this build yet, whatever the mode.
+    for (const keys of ["    worker: sdk\n", "    worker: terminal\n"]) {
+      const error = await refusal(`engines:\n  opencode:\n${keys}`);
+      expect(error.message, keys).toContain(
+        "engines.opencode: opencode cannot be a worker in this build of kodel yet",
+      );
+    }
   });
 });
 

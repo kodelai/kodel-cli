@@ -40,6 +40,7 @@ describe("fhxb the recorded streams of the engines", () => {
     const committed = checkRecordedStreams(ENGINE_STREAMS, SDK_ENGINES);
     expect(committed.problems).toEqual([]);
     expect(committed.versions).toContain("claude/v2.1.332");
+    expect(committed.versions).toContain("codex/v0.165.0");
     for (const engine of Object.keys(SDK_ENGINES)) {
       expect(
         committed.versions.some((v) => v.startsWith(`${engine}/`)),
@@ -60,16 +61,17 @@ describe("fhxb the recorded streams of the engines", () => {
       meta,
       readFileSync(meta, "utf8").replace('"version": "2.1.332"', '"version": "9.9.9"'),
     );
-    const two = checkRecordedStreams(root, SDK_ENGINES);
+    const claudeOnly = { claude: SDK_ENGINES.claude as (typeof SDK_ENGINES)[string] };
+    const two = checkRecordedStreams(root, claudeOnly);
     expect(two).toEqual({ versions: ["claude/v2.1.332", "claude/v9.9.9"], problems: [] });
 
     // An enabled engine with no folder fails.
     const missing = checkRecordedStreams(root, {
-      ...SDK_ENGINES,
-      codex: SDK_ENGINES.claude as (typeof SDK_ENGINES)[string],
+      claude: SDK_ENGINES.claude as (typeof SDK_ENGINES)[string],
+      opencode: SDK_ENGINES.claude as (typeof SDK_ENGINES)[string],
     });
     expect(missing.problems).toEqual([
-      "codex is enabled and has no recorded streams (fixtures/engine-streams/codex/v<version>/)",
+      "opencode is enabled and has no recorded streams (fixtures/engine-streams/opencode/v<version>/)",
     ]);
 
     // A folder that shows less than the engine declares fails, and says what is missing.
@@ -83,7 +85,7 @@ describe("fhxb the recorded streams of the engines", () => {
     const thinMeta = join(thin, "claude", "v2.1.332", "meta.json");
     const parsed = JSON.parse(readFileSync(thinMeta, "utf8")) as { scenarios: string[] };
     writeFileSync(thinMeta, JSON.stringify({ ...parsed, scenarios: ["unknown"] }));
-    expect(checkRecordedStreams(thin, SDK_ENGINES).problems).toEqual([
+    expect(checkRecordedStreams(thin, claudeOnly).problems).toEqual([
       "claude/v2.1.332: no call of a kodel tool by the agent is found",
       "claude/v2.1.332: no call of a kodel tool by a subagent is found",
       "claude/v2.1.332: nothing the engine asked or refused is found",

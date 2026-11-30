@@ -107,7 +107,9 @@ export interface WorkerProgress {
 }
 
 /** `note`: something the starter is told once though the start may go on. */
-export type PreflightResult = { ok: true; note?: string } | { ok: false; reason: string };
+export type PreflightResult =
+  /** `engines`: every engine a new agent can be started with here, the default first. */
+  { ok: true; note?: string; engines?: string[] } | { ok: false; reason: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
@@ -122,6 +124,10 @@ export interface PreflightInput {
   unattended?: boolean;
   /** The run has no task (`kodel agent start --pipeline`): the tracker is not asked. */
   noTask?: boolean;
+  /** The engine of the agent asked about; the default (claude) without it. */
+  engine?: string;
+  /** The places in `serve.start` of the rules this engine is taken from: each must name it as committed. */
+  rules?: readonly number[];
 }
 
 export interface StartInput {
@@ -130,6 +136,13 @@ export interface StartInput {
   title: string;
   /** Who started the run, as a kind; kept in the session record (`startedBy`), never with any text. */
   startedBy?: Started;
+  /**
+   * The engine of the run's agent; the default (claude) without it. It is the run's from then on: a resume takes the
+   * one its record names.
+   */
+  engine?: string;
+  /** The place in `serve.start` of the rule the engine is taken from: the engine is then used only as committed. */
+  rule?: number;
 }
 
 export interface ResumeInput {

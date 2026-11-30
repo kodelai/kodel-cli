@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  committedRuleEngines,
   enginesAgainstHead,
   loadMcpRoles,
   openTaskService,
@@ -86,6 +87,8 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     engines:
       input.engines ??
       (async () => unattendedEngines(await enginesAgainstHead({ root, storeRoot: input.dataDir }))),
+    // The engine a `serve.start` rule names is held to the commit as well (only the engine: R-4).
+    ruleEngines: () => committedRuleEngines({ root, storeRoot: input.dataDir }),
     terminalSize: () => terminalSizeOf(process.stdout),
   });
 }

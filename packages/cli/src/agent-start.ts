@@ -62,9 +62,11 @@ const titleOf = (prompt: string): string => {
     : chars.join("");
 };
 
-const profileOf = (ctx: AgentContext): AgentProfile => {
-  const profile = agentProfile(WORKER_PROFILE);
-  if (profile === undefined) ctx.fail(`there is no agent profile ${WORKER_PROFILE}`);
+const profileOf = (ctx: AgentContext, engine: string = WORKER_PROFILE): AgentProfile => {
+  const profile = agentProfile(engine);
+  if (profile === undefined) {
+    ctx.fail(`there is no agent profile ${plain(engine)}: this build of kodel cannot start it`);
+  }
   return profile;
 };
 
@@ -123,6 +125,9 @@ function checkFlags(ctx: AgentContext, flags: StartFlags, prompt: string): void 
       );
     }
     if (flags.name !== undefined) ctx.fail("--resume takes no --name: the agent keeps its name");
+    if (flags.engine !== undefined) {
+      ctx.fail("--resume takes no --engine: the agent keeps the engine of its conversation");
+    }
     return;
   }
   if (flags.pipeline !== undefined) {
@@ -148,7 +153,6 @@ export async function runAgentStart(
 async function startOwn(input: AgentStartInput, flags: StartFlags, prompt: string): Promise<void> {
   const ctx: AgentContext = input.ctx;
   const { sessions, project } = input;
-  const profile = profileOf(ctx);
   const environment = ctx.environment;
 
   // The session to continue is judged before anything is asked or started.
@@ -161,6 +165,15 @@ async function startOwn(input: AgentStartInput, flags: StartFlags, prompt: strin
     const refused = resumeProblem(found);
     if (refused !== undefined) ctx.fail(`not resumed: ${refused}`);
     old = found;
+  }
+
+  // A conversation is continued by the engine that holds it; a new one is the engine asked for.
+  const profile = profileOf(ctx, old?.agent?.engine ?? flags.engine);
+  // An engine kodel drives only over its own protocol (codex) has no session of a person's in a terminal here.
+  if (!profile.mechanisms.includes("terminal")) {
+    ctx.fail(
+      `${profile.name} is started by kodel only as the agent of a run (worker: sdk): kodel agent start --pipeline <name> --engine ${profile.name} <prompt>, or run ${profile.program} yourself`,
+    );
   }
 
   const usable = (ctx.ptyProbe ?? probePty)();
@@ -253,6 +266,8 @@ async function startForPipeline(
 ): Promise<void> {
   const ctx: AgentContext = input.ctx;
   const { sessions, project } = input;
+  // An engine this build cannot start is refused before a run is made.
+  if (flags.engine !== undefined) profileOf(ctx, flags.engine);
   let config: Awaited<ReturnType<AgentProject["config"]>>;
   try {
     config = await project.config();
@@ -275,6 +290,7 @@ async function startForPipeline(
     noTask: true,
     pipelines: pipelines.length,
     worktreesDir: config.worktreesDir,
+    ...(flags.engine === undefined ? {} : { engine: flags.engine }),
   });
   if (!check.ok) ctx.fail(`cannot start: ${check.reason}`);
   if (check.note !== undefined) ctx.out(`${plain(check.note)}\n`);
@@ -292,6 +308,7 @@ async function startForPipeline(
       subject: `a run of ${pipeline}`,
       // The person's own command line: a kind, never a name or a device.
       started: { by: "person", via: "cli" },
+      ...(flags.engine === undefined ? {} : { engine: flags.engine }),
     });
   let result: Awaited<ReturnType<typeof launchRun>>;
   try {

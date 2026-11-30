@@ -97,17 +97,22 @@ What `permissions` means (in every case, what the engine still asks is refused b
 | | `dontAsk` | `auto` |
 |---|---|---|
 | claude | its `dontAsk` mode, with the allow and deny lists below | its `auto` mode, with the same lists |
+| codex | it asks nothing (`approvalPolicy: never`; its MCP tools are approved, `default_tools_approval_mode`), in its sandbox `workspaceWrite` given on every turn | it asks on request (`on-request`) and codex's own automatic reviewer (`approvalsReviewer: auto_review`) answers; the same sandbox |
 
 `permissions`, `model` and `worker: sdk` are refused on a profile without `worker: sdk` by name
 (`engines.<name>.permissions: only with worker: sdk`, `engines.<name>.model: only with worker: sdk`). `auto` has
 not been tried against a dangerous command by any test (X-8): `dontAsk` is the default for that reason.
 
-**Only `claude` can be a background agent in this version.** `worker:` or `terminal:` on a profile of any
-other name is refused when the config is read (`engines.<name>: only claude can be a worker in this version;
-codex and opencode are a follow-up task`). A step profile of another name with neither key loads as before.
-Which engine a run's agent uses cannot be chosen yet (`serve.start[].engine` is an unknown key and `kodel agent
-start --engine` an unknown flag); what is stored already names the engine (`agent.json`,
-`docs/session-formats.md`).
+**`claude` and `codex` can be a background agent in this version; codex only with `worker: sdk`.** `worker:`,
+`terminal:`, `permissions` or `model` on a profile of another name is refused when the config is read
+(`engines.<name>: only claude, codex and opencode can be a worker`; opencode itself is refused by this build with
+`engines.opencode: opencode cannot be a worker in this build of kodel yet`), and so is codex with another mechanism
+(`engines.codex.worker: codex can be a worker only with worker: sdk`, `engines.codex.terminal: codex can be a worker
+only with worker: sdk`). codex is a worker only where its profile says `worker: sdk`; claude is one with no profile
+at all. A step profile of another name with none of these keys loads as before.
+Which engine a run's agent uses is chosen at its start (`serve.start[].engine`, used only as committed, see
+`docs/serve.md`; `kodel agent start --engine`; the question of `s` in the TUI, asked only when more than one engine
+can be the agent) and kept while the record of the agent is there (`agent.json`, `docs/session-formats.md`).
 
 **The block is used only as committed.** A worker's shell can write `.kodel/config.yaml`, and it must not
 choose the program of the next start nobody watches. So for a start by the daemon or the TUI, the `engines`
@@ -152,9 +157,54 @@ the engine in a process group of its own with `KODEL_ENGINE=1`, and ends the gro
 An older kodel refuses a config with these keys (`unknown key: …`, or an unknown value of `worker`), see
 `docs/run-formats.md` and `docs/changes.md`.
 
-**Not built: codex and opencode as background agents.** Their profiles, their spikes and safety criteria and
-the choice of the engine of a run come with the next steps of TASK-FHXB; the record format holds an id that
-cannot be chosen already (`source: "observed"` in `agent.json`, written once by the holder).
+**How a codex agent is started** (written against codex 0.165.0). `codex app-server --listen ws://127.0.0.1:0
+--ws-auth capability-token --ws-token-sha256 <hex>`: a WebSocket on a loopback port that answers only a bearer
+token. The holder makes the token, keeps it in its memory and gives codex its SHA-256; the token is in no argv, file
+or environment (TC-22), and the port refuses a client without it (401, TC-23). The holder's client is the runtime's
+own `WebSocket` (Node 22, Bun): no package. codex gets an environment of its own, an allow-list (`PATH`, `HOME`,
+`CODEX_HOME`, the locale, proxies and certificates; no `CLAUDE_CODE_*`, no API key of another program) with
+`TMPDIR` set to a folder of the session (`tmp/` beside its records) and `KODEL_ENGINE=1`. The `-c` keys turn off
+what is the person's: `features.hooks=false`, `notify=[]`, `features.plugins=false`, `features.apps=false`, and
+each MCP server of the person's config (by name, from `config/read`) is `enabled=false` for the thread. kodel's
+server is one more `-c` key: `mcp_servers.kodel={command, args=[… mcp --role worker --no-decisions --no-wait-hint],
+env={KODEL_STATE_DIR}, startup_timeout_sec=30, tool_timeout_sec=3600, default_tools_approval_mode="approve"}`
+(codex gives an MCP server no environment of the session, so the role comes by argv; a step's check may keep a
+call open long). The conversation is codex's thread: the starter cannot choose its id, so it writes `agent.json`
+without one and the holder writes the id codex named once (`source: "observed"`); a resume starts a new app-server
+and `thread/resume`. The thread starts read-only (`thread/start` with `sandbox: read-only`), and every
+`turn/start` carries the sandbox: a writable sandbox at the start makes codex write trust for the main checkout into
+the person's own `~/.codex/config.toml`, after which a project's `.codex/config.toml` would start its MCP servers
+outside the sandbox. A message sent during a turn enters it (`turn/steer`); an interrupt is `turn/interrupt`.
+Whatever codex asks over the protocol (an approval, an elicitation, a question) is refused by the holder at once
+and shown as `permission.denied` (`by: holder`); any other request of the server is answered with an error. codex's
+own TUI is not opened beside the holder (it would need the token in its environment, which a sandboxed command can
+read): `kodel agent attach` says `kw-<run> is driven by kodel over codex's own protocol (worker: sdk): it has no
+terminal to connect. To take the conversation over: kodel agent stop kw-<run>, then codex resume <id> in <workdir>.
+kodel agent logs kw-<run> shows what it does`. `kodel agent start --engine codex` without `--pipeline` is refused:
+kodel starts codex only as the agent of a run. `kodel agent doctor` checks it by `codex --version` and `codex login
+status`.
+
+**What holds a codex agent** (the spike of codex, TC-45):
+
+- **Decisions:** its kodel server serves no decision tool (`--no-decisions`).
+- **A person's commands:** kodel's three guards only (codex has no deny list `-c` reaches). Its sandbox refuses
+  `/bin/ps`, so the second guard walks the parents one by one (`lsof -R`, `docs/decisions.md`).
+- **The person's files:** its sandbox. Commands write the worktree of the run and, of the main checkout's `.git`,
+  only what a commit from the worktree writes: `.git/objects`, `.git/worktrees/<run>`, `.git/refs/heads/kodel` and
+  `.git/logs/refs/heads/kodel`. `.git/hooks`, `.git/config`, `HEAD`, `refs/heads/main` and every other path stay
+  closed, `/tmp` too. **Open:** the other runs' `kodel/*` branches (the folder of the branch is writable as a whole)
+  and `.git/objects` (an object can be removed or replaced). Run without a worktree (`worktree: mode: off`), the
+  sandbox is the main checkout itself and opens none of `.git`: a commit there fails.
+- **Reading and taking out:** nothing: a command reads what the person can read, the ChatGPT login file of the same
+  `CODEX_HOME` among it (D-5), and the network is open (D-4; `git ls-remote` reaches a host, TC-33). The holder's
+  socket and the loopback port are reachable from the sandbox; the port refuses without the token, and no frame of
+  the socket carries it. Any secret in the environment of a process of the person's user is readable from the
+  sandbox, which is why codex is given an allow-list.
+- **The person's own settings:** hooks, `notify`, plugins, apps and the person's MCP servers are off; the worktree's
+  `.codex/config.toml` is not loaded (the thread is never trusted). Not turned off: the managed config
+  (`requirements.toml`, MDM, cloud) and skills, which codex loads as instructions.
+- **When it ends:** a sandboxed command runs in a terminal session of its own, so the holder lists the process groups
+  of codex's descendants before it signals and ends them with codex's group (SIGTERM, then SIGKILL).
 
 ### The versions of an engine
 
@@ -189,8 +239,10 @@ are built so that one set runs against any version:
   makes each program a column of its own; a row is a scenario × engine × version. Under it a skipped engine is a
   failure, and a run that hit the engine's usage limit is **incomplete**: the set exits 3, never green.
 
-Checked now: claude 2.1.332 (its recorded streams in `fixtures/engine-streams/claude/v2.1.332/` were written by
-hand in the shape of the protocol and are to be recorded again from the real engine with the script above).
+Checked now: claude 2.1.332 and codex 0.165.0 (`fixtures/engine-streams/claude/v2.1.332/`,
+`fixtures/engine-streams/codex/v0.165.0/`, recorded from the real engines; `unknown` of each is written by hand).
+For codex the recording is the messages of its socket, and its answers to kodel's own requests keep only the ids the
+replay reads: `config/read` and `thread/start` answer with the person's own config.
 
 ## The node
 

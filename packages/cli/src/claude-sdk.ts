@@ -453,6 +453,8 @@ export interface StreamReplay {
   responses: Record<string, unknown>[];
   /** Calls of kodel tools made by a subagent. */
   subagentKodelCalls: string[];
+  /** Messages that entered a running turn (an engine that declares `steer`). */
+  steered?: number;
 }
 
 /**

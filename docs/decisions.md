@@ -173,8 +173,10 @@ What keeps such an agent from deciding:
      say. A holder is known by its own command line, so a session is found whatever state base its record
      is under (a session's environment gets no `KODEL_STATE_DIR`); the records of the state base the command
      resolves also name an agent whose holder is gone, also one whose holder recorded `killed` or `lost`
-     while the process it started still runs. Where the process table cannot be read (a sandbox)
-     this guard says nothing and the other two decide: a person there must still be able to decide;
+     while the process it started still runs. Where the process table cannot be read (a sandbox: codex's
+     refuses `/bin/ps`) the parents are walked one by one (`lsof -R`, or `/proc`) and checked against the
+     records of the state base; a walk that finds nobody, or no way to ask, says nothing and the other two
+     decide: a person there must still be able to decide;
   3. **the terminal**: without a terminal on stdin and stdout (`this command is for a person at a terminal;
      it will not run from a script or an agent`). The shell commands of Claude Code have no terminal.
 
@@ -192,6 +194,9 @@ What stays open, stated and not closed:
   accepted this: the switches of `decisions.agent` are already "protection against a mistake, not against an
   agent that ignores its instructions" (above), and with them off, as by default, no server decides.
 - A process that left its session and has a pseudo-terminal of its own passes all three guards.
+- Inside codex's sandbox the second guard finds the session by its record only (a holder's command line cannot be
+  read there): a command of a session whose record is under another state base, with the mark stripped and a
+  terminal of its own (`env -u KODEL_ENGINE script -q /dev/null kodel …`), passes all three.
 - An agent whose holder is gone, in a session that was started under a `KODEL_STATE_DIR` its own environment
   does not have, is not found by the second guard (no holder runs, and its record is in another state base);
   the mark, the deny list and, for its shell commands, the missing terminal remain. Claude Code ends when

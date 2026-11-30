@@ -99,6 +99,7 @@ serve:
         parent: TASK-AB12          # direct children only
         approval: required         # default; `any` also takes a task that waits for `kodel task approve`
     - pipeline: triage
+      engine: claude       # optional; the engine of the agent (claude without it), used only as committed
       match:
         approval: any
 ```
@@ -108,6 +109,18 @@ that rule's `pipeline` is the one the task starts with; a task no rule fits is n
 required` (the default) a task that waits for your approval does not fit the rule, so a later rule with
 `approval: any` may take it. In the example a person's urgent child of TASK-AB12 starts with `dev`, and every
 other `todo` task, an agent's too, starts with `triage`. A key a rule does not know is an error that names it.
+
+A rule's `engine` names the engine of the agents it starts; without it they are claude. It must name an engine
+that can be a worker, with a profile in `engines` where that engine needs one (`serve.start[<n>].engine: "<name>"
+has no profile in engines that can be a worker`). It chooses the program of a start nobody watches, so it is used
+only as committed: when the engine of rule `<n>` is not the one `HEAD` of the checkout names for that rule
+(claude for a rule that names none), the daemon starts nothing and says `serve.start[<n>].engine is used only as
+committed: commit .kodel/config.yaml or put the rule back as it was`. Only the engine is held to the commit; the
+rest of the block is read from the working file. `manager_start_task` and the web UI's Start take the engine of the
+rule that matches the task the same way; `s` in the TUI asks for the engine when more than one can be the agent,
+and `kodel agent start --pipeline <name> --engine <name>` names it. A run keeps its engine while the record of its
+agent is there (a resume takes the engine the record names, whatever the config says then); with no record a new
+start chooses again.
 
 With `enabled` not `true`, or a config that does not load, the daemon is idle: it does nothing, says why
 once and looks again every cycle. A kodel older than this block refuses the whole config (`unknown key:

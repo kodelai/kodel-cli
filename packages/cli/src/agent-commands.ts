@@ -268,6 +268,8 @@ export const stopLabel = (status: SessionListEntry["status"]): string =>
 /** The flags of `kodel agent start`. */
 export interface StartFlags {
   pipeline?: string;
+  /** The engine of the agent; the default (claude) without it. */
+  engine?: string;
   name?: string;
   resume?: string;
   bg?: boolean;
@@ -749,6 +751,7 @@ export function registerAgentCommands(
       "Start the coding agent in a terminal of its own and connect to it (Ctrl+\\ detaches); with --pipeline, as the agent of a new run",
     )
     .option("--pipeline <name>", "make a run of this pipeline with the prompt as its task")
+    .option("--engine <name>", "the engine of the agent (claude unless given)")
     .option("--name <name>", "a name to find the agent again by")
     .option("--resume <agent>", "continue the conversation of a finished agent, under its name")
     .option("--bg", "do not connect this terminal to it")

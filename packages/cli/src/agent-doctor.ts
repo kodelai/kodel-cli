@@ -156,8 +156,8 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
       fix:
         auth?.known === true
-          ? `run ${p.program} auth login`
-          : `${p.program} did not say: run ${p.program} auth status, and ${p.program} auth login if it is signed out`,
+          ? `run ${p.auth.login}`
+          : `${p.program} did not say: run ${p.auth.status}, and ${p.auth.login} if it is signed out`,
     });
     // A worker's shell can write the config, and a person runs this command: a program the block names is
     // run only when the block is the committed one. The profile's own program is not the block's choice.

@@ -22,7 +22,6 @@ import { join } from "node:path";
 import {
   LocalPipelineHost,
   type LocalRun,
-  loadConfig,
   machineId,
   openTaskService,
   ownProcessGroup,
@@ -2345,35 +2344,6 @@ describe("t47 the launcher on the profile", () => {
     expect(cli.match(/createSessionWorkerLauncher/g)).toBeNull();
   });
 
-  test("t47_engine_choice_is_not_built", async () => {
-    // `serve.start[].engine` is an unknown key: which engine a worker uses is the follow-up task's.
-    const store = join(dir, ".kodel");
-    writeFileSync(
-      join(store, "config.yaml"),
-      `${CONFIG}serve:\n  start:\n    - pipeline: one\n      engine: claude\n`,
-    );
-    await expect(loadConfig(store)).rejects.toThrow(/engine/);
-    // `kodel agent start --engine` is an unknown flag, and nothing is started for it.
-    writeFileSync(join(store, "config.yaml"), CONFIG);
-    const adapter = new ScriptedSessionAdapter();
-    for (const args of [
-      ["--engine", "claude", "hello"],
-      ["--pipeline", "one", "--engine", "claude", "hello"],
-    ]) {
-      const refused = await agentStart(
-        { launcher: async () => createSessionWorkerLauncher(terminalDeps(adapter)) },
-        ...args,
-      );
-      expect(refused.code, args.join(" ")).toBe(1);
-      expect(refused.err, args.join(" ")).toContain("unknown option '--engine'");
-    }
-    expect(adapter.starts).toBe(0);
-    expect(await host().runSummaries()).toEqual([]);
-    // A start names a run and no engine.
-    const input: StartInput = { runId: RUN, workdir: WORKTREE, title: "t" };
-    expect(Object.keys(input)).toEqual(["runId", "workdir", "title"]);
-  });
-
   test("t47_trust_is_probed_for_the_worktrees_folder", async () => {
     const worktrees = "/proj/.kodel/worktrees";
     const reads: string[] = [];
@@ -2595,7 +2565,7 @@ describe("t47 the id of a worker's conversation", () => {
     );
     // A record of another engine names no conversation of this profile.
     expect(
-      workerStatusOf([entry({ agent: { engine: "codex", session: OTHER } })])?.sessionId,
+      workerStatusOf([entry({ agent: { engine: "gemini", session: OTHER } })])?.sessionId,
     ).toBeUndefined();
     expect(workerStatusOf([entry({ agent: { engine: "claude" } })])?.sessionId).toBeUndefined();
   });

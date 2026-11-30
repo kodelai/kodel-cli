@@ -767,4 +767,36 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
     expect(terminal.answer("a terminal session can run")).toBe(`no (${reason})`);
     expect(terminal.ok).toBe(false);
   });
+
+  test("fhxb_doctor_rows_of_codex_by_its_login_status", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { claude: { worker: "sdk" }, codex: { worker: "sdk" } },
+    };
+    const signedIn = await doctor({
+      engines,
+      version: "codex-cli 0.165.0",
+      auth: "Logged in using ChatGPT\n",
+    });
+    // A row of each for codex, after claude's: found, its version (printed only), signed in by `codex login status`.
+    expect(signedIn.answer("codex found")).toBe("yes (/usr/bin/claude)");
+    expect(signedIn.answer("codex version")).toBe("yes (0.165.0)");
+    expect(signedIn.answer("codex signed in")).toBe("yes");
+    expect(signedIn.execs).toContainEqual(["codex", "login", "status"]);
+    expect(signedIn.execs).toContainEqual(["codex", "--version"]);
+    const out = await doctor({ engines, version: "codex-cli 0.165.0", auth: "Not logged in\n" });
+    expect(out.answer("codex signed in")).toBe("no");
+    expect(out.fix("codex signed in")).toBe("run codex login");
+    const silent = await doctor({ engines, version: "codex-cli 0.165.0", auth: "\n" });
+    expect(silent.fix("codex signed in")).toBe(
+      "codex did not say: run codex login status, and codex login if it is signed out",
+    );
+    // claude's own words are as they were.
+    expect(silent.fix("claude signed in")).toBe(
+      "claude did not say: run claude auth status, and claude auth login if it is signed out",
+    );
+    // Without worker: sdk, codex is no worker: no row of it.
+    const none = await doctor({ engines: { state: "committed", engines: {} } });
+    expect(none.answer("codex found")).toBeUndefined();
+  });
 });

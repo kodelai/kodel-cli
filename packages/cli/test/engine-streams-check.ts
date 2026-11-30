@@ -14,10 +14,14 @@ import type { SdkEngineEntry } from "../src/engine-adapters";
 export const ENGINE_STREAMS = join(import.meta.dir, "../../../fixtures/engine-streams");
 
 /** How a declared capability shows in a stream; a key declared `true` with no way to show it is a problem. */
-const SHOWN_BY: Partial<Record<keyof SdkCapabilities, (events: EngineEvent[]) => boolean>> = {
+const SHOWN_BY: Partial<
+  Record<keyof SdkCapabilities, (events: EngineEvent[], replays: StreamReplay[]) => boolean>
+> = {
   interrupt: (events) =>
     events.some((e) => e.type === "turn.completed" && e.status === "interrupted"),
   usageLimits: (events) => events.some((e) => e.type === "usage.limits"),
+  // A message kodel sent during a turn, which the engine took into it.
+  steer: (_events, replays) => replays.some((r) => (r.steered ?? 0) > 0),
 };
 
 export interface StreamsCheck {
@@ -104,7 +108,8 @@ export function checkRecordedStreams(
         if (value !== true) continue;
         const shown = SHOWN_BY[key as keyof SdkCapabilities];
         if (shown === undefined) say(`the capability ${key} is declared and nothing checks it`);
-        else if (!shown(events)) say(`the capability ${key} is declared and no event shows it`);
+        else if (!shown(events, replays))
+          say(`the capability ${key} is declared and no event shows it`);
       }
     }
   }

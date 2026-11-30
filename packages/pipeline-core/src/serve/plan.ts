@@ -33,6 +33,8 @@ export interface ServeMatch {
 /** One rule of `serve.start`: the first rule whose match fits a task decides whether and with which pipeline it starts. */
 export interface ServeStartRule {
   pipeline: string;
+  /** The engine of the agent it starts (`serve.start[].engine`); claude without it. Used only as committed. */
+  engine?: string;
   match: ServeMatch;
 }
 
@@ -175,7 +177,8 @@ export type ServeAction =
   /** The run is over and its worker's terminal session still runs: the session is ended. */
   | { kind: "finish"; runId: string; worker: string; id: string }
   | { kind: "resume"; runId: string; seq: number; sessionId: string }
-  | { kind: "start"; taskKey: string; pipeline: string }
+  /** `engine`: the rule's, absent for the default (claude). */
+  | { kind: "start"; taskKey: string; pipeline: string; engine?: string }
   | { kind: "give_up"; taskKey: string; pipeline: string; reason: string }
   | { kind: "log"; mark: string; problem: ServeLogProblem; runId?: string; detail?: string };
 
@@ -941,7 +944,12 @@ export function planServe(input: ServeInput): ServePlan {
         heldRuns.length < rules.max_runs &&
         workers < rules.max_workers;
       if (room) {
-        starts.push({ kind: "start", taskKey: task.key, pipeline: rule.pipeline });
+        starts.push({
+          kind: "start",
+          taskKey: task.key,
+          pipeline: rule.pipeline,
+          ...(rule.engine === undefined ? {} : { engine: rule.engine }),
+        });
         workers += 1;
         heldRuns.push(`task:${task.key}`);
         startedNow.push(task.key);

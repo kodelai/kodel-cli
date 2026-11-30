@@ -14,11 +14,15 @@
  * `killed` or `lost` while the process it started still runs.
  *
  * A guard against mistakes, not a boundary: a process that leaves its session and gets itself a
- * terminal of its own passes, as it did before. Where the table cannot be read the answer is `unknown`
- * and the older guards decide (a person in a sandbox must still be able to decide).
+ * terminal of its own passes, as it did before. Where the table cannot be read the parents are walked one by
+ * one instead (`lsof -R`, or `/proc`): a sandbox that refuses `ps` (codex's on macOS: `/bin/ps` is setuid and
+ * may not be run there) still lets a command see its own parents, and a holder or the process it started
+ * among them, by the records, is found. Where neither works, or the walk finds nobody (a holder is not known by
+ * its command line that way), the answer is `unknown` and the older guards decide (a person in a sandbox must
+ * still be able to decide).
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ProcessIdentity, processIdentity, sameIdentity } from "./process-table";
 import { HOLDER_MARKER } from "./session-holder";
@@ -42,7 +46,31 @@ export interface GuardView {
   /** The whole table, read now; `undefined` when it cannot be read. */
   rows(): GuardRow[] | undefined;
   identity(pid: number): ProcessIdentity | undefined;
+  /** The parent of one process, asked where the whole table cannot be read; `undefined` when it cannot be told. */
+  parentOf?(pid: number): number | undefined;
 }
+
+/** The parent of a process by `/proc` (Linux) or by `lsof -R` (macOS, also inside a sandbox that refuses `ps`). */
+export const parentByLsof = (pid: number): number | undefined => {
+  try {
+    const text = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const ppid = Number(text.slice(text.lastIndexOf(")") + 2).split(" ")[1]);
+    if (Number.isInteger(ppid)) return ppid;
+  } catch {
+    // no /proc here
+  }
+  for (const program of ["/usr/sbin/lsof", "/usr/bin/lsof", "lsof"]) {
+    const result = spawnSync(program, ["-a", "-R", "-d", "cwd", "-p", String(pid), "-F", "pR"], {
+      encoding: "utf8",
+      timeout: 2_000,
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    if (result.error) continue;
+    const line = (result.stdout ?? "").split("\n").find((l) => /^R\d+$/.test(l));
+    return line === undefined ? undefined : Number(line.slice(1));
+  }
+  return undefined;
+};
 
 /** A process a session record names: the holder, or the process the holder started. */
 export interface GuardProcess {
@@ -108,6 +136,7 @@ export const systemGuardView: GuardView = {
     return rows.some((row) => row.pid === process.pid) ? rows : undefined;
   },
   identity: (pid) => processIdentity(pid),
+  parentOf: parentByLsof,
 };
 
 /**
@@ -172,7 +201,7 @@ export function insideSession(input: {
 }): InsideSession {
   const view = input.view ?? systemGuardView;
   const rows = view.rows();
-  if (rows === undefined) return "unknown";
+  if (rows === undefined) return byParents(input.pid, input.sessions, view);
   const byPid = new Map(rows.map((row) => [row.pid, row] as const));
   const self = byPid.get(input.pid);
   if (self === undefined) return "unknown";
@@ -203,6 +232,29 @@ export function insideSession(input: {
     }
   }
   return "outside";
+}
+
+/**
+ * Where the table cannot be read: the parents one by one, up to the root, against the records. A holder is not
+ * known by its command line this way, so a walk that finds nobody says `unknown`, never `outside`.
+ */
+function byParents(pid: number, sessions: readonly GuardSession[], view: GuardView): InsideSession {
+  if (view.parentOf === undefined) return "unknown";
+  const is = (recorded: GuardProcess | undefined, at: number): boolean => {
+    if (recorded === undefined || recorded.pid !== at) return false;
+    if (recorded.identity === undefined) return true;
+    const now = view.identity(at);
+    return now === undefined || sameIdentity(recorded.identity, now) !== false;
+  };
+  const seen = new Set<number>([pid]);
+  let at = view.parentOf(pid);
+  while (at !== undefined && at > 1 && !seen.has(at) && seen.size < 512) {
+    seen.add(at);
+    const parent = at;
+    if (sessions.some((s) => is(s.holder, parent) || is(s.child, parent))) return "inside";
+    at = view.parentOf(parent);
+  }
+  return "unknown";
 }
 
 /**

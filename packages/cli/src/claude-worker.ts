@@ -734,6 +734,7 @@ export const claudeProfile: AgentProfile = {
   // `--resume` continues a print conversation in a terminal and the reverse (spike criterion 9).
   resumeAcrossModes: true,
   mechanisms: ["terminal", "print", "sdk"],
+  auth: { status: "claude auth status", login: "claude auth login" },
   wait: "background",
   workerArgv: ({ mechanism, ...input }) =>
     mechanism === "terminal"

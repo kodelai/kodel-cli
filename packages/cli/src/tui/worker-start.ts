@@ -142,6 +142,8 @@ export interface LaunchRunInput {
   taskKey?: string;
   /** Who started it, as a kind: kept in the journal (`origin`) and in the agent's session record. */
   started?: Started;
+  /** The engine of the run's agent (`kodel agent start --engine`); the default without it. */
+  engine?: string;
 }
 
 /**
@@ -187,6 +189,7 @@ export async function launchRun(input: LaunchRunInput): Promise<StartResult & { 
       workdir,
       title: input.title,
       ...(input.started === undefined ? {} : { startedBy: input.started }),
+      ...(input.engine === undefined ? {} : { engine: input.engine }),
     });
     return {
       ok: true,
@@ -270,11 +273,16 @@ export function createWorkerOptions(
       pipelines: check.pipelines,
       ...(warning === undefined ? {} : { warning }),
       ...(check.note === undefined ? {} : { note: check.note }),
+      ...(check.engines === undefined ? {} : { engines: check.engines }),
     };
   };
 
   // Under the daemon's lock, everything read again; the warnings the person saw are the ones gone past.
-  const startTask = async (key: string, pipeline: string): Promise<StartResult> => {
+  const startTask = async (
+    key: string,
+    pipeline: string,
+    engine?: string,
+  ): Promise<StartResult> => {
     const shown = seen.get(key) ?? [];
     seen.delete(key);
     let result: ManualStartResult;
@@ -282,6 +290,8 @@ export function createWorkerOptions(
       result = await startManual(manual, {
         key,
         pipeline,
+        // The engine the person chose; without the question, the rule's (as committed) or the default.
+        ...(engine === undefined ? {} : { engine }),
         by: "person",
         via: "tui",
         force: shown,
