@@ -26,10 +26,11 @@ import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launch
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
 export const WORKER_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "Agent"] as const;
 
-/** The two decision tools: never served to the worker, and refused on the client's side as well. */
+/** The decision tools: never served to the worker, and refused on the client's side as well. */
 export const WORKER_DENIED = [
   "mcp__kodel__pipeline_decide_gate",
   "mcp__kodel__pipeline_accept_change",
+  "mcp__kodel__manager_cancel_run",
 ] as const;
 
 /**
@@ -45,6 +46,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "seal*",
   "resume*",
   "migrate*",
+  "run cancel*",
   // Not a person's command: a `-p` worker's turn ends at a wait, so it has nothing to watch.
   WAIT_COMMAND_PATTERN,
   "pipeline changes apply*",
@@ -194,17 +196,23 @@ export function shellQuote(part: string): string {
 const RUN_PLACE = "{run}";
 
 /**
- * The command a worker in a terminal starts in the background to be woken by the person's decision:
- * this very build, the project by its root, and the state base the starter has (the worker's shell has no
- * `KODEL_*` of its own, so `KODEL_STATE_DIR` is spelled out). A template: `{run}` is the run id. It gives
- * up when the session does. Every part is quoted by `shellQuote`.
+ * This very build with the project by its root, as a POSIX shell line up to and with the verb, and the
+ * state base the starter has (the shell of an agent has no `KODEL_*` of its own, so `KODEL_STATE_DIR` is
+ * spelled out). Every part is quoted by `shellQuote`.
  */
-export function workerWaitCommand(input: Omit<McpConfigInput, "waitCommand">): string {
+function selfCommand(input: Omit<McpConfigInput, "waitCommand">, verb: string): string[] {
   const state =
     input.stateDir === undefined ? [] : ["env", shellQuote(`KODEL_STATE_DIR=${input.stateDir}`)];
+  return [...state, ...[input.exec, ...input.args, "--root", input.root, verb].map(shellQuote)];
+}
+
+/**
+ * The command a worker in a terminal starts in the background to be woken by the person's decision
+ * (`selfCommand`). A template: `{run}` is the run id. It gives up when the session does.
+ */
+export function workerWaitCommand(input: Omit<McpConfigInput, "waitCommand">): string {
   return [
-    ...state,
-    ...[input.exec, ...input.args, "--root", input.root, "wait"].map(shellQuote),
+    ...selfCommand(input, "wait"),
     RUN_PLACE,
     "--timeout",
     String(WORKER_TERMINAL_TIMEOUT_MS / 1000),
@@ -255,6 +263,19 @@ export function sdkAttachHint(input: { name: string; session?: string; workdir?:
   const resume =
     input.session === undefined ? `${CLAUDE} --resume <id>` : `${CLAUDE} --resume ${input.session}`;
   return `${input.name} is driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop ${input.name}, then ${resume} in ${input.workdir ?? "its folder"}. kodel agent logs ${input.name} shows what it does`;
+}
+
+/**
+ * The command a manager keeps running to be woken by what waits for the person (`kodel monitor`), without
+ * its flags: the instructions of the manager's server add them. `spelled` (`--monitor-command`) takes the
+ * place of this build's own line. None on Windows, however it is spelled: the line is one of a POSIX
+ * shell, and the monitor's own end with its parent is not proven there.
+ */
+export function monitorCommand(
+  input: Omit<McpConfigInput, "waitCommand"> & { platform?: string; spelled?: string },
+): string | undefined {
+  if ((input.platform ?? process.platform) === "win32") return undefined;
+  return input.spelled ?? selfCommand(input, "monitor").join(" ");
 }
 
 /** Whether a `Bash(<glob>)` pattern covers a command: `*` is any text, the rest is literal. */

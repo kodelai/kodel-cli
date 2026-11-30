@@ -14,6 +14,7 @@ import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
 import {
   type DecisionInfo,
+  type DecisionMark,
   type ResumeNo,
   type ResumeVerdict,
   resumeVerdict,
@@ -319,8 +320,10 @@ const lookAt = (worker: ServeWorkerView): string =>
 const isAlive = (worker: ServeWorkerView | undefined): boolean =>
   worker !== undefined && (isLive(worker) || worker.state === "unknown" || isOrphan(worker));
 
-const verdictOf = (run: ServeRunView): ResumeVerdict =>
+/** The resume rule as the daemon asks it: an agent that was served a step since the decision stops it. */
+export const serveVerdict = (run: ServeRunView): ResumeVerdict =>
   resumeVerdict(run, run.worker, { refuseMoved: true });
+const verdictOf = serveVerdict;
 
 function holdsRun(run: ServeRunView): boolean {
   if (!isOpen(run) || run.worker === undefined) return false;
@@ -550,16 +553,82 @@ function endOf(run: ServeRunView, verdict: ResumeVerdict): "dead" | "fine" | und
   return died(verdict) ? "dead" : "fine";
 }
 
-/** The note for a worker that is gone, if it is one that is noted: it ended outside a wait. */
-function goneReason(
+/**
+ * The note for a worker that is gone, if it is one that is noted: it ended outside a wait. The daemon
+ * notes it; the event source (TASK-VAKC) says the same of a run no daemon looked at.
+ */
+export function workerGoneReason(
   run: ServeRunView,
-  verdict: ResumeVerdict,
+  verdict: ResumeVerdict = serveVerdict(run),
 ): "lost" | "killed" | "exited" | undefined {
   const worker = run.worker;
   if (worker === undefined || worker.stopped === true || !isOpen(run)) return undefined;
   if (!died(verdict)) return undefined;
   return worker.state === "lost" || worker.state === "killed" || worker.state === "exited"
     ? worker.state
+    : undefined;
+}
+
+/**
+ * Stalled: running, and quiet for `stalledMs`. A print worker by its output. A worker in a terminal
+ * with a step open when it printed nothing and called the engine with nothing (by calls alone when its
+ * agent writes while idle); never while its run only waits for the person. `quietFrom` is the earliest
+ * moment the asker can vouch for (the daemon's start, the end of a gap between two looks).
+ */
+export function stalledWorker(
+  run: ServeRunView,
+  at: { now: number; stalledMs: number; quietFrom: number },
+): { quietSince: number; quietS: number; terminal: boolean } | undefined {
+  const worker = run.worker;
+  if (at.stalledMs <= 0 || worker === undefined || worker.state !== "running") return undefined;
+  const terminal = worker.terminal === true;
+  if (terminal && (run.idleAtWait === true || !isOpen(run))) return undefined;
+  const signs = terminal
+    ? [worker.idleWrites === true ? 0 : (worker.lastOutputAt ?? 0), run.lastAgentAt ?? 0]
+    : [worker.lastOutputAt ?? 0];
+  const quietSince = Math.max(...signs, worker.started, at.quietFrom);
+  if (at.now - quietSince < at.stalledMs) return undefined;
+  // The calls are read from the journal, which is not read every cycle: only a read that is
+  // itself late enough shows that none came.
+  if (terminal && (run.marksAt === undefined || run.marksAt - quietSince < at.stalledMs)) {
+    return undefined;
+  }
+  return { quietSince, quietS: Math.floor((at.now - quietSince) / 1000), terminal };
+}
+
+/** A live worker in a terminal with a step open, whose journal was read: the one the two rules below are about. */
+function liveAtWork(run: ServeRunView): run is ServeRunView & {
+  worker: ServeWorkerView;
+  marksAt: number;
+} {
+  const worker = run.worker;
+  if (worker === undefined || worker.state !== "running" || worker.terminal !== true) return false;
+  return isOpen(run) && run.idleAtWait !== true && run.marksAt !== undefined;
+}
+
+/** A live worker in a terminal that has not called the engine `NOT_MOVING_MS` after its start. */
+export function noFirstCall(run: ServeRunView): boolean {
+  if (!liveAtWork(run)) return false;
+  return (
+    (run.lastAgentAt ?? 0) < run.worker.started && run.marksAt - run.worker.started >= NOT_MOVING_MS
+  );
+}
+
+/**
+ * The person's decision a live worker in a terminal was alive at and has not gone on since, for
+ * `NOT_MOVING_MS`. Not for a run that only waits again.
+ */
+export function notMovingSince(run: ServeRunView): DecisionMark | undefined {
+  if (!liveAtWork(run)) return undefined;
+  const decision = run.marks?.decision;
+  const lastWait = run.marks?.lastWait;
+  return decision !== undefined &&
+    !decision.byAgent &&
+    (lastWait === undefined || decision.seq > lastWait.seq) &&
+    run.marks?.moved !== true &&
+    decision.ts >= run.worker.started &&
+    run.marksAt - decision.ts >= NOT_MOVING_MS
+    ? decision
     : undefined;
 }
 
@@ -603,7 +672,7 @@ export function planServe(input: ServeInput): ServePlan {
     const worker = run.worker;
     const verdict = verdicts.get(run.runId);
     if (worker === undefined || verdict === undefined) continue;
-    const reason = goneReason(run, verdict);
+    const reason = workerGoneReason(run, verdict);
     if (reason === undefined || run.noted.includes(worker.id)) continue;
     if (run.canNote) {
       notes.push({
@@ -697,70 +766,47 @@ export function planServe(input: ServeInput): ServePlan {
     lines.forget("paused");
   }
 
-  // Stalled: running, and quiet for `stalled_after_s`. A print worker by its output. A worker in a
-  // terminal with a step open when it printed nothing and called the engine with nothing (by calls
-  // alone when its agent writes while idle); never while its run only waits for the person.
   const stalled: ServePlan["stalled"] = [];
   const stalledMs = rules.stalled_after_s * 1000;
-  if (stalledMs > 0) {
-    for (const run of runs) {
-      const worker = run.worker;
-      if (worker === undefined || worker.state !== "running") continue;
-      const terminal = worker.terminal === true;
-      if (terminal && (run.idleAtWait === true || !isOpen(run))) continue;
-      const signs = terminal
-        ? [worker.idleWrites === true ? 0 : (worker.lastOutputAt ?? 0), run.lastAgentAt ?? 0]
-        : [worker.lastOutputAt ?? 0];
-      const quietSince = Math.max(...signs, worker.started, input.quietFrom);
-      if (now - quietSince < stalledMs) continue;
-      // The calls are read from the journal, which is not read every cycle: only a read that is
-      // itself late enough shows that none came.
-      if (terminal && (run.marksAt === undefined || run.marksAt - quietSince < stalledMs)) continue;
-      const quietS = Math.floor((now - quietSince) / 1000);
-      stalled.push({
-        runId: run.runId,
-        worker: worker.name,
-        terminal,
-        look: lookOf(worker),
-        quietS,
-        holdsWorker: holdsWorker(worker, run),
-        holdsRun: holdsRun(run),
-      });
-      lines.once(`stalled:${worker.id}:${quietSince}`, {
-        problem: "stalled",
-        runId: run.runId,
-        detail: !terminal
-          ? `${worker.name} printed nothing for ${quietS} s`
-          : worker.idleWrites === true
-            ? `${worker.name}: no engine call for ${quietS} s (it may be a long step)`
-            : `${worker.name} printed nothing and called nothing for ${quietS} s`,
-      });
-    }
+  for (const run of runs) {
+    const found = stalledWorker(run, { now, stalledMs, quietFrom: input.quietFrom });
+    const worker = run.worker;
+    if (found === undefined || worker === undefined) continue;
+    const { quietSince, quietS, terminal } = found;
+    stalled.push({
+      runId: run.runId,
+      worker: worker.name,
+      terminal,
+      look: lookOf(worker),
+      quietS,
+      holdsWorker: holdsWorker(worker, run),
+      holdsRun: holdsRun(run),
+    });
+    lines.once(`stalled:${worker.id}:${quietSince}`, {
+      problem: "stalled",
+      runId: run.runId,
+      detail: !terminal
+        ? `${worker.name} printed nothing for ${quietS} s`
+        : worker.idleWrites === true
+          ? `${worker.name}: no engine call for ${quietS} s (it may be a long step)`
+          : `${worker.name} printed nothing and called nothing for ${quietS} s`,
+    });
   }
 
   // A live worker in a terminal that does not call the engine: after its start, and after a decision
   // it was alive at. Said once; nothing is typed for the person. Not for a run that only waits again.
   for (const run of runs) {
     const worker = run.worker;
-    if (worker === undefined || worker.state !== "running" || worker.terminal !== true) continue;
-    if (!isOpen(run) || run.idleAtWait === true || run.marksAt === undefined) continue;
-    if ((run.lastAgentAt ?? 0) < worker.started && run.marksAt - worker.started >= NOT_MOVING_MS) {
+    if (worker === undefined) continue;
+    if (noFirstCall(run)) {
       lines.once(`no_first_call:${worker.id}`, {
         problem: "no_first_call",
         runId: run.runId,
         detail: `${worker.name} has not called the engine ${Math.floor((now - worker.started) / 1000)} s after its start; ${lookAt(worker)}`,
       });
     }
-    const decision = run.marks?.decision;
-    const lastWait = run.marks?.lastWait;
-    if (
-      decision !== undefined &&
-      !decision.byAgent &&
-      (lastWait === undefined || decision.seq > lastWait.seq) &&
-      run.marks?.moved !== true &&
-      decision.ts >= worker.started &&
-      run.marksAt - decision.ts >= NOT_MOVING_MS
-    ) {
+    const decision = notMovingSince(run);
+    if (decision !== undefined) {
       lines.once(`not_moving:${run.runId}:${decision.seq}`, {
         problem: "not_moving",
         runId: run.runId,

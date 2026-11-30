@@ -656,7 +656,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(8);
+    expect(CONTRACT_VERSION).toBe(9);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
@@ -710,6 +710,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "HISTORY_SESSION_UNREADABLE",
       "INVALID_CURSOR",
       "HISTORY_UNAVAILABLE",
+      // NE3N: a cancel of a run that has completed or failed.
+      "RUN_FINISHED",
     ]);
   });
 });

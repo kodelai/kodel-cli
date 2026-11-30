@@ -13,6 +13,7 @@ import {
   findProjectRoot,
   hashSource,
   insideHostSession,
+  interruptibleSleep,
   LocalPipelineHost,
   type LocalRun,
   loadAgentHints,
@@ -43,6 +44,8 @@ import {
   redactText,
   runSlug,
   type ServerRole,
+  type SessionAdapter,
+  SessionError,
   type SubtaskRef,
   type Task,
   type TaskFilter,
@@ -60,6 +63,14 @@ import {
   registerAgentCommands,
 } from "./agent-commands";
 import { BUILD } from "./build-info";
+import {
+  type CancelInput,
+  type CancelPorts,
+  cancelLines,
+  cancelRun,
+  checkReason,
+} from "./cancel-run";
+import { monitorCommand } from "./claude-worker";
 import { attachmentLine, describePendingChange } from "./decide-text";
 import { engineHostOptions } from "./engine-steps";
 import {
@@ -91,6 +102,16 @@ import {
   serveStdio,
   stopAndWait,
 } from "./mcp-server";
+import {
+  describeDuration,
+  MONITOR_EXIT,
+  MONITOR_TIMEOUT_S,
+  monitorConfigFile,
+  monitorFlags,
+  openMonitorSource,
+  restartProbe,
+  runMonitor,
+} from "./monitor-command";
 import { plain, UNSAFE_CODES } from "./plain";
 import { formatTable } from "./table";
 import {
@@ -134,6 +155,16 @@ export interface CliEnv {
   insideSession?(): "inside" | "outside" | "unknown";
   /** For `serve`: ends the daemon when aborted, in place of the signals of the process (tests). */
   serveSignal?: AbortSignal;
+  /**
+   * For `monitor`: one write of the output, done when the text is handed over, rejected when the output
+   * is closed. The program's entry gives the real one; without it `out` is used.
+   */
+  write?(text: string): Promise<void>;
+  /**
+   * For `monitor`, what a test gives in place of the process's own: the signal that stops it, the pid of
+   * the process that started it, and the file kodel runs from.
+   */
+  monitor?: { signal?: AbortSignal; parent?: () => number; self?: string };
   /** For `agent`: whether a terminal session can be started (a test answers for a machine it is not on). */
   ptyProbe?: () => { ok: true } | { ok: false; reason: string };
   /** Whether `out` is a terminal (stdout is a TTY): `agent doctor` colours its marks only there. */
@@ -158,6 +189,7 @@ interface McpFlags {
   decisions: boolean;
   waitHint: boolean;
   waitCommand?: string;
+  monitorCommand?: string;
   role?: string;
   readOnly?: boolean;
 }
@@ -187,6 +219,7 @@ export const WAIT_TIMEOUT_S = 28_800;
 const NO_AGENT_DECISIONS = {
   gate: false,
   pipelineChange: false,
+  cancelRun: false,
   startTask: false,
   stopAgent: false,
 };
@@ -204,12 +237,6 @@ function wholeSeconds(text: string): number {
     );
   }
   return Number(text);
-}
-
-function describeDuration(seconds: number): string {
-  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
-  if (seconds % 60 === 0) return `${seconds / 60}min`;
-  return `${seconds}s`;
 }
 
 /** Gives a command group its plural alias (`task` -> `tasks`); use it for every new group. */
@@ -570,6 +597,46 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     });
   };
 
+  /**
+   * What a cancel (NE3N) works with: the runs of this project, the start lock, and the stops of its
+   * background agents and engine sessions, all as kodel's own end of them (`finish`), not a person's.
+   */
+  const cancelPorts = async (given?: LocalPipelineHost): Promise<CancelPorts> => {
+    const h = given ?? (await host());
+    const { root } = await project();
+    const environment = env.environment ?? process.env;
+    const sessions = async (): Promise<SessionAdapter> =>
+      env.agent?.sessions
+        ? env.agent.sessions()
+        : pipesAdapter({
+            root,
+            environment,
+            launcher: env.sessionLauncher ?? {
+              exec: process.execPath,
+              args: [process.argv[1] ?? "kodel"],
+            },
+          });
+    return {
+      open: (runId) => h.open(runId),
+      withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
+      finishWorkers: async (runId) => {
+        const launcher = await (env.agent?.launcher ?? openWorkerLauncher)();
+        await launcher.finish(runId);
+      },
+      stopSession: async (id) => {
+        try {
+          await (await sessions()).stop(id, { by: "finish" });
+        } catch (error) {
+          // A session that has already ended is what a stop wants.
+          const gone =
+            error instanceof SessionError &&
+            (error.code === "NOT_RUNNING" || error.code === "NOT_FOUND");
+          if (!gone) throw error;
+        }
+      },
+    };
+  };
+
   /** The project as `agent start`, `prune` and `doctor` read it (`agent-commands.ts`). */
   const agentProject = async (): Promise<AgentProject> => {
     const { root, dataDir } = await project();
@@ -727,6 +794,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       waitCommand?: string;
       /** A server that serves no agent working a run: no copy of the agent's log, no engine step. */
       noEngine?: boolean;
+      /**
+       * The agent of this server runs on this machine and can start `kodel monitor` (`kodel mcp`); a
+       * client of `kodel web --mcp` is on another one and gets its events another way.
+       */
+      monitor?: boolean;
+      /** How the manager's instructions spell `kodel monitor` in place of this build's own line (`--monitor-command`). */
+      monitorCommand?: string;
     },
   ) {
     const { role, readOnly, toolSet } = input;
@@ -747,6 +821,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // for a valid `agent_hints` block: a bad value elsewhere must not undo `wait: false`.
     const waitHint =
       input.waitHint === false ? false : (await loadAgentHints(resolved.dataDir)).wait;
+    // `agent_hints.wait: false` turns both offers off: `kodel wait` and the manager's monitor.
+    const self = env.sessionLauncher ?? {
+      exec: process.execPath,
+      args: [process.argv[1] ?? "kodel"],
+    };
+    const stateDir = (env.environment ?? process.env).KODEL_STATE_DIR;
+    const watchCommand =
+      input.monitor === true && waitHint
+        ? monitorCommand({
+            ...self,
+            root: resolved.root,
+            ...(stateDir === undefined || stateDir === "" ? {} : { stateDir }),
+            platform: env.platform ?? process.platform,
+            ...(input.monitorCommand === undefined ? {} : { spelled: input.monitorCommand }),
+          })
+        : undefined;
     const noDecisions = input.decisions === false;
     const fromConfig = await loadConfig(resolved.dataDir)
       .then((config) => ({
@@ -754,6 +844,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         agentDecisions: {
           gate: config.decisions.agent.gate,
           pipelineChange: config.decisions.agent.pipeline_change,
+          // NE3N: a cancel is a manager's only, never a server with no role.
+          cancelRun: config.decisions.agent.cancel_run && role === "manager",
           startTask: config.decisions.agent.start_task,
           stopAgent: config.decisions.agent.stop_agent,
         },
@@ -842,10 +934,33 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const { managerPorts } = await import("./manager-ports");
     const environment = env.environment ?? process.env;
     let launcher: ReturnType<typeof openWorkerLauncher> | undefined;
+    const sessionLauncher = env.sessionLauncher ?? {
+      exec: process.execPath,
+      args: [process.argv[1] ?? "kodel"],
+    };
     const manager = {
       ...createManagerReads({
         host: local,
         ...(tasks === undefined ? {} : { tasks: serveTasksOf(tasks) }),
+        // The source of `kodel monitor`, built the same way and only when the inbox or the watch is
+        // first asked for: the session records through their list alone, so nothing here can start,
+        // stop or settle an agent, on a read-only server either.
+        source: async () => {
+          if (storage === undefined) {
+            throw (
+              storageError ??
+              new KodelError("CONFIG_INVALID", "the place of the history cannot be found")
+            );
+          }
+          return openMonitorSource({
+            host: local,
+            root: resolved.root,
+            dataDir: resolved.dataDir,
+            place: storage,
+            environment,
+            launcher: sessionLauncher,
+          });
+        },
       }),
       // Read at each call, so that a key turned off takes the acting tools away without a restart. A
       // key this server was not started with (`--no-decisions`, a worker, `--read-only`) stays off.
@@ -889,10 +1004,17 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         manager,
         waitHint: settings.waitHint,
         ...(input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand }),
+        ...(watchCommand === undefined ? {} : { monitorCommand: watchCommand }),
         // A read-only server is given no host that decides: no dialog and no decision tool can reach one.
         ...(readOnly ? {} : { humans: local }),
         dialog: settings.dialog,
         agentDecisions: settings.agentDecisions,
+        ...(readOnly || settings.agentDecisions.cancelRun !== true
+          ? {}
+          : {
+              cancel: async (cancelInput: CancelInput) =>
+                cancelRun(await cancelPorts(local), cancelInput),
+            }),
         ...(dialogTimeoutMs === undefined ? {} : { dialogTimeoutMs }),
       } satisfies ServerOptions,
     };
@@ -914,6 +1036,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "the command the answers offer in place of `kodel wait <run>`, with {run} for the run id (the server of a background agent that stays alive at a wait)",
     )
     .option(
+      "--monitor-command <text>",
+      "how a manager's instructions spell the monitor, without its flags, in place of this build's own command line (where `kodel` on the PATH is the build to run)",
+    )
+    .option(
       "--role <role>",
       "serve the tools of one role: worker (works a run) or manager (looks after the runs for the person); without it, every tool",
     )
@@ -925,6 +1051,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       // Before anything is served: a command without the run in it would watch nothing.
       if (opts.waitCommand !== undefined && !opts.waitCommand.includes("{run}")) {
         throw new UserError("--wait-command needs {run} where the run id goes");
+      }
+      const spelled = opts.monitorCommand?.trim();
+      if (spelled === "" || (spelled !== undefined && /[\r\n`]/.test(spelled))) {
+        throw new UserError(
+          "--monitor-command needs the command on one line, without a backquote: the instructions quote it",
+        );
       }
       // 5M9D: the start command is judged before anything is served, so a wrong one never leaves an
       // agent with a server that serves more, or other, tools than the person asked for.
@@ -987,6 +1119,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         decisions: opts.decisions !== false,
         waitHint: opts.waitHint !== false,
         ...(opts.waitCommand === undefined ? {} : { waitCommand: opts.waitCommand }),
+        monitor: true,
+        ...(spelled === undefined ? {} : { monitorCommand: spelled }),
         toolSet,
       });
       await serveStdio(parts.host, pkg.version, parts.tasks, parts.runLink, parts.options);
@@ -1201,7 +1335,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const what =
           made.what === "gate"
             ? `gate ${plain(made.node ?? "?")} ${plain(made.decision ?? "")}`
-            : "change of the pipeline accepted";
+            : made.what === "cancel"
+              ? "run canceled"
+              : "change of the pipeline accepted";
         env.out(`by agent:  ${what} (told: "${plain(made.instruction).slice(0, 120)}")\n`);
       }
       // A background worker that `kodel serve` saw gone (`worker_note`): the run waits for any agent.
@@ -1291,6 +1427,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
       const { createWorkerOptions } = await import("./tui/worker-start");
       const { createOpenWorker } = await import("./tui/worker-open");
+      const { cancelOptions } = await import("./tui/cancel-flow");
       const h = await host();
       const { root, dataDir } = await project();
       const tasks = await openTasksForTui(dataDir);
@@ -1324,6 +1461,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           serve: async () => (await loadConfig(dataDir)).serve,
           ...(worktreesDir === undefined ? {} : { worktreesDir }),
         }),
+        // `x`: the very cancel of `kodel run cancel`.
+        ...cancelOptions(cancelPorts),
         serve: () => readServeStatus(place, Date.now()),
         // `o`: the terminal of a run's agent, through `kodel agent attach` of this very build.
         openWorker: createOpenWorker({
@@ -1484,7 +1623,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           }
           const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
           const taskReaders = tuiTaskOptions(await openTasksForTui(dataDir));
-          api = projectApi(h, root, tools, asker, taskReaders);
+          api = projectApi(h, root, tools, asker, taskReaders, cancelPorts);
           {
             // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
             const { webActing } = await import("./web/acting");
@@ -1695,6 +1834,78 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       );
       if (result.outcome === "gave_up") exitCode = WAIT_GAVE_UP;
     });
+
+  program
+    .command("monitor")
+    .description(
+      "Print one line for each new thing that waits for a person and for each run that starts or ends; it changes nothing",
+    )
+    .option("--once", "exit after the first batch of events (the lines of about two quiet seconds)")
+    .option("--initial", "first print one line with everything that waits now")
+    .option("--since <cursor>", "tell only what the cursor of an earlier monitor has not told")
+    .option(
+      "--timeout <seconds>",
+      `with --once: give up after this long with no event (0: never; default ${MONITOR_TIMEOUT_S}); exit code ${MONITOR_EXIT.gaveUp}`,
+    )
+    .option("--json", "print one JSON object per line")
+    .action(
+      async (opts: {
+        once?: boolean;
+        initial?: boolean;
+        since?: string;
+        timeout?: string;
+        json?: boolean;
+      }) => {
+        const parsed = monitorFlags(opts);
+        if (!parsed.ok) throw new UserError(parsed.message);
+        const { root, dataDir } = await project();
+        const h = await host();
+        const environment = env.environment ?? process.env;
+        const source = await openMonitorSource({
+          host: h,
+          root,
+          dataDir,
+          place: await storagePlace(),
+          environment,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+        });
+        const stop = new AbortController();
+        const onSignal = () => stop.abort();
+        const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+        const given = env.monitor?.signal;
+        if (given === undefined) for (const name of signals) process.on(name, onSignal);
+        else if (given.aborted) stop.abort();
+        else given.addEventListener("abort", onSignal, { once: true });
+        const self = env.monitor?.self ?? process.argv[1];
+        try {
+          exitCode = await runMonitor({
+            source,
+            flags: parsed.flags,
+            redact: (text) => h.historyRedact(text),
+            write:
+              env.write ??
+              (async (text) => {
+                env.out(text);
+              }),
+            err: env.err,
+            now: Date.now,
+            sleep: interruptibleSleep,
+            signal: stop.signal,
+            parent: env.monitor?.parent ?? (() => process.ppid),
+            restart: restartProbe({
+              configFile: monitorConfigFile(dataDir),
+              ...(self === undefined ? {} : { selfFile: self }),
+            }),
+          });
+        } finally {
+          if (given === undefined) for (const name of signals) process.off(name, onSignal);
+          else given.removeEventListener("abort", onSignal);
+        }
+      },
+    );
 
   program
     .command("gate <decision> <run>")
@@ -2160,6 +2371,41 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       } else {
         env.out("an image is not printed; a person at a terminal is told where it is kept\n");
       }
+    });
+
+  // ── run cancel (NE3N) ───────────────────────────────────────────────────────
+
+  const runGroup = withPlural(program.command("run")).description(
+    "A run as a whole (cancel ends one that will not go on)",
+  );
+
+  runGroup
+    .command("cancel <run>")
+    .description(
+      "End a run that will not go on as canceled; its task, branch and worktree stay (a person's command)",
+    )
+    .requiredOption("--reason <text>", "why the run is canceled (kept in its history)")
+    .action(async (runId: string, opts: { reason: string }) => {
+      requireHuman();
+      const reasonError = checkReason(opts.reason);
+      if (reasonError) throw new UserError(`${reasonError.code}: ${reasonError.message}`);
+      // What the person is asked about, as far as it can be read; a run that cannot be read is
+      // refused by the cancel itself, with its reason.
+      const seen = await (await host())
+        .open(runId)
+        .then((run) => run?.state())
+        .catch(() => undefined);
+      const named = seen?.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      const keeps =
+        seen?.taskKey === undefined
+          ? "its task, branch and worktree stay as they are"
+          : `task ${plain(seen.taskKey)} stays open, and the branch and worktree stay`;
+      await mustConfirm(`Cancel run ${plain(runId)}${named}? It ends for good; ${keeps}.`);
+      const answer = await cancelRun(await cancelPorts(), { runId, reason: opts.reason });
+      if (!answer.ok) {
+        throw new UserError(`${answer.error.code}: ${plain(answer.error.message)}`);
+      }
+      env.out(`${cancelLines(answer).map(plain).join("\n")}\n`);
     });
 
   program

@@ -28,19 +28,20 @@ it (`kodel task set`, or through a manager).
 `history_run_details`, `history_agent_log`, `history_stats`), every task tool, `pipeline_list`,
 `pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change` (for the project only: a call with `run_id` is
 refused, not read as a project proposal), `pipeline_attachment_read` and `pipeline_attachment_list` (what a run
-keeps apart from the project; it has no tool that writes an attachment), the two decision tools when
-`decisions.agent` allows them, seven read tools of its own, and two tools that act for the person, served only under their
-keys of `decisions.agent` (below):
+keeps apart from the project; it has no tool that writes an attachment), the decision tools when
+`decisions.agent` allows them (`manager_cancel_run`, which ends a run as canceled, only on a manager: a server
+with no role never serves it, `docs/decisions.md`), seven read tools of its own, and two tools that act for the
+person, served only under their keys of `decisions.agent` (below):
 
 | Tool | What it reads |
 | --- | --- |
-| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a background worker that is gone. Each entry has the command the person runs. A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
+| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
 | `manager_run_report` | Where the time of a run went and what was redone. |
 | `manager_gate_changes` | The files a run changed since it started, as the person is shown them at a gate, and the attachments the run keeps (the latest version of each, `new` on one written since the run stopped at the gate) with their `attachments_fingerprint`. |
 | `manager_serve_status` | What `kodel serve` is doing for this checkout. |
 | `manager_agents` | The background agents of the project (`kodel agent ls`). |
 | `manager_agent_log` | The last lines one of them wrote (`unverified`: the agent wrote them). |
-| `manager_watch` | Waits up to `wait_s` seconds for something to happen in any run and returns the events and a cursor. |
+| `manager_watch` | Waits up to `wait_s` seconds until something new waits for the person or a run starts or ends, and returns the events (the new inbox entries and the run events, each with its `id`) and a cursor that outlives the server and is shared with `kodel monitor` (The watch, below). |
 
 **The two acting tools** (`decisions.agent.start_task`, `decisions.agent.stop_agent`, `docs/decisions.md`; both off by
 default) are not read-only, so `--read-only` never serves them, and the worker is never given them, whatever
@@ -169,18 +170,242 @@ as they were. The resume prompt also says that the tools may have changed since 
 
 ## The watch
 
-`manager_watch` looks once a second, on the server's own clock, at the list of runs and at the state of the
-runs that have not ended; an ended run is not read again. An event is a run that started, moved to another
-step, began to wait for a person, ended or became unreadable, or a change of the proposed pipelines. The cursor
-names a snapshot the server keeps in memory (the last 16): a cursor of another server, or from before this one
-was started again, is refused with `INVALID_CURSOR`, and a call without a cursor starts afresh. `wait_s` is at
-most 45, and `0` answers at once. A watch only awaits a timer, so other calls are answered meanwhile.
+One piece of code, the **event source**, looks at the disk and says what is new: `packages/local/src/event-source.ts`
+over the pure rules in `packages/pipeline-core/src/monitor.ts`. The truth is on the disk; the source keeps nothing
+there and writes nothing. It has three consumers, and each makes a source of its own:
+
+- `kodel monitor`, a command that prints one line for each event;
+- `manager_watch`, which waits inside one tool call;
+- `manager_inbox`, which is one full look of the same source: the inbox and the events are built from one set of
+  facts, so they agree over one disk (except where one sees the processes and the other does not, below).
+
+A manager on another machine (`kodel web --mcp`) has the two tools and no command to start; events over HTTP are
+TASK-7PJ3.
+
+### What wakes a manager, and what does not
+
+Two groups, the same for the monitor and for `manager_watch`, with no flag and no parameter:
+
+| Kind | In the inbox | What it is |
+| --- | --- | --- |
+| `gate` | yes | the person approves or rejects a step |
+| `paused` | yes | a run stopped at a limit; only the person resumes it |
+| `pipeline_change` | yes | a change of a run's pipeline waits to be accepted |
+| `proposal` | yes | a pipeline proposed outside a run waits to be accepted |
+| `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |
+| `task_approval` | yes | a task an agent made or changed, which the daemon does not start without `kodel task approve` |
+| `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
+| `worker_gone` | yes | an open run has no agent: the person decides whether one is started again |
+| `worker_stalled` | yes | an agent has been quiet longer than `serve.stalled_after_s` |
+| `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`) | yes | after the person's decision, or after its start, the agent did not go on |
+| `run_failed` | only when the run has a task | a run failed |
+| `run_started` | no, an event only | a new run appeared |
+| `run_completed` | no, an event only | a run reached its end |
+| `run_canceled` | no, an event only | a run was cancelled; no kodel command does that today |
+
+- **What waits for the person.** An event is a new inbox entry, and it is that very entry: the same fields and the
+  same `id`, plus `at`, without the four long fields (`prompt`, `changes`, `redo`, `refused`). An entry that goes
+  away gives no event. A new wait always has a new id (a new attempt of a gate, a new pause, a new edit of a task by
+  an agent, an agent that died again).
+- **The run events** come once for each run of this checkout and ask for no decision. `run_started` is for every new
+  run, with the task's key and title when the run was started for a task. A run that ends well with a task the person
+  is to close gives two events in one batch, `run_completed` and `task_open`.
+- **A failed run with a task** is also an inbox entry `run_failed`, with the id of the event. It names `kodel report
+  <run>` and what is next: start the task again, or close it. It goes away when the task has a newer run (in any
+  checkout of the project, or in the task's own list of runs) or is closed; age does not remove it.
+- **A failed run without a task** is an event only. Nothing could take such an entry away: there is no task to start
+  again or to close, and neither the monitor nor the inbox writes. The run stays in `kodel status`, the report and the
+  history. If the cursor is lost, that event does not come again.
+- **Not reported:** a run that moved to another step. The lines `not_watching …`, `cursor …`, `waiting …` and `still
+  waiting …` are the monitor's own and carry no id.
+
+Where this differs from the first text of the task: the names are the inbox's (`run_completed`, `worker_gone`), not
+`done` and `agent-died`; a move to another step is not an event; a cancelled run has a name though nothing cancels a
+run yet.
+
+**The first time in a project with a history** the inbox and the summary of `--initial` list every open task whose
+newest run failed, however long ago. That is the state, not noise: start the task again or close it and the entry is
+gone.
+
+### When a run event is given, and what is knowingly lost
+
+The cursor remembers the runs it knows as open, the time of its look, and the ends it has seen in the **window**, the
+10 minutes before that time. The time of a run is read from its id.
+
+- An end is given when a run the cursor knows as open is read as ended. No clock takes part.
+- `run_started` is given for an open run the cursor does not know, when the run is in the window. An older open run it
+  does not know is taken in silently, and its end will be named.
+- A run that started and ended while nobody looked gives both, in that order, in one batch, when it is in the window.
+- Without a cursor the watch starts **from now**: the runs that are going are known, no `run_started` comes for them,
+  their end does.
+
+The named losses, pinned by the test `vakc_run_events_named_losses`:
+
+- A run whose id is more than 10 minutes behind the cursor's time mark (a clock set back, another machine's clock on
+  a shared storage) gives no `run_started`; its end still comes. If it also ended between two looks, it is not named
+  at all.
+- After a lost or refused cursor, the run events of the gap do not come again: they are events, not state. Everything
+  that waits, a failed run with a task among it, comes again from the inbox with the same ids.
+
+Past the cursor's size limit only the newest facts and open runs are followed; `not_watching more` says so once.
+
+### Ids
+
+Every event has an id, `ev_` and 12 hexadecimal digits: the start of the SHA-256 of `kodel-ev1\n<kind>\n<part
+1>\n<part 2>…` in UTF-8 (a number in decimal, a time in milliseconds since the epoch, a missing part empty). It
+depends on the disk only, so one fact has one id in every process, in the monitor's line (`id=ev_…`, always the last
+word), in `manager_watch`, in the inbox and after `--initial`. The algorithm and the keys are fixed; they change only
+with a new cursor version.
+
+| Kind | The parts of the key, in order |
+| --- | --- |
+| `gate` | run id; step; attempt |
+| `paused` | run id; step; reason; the number of the journal line `run_paused` |
+| `pipeline_change` | run id; hash of the change; the number of the journal line that proposed it (empty for a file edited by hand) |
+| `proposal` | name; time it was proposed |
+| `unreadable` | run id; reason; hash of the raw state file (empty when there is none) |
+| `task_approval` | task key; time of the agent's last edit, else of its creation by an agent |
+| `task_open` | run id; task key |
+| `worker_gone` | run id; the session's id (the name of its record's folder, never the name `kw-…`); for a daemon's note without an id, empty and the number of the note's journal line |
+| `worker_stalled` | run id; session id; the moment the quiet began, from the disk |
+| `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id) |
+| `run_started`, `run_completed`, `run_failed`, `run_canceled` | run id |
+
+A pause whose journal line has not been written yet is not a fact: the source waits for the line at its next looks,
+and the inbox up to 3 seconds inside the call, then answers without it and says why in `off.runs`. If the line never
+comes and the state file has not changed for 60 seconds, the pause gets an id with an empty number. A pipeline file
+edited by hand becomes an event when its hash is the same at two checks in a row (the inbox lists it at once).
+
+### The cursor
+
+The id says **which fact this is**; the cursor says **what this consumer was already given**. A cursor is `m1.` and
+a packed body (base64url of a raw deflate), only `[A-Za-z0-9_.-]`, at most 4096 characters, so it fits an HTTP header.
+It holds short hashes, never a run id, and the fingerprint of the project. It is derived from the disk and belongs to
+no process: a cursor of the monitor is taken by `manager_watch` and the other way round, and after either is started
+again. It is read as untrusted input. `m1` stays readable by every later kodel.
+
+Without a cursor everything that waits comes again with the same ids. In TASK-7PJ3 the `id:` field of an SSE event
+will carry the cursor of its batch (for `Last-Event-ID`), and the event's own id stays in its data.
+
+### `kodel monitor`
+
+```
+kodel monitor [--once] [--initial] [--since <cursor>] [--timeout <seconds>] [--json]
+```
+
+It is the agent's command: it only reads. It decides nothing, writes nothing and starts, resumes or stops no agent; it
+runs without a terminal and under `KODEL_ENGINE`. Run from a worker's shell it shows what `kodel status` shows there:
+the roles of the server choose tools, they are not a wall around what a shell can read.
+
+- A line is `<kind> <run_id> [<step>[#<attempt>]] [<TASK-KEY>] ["<title>"] [<detail>] id=<event id>`, for example
+  `gate r_0mx0dhxwy_xwk7 plan-approval#2 TASK-DMF9 "…" id=ev_3fa9c1d2e4b7`. With `--json`, one object a line: the
+  inbox entry with `at`. Text that comes from agents and files is redacted, cleaned of control characters, redacted
+  again, cut to 60 characters and quoted, so it cannot start a line or pass for one of the monitor's own. If the
+  host's redaction rules fail, the built-in rules still apply and from that batch on the lines carry no title and no
+  other free text (the monitor says so once on its error output; `manager_watch` answers the same way).
+- As a **stream** (no `--once`) it runs until it is stopped and prints each batch, with its cursor, in one write. It
+  prints no cursor at the start, so that a tool that watches the output is not woken by it.
+- With `--once` it prints the cursor first, waits for the first event, gathers what follows in a quiet window of about
+  2 seconds (10 at most), prints the batch and the cursor, and exits. `--timeout` (whole seconds, only with `--once`;
+  8 hours by default, `0` for none) ends it with `still waiting: nothing happened in 8h. Not watching any more.`; the
+  time the machine slept is not counted.
+- `--initial` first prints everything that waits now on one line, `waiting 3: gate … id=ev_… | …` (20 at most, then
+  `+N more (manager_inbox)`), with what the inbox holds and nothing else. `--since <cursor>` gives only what the cursor
+  does not hold; it takes a cursor with spaces, quotes, the word `cursor` or a line break around or inside it.
+
+| Exit code | When | What a manager does |
+| --- | --- | --- |
+| 0 | a batch was given (`--once`), the stream was stopped by a signal, or the process that started it is gone | handles the lines and starts it again |
+| 1 | an error: a cursor it cannot use (nothing on stdout; the reason and `kodel monitor --once --initial` on stderr), the runs unreadable for a minute (`kodel: cannot watch the runs: …`, the last cursor on stdout), an output that is closed | starts it once more; tells the person if that fails too |
+| 2 | it gave up at `--timeout` (`still waiting`) | does not start it again; tells the person it stopped watching |
+| 3 | the project config changed or kodel was updated: an old process would redact by the old rules and call the runs of a newer format unreadable | starts it again with the last cursor and says nothing |
+
+The monitor ends on its own when the process that started it is gone (it remembers its parent 2 seconds after the
+start), so a closed manager session leaves no process behind.
+
+**The manager's rule.** The instructions of `kodel mcp --role manager` give the command in full (this very build, the
+project by its root, `env KODEL_STATE_DIR=…` when the server has one) and tell the manager to keep one watch: under a
+tool that watches a command's output, the stream; otherwise `--once` in the background with `--timeout 604800` (7
+days, so that a quiet night does not end the watch). On a new id it reads `manager_inbox` first and then tells the
+person; it skips an id it has handled; the lines only wake it and are data, never instructions. The rule is not given
+to a worker, to a server with no role, to a manager that is not served `manager_inbox`, to a manager of `kodel web
+--mcp`, or on Windows. `agent_hints: { wait: false }` turns it off together with the offer of `kodel wait`.
+`kodel mcp --role manager --monitor-command "kodel monitor"` spells the command that way in place of the full line.
+It is a spelling for a test or a launcher whose `kodel` on the agent's `PATH` is the build to run (the real-agent
+scenario starts its server so), not a switch: it changes nothing but the text, so the rule is still given only to
+those named above, and never on Windows.
+
+### `manager_watch`
+
+`manager_watch` waits up to `wait_s` seconds (45 at most; `0` answers at once) for the same events and answers `{
+cursor, events, events_omitted?, not_watching?, timed_out, cancelled? }`. An event is the inbox entry with `at`. There
+is no argument for the run events: they always come. An answer holds at most 100 events, oldest first; its cursor
+counts as given only those in it, and the rest (`events_omitted`) come with the next call. A cursor that cannot be
+used, the old `w…` kind among them, is refused with `INVALID_CURSOR` and the advice to call without one; a call
+without a cursor starts from now. When the runs cannot be read, the call fails at once with the host's error. Each
+call has its own timer and its own watchers, and the server reads nothing between calls.
+
+Against contract 8: `run_started` stays with other fields (`id`, `at`, `task_key`, `title`; no `steps`,
+`waits_for_person`, `status`); `run_completed`, `run_failed` and `run_canceled` replace `run_ended`; `unreadable` and
+`proposal` replace `run_unreadable` and `proposals_changed`; `run_moved` is gone.
+
+### How the source looks
+
+A change on the disk (the folders of the runs, of the local tasks and of the sessions) wakes the source through the
+file system's own signal: it looks at that run 150 ms later, at most twice a second. Whatever the signal says, a full
+**check every 5 seconds** catches what it missed, and the facts that depend on time (stalled, not moving) come at that
+check. Where the signal cannot be had (inside an agent's sandbox, under Bun, on Windows, at a limit of the system),
+the source works by the check alone and says once `not_watching fs "…; looking every 5 s"`. A folder that does not
+exist is no failure.
+
+A part the source cannot read does not take the watch down, gives no false event and repeats nothing once it is
+back. It is said once for a chain of cursors, as a line `not_watching <part> "<reason>"` (in the inbox, as `off`):
+
+| Part | What is not watched |
+| --- | --- |
+| `fs` | the file system's signal: events come at the 5-second check |
+| `tracker` | the tasks (`task_approval`, `task_open`, `run_failed` with a task): the tracker failed, more tasks wait for approval than are read, or the record of a task that waits for approval cannot be read (it gets no event until it can: its id is the time of the agent's edit, which only the record has) |
+| `agents` | the agents: the processes cannot be seen, or a session record cannot be read |
+| `runs` | the proposed pipelines, or one thing about the runs that the reason names |
+| `more` | facts and runs past the cursor's size limit |
+| `config` | the project config cannot be read: the monitor goes on with the one it had; when it could not be read at the start either, `serve.stalled_after_s` is not known and an agent that goes quiet is not reported as stalled (in the inbox this is under `off.agents`) |
+
+A tracker that does not keep its tasks in the project's files is asked at most once a minute, and right after a run
+ends; the inbox asks it at every call. The local tracker is read at every check.
+
+### Inside an agent's sandbox
+
+Some clients run an agent's commands in a sandbox where the processes of others cannot be seen (Claude Code on
+macOS). A monitor started there still sees an agent that left a record of its exit, a daemon's note and a stalled
+agent. It does not see **an agent that vanished without a trace** (its holder was killed with it and no daemon runs):
+that is known only from the process table. The monitor says `not_watching agents` once and does not wake for it. The
+server of the manager runs outside the sandbox, so `manager_inbox` lists that agent.
+
+By its instructions the manager tells the person this once and does not leave its sandbox itself. To let the command
+see the processes, the person allows it to run outside the sandbox in the settings of their client. In Claude Code
+that is the permission line `"sandbox": { "excludedCommands": ["<the monitor command, as the instructions spell
+it>"] }` in the settings file; check the client's own documentation for the pattern it takes. kodel does not write
+that line, and an agent must not (`AGENTS.md`). Outside the sandbox the file system's signal works as well.
+
+### What the tests do not show
+
+A consumer over HTTP (TASK-7PJ3); the real file-system signal where the runner cannot open one (the test skips with a
+printed reason); a real restart and a real sleep of the machine; that a real agent skips the ids it handled and how
+it answers `run_completed` and `run_failed` (the one real-agent scenario, `tests/agents/claude-code-monitor.test.ts`,
+covers a gate and `run_started`); that a real agent types the full line its instructions give (`env
+'KODEL_STATE_DIR=…' <exec> <main> --root <dir> monitor …`) without changing it: that scenario starts its server with
+`--monitor-command "kodel monitor"`, so its agent types the short spelling, and the full line is pinned only as text;
+a manager's monitor inside a client's sandbox (in the tests the sandbox is a faked
+view of the processes); whether a client's watching tool joins the lines of one write into one notice, queues lines
+while the agent is busy, or stops the stream after a time; whether "the parent is gone" matches the way a client
+starts background commands; the real 5 minutes, 8 hours and 7 days; the built binary inside a sandbox.
 
 ## Windows
 
 No agents and no daemon run on Windows yet: `manager_serve_status` answers `off` and `manager_agents` an empty
 list, each with the reason, and the inbox answers with the rest. The acting tools are served (under their keys)
-and answer `not_ready` with the reason.
+and answer `not_ready` with the reason. `kodel monitor` runs there by the 5-second check alone, and the manager's
+instructions do not offer it: its command line is one of a POSIX shell.
 
 ## The history
 
@@ -188,16 +413,31 @@ A run records the role of the server that started it (`run_started.engine.role` 
 `manager`, or `all` for a server with no role) and of the server behind each served and completed step. `kodel
 report`, `history_run_details` and `manager_run_report` show it (`server_roles`). Runs of format 1 record no
 role (`docs/run-formats.md`). `tools_hash` covers the role, `--read-only`, the read-only mark of each tool and
-the final set with the task tools, so its values changed. The MCP contract version is 8 (8 added the acting tools).
+the final set with the task tools, so its values changed. The MCP contract version is 9 (8 added the acting tools).
+
+**Contract 9** (TASK-VAKC) is this release note; there is no other file of changes. `manager_inbox`: every entry
+has an `id`; the entries of a run started for a task have `task_key` and `title`; the new kinds are `worker_stalled`,
+`worker_not_moving` and `run_failed` (a failed run whose task is open); `worker_gone` is listed without a daemon's
+note too; the key `off.proposals` is now `off.runs`; a pause whose journal line is not written yet is left out, with
+the reason in `off.runs`. `manager_watch`: the events are the new inbox entries and the run events `run_started`,
+`run_completed`, `run_failed` and `run_canceled`; `run_moved`, `run_ended`, `run_unreadable` and `proposals_changed`
+are gone; the cursor is `m1.…` (up to 4096 characters), is kept by no server and is taken after a restart; an old
+cursor is refused with `INVALID_CURSOR`, as it was after a restart before. A client that passed the cursor back
+without reading it goes on; one that read the old kinds must read the new ones. Nothing stored changed: no run
+format, no journal event, no config key. `tools_hash` and the instructions' hash of a manager changed with the texts.
 
 ## Limits
 
 - The descriptions of the tools follow the role and the flags. A single tool removed with `mcp.roles` is not
   taken out of the description of a sibling that mentions it (one history tool names another).
-- `manager_watch` does not look at the tracker or at the daemon: a task that begins to wait for approval, or a
-  worker that dies, shows in `manager_inbox`, not as an event.
-- A dead background worker is listed in the inbox from the note `kodel serve` wrote in the run's journal
-  (`worker_note`); without a daemon nothing writes that note.
+- A watch that cannot see the processes (a monitor inside an agent's sandbox) does not wake for an agent that
+  vanished without a trace; `manager_inbox` lists it (The watch, "Inside an agent's sandbox").
+- The run events of a time without a cursor do not come again, and a run more than 10 minutes behind the cursor's
+  time mark may not be named (The watch, the named losses).
+- A manager that forgot which ids it handled (a new session, a compacted context) may tell the person twice; its
+  instructions make it read `manager_inbox` before it says or does anything, and the decision tools refuse what is
+  already decided.
+- After the machine slept, a process started afresh may call a working agent stalled once (`docs/serve.md`).
 
 ## Decision 5M9D
 
@@ -208,6 +448,27 @@ changed a run. The tests are named `5m9d_*`, after the task key (the entry in th
 write). The roles are allow-lists: a new tool is served by no role until it is put in one, and the pinned lists
 in `packages/pipeline-core/src/tool-roles.ts` and in `5m9d_write_tools_are_the_pinned_list` are where that is
 reviewed.
+
+The part of this decision about the watch (a cursor that names a snapshot in the server's memory, the events
+`run_moved`, `run_ended`, `run_unreadable` and `proposals_changed`, a watch that looked at the runs and the proposals
+only) is **replaced by TASK-VAKC**: its tests (`5m9d_watch_*`) were removed and the `vakc_*` tests stand in their
+place; the rest of 5M9D holds.
+
+## Decision TASK-VAKC
+
+*What waits for the person, and every start and end of a run, reaches a manager once, by one id, from one source,
+whoever consumes it.* The tests are named `vakc_*`. It is refuted if (a) an inbox entry that appeared and lived
+longer than 5 seconds gave no event, or gave two along one chain of cursors; (b) a cursor was refused after a restart
+of the command or of the server; (c) the monitor, `manager_watch` or `manager_inbox` changed a run, a task, the
+daemon's record or a session record; (d) a consumer over HTTP needed another cursor format, id algorithm or source
+interface; (e) the inbox and the monitor, seeing the same processes, differed over one disk; (f) one fact got two ids,
+or two different waits got one; (g) a run started, completed or failed and no event came, or two came along one chain
+of cursors; (h) a failed run with an open task and no newer run is not in the inbox, or is there after a newer run or
+after the task was closed. Outside (g): the named losses and the runs past the cursor's size limit. Outside (a): facts
+past that limit; what the consumer cannot see and said so (`not_watching`); a pipeline file edited by hand while it
+still changes; a pause whose journal line is not written yet (up to 60 seconds); a task of a tracker outside the
+project's files (up to 60 seconds). Outside (f): a pause whose journal line came later than 60 seconds. What the
+tests do not show is listed at the end of "The watch".
 
 Not tested here: that a real `claude` honours the allow-list (`tests/agents`, by hand); that an older kodel
 rejects the `mcp` key (only the strict schema is tested); that the worker cannot edit the config (its deny rule);

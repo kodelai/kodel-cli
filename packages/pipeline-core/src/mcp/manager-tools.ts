@@ -22,6 +22,7 @@ import {
   stopAgentAnswer,
   watchAnswer,
 } from "../manager-view";
+import { MONITOR_LIMITS } from "../monitor";
 import { MAX_WAIT_S } from "../next-step";
 import { RUN_ID_PATTERN } from "../run-id";
 import { failure, type ToolResult } from "../service";
@@ -52,7 +53,7 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     name: "manager_inbox",
     title: "What waits for the person",
     description:
-      "List everything in this project that waits for the person: a gate (`gate`, with the step's slug and attempt), a paused run (`paused`), a change of a run's pipeline (`pipeline_change`, with its hash, its summary and what differs), a pipeline proposed outside a run (`proposal`, with its summary and what differs), a task that waits for approval (`task_approval`), a finished run whose task is still open (`task_open`), and a background worker that is gone (`worker_gone`). Each entry has the command the person runs. A run this kodel cannot read is one entry of kind `unreadable` that says why. `off` names what could not be looked at here, with the reason. " +
+      "List everything in this project that waits for the person: a gate (`gate`, with the step's slug and attempt), a paused run (`paused`), a change of a run's pipeline (`pipeline_change`, with its hash, its summary and what differs), a pipeline proposed outside a run (`proposal`, with its summary and what differs), a task that waits for approval (`task_approval`), a finished run whose task is still open (`task_open`), a failed run whose task is still open and has no newer run (`run_failed`: start the task again, or close it), a background agent that is gone (`worker_gone`), one that has been quiet too long (`worker_stalled`, with `quiet_s`) and one that did not go on after a decision or its start (`worker_not_moving`, with `why` and `seconds`). Each entry has an `id` (`ev_…`): the same wait has the same id here, in manager_watch and in `kodel monitor`, and a new wait has a new one. An entry of a run names its task (`task_key`, `title`) when it has one, and each entry has the command the person runs. A run this kodel cannot read is one entry of kind `unreadable` that says why. Runs that started, completed or were cancelled are not listed: nothing waits there. `off` names what could not be looked at here, with the reason. " +
       `${PERSONS} ${DATA}`,
     shape: {},
     readOnly: true,
@@ -133,17 +134,19 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
   },
   {
     name: "manager_watch",
-    title: "Wait for something to happen in the runs",
+    title: "Wait for something new that waits for the person",
     description:
-      `Wait up to wait_s seconds (at most ${MAX_WAIT_S}; 0 answers at once) until something changes in any run of this project: a run started, moved to another step, began to wait for a person, or ended, or a pipeline was proposed. The answer has the \`events\` and a \`cursor\`: pass the cursor back to get what happened since, so nothing between two calls is lost. Without a cursor the watch starts now. A cursor from another server, or from before this one was started again, is refused (INVALID_CURSOR): call again without it. \`timed_out\` means nothing happened; never call it in a tight loop. ` +
+      `Wait up to wait_s seconds (at most ${MAX_WAIT_S}; 0 answers at once) until something new waits for the person in this project, or a run starts or ends. The \`events\` are the entries of manager_inbox that are new (same \`kind\`, same \`id\`, without their long fields, with the time \`at\`), and one event for each run that started (\`run_started\`), completed (\`run_completed\`), failed (\`run_failed\`) or was cancelled (\`run_canceled\`); a run that moves to another step is no event. Pass the \`cursor\` of the answer back to get what came since, so nothing between two calls is lost: an answer that could not hold every event says how many it left out (\`events_omitted\`), and the next call with its cursor gives them. Without a cursor the watch starts now. The cursor is the one of \`kodel monitor\`: either takes the other's, and it outlives a restart of this server. A cursor that cannot be used (of another project, damaged, or of the old kind) is refused (INVALID_CURSOR): call again without it and read manager_inbox. \`not_watching\` names what this watch cannot see, once. \`timed_out\` means nothing happened; never call it in a tight loop. ` +
       DATA,
     shape: {
       cursor: z
         .string()
         .min(1)
-        .max(200)
+        .max(MONITOR_LIMITS.cursorChars)
         .optional()
-        .describe("The `cursor` of the previous answer; leave it out to start now."),
+        .describe(
+          "The `cursor` of the previous answer, or one `kodel monitor` printed; leave it out to start now.",
+        ),
       wait_s: z
         .number()
         .int()

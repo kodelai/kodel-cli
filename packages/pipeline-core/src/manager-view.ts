@@ -13,6 +13,13 @@ import {
   historyBytes,
   historyScrub,
 } from "./history-view";
+import {
+  type MonitorFact,
+  type MonitorOff,
+  monitorJson,
+  monitorRedaction,
+  monitorText,
+} from "./monitor";
 import { redactText } from "./redact";
 import type { RunReport } from "./report";
 
@@ -24,10 +31,6 @@ export const MANAGER_LIMITS = {
   agents: 200,
   files: 200,
   logLines: { default: 100, max: 500 },
-  /** The snapshots a server keeps for the cursors of `manager_watch`. */
-  snapshots: 16,
-  /** How often a watch looks, in milliseconds of the host's clock. */
-  watchIntervalMs: 1_000,
 } as const;
 
 export const MANAGER_NOTE =
@@ -35,8 +38,10 @@ export const MANAGER_NOTE =
 
 /**
  * One thing that waits for a person. `kind` is one of: `gate`, `paused`, `pipeline_change`, `proposal`,
- * `task_approval`, `task_open` (a finished run whose task waits to be closed), `worker_gone`, and
- * `unreadable` (a run this kodel cannot read: `problem` says which way).
+ * `task_approval`, `task_open` (a finished run whose task waits to be closed), `run_failed` (a failed
+ * run whose task is still open), `worker_gone`, `worker_stalled`, `worker_not_moving`, and `unreadable`
+ * (a run this kodel cannot read: `problem` says which way). A host that gives its items ids
+ * (TASK-VAKC) gives the same `id` to the event of the same wait.
  */
 export interface InboxItem extends Obj {
   kind: string;
@@ -89,14 +94,18 @@ export interface ManagerAgentLogData {
   truncated?: boolean;
 }
 
-export interface WatchEvent extends Obj {
-  kind: string;
-  run_id?: string;
-}
-
 export interface WatchData {
+  /** The cursor that has every event of this answer. */
   cursor: string;
-  events: WatchEvent[];
+  /** What is new, oldest first: the facts as the inbox lists them, and the run events. */
+  events: MonitorFact[];
+  /**
+   * The cursor that has only the events named (by id), for an answer that could not hold them all:
+   * what was left out comes with the next call. A host without it gives everything or nothing.
+   */
+  cursorFor?(delivered: readonly string[]): string;
+  /** What this watch cannot see, said once for a chain of cursors. */
+  notWatching?: MonitorOff[];
   /** The wait ended with nothing to say. */
   timed_out: boolean;
   /** The call was cancelled by the client. */
@@ -113,7 +122,8 @@ export interface ManagerHost {
   agents?(): Promise<AgentsData>;
   agentLog?(id: string, lines: number): Promise<ManagerAgentLogData | undefined>;
   /**
-   * Wait up to `waitMs` for an event in any run. `cursor` is one this host gave; another is
+   * Wait up to `waitMs` for something new that waits for the person, or for a run to start or end.
+   * `cursor` is one of this project's event source (a server's or `kodel monitor`'s); another is
    * `INVALID_CURSOR`. The wait is the host's (its clock, its timer) and ends when `signal` aborts.
    */
   watch?(cursor: string | undefined, waitMs: number, signal: AbortSignal): Promise<WatchData>;
@@ -391,11 +401,31 @@ export async function watchAnswer(
 ): Promise<Obj> {
   if (host.watch === undefined) throw unavailable();
   const found = await host.watch(input.cursor, (input.wait_s ?? 0) * 1000, signal);
-  const { kept, omitted } = fitList(found.events, MANAGER_LIMITS.events, ROOM, redactOf(host));
+  // Rules that fail while the events are worded take the titles out of the whole answer.
+  const guard = monitorRedaction(redactOf(host));
+  const { redact } = guard;
+  const { kept, omitted } = guard.text((scrub, text) =>
+    fitList(
+      found.events.map((event) => monitorJson(event, scrub, text)),
+      MANAGER_LIMITS.events,
+      ROOM,
+      scrub,
+    ),
+  );
+  // What did not fit was not given: the cursor of the answer must not say it was (AC-39).
+  const cursor =
+    omitted > 0 && found.cursorFor !== undefined
+      ? found.cursorFor(found.events.slice(0, kept.length).map((event) => event.id))
+      : found.cursor;
+  const off = (found.notWatching ?? []).map((line) => ({
+    part: line.part,
+    detail: monitorText(line.detail, redact, HISTORY_TEXT_CHARS),
+  }));
   return {
-    cursor: found.cursor,
+    cursor,
     events: kept,
     ...(omitted > 0 ? { events_omitted: omitted } : {}),
+    ...(off.length === 0 ? {} : { not_watching: off }),
     timed_out: found.timed_out,
     ...(found.cancelled === true ? { cancelled: true } : {}),
     note: MANAGER_NOTE,

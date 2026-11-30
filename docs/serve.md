@@ -355,6 +355,14 @@ A terminal or sdk worker that ended while its run waited for you is not gone: no
 `max_runs` place and is resumed after your decision (above). A worker whose process still runs without a
 holder is not gone either.
 
+`kodel monitor`, `manager_watch` and `manager_inbox` (`docs/mcp-roles.md`, "The watch") name the same worker
+`worker_gone`, by the same rules and with or without the daemon: from the note, from the record of its exit that the
+worker's holder left, or, when there is neither (the holder was killed with the worker and no daemon runs), from the
+process table. They only read: no note is written and nothing is marked `lost` by them. The entry stays while the run
+is open and no agent has been served, has taken or has completed a step since the death. A monitor started inside an
+agent's sandbox cannot see the process table, so it does not wake for a worker that vanished without a trace (it
+says `not_watching agents` once); the inbox of a server outside the sandbox lists it.
+
 ## A worker that is quiet, and a run that is over
 
 `stalled_after_s` means "quiet for this long". A print worker is stalled when it has printed nothing for
@@ -376,6 +384,13 @@ called the engine N s after its start; open it: kodel agent attach <id>`.
 The calls of an agent are read from the run's journal, which the daemon reads at most once a minute for a
 run with a live worker, so these three lines (`stalled`, the one after a start, the one after a decision) can
 come up to a minute after their bound.
+
+The monitor and the inbox apply the same three rules from the times on the disk, with no daemon needed, as
+`worker_stalled` and `worker_not_moving` (`no_first_call`, `since_decision`); `not_resumed` is the fourth: the daemon
+is alive, has a free place and did not resume a decided run within 5 minutes. They do not know of the daemon's last
+gap between two cycles. So **after the machine slept, a process started afresh may call a working agent stalled
+once**: nothing on the disk says that the machine slept. The entry goes away at the agent's next output or call, and
+a monitor that ran through the sleep does not count the time slept.
 
 When a run has ended and its terminal worker is still alive, the daemon stops the session with the processes
 it started, one session a cycle (`finished: run r_…: agent kw-… stopped (the run is over)`); if you are

@@ -1,6 +1,6 @@
 /**
- * The manager's reads over a real store (decision 5M9D): the inbox, the watch, and that looking
- * changes nothing. The project is made by `helpers/run-states.ts` with the real host; the reads go
+ * The manager's reads over a real store (decision 5M9D; the watch and the ids are TASK-VAKC's, which
+ * replaced the watch of 5M9D): the inbox, the watch, and that looking changes nothing. The project is made by `helpers/run-states.ts` with the real host; the reads go
  * through the manager tools of `@kodel-ai/pipeline-core/mcp`.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -8,10 +8,15 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  MANAGER_LIMITS,
+  emptyMonitorBase,
+  encodeCursorBase,
+  factId,
+  type JournalRecord,
   type ManagerHost,
+  monitorKey,
   PipelineService,
   ROLE_TOOLS,
+  type SessionListEntry,
   type Task,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
@@ -20,9 +25,16 @@ import {
   invokeHistoryTool,
   invokeManagerTool,
   invokeTool,
-  MANAGER_TOOLS,
 } from "@kodel-ai/pipeline-core/mcp";
-import { createManagerReads, LocalPipelineHost, type ManagerReadsOptions } from "../src";
+import {
+  createEventSource,
+  createManagerReads,
+  LocalPipelineHost,
+  type ManagerReadsOptions,
+  monitorDeps,
+  sessionAgents,
+} from "../src";
+import { runOfName, statusOf } from "./helpers/fake-events";
 import { askLink, makeStates, type States, snapshotAll, TASK_KEY } from "./helpers/run-states";
 
 // biome-ignore lint/suspicious/noExplicitAny: the answers are read as loose JSON, each test names what it checks
@@ -99,6 +111,9 @@ describe("5m9d the inbox", () => {
     const items = inbox.waiting as Loose[];
     const of = (kind: string, runId?: string) =>
       items.filter((i) => i.kind === kind && (runId === undefined || i.run_id === runId));
+    // Every entry has the id of its wait (TASK-VAKC), and no two share one.
+    for (const item of items) expect(item.id, item.kind).toMatch(/^ev_[0-9a-f]{12}$/);
+    expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
 
     // A gate, with the slug and the attempt the decision names.
     expect(of("gate", states.runs.gate)).toEqual([
@@ -173,7 +188,7 @@ describe("5m9d the inbox", () => {
     ]);
   }, 30_000);
 
-  test("5m9d_inbox_and_watch_survive_runs_they_cannot_read", async () => {
+  test("5m9d_inbox_survives_runs_it_cannot_read", async () => {
     const runFile = (id: string, file: string) => join(states.root, ".kodel", "runs", id, file);
     const rewrite = async (id: string, change: (state: Loose) => Loose | string) => {
       const path = runFile(id, "state.json");
@@ -227,167 +242,207 @@ describe("5m9d the inbox", () => {
     // The readable run is still answered.
     expect(rows(states.runs.v1)).toEqual([expect.objectContaining({ kind: "gate" })]);
 
-    const watch = await call(reads, "manager_watch", {});
-    expect(watch).toMatchObject({ ok: true, events: [], timed_out: true });
-    // A run that cannot be read does not turn the next look into an event, or into a failure.
-    expect(await call(reads, "manager_watch", { cursor: watch.cursor })).toMatchObject({
-      ok: true,
-      events: [],
-    });
     // The format-1 run was not touched by any of it.
     expect(JSON.parse(await readFile(runFile(states.runs.v1, "state.json"), "utf8")).v).toBe(1);
   }, 30_000);
 });
 
-describe("5m9d the watch", () => {
-  test("5m9d_watch_runs_on_the_hosts_clock_and_returns_on_event_timeout_cancel", async () => {
+describe("vakc the watch and the inbox over real runs", () => {
+  const runFile = (id: string, file: string) => join(states.root, ".kodel", "runs", id, file);
+
+  test("vakc_manager_watch_waits_for_what_needs_the_person", async () => {
+    // TC-42 over the real store; the cursors, the cancel and two calls at once are in `manager-watch.test.ts`.
     const time = fakeTime();
     const host = states.reader();
     const reads = createManagerReads({ host, clock: time.clock, sleep: time.sleep });
-
-    // wait_s: 0 answers at once: no timer.
     const first = await call(reads, "manager_watch", { wait_s: 0 });
     expect(first).toMatchObject({ ok: true, events: [], timed_out: true });
-    expect(time.sleeps).toEqual([]);
+    expect(first.cursor).toMatch(/^m1\.[A-Za-z0-9_-]+$/);
 
-    // Nothing happens: it returns at wait_s, after one look a second.
-    const quiet = await call(reads, "manager_watch", { cursor: first.cursor, wait_s: 5 });
-    expect(quiet).toMatchObject({ ok: true, events: [], timed_out: true });
-    expect(time.sleeps).toEqual([1000, 1000, 1000, 1000, 1000]);
+    // The person approves the gate: the run goes on to its next step, and that is no event (D-18).
+    time.onSleep(async (count) => {
+      if (count !== 1) return;
+      const run = await states.reader().open(states.runs.gate);
+      expect((await run?.decideHuman("approve", "approved"))?.ok).toBe(true);
+    });
+    const moved = await call(reads, "manager_watch", { cursor: first.cursor, wait_s: 12 });
+    expect(moved).toMatchObject({ ok: true, events: [], timed_out: true });
 
-    // An event of any run ends the wait: the person approves the gate during the third second.
+    // A run starts and comes to its gate while the watch waits: both are told, with the inbox's id.
+    let started = "";
     time.sleeps.length = 0;
     time.onSleep(async (count) => {
-      if (count !== 3) return;
-      const run = await states.reader().open(states.runs.gate);
-      const decided = await run?.decideHuman("approve", "approved");
-      expect(decided?.ok).toBe(true);
+      if (count !== 1) return;
+      const made = await host.start({ pipeline: "gated", task: "another one", restart: false });
+      started = made.run.runId;
+      await made.run.completeStep("write", 1, "written");
     });
-    const moved = await call(reads, "manager_watch", { cursor: quiet.cursor, wait_s: 30 });
-    expect(time.sleeps).toHaveLength(3);
-    expect(moved.timed_out).toBe(false);
-    expect(moved.events).toEqual([
+    const woke = await call(reads, "manager_watch", { cursor: moved.cursor, wait_s: 30 });
+    expect(time.sleeps).toHaveLength(1);
+    expect(woke.timed_out).toBe(false);
+    expect(woke.events).toEqual([
+      expect.objectContaining({ kind: "run_started", run_id: started, pipeline: "gated" }),
       expect.objectContaining({
-        kind: "run_moved",
-        run_id: states.runs.gate,
-        pipeline: "gated",
-        status: "running",
-        waits_for_person: false,
-        steps: [{ node_slug: "ship", attempt: 1, phase: "agent" }],
+        kind: "gate",
+        id: factId("gate", monitorKey.gate(started, "approve", 1), monitorDeps),
+        run_id: started,
+        node_slug: "approve",
+        attempt: 1,
       }),
     ]);
-    // What happened between two calls is not lost: the cursor of the quiet answer still sees it.
-    const replay = await call(reads, "manager_watch", { cursor: quiet.cursor, wait_s: 0 });
-    expect(replay.events).toHaveLength(1);
-    // And the newest cursor has nothing more to say.
+    // The long field of the entry is not in the event.
+    expect(woke.events[1].prompt).toBeUndefined();
     time.onSleep(() => undefined);
-    expect(
-      (await call(reads, "manager_watch", { cursor: moved.cursor, wait_s: 0 })).events,
-    ).toEqual([]);
+    const inbox = (await call(reads, "manager_inbox")).waiting as Loose[];
+    expect(inbox.find((i) => i.kind === "gate" && i.run_id === started)).toMatchObject({
+      id: woke.events[1].id,
+      prompt: "Looks fine?",
+    });
 
-    // A proposed pipeline is an event too.
+    // A pipeline proposed outside a run waits for the person: an event of the kind the inbox lists.
     await host.proposePipeline({
       yaml: "name: fresh\nnodes:\n  - { slug: only, kind: agent, prompt: go }\nedges: []\n",
       summary: "s",
     });
-    const proposed = await call(reads, "manager_watch", { cursor: moved.cursor, wait_s: 0 });
-    expect(proposed.events).toEqual([expect.objectContaining({ kind: "proposals_changed" })]);
-
-    // The client cancels the call: the wait ends at once, with a cursor to go on from.
-    time.sleeps.length = 0;
-    const abort = new AbortController();
-    time.onSleep((count) => {
-      if (count === 2) abort.abort();
+    const proposed = await call(reads, "manager_watch", { cursor: woke.cursor, wait_s: 0 });
+    expect(proposed.events).toEqual([expect.objectContaining({ kind: "proposal", name: "fresh" })]);
+    // A server started again takes the cursor and has nothing more to say.
+    const again = createManagerReads({
+      host: states.reader(),
+      clock: time.clock,
+      sleep: time.sleep,
     });
-    const cancelled = (await invokeManagerTool(
-      reads,
-      "manager_watch",
-      { cursor: proposed.cursor, wait_s: 45 },
-      MANAGER_TOOLS,
-      abort.signal,
-    )) as Record<string, Loose>;
-    expect(cancelled).toMatchObject({ ok: true, events: [], cancelled: true, timed_out: false });
-    expect(time.sleeps).toHaveLength(2);
-    expect(typeof cancelled.cursor).toBe("string");
-  }, 30_000);
+    expect(await call(again, "manager_watch", { cursor: proposed.cursor })).toMatchObject({
+      ok: true,
+      events: [],
+    });
+    expect(await call(again, "manager_watch", { cursor: "w000000000000-1" })).toMatchObject({
+      ok: false,
+      code: "INVALID_CURSOR",
+    });
+  }, 60_000);
 
-  test("5m9d_watch_refuses_a_cursor_that_is_not_its_own", async () => {
+  test("vakc_inbox_waits_for_the_journal_line_of_a_pause", async () => {
+    // TC-40, the pause: the state is written before the journal, so the line may be on its way.
+    const path = runFile(states.runs.paused, "journal.jsonl");
+    const lines = (await readFile(path, "utf8")).split("\n").filter((l) => l.trim() !== "");
+    const last = lines.at(-1) ?? "";
+    const record = JSON.parse(last) as JournalRecord;
+    expect(record.event).toBe("run_paused");
+    await writeFile(path, `${lines.slice(0, -1).join("\n")}\n`);
+    const pauses = (inbox: Record<string, Loose>) =>
+      (inbox.waiting as Loose[]).filter((i) => i.run_id === states.runs.paused);
+
+    // The line does not come: the call waits three seconds at most and answers without the pause.
     const time = fakeTime();
     const make = () =>
       createManagerReads({ host: states.reader(), clock: time.clock, sleep: time.sleep });
-    const one = make();
-    const cursor = (await call(one, "manager_watch", {})).cursor as string;
-    expect(await call(one, "manager_watch", { cursor })).toMatchObject({ ok: true });
-    // Another server, or this one started again, has no such snapshot.
-    expect(await call(make(), "manager_watch", { cursor })).toMatchObject({
-      ok: false,
-      code: "INVALID_CURSOR",
-    });
-    expect(await call(one, "manager_watch", { cursor: "w000000000000-1" })).toMatchObject({
-      ok: false,
-      code: "INVALID_CURSOR",
-    });
-    // Only the newest snapshots are kept: an old cursor is refused, a call without one starts afresh.
-    for (let i = 0; i < MANAGER_LIMITS.snapshots; i++) await call(one, "manager_watch", {});
-    expect(await call(one, "manager_watch", { cursor })).toMatchObject({
-      ok: false,
-      code: "INVALID_CURSOR",
-    });
-    expect(await call(one, "manager_watch", {})).toMatchObject({ ok: true, events: [] });
-  }, 30_000);
+    const without = await call(make(), "manager_inbox");
+    expect(without.ok).toBe(true);
+    expect(pauses(without)).toEqual([]);
+    expect(without.off.runs).toContain("the pause is not in the journal yet");
+    expect(time.sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(3_000);
+    expect(time.sleeps.length).toBeGreaterThan(0);
+    // The gates of the other runs are answered all the same.
+    expect((without.waiting as Loose[]).some((i) => i.run_id === states.runs.gate)).toBe(true);
 
-  test("5m9d_watch_does_not_read_ended_runs_or_hold_the_server", async () => {
-    // 200 ended runs and one that goes: after the first look no ended run's state is read again.
-    const ids = Array.from(
-      { length: 201 },
-      (_, i) => `r_0aaaaaa${String(i).padStart(3, "0")}_abcd`,
-    );
-    const live = ids[200] as string;
-    const stateReads: string[] = [];
-    let liveAttempt = 1;
-    const fake = {
-      foreignRootOf: () => undefined,
-      historyRedact: (text: string) => text,
-      pipelineProposals: async () => [],
-      pipelineProposal: async () => undefined,
-      open: async () => undefined,
-      historyRun: async () => undefined,
-      runSummaries: async (options: { skip?: (runId: string) => boolean } = {}) =>
-        ids.map((runId) => {
-          const meta = { runId, pipeline: "demo", task: "t", createdAt: 1 } as Loose;
-          if (options.skip?.(runId) === true) return { meta, state: undefined, skipped: true };
-          stateReads.push(runId);
-          const going = runId === live;
-          return {
-            meta,
-            state: {
-              status: going ? "running" : "completed",
-              active: going ? [{ node: "write", attempt: liveAttempt, phase: "agent" }] : [],
-              pauses: [],
-            } as Loose,
-          };
-        }),
-    } as unknown as ManagerReadsOptions["host"];
-    const time = fakeTime();
-    const reads = createManagerReads({ host: fake, clock: time.clock, sleep: time.sleep });
-    const first = await call(reads, "manager_watch", {});
-    expect(stateReads).toHaveLength(201);
-    stateReads.length = 0;
-
-    // While a watch is open another call is answered: the watch only awaits its timer.
-    let other: Record<string, Loose> | undefined;
+    // The line comes during the wait: the pause is listed, with the id of its line.
+    time.sleeps.length = 0;
     time.onSleep(async (count) => {
-      if (count === 1) other = await call(reads, "manager_inbox");
-      if (count === 4) liveAttempt = 2;
+      if (count === 2) await writeFile(path, `${await readFile(path, "utf8")}${last}\n`);
     });
-    const moved = await call(reads, "manager_watch", { cursor: first.cursor, wait_s: 40 });
-    expect(other).toMatchObject({ ok: true });
-    expect(moved.events).toEqual([expect.objectContaining({ kind: "run_moved", run_id: live })]);
-    // Five looks of the watch read the one open run each, and no ended one; the inbox read every
-    // state once, by its own call.
-    expect(stateReads.filter((id) => id === live)).toHaveLength(6);
-    expect(stateReads.filter((id) => id !== live)).toHaveLength(200);
-  }, 30_000);
+    const withLine = await call(make(), "manager_inbox");
+    expect(time.sleeps).toHaveLength(2);
+    const id = factId(
+      "paused",
+      monitorKey.paused(states.runs.paused, "test", String(record.reason), record.seq),
+      monitorDeps,
+    );
+    expect(pauses(withLine)).toEqual([expect.objectContaining({ kind: "paused", id })]);
+    expect(withLine.off?.runs).toBeUndefined();
+    // A source of its own over the same disk gives the pause that id.
+    const look = await createEventSource({ project: "", host: states.reader() }).look();
+    expect(look.parts.runs.facts.find((f) => f.kind === "paused")?.id).toBe(id);
+    // With nothing unconfirmed a call does not wait.
+    time.sleeps.length = 0;
+    time.onSleep(() => undefined);
+    await call(make(), "manager_inbox");
+    expect(time.sleeps).toEqual([]);
+  }, 60_000);
+
+  test("vakc_watch_and_inbox_write_nothing", async () => {
+    // TC-8, the server's half: a gate, a task that waits for approval, a dead session, a run of
+    // format 1 and a run that cannot be read; after the watch and the inbox every byte is as it was.
+    const state = runFile(states.runs.change, "state.json");
+    await writeFile(
+      state,
+      JSON.stringify({ ...JSON.parse(await readFile(state, "utf8")), slug: "edited-by-hand" }),
+    );
+    const host = states.reader({ runTaskLink: askLink });
+    const dead = {
+      id: "a_0mx0dhy00_k3p9",
+      name: `kw-${states.runs.fork}`,
+      mode: "pipes",
+      status: { state: "exited" },
+    } as SessionListEntry;
+    const sessions = {
+      list: async () => [dead],
+      status(): never {
+        throw new Error("status() settles a record: a reader must not call it");
+      },
+      wait(): never {
+        throw new Error("wait() settles a record: a reader must not call it");
+      },
+    };
+    const reads = createManagerReads({
+      host,
+      tasks,
+      source: async () =>
+        createEventSource({
+          project: states.root,
+          host,
+          tasks,
+          agents: sessionAgents({
+            sessions,
+            runOf: runOfName,
+            statusOf,
+            processes: { rows: () => [{ pid: 1, pgid: 1, state: "S", started: "x" }] },
+          }),
+          stalledAfterS: 1_800,
+        }),
+    });
+    const before = await snapshotAll(tmp);
+
+    const inbox = await call(reads, "manager_inbox");
+    expect(inbox.ok).toBe(true);
+    const kindsOf = (runId: string) =>
+      (inbox.waiting as Loose[]).filter((i) => i.run_id === runId).map((i) => i.kind);
+    expect(kindsOf(states.runs.gate)).toEqual(["gate"]);
+    expect(kindsOf(states.runs.v1)).toEqual(["gate"]);
+    expect(kindsOf(states.runs.change)).toEqual(["unreadable"]);
+    expect(kindsOf(states.runs.fork)).toEqual(["worker_gone"]);
+    expect((inbox.waiting as Loose[]).map((i) => i.kind)).toContain("task_approval");
+
+    const start = await call(reads, "manager_watch", {});
+    expect(await call(reads, "manager_watch", { cursor: start.cursor, wait_s: 1 })).toMatchObject({
+      ok: true,
+      events: [],
+      timed_out: true,
+    });
+    // A cursor that was given nothing: the watch tells everything that waits, and still writes nothing.
+    const nothing = encodeCursorBase(
+      emptyMonitorBase(states.root, Date.now(), monitorDeps),
+      monitorDeps,
+    );
+    const all = await call(reads, "manager_watch", { cursor: nothing });
+    expect(all.ok).toBe(true);
+    expect((all.events as Loose[]).map((e) => e.id)).toEqual(
+      expect.arrayContaining((inbox.waiting as Loose[]).map((i) => i.id)),
+    );
+
+    expect(await snapshotAll(tmp)).toEqual(before);
+    expect(JSON.parse(await readFile(runFile(states.runs.v1, "state.json"), "utf8")).v).toBe(1);
+  }, 60_000);
 });
 
 describe("5m9d reading changes nothing", () => {
@@ -482,5 +537,34 @@ describe("5m9d the answers of a worker", () => {
       const text = await done(host);
       expect(text).toContain("call task_update with the done status");
     }
+  }, 30_000);
+});
+
+describe("tne3n the inbox after a cancel", () => {
+  test("tne3n_inbox_does_not_list_a_canceled_run_as_waiting", async () => {
+    const host = states.reader({ runTaskLink: askLink });
+    const reads = createManagerReads({ host, tasks });
+    const ids = [states.runs.gate, states.runs.paused, states.runs.change, states.runs.v1];
+    const before = (await call(reads, "manager_inbox")).waiting as Loose[];
+    // Each of them waits for a person before the cancel.
+    for (const id of ids) expect(before.some((i) => i.run_id === id)).toBe(true);
+    for (const id of ids) {
+      const decision = await (await host.open(id))?.cancel({ reason: "not wanted" });
+      expect(decision?.ok).toBe(true);
+    }
+    const inbox = await call(reads, "manager_inbox");
+    expect(inbox.ok).toBe(true);
+    const after = inbox.waiting as Loose[];
+    for (const id of ids) {
+      expect(
+        after.filter(
+          (i) =>
+            i.run_id === id &&
+            ["gate", "paused", "pipeline_change", "worker_gone"].includes(i.kind),
+        ),
+      ).toEqual([]);
+    }
+    // What else waits is still there.
+    expect(after.some((i) => i.kind === "task_open" && i.run_id === states.runs.tasked)).toBe(true);
   }, 30_000);
 });
