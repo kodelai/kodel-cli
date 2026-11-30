@@ -148,8 +148,18 @@ export interface ClaudeReaderSink {
  */
 export class ClaudeStreamReader {
   private interruptAsked = false;
+  /**
+   * What the conversation had cost at the last result: claude's `total_cost_usd` counts the whole conversation,
+   * what a resumed process continues included. Unknown for a resumed process until its first result.
+   */
+  private spent: number | undefined;
 
-  constructor(private readonly sink: ClaudeReaderSink) {}
+  constructor(
+    private readonly sink: ClaudeReaderSink,
+    options: { resumed?: boolean } = {},
+  ) {
+    this.spent = options.resumed === true ? undefined : 0;
+  }
 
   /** kodel asked claude to end the turn: the result that ends it is `interrupted`. */
   interrupting(): void {
@@ -216,10 +226,16 @@ export class ClaudeStreamReader {
         }
         const status = this.interruptAsked ? "interrupted" : item.isError ? "error" : "ok";
         this.interruptAsked = false;
+        // A turn costs what the total grew by; the first turn of a resumed process cannot tell its own part.
+        const cost =
+          item.costUsd === undefined || this.spent === undefined
+            ? undefined
+            : Math.max(0, item.costUsd - this.spent);
+        if (item.costUsd !== undefined) this.spent = item.costUsd;
         sink.event({
           type: "turn.completed",
           status,
-          ...(item.costUsd === undefined ? {} : { cost: { usd: item.costUsd } }),
+          ...(cost === undefined ? {} : { cost: { usd: cost } }),
           ...(item.tokens === undefined ? {} : { tokens: item.tokens }),
         });
         return;
@@ -342,18 +358,21 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     let settle: ((version?: string) => void) | undefined;
     let fail: ((error: Error) => void) | undefined;
     const initializeId = `kodel-${++requests}`;
-    const reader = new ClaudeStreamReader({
-      event: (event) => {
-        if (!gone) listener.event(event);
+    const reader = new ClaudeStreamReader(
+      {
+        event: (event) => {
+          if (!gone) listener.event(event);
+        },
+        native: (raw) => listener.native(raw),
+        permission: (asked) => listener.permission(asked),
+        unknown: (why) => listener.unknown(why),
+        respond: write,
+        answered: (item) => {
+          if (item.requestId === initializeId) settle?.(item.version);
+        },
       },
-      native: (raw) => listener.native(raw),
-      permission: (asked) => listener.permission(asked),
-      unknown: (why) => listener.unknown(why),
-      respond: write,
-      answered: (item) => {
-        if (item.requestId === initializeId) settle?.(item.version);
-      },
-    });
+      { resumed: request.resume !== undefined },
+    );
     const lines = lineSplitter(
       (line) => reader.line(line),
       () => listener.unknown("a line longer than kodel reads"),
@@ -440,7 +459,10 @@ export interface StreamReplay {
  * Plays a recorded stream of claude through the reader the adapter uses: each line the engine wrote, and, where
  * the recording says kodel wrote an interrupt, the interrupt. A permission is refused as the holder refuses it.
  */
-export function replayClaudeStream(text: string): StreamReplay {
+export function replayClaudeStream(
+  text: string,
+  options: { resumed?: boolean } = {},
+): StreamReplay {
   const adapter = new ClaudeSdkAdapter();
   const out: StreamReplay = {
     events: [],
@@ -451,20 +473,23 @@ export function replayClaudeStream(text: string): StreamReplay {
     responses: [],
     subagentKodelCalls: [],
   };
-  const reader = new ClaudeStreamReader({
-    event: (event) => out.events.push(event),
-    native: (raw) => {
-      if (adapter.isWhole(raw)) out.whole++;
-      else out.heldBack++;
+  const reader = new ClaudeStreamReader(
+    {
+      event: (event) => out.events.push(event),
+      native: (raw) => {
+        if (adapter.isWhole(raw)) out.whole++;
+        else out.heldBack++;
+      },
+      permission: (request) => {
+        out.permissions.push(request.name);
+        request.refuse();
+      },
+      unknown: (why) => out.unknown.push(why),
+      respond: (message) => out.responses.push(message),
+      subagentCall: (name) => out.subagentKodelCalls.push(name),
     },
-    permission: (request) => {
-      out.permissions.push(request.name);
-      request.refuse();
-    },
-    unknown: (why) => out.unknown.push(why),
-    respond: (message) => out.responses.push(message),
-    subagentCall: (name) => out.subagentKodelCalls.push(name),
-  });
+    options,
+  );
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     const sent = sentOf(line);

@@ -71,10 +71,11 @@ export const BUILTIN_RULES: RedactRule[] = [
   {
     name: "assignment",
     // A name that contains a secret word (DB_PASSWORD, api-key, githubToken), then : or =, then a
-    // value of six or more characters that is not a plain number (max_tokens=100000 is not secret).
+    // value of six or more characters that is not a plain number or a JSON literal (max_tokens=100000,
+    // "cache_tokens":15602} and, in JSON text, "tokens: 5227\ntool_uses" are not secret).
     // The name parts are bounded: an open-ended prefix made a long run of name characters quadratic.
     pattern:
-      /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!\d+(?:[\s"',;&]|$))([^\s"',;&]{6,})/gi,
+      /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!(?:\d+|null|true|false)(?:[\s"',;&}\]\\]|$))([^\s"',;&]{6,})/gi,
     replace: (match, head: string, value: string) =>
       value.startsWith("[REDACTED:") || /^(?:bearer|basic|token)$/i.test(value)
         ? match

@@ -80,6 +80,18 @@ describe("redactText: assignments, URLs and headers", () => {
     expect(redactText("Authorization: Basic")).toBe("Authorization: Basic");
   });
 
+  test("fhxb_json_numbers_and_literals_are_not_assignments", () => {
+    // what an engine's usage says in JSON text: a number or a literal ends at a brace or a bracket too
+    const usage = '{"usage":{"ephemeral_1h_input_tokens":15602},"estimated_tokens":null}}';
+    expect(redactText(usage)).toBe(usage);
+    expect(redactText('[{"auth":true},{"auth":false}]')).toBe('[{"auth":true},{"auth":false}]');
+    expect(redactText('{"token":"abcdef123456"}')).toBe('{"token":"[REDACTED:assignment]"}');
+    expect(redactText("token=nullable9")).toBe("token=[REDACTED:assignment]");
+    // a number before an escaped newline of JSON text
+    const escaped = JSON.stringify({ text: "<usage>subagent_tokens: 5227\ntool_uses: 1" });
+    expect(redactText(escaped)).toBe(escaped);
+  });
+
   test("short values and ordinary words are left alone", () => {
     expect(redactText("token: 5")).toBe("token: 5");
     expect(redactText("the password policy is documented")).toBe(

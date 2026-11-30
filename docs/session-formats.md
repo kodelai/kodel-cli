@@ -387,7 +387,9 @@ What the folder holds besides the common files:
   engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
   `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.completed`,
   `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
-  `log.truncated`. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
+  `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
+  so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine
+  counts the turns before it too. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
   go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then
   cut to 32 KiB (`truncated: true`).
   - **Its cap.** Past 4 MiB the older half goes: the file is replaced atomically by one whose first line is

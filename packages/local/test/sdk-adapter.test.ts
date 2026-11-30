@@ -140,65 +140,70 @@ const filesOf = (dir: string): string =>
     .join("\n");
 
 describe("sdk sessions through the local adapter (TASK-FHXB)", () => {
-  socketTest("fhxb_sdk_session_survives_turns_and_ends_on_stop", async () => {
-    const adapter = make();
-    const marker = "WAKE-ARGV-9999";
-    // no echo: what the engine says is its own to show; what drives it must not reach a file by itself
-    const started = await adapter.start(
-      spec(
-        {},
-        {
-          wake: {
-            argv: [process.execPath, "-e", "setTimeout(() => {}, 600000)", marker],
-            env: { WATCH_ENV: "WAKE-ENV-4321" },
+  socketTest(
+    "fhxb_sdk_session_survives_turns_and_ends_on_stop",
+    async () => {
+      const adapter = make();
+      const marker = "WAKE-ARGV-9999";
+      // no echo: what the engine says is its own to show; what drives it must not reach a file by itself
+      const started = await adapter.start(
+        spec(
+          {},
+          {
+            wake: {
+              argv: [process.execPath, "-e", "setTimeout(() => {}, 600000)", marker],
+              env: { WATCH_ENV: "WAKE-ENV-4321" },
+            },
           },
-        },
-        {
-          name: "kw-sdk",
-          env: {
-            FAKE_ENGINE_SCRIPT: JSON.stringify({}),
-            FAKE_ENGINE_LOG: log,
-            MY_VALUE: "ENV-VALUE-5678",
+          {
+            name: "kw-sdk",
+            env: {
+              FAKE_ENGINE_SCRIPT: JSON.stringify({}),
+              FAKE_ENGINE_LOG: log,
+              MY_VALUE: "ENV-VALUE-5678",
+            },
           },
-        },
-      ),
-    );
-    const id = started.id;
-    await turnsDone(adapter, id, 1);
-    expect((await adapter.status(id)).state).toBe("running");
-    await adapter.send(id, "second turn");
-    await turnsDone(adapter, id, 2);
-    expect((await adapter.status(id)).state).toBe("running");
-    await adapter.send(id, "third turn");
-    await turnsDone(adapter, id, 3);
-    expect((await adapter.status(id)).state).toBe("running");
-    expect(sends()).toEqual([PROMPT, "second turn", "third turn"]);
-    const feed = await adapter.feed(id);
-    expect(
-      feed.filter((e) => e.type === "turn.started").map((e) => (e as { origin: string }).origin),
-    ).toEqual(["start", "person", "person"]);
-    // the record of a running sdk session names its socket, and says when the agent last did something
-    const dir = sessionDirOf(adapter.place, id);
-    await eventually(() => {
-      const status = readStatus(dir);
-      return typeof status !== "string" && status.lastOutputAt !== undefined;
-    }, 8_000);
-    const running = readStatus(dir);
-    if (typeof running === "string") throw new Error("status");
-    expect(running.sock).toBeDefined();
-    expect((await adapter.list()).find((row) => row.id === id)?.mode).toBe("sdk");
+        ),
+      );
+      const id = started.id;
+      await turnsDone(adapter, id, 1);
+      expect((await adapter.status(id)).state).toBe("running");
+      await adapter.send(id, "second turn");
+      await turnsDone(adapter, id, 2);
+      expect((await adapter.status(id)).state).toBe("running");
+      await adapter.send(id, "third turn");
+      await turnsDone(adapter, id, 3);
+      expect((await adapter.status(id)).state).toBe("running");
+      expect(sends()).toEqual([PROMPT, "second turn", "third turn"]);
+      const feed = await adapter.feed(id);
+      expect(
+        feed.filter((e) => e.type === "turn.started").map((e) => (e as { origin: string }).origin),
+      ).toEqual(["start", "person", "person"]);
+      // the record of a running sdk session names its socket, and says when the agent last did something
+      const dir = sessionDirOf(adapter.place, id);
+      await eventually(() => {
+        const status = readStatus(dir);
+        return typeof status !== "string" && status.lastOutputAt !== undefined;
+      }, 8_000);
+      const running = readStatus(dir);
+      if (typeof running === "string") throw new Error("status");
+      expect(running.sock).toBeDefined();
+      expect((await adapter.list()).find((row) => row.id === id)?.mode).toBe("sdk");
 
-    const stopped = await adapter.stop(id);
-    expect(stopped).toMatchObject({ state: "killed", reason: "stopped" });
-    // nothing that drives the session is in any file of its folder
-    const text = filesOf(dir);
-    for (const secret of [PROMPT, "ENV-VALUE-5678", marker, "WAKE-ENV-4321", "setTimeout"]) {
-      expect(text.includes(secret), secret).toBe(false);
-    }
-    const final = readStatus(dir);
-    expect(typeof final !== "string" && final.sock).toBeFalsy();
-    expect(readFileSync(join(dir, "tail.txt"), "utf8")).toContain("[turn 3] ok");
-  });
+      const stopped = await adapter.stop(id);
+      expect(stopped).toMatchObject({ state: "killed", reason: "stopped" });
+      // nothing that drives the session is in any file of its folder
+      const text = filesOf(dir);
+      for (const secret of [PROMPT, "ENV-VALUE-5678", marker, "WAKE-ENV-4321", "setTimeout"]) {
+        expect(text.includes(secret), secret).toBe(false);
+      }
+      const final = readStatus(dir);
+      expect(typeof final !== "string" && final.sock).toBeFalsy();
+      expect(readFileSync(join(dir, "tail.txt"), "utf8")).toContain("[turn 3] ok");
+    },
+    // the holder writes `lastOutputAt` at most every 5 s: longer than a test's default time
+    30_000,
+  );
 
   socketTest("fhxb_sdk_starts_without_the_terminal_module", async () => {
     // no PTY probe: this adapter can start no terminal, and an sdk session needs none

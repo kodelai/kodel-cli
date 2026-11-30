@@ -11,12 +11,7 @@ import type { EngineEvent, EngineListener, EngineSession } from "@kodel-ai/local
 import { SDK_CAPABILITY_KEYS } from "@kodel-ai/pipeline-core";
 import { type FakeClaudeTurn, writeFakeClaudeStream } from "../../testkit/src/fake-claude-stream";
 import { agentProfile } from "../src/agent-profiles";
-import {
-  CLAUDE_CAPABILITIES,
-  CLAUDE_DENY_MESSAGE,
-  ClaudeSdkAdapter,
-  replayClaudeStream,
-} from "../src/claude-sdk";
+import { CLAUDE_CAPABILITIES, ClaudeSdkAdapter, replayClaudeStream } from "../src/claude-sdk";
 
 const STREAMS = join(import.meta.dir, "../../../fixtures/engine-streams/claude/v2.1.332");
 const recorded = (scenario: string) => readFileSync(join(STREAMS, `${scenario}.jsonl`), "utf8");
@@ -41,47 +36,58 @@ const shape = (event: EngineEvent): string => {
   }
 };
 
+/** An event in a line, without what it says: the sequence of a real stream, whatever language it was in. */
+const outline = (event: EngineEvent): string =>
+  event.type === "message.completed" ? event.type : shape(event);
+
 describe("fhxb the recorded streams of claude", () => {
   test("fhxb_claude_recorded_stream_gives_normalized_events", () => {
     const replay = replayClaudeStream(recorded("gate"));
-    expect(replay.events.map(shape)).toEqual([
-      "message.delta I will ask the engine ",
-      "message.delta for the next step.",
-      "message.completed I will ask the engine for the next step.",
-      "tool.started toolu_01 mcp__kodel__pipeline_next_step",
+    // The words stream in pieces before each whole message; the rest, in order.
+    expect(replay.events.filter((e) => e.type === "message.delta").length).toBeGreaterThan(10);
+    expect(replay.events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      // claude 2.1.332 defers MCP tools: it looks kodel's up before it calls them.
+      "tool.started toolu_01 ToolSearch",
       "tool.completed toolu_01 ok",
       "usage.limits",
-      "tool.started toolu_02 Task",
-      // A subagent's call of a kodel tool is a tool call like any other (the watcher's `lastCall` sees it).
-      "tool.started toolu_03 mcp__kodel__pipeline_attachment_list",
-      "tool.completed toolu_03 ok",
+      "tool.started toolu_02 mcp__kodel__pipeline_next_step",
       "tool.completed toolu_02 ok",
-      "tool.started toolu_04 Bash",
-      "tool.completed toolu_04 ok",
-      "tool.started toolu_05 mcp__kodel__pipeline_complete_step",
+      "tool.started toolu_03 Agent",
+      "tool.started toolu_04 Write",
+      // A subagent's call of a kodel tool is a tool call like any other (the watcher's `lastCall` sees it).
+      "tool.started toolu_05 ToolSearch",
       "tool.completed toolu_05 ok",
-      "message.delta The step is done; the run waits for the person at review.",
-      "message.completed The step is done; the run waits for the person at review.",
-      "turn.completed ok",
-      "tool.started toolu_06 mcp__kodel__pipeline_next_step",
+      "tool.started toolu_06 mcp__kodel__pipeline_attachment_list",
       "tool.completed toolu_06 ok",
-      "message.completed The run is done.",
+      "tool.completed toolu_03 ok",
+      "tool.completed toolu_04 ok",
+      "tool.started toolu_07 mcp__kodel__pipeline_complete_step",
+      "tool.completed toolu_07 ok",
+      "message.completed",
+      "turn.completed ok",
+      // The holder's message after the person's decision: the next turn of the same process.
+      "tool.started toolu_08 mcp__kodel__pipeline_next_step",
+      "tool.completed toolu_08 ok",
+      "message.completed",
       "turn.completed ok",
     ]);
-    // The values the contract names.
+    // The values the contract names. claude says the use of every window in `unifiedWindows`.
     expect(replay.events.find((e) => e.type === "usage.limits")).toEqual({
       type: "usage.limits",
-      windows: [{ name: "five_hour", used: 0.82, resets_at: 1_795_003_600_000 }],
+      windows: [{ name: "seven_day", used: 0.57, resets_at: 1_796_126_400_000 }],
     });
-    expect(replay.events.find((e) => e.type === "turn.completed")).toEqual({
+    // claude's `total_cost_usd` is what the conversation cost so far: a turn costs the difference.
+    const ends = replay.events.filter((e) => e.type === "turn.completed");
+    expect(ends[0]).toEqual({
       type: "turn.completed",
       status: "ok",
-      cost: { usd: 0.4211 },
-      tokens: { input: 12, output: 340, cache_read: 9000, cache_write: 800 },
+      cost: { usd: 0.1663421 },
+      tokens: { input: 12, output: 1089, cache_read: 136613, cache_write: 18798 },
     });
+    expect(ends[1]?.type === "turn.completed" && ends[1].cost?.usd).toBeCloseTo(0.010396, 6);
     expect(
       replay.events.find((e) => e.type === "tool.started" && e.tool === "toolu_04"),
-    ).toMatchObject({ summary: "printf hello > greeting.txt" });
+    ).toMatchObject({ summary: "/work/project/greeting.txt" });
     expect(replay.subagentKodelCalls).toEqual(["mcp__kodel__pipeline_attachment_list"]);
     // The native channel: complete events only, never a partial one.
     const adapter = new ClaudeSdkAdapter();
@@ -116,45 +122,72 @@ describe("fhxb the recorded streams of claude", () => {
     expect(adapter.isKodelCall("mcp__kodel__pipeline_next_step")).toBe(true);
     expect(adapter.isKodelCall("mcp__other__pipeline_next_step")).toBe(false);
     expect(adapter.isKodelCall("Bash")).toBe(false);
-    // An interrupt kodel asked for ends the turn `interrupted`, not `error`.
-    expect(replayClaudeStream(recorded("interrupt")).events.map(shape)).toEqual([
-      "message.delta One, two, three, ",
+    // An interrupt kodel asked for ends the turn `interrupted`, not `error` (claude says
+    // `error_during_execution`), and the next message is a turn of the same process.
+    const interrupt = replayClaudeStream(recorded("interrupt")).events;
+    expect(interrupt.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
       "turn.completed interrupted",
-      "tool.started toolu_21 mcp__kodel__pipeline_next_step",
-      "tool.completed toolu_21 ok",
-      "message.completed The run is done.",
+      "tool.started toolu_13 ToolSearch",
+      "tool.completed toolu_13 ok",
+      "usage.limits",
+      "tool.started toolu_14 mcp__kodel__pipeline_next_step",
+      "tool.completed toolu_14 ok",
+      "message.completed",
       "turn.completed ok",
     ]);
+    const cut = interrupt.filter((e) => e.type === "turn.completed");
+    expect(cut[0]).toMatchObject({ status: "interrupted", cost: { usd: 0.0550528 } });
+    expect(cut[1]?.type === "turn.completed" && cut[1].cost?.usd).toBeCloseTo(0.068697, 6);
+  });
+
+  test("fhxb_claude_resumed_conversation_keeps_its_id_and_its_cost_is_not_guessed", () => {
+    // `--resume <id>` keeps the id: the new process says the id of the conversation it continues.
+    const asked = recorded("permission");
+    const resumed = recorded("resume");
+    const idOf = (text: string) => /"subtype":"init"[^\n]*?"session_id":"([^"]+)"/.exec(text)?.[1];
+    expect(idOf(resumed)).toBeDefined();
+    expect(idOf(resumed)).toBe(idOf(asked));
+    // Its `total_cost_usd` counts what the conversation cost before: its first turn names no cost.
+    const events = replayClaudeStream(resumed, { resumed: true }).events;
+    expect(events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      "message.completed",
+      "usage.limits",
+      "turn.completed ok",
+    ]);
+    const end = events.find((e) => e.type === "turn.completed");
+    expect(end).toEqual({
+      type: "turn.completed",
+      status: "ok",
+      tokens: { input: 4, output: 6, cache_read: 30386, cache_write: 345 },
+    });
   });
 
   test("fhxb_sdk_permission_request_is_refused_not_awaited: the recorded claude stream", () => {
     const replay = replayClaudeStream(recorded("permission"));
-    expect(replay.permissions).toEqual(["Write"]);
-    expect(replay.responses).toEqual([
-      {
-        type: "control_response",
-        response: {
-          subtype: "success",
-          request_id: "perm-1",
-          response: { behavior: "deny", message: CLAUDE_DENY_MESSAGE },
-        },
-      },
-    ]);
-    expect(replay.events.map(shape)).toEqual([
-      "tool.started toolu_11 Write",
+    // With `--permission-prompts none` claude asks nothing: what the lists do not allow it refuses itself, and
+    // says so at the end of the turn (a subagent's refusal among them).
+    expect(replay.permissions).toEqual([]);
+    expect(replay.responses).toEqual([]);
+    expect(replay.events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      "tool.started toolu_09 Agent",
+      "tool.started toolu_10 Read",
+      "usage.limits",
+      "tool.completed toolu_10 ok",
+      "tool.started toolu_11 WebFetch",
       "tool.completed toolu_11 failed",
-      "tool.started toolu_12 Bash",
+      "tool.completed toolu_09 ok",
+      "tool.started toolu_12 Edit",
       "tool.completed toolu_12 failed",
-      "message.completed I may not write there, and the command was refused.",
-      "permission.denied Write by engine",
-      "permission.denied Bash by engine",
+      "message.completed",
+      "permission.denied WebFetch by engine",
+      "permission.denied Edit by engine",
       "turn.completed ok",
     ]);
-    expect(replay.events.find((e) => e.type === "permission.denied" && e.name === "Bash")).toEqual({
+    expect(replay.events.find((e) => e.type === "permission.denied" && e.name === "Edit")).toEqual({
       type: "permission.denied",
-      name: "Bash",
+      name: "Edit",
       by: "engine",
-      detail: "rm -rf /work/other",
+      detail: "/work/project/.kodel/config.yaml",
     });
   });
 

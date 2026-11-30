@@ -88,7 +88,8 @@ const DEFAULT_TURN: FakeEngineTurn = {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class FakeEngineAdapter implements EngineAdapter {
-  readonly capabilities: SdkCapabilities;
+  /** Set again at a start whose script comes from the environment: the holder reads it after the start. */
+  capabilities: SdkCapabilities;
   /** What the holder asked of the engine, in order (this process only; `FAKE_ENGINE_LOG` for another). */
   readonly calls: FakeEngineCall[] = [];
 
@@ -109,6 +110,9 @@ export class FakeEngineAdapter implements EngineAdapter {
 
   async start(request: EngineStart, listener: EngineListener): Promise<EngineSession> {
     const script = this.script ?? scriptOf(request.env);
+    if (this.script === undefined && script.capabilities !== undefined) {
+      this.capabilities = sdkCapabilities({ interrupt: true, ...script.capabilities });
+    }
     const logPath = request.env.FAKE_ENGINE_LOG;
     const record = (call: FakeEngineCall): void => {
       this.calls.push(call);

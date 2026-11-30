@@ -103,7 +103,7 @@ function world(config: string) {
   mkdirSync(join(root, ".kodel", "pipelines"), { recursive: true });
   writeFileSync(join(root, ".kodel", "pipelines", "demo.yaml"), DEMO);
   writeFileSync(join(root, ".kodel", "config.yaml"), config);
-  writeFileSync(join(root, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
+  writeFileSync(join(root, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n.kodel/tasks\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   const bin = join(state, "bin");
@@ -171,6 +171,22 @@ const wakes = (fake: ReturnType<typeof writeFakeClaudeStream>, runId: string) =>
 const latestOf = async (adapter: PipesSessionAdapter, name: string) =>
   (await adapter.list({ name })).sort((a, b) => (a.id < b.id ? 1 : -1))[0];
 
+/**
+ * The worker's turn is over: a person decides after the agent told them what waits, not while its turn still goes
+ * (a decision made before the agent's last call to kodel is one it has seen, and the holder rightly stays silent).
+ */
+const idle = (w: ReturnType<typeof world>, runId: string, turns: number) =>
+  until("the agent's turn is over", async () => {
+    const row = await latestOf(w.adapter, `kw-${runId}`);
+    if (row === undefined) return undefined;
+    const feed = await w.adapter.feed(row.id);
+    const done = feed.filter((e) => e.type === "turn.completed").length;
+    const last = feed.filter((e) => e.type === "session.status").at(-1);
+    return done >= turns && last !== undefined && "status" in last && last.status === "idle"
+      ? true
+      : undefined;
+  });
+
 /** A run of the demo pipeline and its sdk worker, started the way `s` in the TUI starts one, at its gate. */
 async function atGate(w: ReturnType<typeof world>, launcher: WorkerLauncher = w.launcher) {
   const run = (await w.host.start({ pipeline: "demo", task: "greet", restart: false }))
@@ -182,6 +198,7 @@ async function atGate(w: ReturnType<typeof world>, launcher: WorkerLauncher = w.
   await until("the run waits at its gate", async () =>
     "waiting" in (await run.inspect()) ? true : undefined,
   );
+  await idle(w, run.runId, 1);
   return run;
 }
 
@@ -214,6 +231,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           const attempt = (await run.state()).active.find((v) => v.node === "approve")?.attempt;
           return "waiting" in step && attempt === 2 ? true : undefined;
         });
+        await idle(w, run.runId, 2);
         const answers = w.fake
           .events()
           .filter((e) => e.event === "kodel" && e.name === "pipeline_next_step")
@@ -309,8 +327,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
     async () => {
       const w = world(
         [
-          "worktree:",
-          "  mode: off",
+          // `kodel serve` starts tasks only in worktrees (the default mode, auto)
           "tasks:",
           "  enabled: true",
           "  adapters:",

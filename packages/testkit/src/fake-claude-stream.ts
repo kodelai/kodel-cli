@@ -310,7 +310,8 @@ const play = async (step, run) => {
   } else if (step.limits !== undefined) {
     emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "allowed", resetsAt: 1795003600, rateLimitType: "five_hour", utilization: step.limits },
+      // as claude 2.1.332 says it: the use of each window in unifiedWindows, none at the top
+      rate_limit_info: { status: "allowed", resetsAt: 1795003600, rateLimitType: "five_hour", unifiedWindows: { five_hour: { utilization: step.limits, resetsAt: 1795003600, status: "allowed" } } },
       uuid: id("u"),
       session_id: session,
     });
@@ -326,6 +327,8 @@ const play = async (step, run) => {
 };
 
 let turnIndex = 0;
+// claude's total_cost_usd is what the conversation cost so far, not one turn
+let spent = 0;
 const runTurn = async (text) => {
   const turn = (config.turns ?? [])[turnIndex] ?? config.rest ?? { steps: [{ drive: true }] };
   turnIndex++;
@@ -340,7 +343,7 @@ const runTurn = async (text) => {
   wake = undefined;
   if (interrupted) {
     emit({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] }, parent_tool_use_id: null, session_id: session, uuid: id("u") });
-    emit({ type: "result", subtype: "error_during_execution", is_error: true, duration_ms: 10, num_turns: 1, session_id: session, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, permission_denials: [], uuid: id("u") });
+    emit({ type: "result", subtype: "error_during_execution", is_error: true, duration_ms: 10, num_turns: 1, session_id: session, total_cost_usd: spent, usage: { input_tokens: 1, output_tokens: 1 }, permission_denials: [], uuid: id("u") });
     return;
   }
   emit({
@@ -351,7 +354,7 @@ const runTurn = async (text) => {
     num_turns: 1,
     result: "",
     session_id: session,
-    total_cost_usd: turn.cost ?? 0.01,
+    total_cost_usd: (spent += turn.cost ?? 0.01),
     usage: { input_tokens: 10, output_tokens: 5 },
     permission_denials: [],
     uuid: id("u"),

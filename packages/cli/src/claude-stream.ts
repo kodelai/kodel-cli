@@ -154,23 +154,37 @@ function tokensOf(usage: unknown): ClaudeTokens | undefined {
   };
 }
 
-/** A `rate_limit_event`: a window is said only when its use is known (a refusal is all of it). */
-function limitsOf(info: unknown): ClaudeLimit[] {
-  if (!isObject(info)) return [];
-  const name = typeof info.rateLimitType === "string" ? info.rateLimitType : "limit";
-  const utilization = amount(info.utilization);
+/** One window: said only when its use is known (a refusal is all of it). */
+function limitOf(name: string, window: Record<string, unknown>): ClaudeLimit[] {
+  const utilization = amount(window.utilization);
   const used =
     utilization !== undefined
       ? Math.min(1, utilization)
-      : info.status === "rejected"
+      : window.status === "rejected"
         ? 1
         : undefined;
   if (used === undefined) return [];
-  const resets = amount(info.resetsAt);
+  const resets = amount(window.resetsAt);
   // claude says seconds; a value that is milliseconds already is left as it is.
   const resetsAt =
     resets === undefined ? undefined : Math.round(resets < 1e12 ? resets * 1000 : resets);
   return [{ name, used, ...(resetsAt === undefined ? {} : { resetsAt }) }];
+}
+
+/**
+ * A `rate_limit_event`. claude 2.1.332 names every window in `unifiedWindows` (`{seven_day: {utilization,
+ * resetsAt, status}}`), and at the top only the one the event is about, without its use; an event without
+ * `unifiedWindows` is read at the top.
+ */
+function limitsOf(info: unknown): ClaudeLimit[] {
+  if (!isObject(info)) return [];
+  if (isObject(info.unifiedWindows)) {
+    const windows = Object.entries(info.unifiedWindows).flatMap(([name, window]) =>
+      isObject(window) ? limitOf(name, window) : [],
+    );
+    if (windows.length > 0) return windows;
+  }
+  return limitOf(typeof info.rateLimitType === "string" ? info.rateLimitType : "limit", info);
 }
 
 function denialsOf(list: unknown): ClaudeDenial[] {

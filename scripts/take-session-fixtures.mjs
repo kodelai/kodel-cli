@@ -347,8 +347,12 @@ async function sdkPart() {
     },
     ...over,
   });
+  // The feed appears with the holder's first event: until then there is none.
   const feedOf = (id) =>
-    readFileSync(join(adapter.place.dir, id, "events.jsonl"), "utf8")
+    (existsSync(join(adapter.place.dir, id, "events.jsonl"))
+      ? readFileSync(join(adapter.place.dir, id, "events.jsonl"), "utf8")
+      : ""
+    )
       .split("\n")
       .filter((l) => l !== "")
       .map((l) => JSON.parse(l));

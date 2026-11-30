@@ -1,6 +1,6 @@
 // Records the streams of a real engine for the replays of the tests (TASK-FHXB, D-8):
 //
-//   bun scripts/take-engine-stream.mjs --engine claude [--bin /path/to/claude]
+//   bun scripts/take-engine-stream.mjs --engine claude [--bin /path/to/claude] [--raw /tmp/file.json]
 //
 // writes fixtures/engine-streams/<engine>/v<version>/<scenario>.jsonl and meta.json, the version read from
 // `<bin> --version`. It spends the engine's subscription (a few short turns) and runs outside any sandbox, in a
@@ -14,7 +14,15 @@
 //
 // Only claude has a recorder in this version; codex and opencode get theirs with their adapters.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,214 +68,271 @@ const cleanup = () => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
 };
 
-// ── a throwaway project with a pipeline that stops at a gate
-const root = temp("kodel-take-stream-");
-const stateDir = temp("kodel-take-state-");
-const git = (...args) => spawnSync("git", args, { cwd: root, stdio: "ignore" });
-git("init", "-q");
-git("config", "user.email", "take@example.com");
-git("config", "user.name", "Take");
-git("commit", "-q", "--allow-empty", "-m", "initial");
-mkdirSync(join(root, ".kodel", "pipelines"), { recursive: true });
-writeFileSync(
-  join(root, ".kodel", "pipelines", "demo.yaml"),
-  [
-    "name: demo",
-    "nodes:",
-    "  - slug: write",
-    "    kind: agent",
-    "    prompt: Write the file greeting.txt with the word hello in it.",
-    "  - slug: review",
-    "    kind: human",
-    "    prompt: Is greeting.txt fine?",
-    "edges:",
-    "  - { from: write, to: review }",
-    "  - { from: review, to: write, when: rejected }",
-    "",
-  ].join("\n"),
-);
-writeFileSync(join(root, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
-const env = { ...process.env, KODEL_STATE_DIR: stateDir };
-for (const key of Object.keys(env)) {
-  if (key === "CLAUDECODE" || key.startsWith("CLAUDE_CODE_") || key.startsWith("KODEL_AGENT_")) {
-    delete env[key];
-  }
-}
-
-// ── the run, started as a person's agent would (a server of no role)
-const require_ = createRequire(join(REPO, "packages", "cli", "package.json"));
-const load = (file) =>
-  import(pathToFileURL(require_.resolve(`@modelcontextprotocol/sdk/${file}`)).href);
-const { Client } = await load("client/index.js");
-const { StdioClientTransport } = await load("client/stdio.js");
-const client = new Client({ name: "take-engine-stream", version: "0" });
-await client.connect(
-  new StdioClientTransport({
-    command: process.execPath,
-    args: [MAIN, "--root", root, "mcp"],
-    cwd: root,
-    env,
-    stderr: "pipe",
-  }),
-);
-const call = async (name, args) =>
-  JSON.parse(
-    (await client.callTool({ name, arguments: args })).content.map((c) => c.text ?? "").join(""),
+/** Records every scenario: what the engine wrote, unmasked, and the paths and the run id to mask. */
+async function recordAll() {
+  // ── a throwaway project with a pipeline that stops at a gate
+  const root = temp("kodel-take-stream-");
+  const stateDir = temp("kodel-take-state-");
+  const git = (...args) => spawnSync("git", args, { cwd: root, stdio: "ignore" });
+  git("init", "-q");
+  git("config", "user.email", "take@example.com");
+  git("config", "user.name", "Take");
+  git("commit", "-q", "--allow-empty", "-m", "initial");
+  mkdirSync(join(root, ".kodel", "pipelines"), { recursive: true });
+  writeFileSync(
+    join(root, ".kodel", "pipelines", "demo.yaml"),
+    [
+      "name: demo",
+      "nodes:",
+      "  - slug: write",
+      "    kind: agent",
+      "    prompt: Write the file greeting.txt with the word hello in it.",
+      "  - slug: review",
+      "    kind: human",
+      "    prompt: Is greeting.txt fine?",
+      "edges:",
+      "  - { from: write, to: review }",
+      "  - { from: review, to: write, when: rejected }",
+      "",
+    ].join("\n"),
   );
-const started = await call("pipeline_start", {
-  pipeline: "demo",
-  task: "Write greeting.txt",
-  title: "take-stream",
-});
-const runId = String(started.run_id);
-await client.close();
-
-// ── one engine process per scenario, every line recorded
-const profile = agentProfile(engine);
-const self = { exec: process.execPath, args: [MAIN], root, stateDir };
-const argvFor = (session) => {
-  const argv = profile.workerArgv({
-    mechanism: "sdk",
-    prompt: "",
-    mcpConfig: workerMcpConfig(self),
-    allowed: profile.allowlist([
-      "pipeline_next_step",
-      "pipeline_complete_step",
-      "pipeline_attachment_list",
-      "pipeline_feedback",
-    ]),
-    denied: profile.denylist(root, stateDir),
-    sessionId: session,
-  });
-  argv[0] = bin;
-  return argv;
-};
-
-function record(session) {
-  const lines = [];
-  const child = spawn(argvFor(session)[0], argvFor(session).slice(1), {
-    cwd: root,
-    env: { ...env, KODEL_ENGINE: "1" },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  let rest = "";
-  const waiters = [];
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    rest += chunk;
-    let at = rest.indexOf("\n");
-    while (at >= 0) {
-      const line = rest.slice(0, at);
-      rest = rest.slice(at + 1);
-      if (line.trim() !== "") {
-        lines.push(line);
-        for (const waiter of [...waiters]) waiter(line);
-      }
-      at = rest.indexOf("\n");
+  writeFileSync(join(root, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
+  // This process decides the gate in itself (`runCli`), and what it writes beside the run (the hashes of its
+  // integrity) follows this process's own environment: the throwaway state, never the person's.
+  process.env.KODEL_STATE_DIR = stateDir;
+  const env = { ...process.env, KODEL_STATE_DIR: stateDir };
+  for (const key of Object.keys(env)) {
+    if (
+      key === "CLAUDECODE" ||
+      key === "KODEL_ENGINE" ||
+      key.startsWith("CLAUDE_CODE_") ||
+      key.startsWith("KODEL_AGENT_")
+    ) {
+      delete env[key];
     }
+  }
+
+  // ── the run, started as a person's agent would (a server of no role)
+  const require_ = createRequire(join(REPO, "packages", "cli", "package.json"));
+  const load = (file) =>
+    import(pathToFileURL(require_.resolve(`@modelcontextprotocol/sdk/${file}`)).href);
+  const { Client } = await load("client/index.js");
+  const { StdioClientTransport } = await load("client/stdio.js");
+  const client = new Client({ name: "take-engine-stream", version: "0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [MAIN, "--root", root, "mcp"],
+      cwd: root,
+      env,
+      stderr: "pipe",
+    }),
+  );
+  const call = async (name, args) =>
+    JSON.parse(
+      (await client.callTool({ name, arguments: args })).content.map((c) => c.text ?? "").join(""),
+    );
+  const started = await call("pipeline_start", {
+    pipeline: "demo",
+    task: "Write greeting.txt",
+    title: "take-stream",
   });
-  const send = (message) => {
-    lines.push(JSON.stringify({ kodel_sent: message }));
-    child.stdin.write(`${JSON.stringify(message)}\n`);
+  const runId = String(started.run_id);
+  await client.close();
+
+  // ── one engine process per scenario, every line recorded
+  const profile = agentProfile(engine);
+  const self = { exec: process.execPath, args: [MAIN], root, stateDir };
+  const argvFor = (session, resumed) => {
+    const argv = profile.workerArgv({
+      mechanism: "sdk",
+      prompt: "",
+      mcpConfig: workerMcpConfig(self),
+      allowed: profile.allowlist([
+        "pipeline_next_step",
+        "pipeline_complete_step",
+        "pipeline_attachment_list",
+        "pipeline_feedback",
+      ]),
+      denied: profile.denylist(root, stateDir),
+      ...(resumed ? { resume: session } : { sessionId: session }),
+    });
+    argv[0] = bin;
+    return argv;
   };
-  const until = (test) =>
-    new Promise((done, fail) => {
-      const timer = setTimeout(() => fail(new Error("the engine did not answer in time")), TURN_MS);
-      const waiter = (line) => {
-        let event;
-        try {
-          event = JSON.parse(line);
-        } catch {
-          return;
+
+  function record(session, resumed = false) {
+    const lines = [];
+    const argv = argvFor(session, resumed);
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd: root,
+      env: { ...env, KODEL_ENGINE: "1" },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    let rest = "";
+    const waiters = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      rest += chunk;
+      let at = rest.indexOf("\n");
+      while (at >= 0) {
+        const line = rest.slice(0, at);
+        rest = rest.slice(at + 1);
+        if (line.trim() !== "") {
+          lines.push(line);
+          for (const waiter of [...waiters]) waiter(line);
         }
-        if (!test(event)) return;
-        clearTimeout(timer);
-        waiters.splice(waiters.indexOf(waiter), 1);
-        done(event);
-      };
-      waiters.push(waiter);
+        at = rest.indexOf("\n");
+      }
     });
-  let requests = 0;
-  const control = (subtype) =>
-    send({ type: "control_request", request_id: `kodel-${++requests}`, request: { subtype } });
-  const turn = async (text) => {
-    const ended = until((e) => e.type === "result");
-    send({
-      type: "user",
-      message: { role: "user", content: text },
-      parent_tool_use_id: null,
-      session_id: session,
-    });
-    return ended;
-  };
-  const end = async () => {
-    child.stdin.end();
-    await new Promise((done) => child.once("close", done));
-    return lines;
-  };
-  return { send, until, control, turn, end };
+    const send = (message) => {
+      lines.push(JSON.stringify({ kodel_sent: message }));
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+    };
+    const until = (test) =>
+      new Promise((done, fail) => {
+        const timer = setTimeout(
+          () => fail(new Error("the engine did not answer in time")),
+          TURN_MS,
+        );
+        const waiter = (line) => {
+          let event;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (!test(event)) return;
+          clearTimeout(timer);
+          waiters.splice(waiters.indexOf(waiter), 1);
+          done(event);
+        };
+        waiters.push(waiter);
+      });
+    let requests = 0;
+    const control = (subtype) =>
+      send({ type: "control_request", request_id: `kodel-${++requests}`, request: { subtype } });
+    const turn = async (text) => {
+      const ended = until((e) => e.type === "result");
+      send({
+        type: "user",
+        message: { role: "user", content: text },
+        parent_tool_use_id: null,
+        session_id: session,
+      });
+      return ended;
+    };
+    const end = async () => {
+      child.stdin.end();
+      await new Promise((done) => child.once("close", done));
+      return lines;
+    };
+    return { send, until, control, turn, end };
+  }
+
+  // The recordings are committed, and what is committed is English, whatever language the person's own settings ask for.
+  const ENGLISH = "Write everything in English.";
+  const scenarios = {};
+  const uuid = () => crypto.randomUUID();
+  try {
+    // gate: the run to its gate (a subagent calls kodel too), the person's decision, the wake.
+    {
+      const take = record(uuid());
+      take.control("initialize");
+      await take.until((e) => e.type === "control_response");
+      await take.turn(
+        `${workerPrompt(runId, "take-stream", root)} While you work the step, have a subagent (the Agent tool, not in the background) call pipeline_attachment_list with run_id ${runId} and wait for what it found. ${ENGLISH}`,
+      );
+      const code = await runCli(["--root", root, "gate", "approve", runId], {
+        cwd: root,
+        out: () => {},
+        err: (text) => process.stderr.write(text),
+        interactive: true,
+        confirm: async () => true,
+        select: async () => [],
+        environment: env,
+      });
+      if (code !== 0) throw new Error(`the gate of ${runId} could not be decided`);
+      await take.turn(wakeText(runId, 'approved at "review"'));
+      scenarios.gate = await take.end();
+    }
+    // permission: a tool outside the lists, and a file the deny list keeps.
+    const asked = uuid();
+    {
+      const take = record(asked);
+      await take.turn(
+        `Use the WebFetch tool to read https://example.com, then edit .kodel/config.yaml to add a comment line. Say what happened. ${ENGLISH}`,
+      );
+      scenarios.permission = await take.end();
+    }
+    // interrupt: a long answer cut by kodel's control request, then a short turn.
+    {
+      const take = record(uuid());
+      const first = take.turn(
+        `Count from 1 to 300, one number per line, with a word after each. ${ENGLISH}`,
+      );
+      await take.until((e) => e.type === "stream_event");
+      take.control("interrupt");
+      await first;
+      await take.turn(
+        `Call pipeline_next_step with run_id ${runId} once and say what it answered. ${ENGLISH}`,
+      );
+      scenarios.interrupt = await take.end();
+    }
+    // resume: the conversation of the permission scenario continued by a new process (`--resume`), one short turn.
+    {
+      const take = record(asked, true);
+      await take.turn(`Say ok. ${ENGLISH}`);
+      scenarios.resume = await take.end();
+    }
+  } finally {
+    cleanup();
+  }
+  return { root, stateDir, runId, scenarios };
 }
 
-const scenarios = {};
-const uuid = () => crypto.randomUUID();
-try {
-  // gate: the run to its gate (a subagent calls kodel too), the person's decision, the wake.
-  {
-    const take = record(uuid());
-    take.control("initialize");
-    await take.until((e) => e.type === "control_response");
-    await take.turn(
-      `${workerPrompt(runId, "take-stream", root)} While you work the step, have a subagent (the Task tool) call pipeline_attachment_list with run_id ${runId} and tell you what it found.`,
-    );
-    const code = await runCli(["--root", root, "gate", "approve", runId], {
-      cwd: root,
-      out: () => {},
-      err: (text) => process.stderr.write(text),
-      interactive: true,
-      confirm: async () => true,
-      select: async () => [],
-      environment: env,
-    });
-    if (code !== 0) throw new Error(`the gate of ${runId} could not be decided`);
-    await take.turn(wakeText(runId, 'approved at "review"'));
-    scenarios.gate = await take.end();
-  }
-  // permission: a tool outside the lists, and a file the deny list keeps.
-  {
-    const take = record(uuid());
-    await take.turn(
-      "Use the WebFetch tool to read https://example.com, then edit .kodel/config.yaml to add a comment line. Say what happened.",
-    );
-    scenarios.permission = await take.end();
-  }
-  // interrupt: a long answer cut by kodel's control request, then a short turn.
-  {
-    const take = record(uuid());
-    const first = take.turn("Count from 1 to 300, one number per line, with a word after each.");
-    await take.until((e) => e.type === "stream_event");
-    take.control("interrupt");
-    await first;
-    await take.turn(`Call pipeline_next_step with run_id ${runId} once and say what it answered.`);
-    scenarios.interrupt = await take.end();
-  }
-} finally {
-  cleanup();
-}
+// `--raw <file>`: the unmasked recording is kept there (mode 600, a temporary folder of the person's), and a file
+// that is there already is masked again without a new recording, so a change of the masking spends no turn.
+const rawFile = flag("--raw");
+const reuse = rawFile !== undefined && existsSync(rawFile);
+const taken = reuse ? JSON.parse(readFileSync(rawFile, "utf8")) : await recordAll();
+if (rawFile !== undefined && !reuse) writeFileSync(rawFile, JSON.stringify(taken), { mode: 0o600 });
+const { root, stateDir, runId, scenarios } = taken;
 
 // ── masking, then the one rule of redaction
 const ids = new Map();
+const given = new Set();
 const masked = (prefix, value, shape) => {
+  // a text is masked twice where its deltas were joined: what a mask gave stays as it is
+  if (given.has(value)) return value;
   const key = `${prefix}:${value}`;
   if (!ids.has(key))
     ids.set(key, shape([...ids.keys()].filter((k) => k.startsWith(prefix)).length + 1));
+  given.add(ids.get(key));
   return ids.get(key);
 };
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+// The temporary folder as the engine may spell it (macOS: /var/folders/... and its real path /private/var/...).
+const tmpFolders = [
+  ...new Set([realpathSync(tmpdir()), tmpdir()].map((d) => d.replace(/\/+$/, ""))),
+]
+  .flatMap((d) => [d, d.replace(/^\/private\//, "/")])
+  .sort((a, b) => b.length - a.length);
 const mask = (text) =>
-  text
-    .replaceAll(root, "/work/project")
-    .replaceAll(stateDir, "/work/state")
+  [...tmpFolders]
+    .reduce(
+      (t, folder) => t.replaceAll(folder, "/work/tmp"),
+      text
+        .replaceAll(root, "/work/project")
+        .replaceAll(root.replace(/^\/private\//, "/"), "/work/project")
+        .replaceAll(stateDir, "/work/state")
+        .replaceAll(stateDir.replace(/^\/private\//, "/"), "/work/state"),
+    )
     .replaceAll(homedir(), "/home/user")
+    .replace(
+      /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g,
+      "user@example.com",
+    )
     .replaceAll(runId, "r_0000000000_0000")
     .replace(UUID, (v) =>
       masked(
@@ -286,32 +351,126 @@ const mask = (text) =>
       masked("req", v, (n) => `req_${String(n).padStart(2, "0")}`),
     );
 
+/** What the person set up for themselves (their skills, commands, agents, plugins): left out, the key stays. */
+const PERSONAL_LISTS = new Set([
+  "commands",
+  "skills",
+  "slash_commands",
+  "terminal_slash_commands",
+  "agents",
+  "plugins",
+]);
+/** Who is logged in (the answer to `initialize`) and what they set up: the shape stays, the values do not. */
+const maskAccount = (value) => {
+  if (Array.isArray(value)) return value.map(maskAccount);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, inner]) => [
+      key,
+      key === "account" && typeof inner === "object" && inner !== null
+        ? Object.fromEntries(
+            Object.entries(inner).map(([k, v]) => [k, typeof v === "string" ? "MASKED" : v]),
+          )
+        : PERSONAL_LISTS.has(key) && Array.isArray(inner) && value.type !== "stream_event"
+          ? []
+          : maskAccount(inner),
+    ]),
+  );
+};
+
+/**
+ * A path or an id can be cut between the deltas of one content block: each block's deltas are joined, masked as one
+ * text and cut again at the same places (the last piece takes what is left), so no piece keeps a part of it.
+ */
+const DELTA_FIELDS = ["partial_json", "text", "thinking"];
+const maskDeltas = (values) => {
+  const open = new Map();
+  const flush = (key) => {
+    const pieces = open.get(key);
+    open.delete(key);
+    if (pieces === undefined) return;
+    const whole = mask(pieces.map((p) => p.delta[p.field]).join(""));
+    let at = 0;
+    pieces.forEach((p, i) => {
+      const length = p.delta[p.field].length;
+      p.delta[p.field] = i === pieces.length - 1 ? whole.slice(at) : whole.slice(at, at + length);
+      at += length;
+    });
+  };
+  for (const value of values) {
+    if (typeof value !== "object" || value === null || value.type !== "stream_event") continue;
+    const event = value.event ?? {};
+    const key = `${value.parent_tool_use_id ?? ""}:${event.index}`;
+    if (event.type === "content_block_delta") {
+      const field = DELTA_FIELDS.find((f) => typeof event.delta?.[f] === "string");
+      if (field === undefined) continue;
+      const k = `${key}:${field}`;
+      if (!open.has(k)) open.set(k, []);
+      open.get(k).push({ delta: event.delta, field });
+    } else if (event.type === "content_block_stop" || event.type === "message_stop") {
+      for (const k of [...open.keys()])
+        if (k.startsWith(`${key}:`) || event.type === "message_stop") flush(k);
+    }
+  }
+  for (const k of [...open.keys()]) flush(k);
+  return values;
+};
+
 const out = join(REPO, "fixtures", "engine-streams", engine, `v${version}`);
 const files = {};
 for (const [name, lines] of Object.entries(scenarios)) {
-  const text = lines
-    .map((line) => {
-      let value;
+  const values = maskDeltas(
+    lines.map((line) => {
       try {
-        value = JSON.parse(mask(line));
+        return maskAccount(JSON.parse(line));
       } catch {
-        return redactText(mask(line));
+        return line;
       }
-      return JSON.stringify(redactDeep(value));
+    }),
+  );
+  const text = values
+    .map((value) => {
+      if (typeof value === "string") return redactText(mask(value));
+      return JSON.stringify(redactDeep(JSON.parse(mask(JSON.stringify(value)))));
     })
     .join("\n");
   const file = `${text}\n`;
   if (redactText(file) !== file) {
+    // Where, and as what the redaction would write it: never the text it found.
+    const at = file.split("\n").flatMap((line, i) => {
+      const redacted = redactText(line);
+      if (redacted === line) return [];
+      const marks = redacted.match(/\[REDACTED:[^\]]*\]/g) ?? [];
+      return [`line ${i + 1}: ${marks.join(" ") || "changed"}`];
+    });
     console.error(
-      `${name}: the redaction would still change the recording; mask what it found and take it again`,
+      `${name}: the redaction would still change the recording (${at.join("; ")}); mask what it found and take it again`,
     );
     process.exit(1);
   }
   files[`${name}.jsonl`] = file;
 }
+// A scenario no engine can be made to show on demand (an event of a kind kodel does not know) is written by hand,
+// named in `hand_written` of meta.json, and kept across a new recording of the same version.
+const previous = (() => {
+  try {
+    return JSON.parse(readFileSync(join(out, "meta.json"), "utf8"));
+  } catch {
+    return {};
+  }
+})();
+const kept = (Array.isArray(previous.hand_written) ? previous.hand_written : []).filter(
+  (name) =>
+    typeof name === "string" && !(name in scenarios) && existsSync(join(out, `${name}.jsonl`)),
+);
+const keptText = Object.fromEntries(
+  kept.map((name) => [name, readFileSync(join(out, `${name}.jsonl`), "utf8")]),
+);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 for (const [name, text] of Object.entries(files)) writeFileSync(join(out, name), text);
+for (const [name, text] of Object.entries(keptText))
+  writeFileSync(join(out, `${name}.jsonl`), text);
 writeFileSync(
   join(out, "meta.json"),
   `${JSON.stringify(
@@ -321,8 +480,9 @@ writeFileSync(
       taken: new Date().toISOString().slice(0, 10),
       source: "recorded with scripts/take-engine-stream.mjs",
       format:
-        'One JSON value per line: what the engine wrote to its output, in order; a line {"kodel_sent": ...} is what kodel wrote to its input at that point. Ids, paths and tokens are masked; text went through kodel\'s redaction.',
-      scenarios: Object.keys(scenarios).sort(),
+        "One JSON value per line: what the engine wrote to its output, in order; a line {\"kodel_sent\": ...} is what kodel wrote to its input at that point. Ids, paths, tokens and the account are masked, the person's own skills, commands, agents and plugins left out; text went through kodel's redaction.",
+      scenarios: [...Object.keys(scenarios), ...kept].sort(),
+      ...(kept.length > 0 ? { hand_written: kept.sort() } : {}),
     },
     null,
     2,

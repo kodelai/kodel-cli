@@ -77,7 +77,7 @@ describe("fhxb the recorded streams of the engines", () => {
     cpSync(join(ENGINE_STREAMS, "claude", "v2.1.332"), join(thin, "claude", "v2.1.332"), {
       recursive: true,
     });
-    for (const scenario of ["gate", "interrupt", "permission"]) {
+    for (const scenario of ["gate", "interrupt", "permission", "resume"]) {
       rmSync(join(thin, "claude", "v2.1.332", `${scenario}.jsonl`));
     }
     const thinMeta = join(thin, "claude", "v2.1.332", "meta.json");

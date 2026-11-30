@@ -166,9 +166,12 @@ are built so that one set runs against any version:
 
 - **Recorded streams.** `fixtures/engine-streams/<engine>/v<version>/<scenario>.jsonl` with a `meta.json`
   (engine, version, date, scenarios): what the engine wrote, and in `{"kodel_sent": …}` lines what kodel wrote to
-  it. `bun scripts/take-engine-stream.mjs --engine claude [--bin <path>]` records them from a real engine
-  (outside a sandbox, in a throwaway repository with a state folder of its own), masks ids, paths and tokens and
-  runs every string through the redaction of the history; `fhxb_committed_engine_streams_hold_no_secret` checks
+  it. `bun scripts/take-engine-stream.mjs --engine claude [--bin <path>] [--raw <file>]` records them from a real
+  engine (outside a sandbox, in a throwaway repository with a state folder of its own), masks ids, paths, tokens
+  and the account, leaves out the person's own skills, commands, agents and plugins, and runs every string through
+  the redaction of the history (`--raw` keeps the unmasked recording in a file of the person's, and masks a file
+  that is there again without a new recording). A scenario written by hand (an event no engine can be made to show
+  on demand) is named in `hand_written` of `meta.json` and kept by a new recording of the same version; `fhxb_committed_engine_streams_hold_no_secret` checks
   that nothing in a committed stream is left to redact. The unit tests replay **every** version folder of every
   enabled engine with one set of assertions (`fhxb_recorded_streams_replay_for_every_version`): adding a version
   is recording it and committing the folder, with no change of the tests. An enabled engine with no folder fails.
