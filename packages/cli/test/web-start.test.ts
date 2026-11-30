@@ -84,7 +84,7 @@ async function paired(api: WebApi) {
 interface Fakes {
   api: WebApi;
   checks: string[];
-  starts: { key: string; pipeline?: string; force: ForcedWarning[] }[];
+  starts: { key: string; pipeline?: string; engine?: string; force: ForcedWarning[] }[];
   stops: string[];
 }
 
@@ -287,6 +287,45 @@ describe("mstart the web UI's start and stop", () => {
     const acting = { launcher: async () => new FakeLauncher() } as unknown as ActingPorts;
     expect(webActing({ acting, platform: "win32" })).toEqual({});
     expect(webActing({ acting, platform: "darwin" }).stopAgent).toBeDefined();
+  });
+
+  test("fhxb_engine_choice_is_fixed_for_a_run", async () => {
+    // The web part of TC-19: the engines the check offers are shown; a start names one of them, or none.
+    const f = await fakes({
+      check: { ok: true, pipelines: ["dev"], warnings: [], engines: ["claude", "codex"] },
+    });
+    const { call } = await paired(f.api);
+    const ask = async () => {
+      const first = bodyOf(await call("POST", "/api/tasks/T-1/start", {}));
+      expect(first).toMatchObject({ step: "confirm", engines: ["claude", "codex"] });
+      return first.flow as number;
+    };
+    await call("POST", "/api/tasks/T-1/start", { flow: await ask(), engine: "codex" });
+    // None chosen: no engine is sent, so the rule's engine (else the default) is taken by the start itself.
+    await call("POST", "/api/tasks/T-1/start", { flow: await ask() });
+    const notOffered = await call("POST", "/api/tasks/T-1/start", {
+      flow: await ask(),
+      engine: "opencode",
+    });
+    expect(notOffered.status).toBe(400);
+    expect(bodyOf(notOffered).code).toBe("bad_engine");
+    expect(f.starts).toEqual([
+      { key: "T-1", engine: "codex", force: [] },
+      { key: "T-1", force: [] },
+    ]);
+    // Where only one engine can be the agent, nothing is offered and none can be named.
+    const one = await fakes({ check: { ok: true, pipelines: ["dev"], warnings: [] } });
+    const single = await paired(one.api);
+    const first = bodyOf(await single.call("POST", "/api/tasks/T-1/start", {}));
+    expect(first.engines).toBeUndefined();
+    const named = await single.call("POST", "/api/tasks/T-1/start", {
+      flow: first.flow,
+      engine: "claude",
+    });
+    expect(named.status).toBe(400);
+    expect(one.starts).toEqual([]);
+    // The page has the choice.
+    expect((await loadAssets()).js).toContain("Engine: as the project says");
   });
 
   test("mstart_page_has_buttons_by_flags", async () => {

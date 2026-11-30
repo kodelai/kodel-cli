@@ -9,6 +9,7 @@ import type {
   Session,
 } from "../../tui/session";
 import type { CardSlot, NewTaskInput, TasksLoad } from "../../tui/tasks-load";
+import type { AgentView } from "../agent";
 import type { AskRef, AskThread } from "../ask";
 import type { WebDiff } from "../handler";
 
@@ -24,6 +25,8 @@ export interface Me {
   canCreateTask: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;
+  /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
+  canChat: boolean;
 }
 
 /** What the server says about a start or a stop that was asked for; the words are the engine's. */
@@ -32,7 +35,15 @@ export interface WarningView {
   reason: string;
 }
 export type ActionAnswer<R> =
-  | { step: "confirm"; flow: number; pipelines?: string[]; warnings?: WarningView[]; note?: string }
+  | {
+      step: "confirm";
+      flow: number;
+      pipelines?: string[];
+      /** The engines the person may choose the agent among, the default first; absent when there is one. */
+      engines?: string[];
+      warnings?: WarningView[];
+      note?: string;
+    }
   | { step: "done"; result: R };
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
@@ -114,7 +125,7 @@ export const api = {
     call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
   ask: (id: string, question: string, refs: AskRef[] = []) =>
     call<{ thread: AskThread }>("POST", `${run(id)}/ask`, { question, refs }).then((r) => r.thread),
-  startTask: (key: string, body: { pipeline?: string; flow?: number }) =>
+  startTask: (key: string, body: { pipeline?: string; engine?: string; flow?: number }) =>
     call<ActionAnswer<StartResultView>>(
       "POST",
       `${TASKS_API}/${encodeURIComponent(key)}/start`,
@@ -126,6 +137,14 @@ export const api = {
       `${run(id)}/stop-agent`,
       flow === undefined ? {} : { flow },
     ),
+  /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
+  agentSession: (id: string) =>
+    call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
+  agentEventsUrl: (id: string, native = false) =>
+    `${run(id)}/agent/events${native ? "?native=1" : ""}`,
+  agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
+  agentSend: (id: string, text: string) =>
+    call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
   decide: (id: string, flow: number) =>
     call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decide`, { flow }).then(
       (r) => r.outcome,

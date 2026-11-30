@@ -44,10 +44,11 @@ export function webActing(input: {
       : {
           startTask: {
             check: async (key) => checkManualStart(await depsOf(), { key, via: "web" }),
-            start: async ({ key, pipeline, force }) =>
+            start: async ({ key, pipeline, engine, force }) =>
               startManual(await depsOf(), {
                 key,
                 ...(pipeline === undefined ? {} : { pipeline }),
+                ...(engine === undefined ? {} : { engine }),
                 by: "person",
                 via: "web",
                 force,

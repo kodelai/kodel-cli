@@ -12,6 +12,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { webAgent } from "../../packages/cli/src/web/agent";
+import { demoApi } from "../../packages/cli/src/web/command";
+import { DeviceStore } from "../../packages/cli/src/web/devices";
+import { createHandler, type WebApi } from "../../packages/cli/src/web/handler";
 import { serveLauncherOf, workerServedTools } from "../../packages/cli/src/worker-factory";
 import type { WorkerLauncher } from "../../packages/cli/src/worker-launcher";
 import {
@@ -295,6 +299,86 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         // The agent never ran `kodel wait`: its holder watched the run for it.
         const calls = JSON.stringify(w.fake.events().filter((e) => e.event === "kodel"));
         expect(calls).not.toContain("kodel wait");
+      } finally {
+        await w.stopAll();
+      }
+    },
+    120_000,
+  );
+
+  e2e(
+    "fhxb_chat_leaves_no_decision_in_the_journal",
+    async () => {
+      const w = world("worktree:\n  mode: off\n");
+      try {
+        const run = await atGate(w);
+        // The web UI as `kodel web` serves it, with the chat on the real launcher and adapter.
+        const api: WebApi = {
+          ...(await demoApi(Date.now())),
+          source: "project",
+          ...webAgent({
+            statuses: (ids) => w.launcher.statuses(ids),
+            adapter: w.adapter,
+            redact: (text) => text,
+          }),
+        };
+        const devices = new DeviceStore(join(w.state, "web"));
+        const audit: string[] = [];
+        const web = createHandler({
+          api,
+          devices,
+          assets: { html: "", js: "", css: "" },
+          secureCookie: false,
+          audit: (line) => audit.push(line),
+        });
+        const headers = {
+          host: "127.0.0.1:4317",
+          origin: "http://127.0.0.1:4317",
+          "content-type": "application/json",
+        };
+        const { code } = await devices.createPairing();
+        const paired = await web.handle({
+          method: "POST",
+          path: "/api/pair",
+          query: new URLSearchParams(),
+          headers,
+          body: JSON.stringify({ code, name: "phone" }),
+          ip: "127.0.0.1",
+        });
+        const cookie = (paired.headers["set-cookie"] ?? "").split(";")[0] ?? "";
+        const post = (what: string, body: unknown) =>
+          web.handle({
+            method: "POST",
+            path: `/api/runs/${run.runId}/agent/${what}`,
+            query: new URLSearchParams(),
+            headers: { ...headers, cookie },
+            body: JSON.stringify(body),
+            ip: "127.0.0.1",
+          });
+
+        // A person writes "approve" to the agent at its gate, then interrupts it: text for the agent, no decision.
+        expect(String((await post("send", { text: "approve" })).body)).toBe('{"ok":true}');
+        await idle(w, run.runId, 2);
+        expect(String((await post("interrupt", {})).body)).toBe('{"ok":true}');
+        await sleep(1_000);
+
+        const decisions = [
+          "gate_decided",
+          "run_resumed",
+          "pipeline_accepted",
+          "manual_edit",
+          "report_accepted",
+        ];
+        const journal = await run.journal();
+        expect(journal.filter((r) => decisions.includes(r.event)).map((r) => r.event)).toEqual([]);
+        expect(journal.some((r) => r.agent_decided !== undefined)).toBe(false);
+        // The run still waits for the person at its gate, and the holder told the agent of no decision.
+        expect("waiting" in (await run.inspect())).toBe(true);
+        expect(wakes(w.fake, run.runId)).toEqual([]);
+        expect(audit.filter((l) => l.startsWith("device "))).toEqual([
+          expect.stringMatching(/ sent a message to the agent of r_\S+ \(7 characters\)$/),
+          expect.stringMatching(/ interrupted the agent of r_\S+$/),
+        ]);
       } finally {
         await w.stopAll();
       }

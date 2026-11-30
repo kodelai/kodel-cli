@@ -11,6 +11,7 @@ import type { AskRef } from "../ask";
 import type { WebDiff, WebDiffRow } from "../handler";
 import { ApiError, api, type Me } from "./api";
 import { AskNoteSheet, AskPanel } from "./ask";
+import { ChatPanel } from "./chat";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
 import { AgentTimeline, Entries } from "./timeline";
@@ -964,6 +965,10 @@ export function RunScreen(props: {
               </button>
             ))}
           </div>
+
+          {tab === "agent" ? (
+            <ChatPanel runId={id} canChat={me.canChat} runKey={sessionKey} notify={props.notify} />
+          ) : null}
 
           {tab === "agent" && detail.instructions ? (
             <div class="pad">

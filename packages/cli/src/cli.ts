@@ -53,7 +53,12 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
-import { type AgentContext, type AgentProject, registerAgentCommands } from "./agent-commands";
+import {
+  type AgentContext,
+  type AgentProject,
+  pipesAdapter,
+  registerAgentCommands,
+} from "./agent-commands";
 import { BUILD } from "./build-info";
 import { attachmentLine, describePendingChange } from "./decide-text";
 import { engineHostOptions } from "./engine-steps";
@@ -1502,6 +1507,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 },
               }),
             };
+            // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
+            if ((env.platform ?? process.platform) !== "win32") {
+              const { webAgent } = await import("./web/agent");
+              const environment = env.environment ?? process.env;
+              api = {
+                ...api,
+                ...webAgent({
+                  statuses: async (ids) => {
+                    launcher ??= openWorkerLauncher();
+                    return (await launcher).statuses(ids);
+                  },
+                  adapter: pipesAdapter({
+                    root,
+                    environment,
+                    launcher: env.sessionLauncher ?? {
+                      exec: process.execPath,
+                      args: [process.argv[1] ?? "kodel"],
+                    },
+                  }),
+                  redact: (text) => h.historyRedact(text),
+                }),
+              };
+            }
           }
           if (opts.mcp === true) {
             // The manager role, read-only for a read-only token: a client on another machine works

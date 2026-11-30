@@ -582,6 +582,8 @@ export interface SessionAdapter {
    * feed kept, then the text an open stream has released so far, then each new event as it comes).
    */
   subscribe?(id: string, opts?: { from?: number; native?: boolean }): Promise<SdkSubscription>;
+  /** Only with `capabilities().sdk`, for an sdk session: the events its feed kept after `from` (what a reader gets after the session ended). */
+  feed?(id: string, from?: number): Promise<SessionEvent[]>;
   /**
    * Only with `capabilities().sdk`, for an sdk session of an engine whose `nativeAttach` is live: how a person's own
    * program of the engine joins it beside the holder (`NativeLaunch`); `NOT_ATTACHABLE` when the holder refuses.
