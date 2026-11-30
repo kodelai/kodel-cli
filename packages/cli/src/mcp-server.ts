@@ -146,6 +146,11 @@ export interface ServerOptions {
    */
   waitCommand?: string;
   /**
+   * `kodel monitor` as this server's agent is to start it, without flags (`monitorCommand`): the
+   * instructions of a manager tell it to keep that watch. Absent: the watch is not offered.
+   */
+  monitorCommand?: string;
+  /**
    * A host that can decide for a person (the local one). With `dialog`, a client that can show a
    * form is asked there at a gate, a pause, a change of the pipeline and a state changed outside
    * kodel; a client that cannot is answered as before. Without `dialog` the person decides with the
@@ -221,6 +226,7 @@ export function createServer(
   const base = serverInstructions({
     ...(options.waitHint === undefined ? {} : { waitHint: options.waitHint }),
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
+    ...(options.monitorCommand === undefined ? {} : { monitorCommand: options.monitorCommand }),
     dialog,
     decisions: agentDecisions,
     attachments,

@@ -185,7 +185,10 @@ export function lastAgentCallOf(journal: readonly JournalRecord[]): number | und
 
 /** What a resume needs to know of a worker: its latest session record, as `kodel agent ls` reads it. */
 export interface ServeWorkerView {
-  /** The latest record: the `-d<seq>` one with the highest seq, else `kw-<run>`. */
+  /**
+   * The id of the latest session record (the `-d<seq>` one with the highest seq, else the one named
+   * `kw-<run>`): the name of its folder, new at every start of an agent. Never the name, which repeats.
+   */
   id: string;
   name: string;
   /** `unknown`: the record cannot be read. */

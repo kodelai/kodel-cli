@@ -312,6 +312,11 @@ describe("kodel web --mcp", () => {
       return tools.map((t) => t.name);
     };
     const manager = await names(full.token);
+    // TASK-VAKC: a manager on another machine is not told to start `kodel monitor` here.
+    const remote = await connect(url, full.token);
+    expect(remote.getInstructions() ?? "").toContain("manager_inbox lists");
+    expect(remote.getInstructions() ?? "").not.toMatch(/\bmonitor\b/);
+    await remote.close();
     expect(manager).toContain("manager_inbox");
     expect(manager).toContain("pipeline_propose_change");
     for (const worker of ["pipeline_start", "pipeline_next_step", "pipeline_complete_step"]) {
