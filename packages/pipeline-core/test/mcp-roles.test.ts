@@ -709,7 +709,7 @@ describe("5m9d the texts", () => {
       {
         // T-47: the `engines` block is the person's, said after rule 5.
         from: "is pipeline_propose_change, and a person accepts it.",
-        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in the state base, ~/.kodel by default): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`.",
+        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`.",
       },
       {
         // TASK-JEGN: kodel daemon starts the tasks; kodel serve is gone.

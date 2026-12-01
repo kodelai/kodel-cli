@@ -949,6 +949,7 @@ describe("jegn the node's web server on a socket", () => {
             "  - { slug: approve, kind: human, prompt: fine? }",
             "edges:",
             "  - { from: write, to: approve }",
+            "  - { from: approve, to: write, when: rejected }",
             "",
           ].join("\n"),
         );
