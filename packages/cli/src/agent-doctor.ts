@@ -217,8 +217,8 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       value: dir,
       fix:
         trust === "will_ask"
-          ? `start ${profile.program} in the project root once and accept; kodel never accepts it for you`
-          : `${profile.program}'s own file does not say: if ${profile.program} asks whether it trusts the folder, start it in the project root once and accept`,
+          ? `start \`${profile.program}\` in the project root once and accept; kodel never accepts it for you`
+          : `${profile.program}'s own file does not say: if ${profile.program} asks whether it trusts the folder, start \`${profile.program}\` in the project root once and accept`,
     });
   } else {
     say({

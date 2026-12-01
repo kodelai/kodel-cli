@@ -362,6 +362,55 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     await world.done;
   });
 
+  test("fhxb_sdk_person_message_in_a_running_turn", async () => {
+    // The engine takes a message into the turn that runs: one message.person, of that turn, redacted.
+    const taking = start({
+      capabilities: { steer: true },
+      steer: "take",
+      turns: [{ steps: [{ kind: "hang" }] }],
+    });
+    await eventually(() => taking.feed().some((e) => e.type === "turn.started"));
+    const client = taking.connect();
+    await eventually(() => client.welcome !== undefined);
+    client.write(encodeSend({ text: `look at ${SECRET}` }));
+    await eventually(() => ofType(taking.feed(), "message.person").length === 1);
+    expect(ofType(taking.feed(), "message.person")).toEqual([
+      expect.objectContaining({ turn: 1, text: "look at [REDACTED:github-token]" }),
+    ]);
+    expect(taking.adapter.calls.filter((c) => c.kind === "steer")).toEqual([
+      { kind: "steer", text: `look at ${SECRET}`, taken: true },
+    ]);
+    // no turn of its own, and nothing given to the engine twice
+    expect(ofType(taking.feed(), "turn.started")).toHaveLength(1);
+    expect(taking.adapter.calls.filter((c) => c.kind === "send")).toHaveLength(1);
+    expect(taking.feedText().includes(SECRET)).toBe(false);
+    taking.signal();
+    await taking.done;
+  });
+
+  test("fhxb_sdk_person_message_the_engine_did_not_take", async () => {
+    // The engine refuses it: the message waits for the turn's end and is written once, with the turn it begins.
+    const refusing = start({
+      capabilities: { steer: true },
+      steer: "refuse",
+      turns: [{ steps: [{ kind: "hang" }] }],
+    });
+    await eventually(() => refusing.feed().some((e) => e.type === "turn.started"));
+    const other = refusing.connect();
+    await eventually(() => other.welcome !== undefined);
+    other.write(encodeSend({ text: "later" }));
+    await eventually(() => refusing.adapter.calls.some((c) => c.kind === "steer"));
+    expect(ofType(refusing.feed(), "message.person")).toHaveLength(0);
+    other.write(encodeInterrupt());
+    await eventually(() => ofType(refusing.feed(), "turn.started").length === 2);
+    await eventually(() => ofType(refusing.feed(), "message.person").length === 1);
+    expect(ofType(refusing.feed(), "message.person")).toEqual([
+      expect.objectContaining({ turn: 2, text: "later" }),
+    ]);
+    refusing.signal();
+    await refusing.done;
+  });
+
   test("fhxb_sdk_socket_frames", async () => {
     const world = start({
       turns: [{ steps: [{ kind: "hang" }] }],

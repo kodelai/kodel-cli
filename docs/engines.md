@@ -244,7 +244,7 @@ password: an argv is public), and the agent goes on when you leave it. Where the
 attach says how to take the conversation over: `kodel agent stop kw-<run>`, then `opencode --session <id>` in the
 folder. `kodel agent start --engine opencode` without `--pipeline` is refused. `kodel agent doctor` prints `opencode
 --version`, and two rows it cannot answer: `? opencode signed in   opencode does not say: the provider of the model
-decides` (`→ run opencode once with this model and see that it answers`) and `? opencode isolated   no: the agent
+decides` (``→ run `opencode` once with this model and see that it answers``) and `? opencode isolated   no: the agent
 can read the password of its own server and lift its rules (TASK-3BXC)` (`→ nothing closes it in this version; see
 docs/engines.md`). opencode's sessions are kept in your opencode database and show in its history; the projects it
 saw stay listed there.

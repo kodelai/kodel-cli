@@ -278,7 +278,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(asks.answer("worktrees folder trusted")).toBe(`no (${WORKTREES})`);
     // Accepting trust is the person's act: the line under it says how, and nothing does it for them.
     expect(asks.fix("worktrees folder trusted")).toBe(
-      "start claude in the project root once and accept; kodel never accepts it for you",
+      "start `claude` in the project root once and accept; kodel never accepts it for you",
     );
     const unknown = await doctor({ claudeJson: undefined });
     expect(unknown.answer("worktrees folder trusted")).toBe(`unknown (${WORKTREES})`);
@@ -817,7 +817,7 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
       "unknown (opencode does not say: the provider of the model decides)",
     );
     expect(out.fix("opencode signed in")).toBe(
-      "run opencode once with this model and see that it answers",
+      "run `opencode` once with this model and see that it answers",
     );
     expect(out.answer("opencode isolated")).toBe(
       "unknown (no: the agent can read the password of its own server and lift its rules (TASK-3BXC))",

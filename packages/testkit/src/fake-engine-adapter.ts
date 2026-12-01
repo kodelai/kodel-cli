@@ -70,11 +70,17 @@ export interface FakeEngineScript {
   rest?: FakeEngineTurn;
   /** Each turn begins with a message that repeats what the engine was sent. */
   echo?: boolean;
+  /**
+   * The engine can be given a message during a turn (with `capabilities.steer`): it takes each one into the turn
+   * that runs (`take`), or answers that it did not (`refuse`, the holder then keeps it for the next turn).
+   */
+  steer?: "take" | "refuse";
 }
 
 export type FakeEngineCall =
   | { kind: "start"; session?: string; resume?: string; permissions: string; model?: string }
   | { kind: "send"; text: string }
+  | { kind: "steer"; text: string; taken: boolean }
   | { kind: "interrupt" }
   | { kind: "end" };
 
@@ -269,6 +275,15 @@ export class FakeEngineAdapter implements EngineAdapter {
         record({ kind: "send", text });
         void runTurn(text);
       },
+      ...(script.steer === undefined
+        ? {}
+        : {
+            steer: async (text: string) => {
+              const taken = script.steer === "take";
+              record({ kind: "steer", text, taken });
+              return taken;
+            },
+          }),
       interrupt: () => {
         record({ kind: "interrupt" });
         interrupted = true;

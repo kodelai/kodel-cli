@@ -449,7 +449,7 @@ export function opencodeAttachHint(input: {
 /** The two rows of `kodel agent doctor` that opencode cannot answer (the contract's texts). */
 export const OPENCODE_SIGN_IN = {
   value: "opencode does not say: the provider of the model decides",
-  fix: "run opencode once with this model and see that it answers",
+  fix: "run `opencode` once with this model and see that it answers",
 } as const;
 export const OPENCODE_GAPS = [
   {
