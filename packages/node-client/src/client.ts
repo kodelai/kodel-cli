@@ -73,8 +73,15 @@ const TASKS_API = "/api/tasks";
 const run = (id: string) => `${RUNS_API}/${encodeURIComponent(id)}`;
 const task = (key: string) => `${TASKS_API}/${encodeURIComponent(key)}`;
 
+/** The address without its trailing slashes; a loop, not a regular expression, so a long run of them is cheap. */
+function trimSlashes(address: string): string {
+  let end = address.length;
+  while (end > 0 && address[end - 1] === "/") end--;
+  return address.slice(0, end);
+}
+
 export function createNodeClient(options: NodeClientOptions) {
-  const base = options.baseUrl.replace(/\/+$/, "");
+  const base = trimSlashes(options.baseUrl);
   const { auth } = options;
   const doFetch: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const url = (path: string) => `${base}${path}`;

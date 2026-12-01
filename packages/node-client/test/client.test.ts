@@ -42,6 +42,12 @@ describe("the address of the node", () => {
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
 
+  test("every trailing slash of the address is dropped, however many", () => {
+    const many = `https://node.test${"/".repeat(100_000)}`;
+    const client = createNodeClient({ baseUrl: many, auth: { kind: "cookie" } });
+    expect(client.baseUrl).toBe("https://node.test");
+  });
+
   test("a body is sent as JSON, a call without one sends no content type", async () => {
     const { seen, fetch } = recorder();
     const client = createNodeClient({
