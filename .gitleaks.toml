@@ -39,3 +39,15 @@ description = "A made-up token the card's tail redaction test must hide"
 condition = "AND"
 paths = ['''^packages/cli/test/tui-worker\.test\.ts$''']
 regexes = ['''tok_4f9a8b7c6d5e''']
+
+[[allowlists]]
+description = "The sample Sec-WebSocket-Key of RFC 6455 that the codex probe sends to the holder's port"
+condition = "AND"
+paths = ['''^tests/agents/sdk-engines\.test\.ts$''']
+regexes = ['''dGhlIHNhbXBsZSBub25jZQ==''']
+
+[[allowlists]]
+description = "A made-up checkout key and an open private-key header the sdk holder's redaction must hold back"
+condition = "AND"
+paths = ['''^packages/local/test/sdk-holder\.test\.ts$''']
+regexes = ['''abcdef012345''', '''-----BEGIN RSA PRIVATE KEY-----''']
