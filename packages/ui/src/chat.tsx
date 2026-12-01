@@ -4,11 +4,11 @@
  * "Interrupt", and a message to it (D-9: from any paired device, no flag, no confirmation). A message is text for
  * the agent; it decides nothing about the run: a gate is decided only with the buttons of the gate.
  */
+import { type AgentView, ApiError } from "@kodel-ai/node-client";
 import type { SessionEvent } from "@kodel-ai/pipeline-core";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AgentView } from "../agent";
-import { ApiError, api } from "./api";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
+import { useClient } from "./context";
 import { Markdown } from "./md";
 
 const MAX_TEXT = 16_000;
@@ -20,6 +20,7 @@ export function ChatPanel(props: {
   runKey: string;
   notify: (text: string, ok: boolean) => void;
 }) {
+  const api = useClient();
   const [agent, setAgent] = useState<AgentView | undefined>();
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
   const [text, setText] = useState("");
@@ -44,27 +45,30 @@ export function ChatPanel(props: {
   }, [props.runId, props.runKey]);
 
   useEffect(() => {
-    if (agent === undefined || typeof EventSource === "undefined") return;
+    if (agent === undefined || !api.canStream) return;
     setChat(EMPTY_CHAT);
-    const source = new EventSource(api.agentEventsUrl(props.runId));
-    source.addEventListener("agent", (m) => {
-      try {
-        setAgent(JSON.parse((m as MessageEvent<string>).data) as AgentView);
-      } catch {
-        // a line that is not JSON changes nothing
-      }
+    const stream = api.agentEvents(props.runId, {
+      events: {
+        agent: (data) => {
+          try {
+            setAgent(JSON.parse(data) as AgentView);
+          } catch {
+            // a line that is not JSON changes nothing
+          }
+        },
+        message: (data) => {
+          try {
+            const event = JSON.parse(data) as SessionEvent;
+            setChat((c) => chatReduce(c, event));
+          } catch {
+            // a line that is not JSON changes nothing
+          }
+        },
+        // A session that is over sends what it kept and ends: the page does not ask again.
+        end: () => stream.close(),
+      },
     });
-    source.onmessage = (m) => {
-      try {
-        const event = JSON.parse(m.data) as SessionEvent;
-        setChat((c) => chatReduce(c, event));
-      } catch {
-        // a line that is not JSON changes nothing
-      }
-    };
-    // A session that is over sends what it kept and ends: the page does not ask again.
-    source.addEventListener("end", () => source.close());
-    return () => source.close();
+    return () => stream.close();
   }, [agent?.id, props.runId]);
 
   useEffect(() => {

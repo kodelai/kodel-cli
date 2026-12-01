@@ -3,11 +3,18 @@
  * The Tasks tab and the card of one task: what the terminal's Tasks screen shows. A person can comment on
  * a task and make a new one; nothing else is written from here.
  */
+import {
+  type ActionAnswer,
+  type CardSlot,
+  formatAge,
+  type Me,
+  type Session,
+  type StartResultView,
+  type TaskRow,
+  type TasksLoad,
+} from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Session } from "../../tui/session";
-import { formatAge } from "../../tui/session";
-import type { CardSlot, TaskRow, TasksLoad } from "../../tui/tasks-load";
-import { type ActionAnswer, api, type Me, type StartResultView } from "./api";
+import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { Fold, Modal, TextBox } from "./ui";
@@ -46,6 +53,7 @@ function NewTaskSheet(props: {
   onMade: (key: string) => void;
   notify: Notify;
 }) {
+  const api = useClient();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [priority, setPriority] = useState<string | undefined>();
@@ -116,6 +124,7 @@ function NewTaskSheet(props: {
 }
 
 export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) {
+  const api = useClient();
   const [load, setLoad] = useState<TasksLoad | undefined>();
   const [query, setQuery] = useState<string | undefined>();
   const [making, setMaking] = useState(false);
@@ -266,6 +275,7 @@ function StartSheet(props: {
   onAnswer: (result: StartResultView) => void;
   notify: Notify;
 }) {
+  const api = useClient();
   const { ask } = props;
   const pipelines = ask.pipelines ?? [];
   const warnings = ask.warnings ?? [];
@@ -364,6 +374,7 @@ export function TaskScreen(props: {
   notify: Notify;
   nameOf: (s: Session | undefined) => string | undefined;
 }) {
+  const api = useClient();
   const { taskKey } = props;
   const [slot, setSlot] = useState<CardSlot>({ status: "loading" });
   const [comment, setComment] = useState("");

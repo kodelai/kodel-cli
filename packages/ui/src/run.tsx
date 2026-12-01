@@ -4,14 +4,25 @@
  * says it did, the review (comments and the code it changed, each diff opening in place), and the
  * history of its steps, each step's log on a page of its own. The decision sits at the bottom.
  */
+import {
+  ApiError,
+  type AskRef,
+  type CancelAnswer,
+  type Comment,
+  type DecisionRef,
+  formatAge,
+  type GateDetail,
+  type Me,
+  type Session,
+  type StepLine,
+  type Visit,
+  type WebDiff,
+  type WebDiffRow,
+} from "@kodel-ai/node-client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Comment, DecisionRef, GateDetail, Session, StepLine, Visit } from "../../tui/session";
-import { formatAge } from "../../tui/session";
-import type { AskRef } from "../ask";
-import type { WebDiff, WebDiffRow } from "../handler";
-import { ApiError, api, type CancelAnswer, type Me } from "./api";
 import { AskNoteSheet, AskPanel } from "./ask";
 import { ChatPanel } from "./chat";
+import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
 import { AgentTimeline, Entries } from "./timeline";
@@ -364,6 +375,7 @@ function FileRow(props: {
   onPick?: (path: string, rows: [number, WebDiffRow][]) => void;
   onComment?: (place: string) => void;
 }) {
+  const api = useClient();
   const [open, setOpen] = useState(false);
   const markdown = /\.(md|markdown|mdx)$/i.test(props.path);
   const [mode, setMode] = useState<"rendered" | "source">("rendered");
@@ -502,6 +514,7 @@ export function StepScreen(props: {
   index: number | "journal";
   title: string | undefined;
 }) {
+  const api = useClient();
   const { id } = props;
   const [detail, setDetail] = useState<GateDetail | undefined>();
   const [error, setError] = useState<string | undefined>();
@@ -654,6 +667,7 @@ function CancelSheet(props: {
   notify: Notify;
   onDone: () => void;
 }) {
+  const api = useClient();
   const [state, setState] = useState<Canceling>({ step: "reason", reason: "" });
   const [busy, setBusy] = useState(false);
   const check = async (reason: string) => {
@@ -802,6 +816,7 @@ export function RunScreen(props: {
   now: number;
   notify: Notify;
 }) {
+  const api = useClient();
   const { id, session, me } = props;
   const [detail, setDetail] = useState<GateDetail | undefined>();
   const [error, setError] = useState<string | undefined>();

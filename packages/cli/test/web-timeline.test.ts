@@ -1,7 +1,7 @@
 /** The agent's log on a run's screen (T-44) is cut into the steps of the run by the time each step went on. */
 import { expect, test } from "bun:test";
+import { groupsOf, noticeOf } from "@kodel-ai/ui/groups";
 import { demoRunningDetail } from "../src/tui/demo";
-import { groupsOf, noticeOf } from "../src/web/app/groups";
 
 test("t44_agent_log_is_cut_by_step", () => {
   const d = demoRunningDetail("r_1kd9q22vb", Date.now());

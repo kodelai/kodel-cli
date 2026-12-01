@@ -1,5 +1,5 @@
 /** The agent's log of a run, cut into the run's steps by the time each step went on. */
-import type { GateDetail, LogEntry, Visit } from "../../tui/session";
+import type { GateDetail, LogEntry, Visit } from "@kodel-ai/node-client";
 
 export interface Group {
   key: string;

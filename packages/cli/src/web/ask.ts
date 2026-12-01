@@ -9,7 +9,10 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { AskRef, AskThread, AskTurn } from "@kodel-ai/node-client";
 import { redactText } from "@kodel-ai/pipeline-core";
+
+export type { AskRef, AskThread, AskTurn } from "@kodel-ai/node-client";
 
 /** The tools the fork may use: reading the code, nothing else. */
 export const ASK_TOOLS = ["Read", "Grep", "Glob"] as const;
@@ -19,33 +22,9 @@ const ANSWER_CHARS = 64_000;
 const TOOL_LINES = 40;
 const FILE_V = 1;
 
-/** Lines of the diff the question is about: where they are, what they say, and the person's note on them. */
-export interface AskRef {
-  place: string;
-  code: string;
-  note: string;
-}
-
 export const MAX_REFS = 10;
 export const REF_CODE_CHARS = 4_000;
 export const REF_NOTE_CHARS = 2_000;
-
-export interface AskTurn {
-  question: string;
-  refs?: AskRef[];
-  at: number;
-  state: "running" | "done" | "failed";
-  /** What the fork has said so far; its final answer once it is done. */
-  answer: string;
-  /** One short line per tool the fork called, in order. */
-  tools: string[];
-  error?: string;
-  cost?: number;
-}
-
-export interface AskThread {
-  turns: AskTurn[];
-}
 
 /** Where the session to ask is, found by the caller: the session's id and the directory it ran in. */
 export type AskTarget =
