@@ -286,6 +286,17 @@ errors), cargo-deny, the Rust tests, the TypeScript tests, the release bundle an
 tests against an `e2e` build. The other jobs need no Rust: `bun run typecheck`, `bun run lint` and `bun test`
 at the root already cover the TypeScript of the app.
 
+To run the Linux part on a Mac (or any machine with Docker) before a push:
+
+```bash
+apps/desktop/scripts/linux-check.sh        # 6 CPUs, cargo, bun and downloads kept in Docker volumes
+apps/desktop/scripts/linux-check.sh --ci   # as on a CI runner: 2 CPUs, nothing kept
+```
+
+It runs the steps of the job (and typecheck, lint and the license checks) on Ubuntu 24.04 from a copy of the
+checkout, uncommitted changes included, in an image built once from `scripts/linux-check.Dockerfile`. On an
+arm64 Mac a first run takes about 11 minutes, a later one about 4.
+
 ## Adding a command
 
 1. Write it in `src-tauri/src/commands/<name>.rs`: a `#[tauri::command]` function that returns
