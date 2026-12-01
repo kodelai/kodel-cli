@@ -31,3 +31,6 @@ pub const KODEL_FAILED: &str = "KODEL_FAILED";
 pub const KODEL_TIMEOUT: &str = "KODEL_TIMEOUT";
 pub const KODEL_BAD_OUTPUT: &str = "KODEL_BAD_OUTPUT";
 pub const BAD_NODE_ADDRESS: &str = "BAD_NODE_ADDRESS";
+pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
+pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
+pub const TRAY_FAILED: &str = "TRAY_FAILED";

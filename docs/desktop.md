@@ -1,7 +1,7 @@
 # The desktop app (`apps/desktop`)
 
 The desktop app is a [Tauri 2](https://tauri.app) shell around the same `kodel` the command line runs. Rust
-owns only what a browser cannot do: the window, and later the tray, system notifications, the keychain
+owns only what a browser cannot do: the window, the tray, system notifications, and later the keychain
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
 calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
 shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that finds the
@@ -18,8 +18,9 @@ apps/desktop/
   src/shell.tsx             the node's states, its projects, and a project in the shared screens (`App`)
   src/node/                 the node layer: api.ts (/healthz, /v1/projects), routes.ts (the route seam),
                             credentials.ts (the sign-in seam)
-  src/platform.ts           the `Platform` the shared screens get (no-ops for now)
+  src/platform.ts           the `Platform` the shared screens get (notifications)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
+  src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
   build.ts                  Bun.build of the frontend into dist/
   test/                     TypeScript unit tests (bun test) and fake-node.ts, a fake `/v1` node
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
@@ -38,14 +39,16 @@ apps/desktop/
     src/commands/           one file per command
     src/kodel.rs            finds and runs the `kodel` CLI
     src/cli_link.rs         the `kodel` command in the PATH
+    src/tray.rs             the tray icon, its menu and what closing the window does
     src/error.rs            the error every command returns
     tests/                  commands through the real IPC and permissions, with fake `kodel` programs
     deny.toml               licenses and sources of the Rust crates (cargo-deny)
 ```
 
 The logic lives in the library so the tests build the same app as `main.rs` does: `configure` takes the
-builder, `run` passes the real one and the tests pass `tauri::test::mock_builder()`. Modules for the tray,
-the keychain and the updater are added with the work that needs them, not before.
+builder, `run` passes the real one and the tests pass `tauri::test::mock_builder()`. What the mock runtime
+cannot have (the tray icon, the window's close handler) is added in `run` only. Modules for the keychain and
+the updater are added with the work that needs them, not before.
 
 ## The boundary between Rust and TypeScript
 
@@ -91,7 +94,8 @@ Before it shows anything, the window checks the node (`src/node/api.ts`):
 | `ready` | `GET /v1/projects` answers | the projects, kept current by `GET /v1/events` (`node`, `runs`) |
 
 Opening a project mounts the shared `App` of `packages/ui` with a `@kodel-ai/node-client` client for that node
-and a `Platform` (`src/platform.ts`, every member a no-op until notifications and the terminal are added).
+and a `Platform` (`src/platform.ts`: notifications, below; no terminal yet). The count of what waits in every
+project goes to the tray (`tray_set_waiting`).
 
 Two seams are meant to go away, and each lives in one file:
 
@@ -167,6 +171,51 @@ A folder named `kodel` is never replaced. The answer says whether the folder is 
 Ubuntu `~/.local/bin` joins the PATH at the next login when it did not exist before. A development build has no
 bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later step.
 
+## Notifications and the tray
+
+The desktop tells the person when something waits for them (a gate, a pause) even while its window is hidden.
+What triggers it comes from the node layer; the shell only gives the screens two commands:
+
+- **`notify(title, body)`**: a system notification, through the `tauri-plugin-notification` crate called from Rust.
+  The window is granted no permission of the plugin: its narrowest one, `allow-notify`, takes every option of a
+  notification (an icon path, a sound, actions) unchecked. The app's own command takes two strings and refuses,
+  with `NOTIFY_INVALID`, an empty title, a title over 120 or a body over 1000 characters, and any control
+  character (a line break is allowed in the body). `src/platform.ts` cleans and cuts what it sends to those
+  limits, so text from a node never makes it refuse; a failure is logged, never shown.
+- **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
+  beside the icon, `99+` above 99) shows it when it is not 0.
+
+The tray icon has a menu: open the window, quit. Closing the main window does not quit the app:
+
+| | Closing the window | Bringing it back |
+|---|---|---|
+| macOS | hides it; the icon stays in the menu bar and the Dock | the tray menu, or a click on the Dock icon |
+| Linux with a tray host (KDE, most panels, GNOME with the AppIndicator extension) | hides it | the tray menu (a click on the icon itself is not reported by AppIndicator) |
+| Linux without one (plain GNOME) | minimizes it: a hidden window could not be reached again | the taskbar or the dock |
+
+On Linux the icon is an AppIndicator (libayatana-appindicator, loaded at run time); whether a tray host is running
+is asked on D-Bus (the owner of `org.kde.StatusNotifierWatcher`) each time the window is closed. The library
+is required: the app does not start without it (`libappindicator` panics when it cannot load it). The `.deb`
+depends on it and the AppImage carries it.
+
+**Permission.** macOS asks the person once whether the app may notify. On desktop the plugin cannot ask or read
+that answer (it always reports "granted"): a refused notification is dropped by the system without an error.
+So a notification is only a hint: the tray and the window show what waits whatever the person answered. A debug
+build notifies as Terminal (it has no bundle of its own); a bundle notifies as `ai.kodel.desktop`.
+
+The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform.ts`: `notify` sends through the
+command above (the `runId` of a note is not used yet: opening the run from a click comes with the node layer), and
+`openInTerminal` is not offered yet, so the screens show no control for it.
+
+### Dependencies
+
+- `tauri-plugin-notification` 2.8.1 (Apache-2.0 OR MIT), the official plugin: `notify-rust` (MIT OR Apache-2.0),
+  on macOS `mac-notification-sys`, on Linux `zbus` 5 (MIT, D-Bus in pure Rust). `notify-rust` is held at 4.18 in
+  `Cargo.lock`: 4.19 moved to `zbus` 6, a second copy of the D-Bus stack.
+- `zbus` 5 on Linux, named directly for the tray host check; already in the tree through the plugin.
+- The `tray-icon` feature of `tauri` (`tray-icon`, `libappindicator`: MIT OR Apache-2.0). It needs
+  `libayatana-appindicator3` on Linux at run time and its headers to build.
+
 ## Building
 
 Needs: Bun, Node >= 22.19, Rust (the version in `apps/desktop/rust-toolchain.toml`; rustup installs it on the
@@ -197,13 +246,16 @@ follows.
 
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
-| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`) | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the node layer and the route seam against the fake node (`test/fake-node.ts`), with the real `node-client`; the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
-| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted; the fake node's projects, a project in the shared screens, and every state of the node | see below |
+| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`) | `bun run test:rust` |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the node layer and the route seam against the fake node (`test/fake-node.ts`), with the real `node-client`; the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; the fake node's projects, a project in the shared screens, and every state of the node | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
+
+No test sees a notification on the screen or reads the tray icon: the tests check what reaches the system's
+API, and the smoke check and the e2e tests start the real app with its tray.
 
 ### End-to-end
 

@@ -7,6 +7,8 @@ fn main() {
             "node_config",
             "cli_command_status",
             "install_cli_command",
+            "notify",
+            "tray_set_waiting",
         ]),
     ))
     .expect("failed to run the tauri build script");

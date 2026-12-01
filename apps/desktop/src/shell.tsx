@@ -20,6 +20,7 @@ import {
   installCliCommand,
   isCommandError,
   nodeConfig,
+  traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import {
@@ -369,6 +370,10 @@ export function Shell() {
   useEffect(() => {
     if (!inProject) document.title = waitingAll > 0 ? `(${waitingAll}) Kodel` : "Kodel";
   }, [inProject, waitingAll]);
+  useEffect(() => {
+    // The tray is a hint: a failure is only logged.
+    traySetWaiting(waitingAll).catch((e: unknown) => console.warn("tray:", e));
+  }, [waitingAll]);
 
   if (node.kind !== "ready") return <NodeNotice node={node} onRetry={() => void check()} />;
   if (open !== undefined && target) {

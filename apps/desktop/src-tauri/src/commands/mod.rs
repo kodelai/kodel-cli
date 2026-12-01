@@ -4,6 +4,8 @@
 pub mod cli_command;
 pub mod kodel_version;
 pub mod node_config;
+pub mod notify;
+pub mod tray_set_waiting;
 
 use tauri::Runtime;
 use tauri::ipc::Invoke;
@@ -14,5 +16,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         node_config::node_config,
         cli_command::cli_command_status,
         cli_command::install_cli_command,
+        notify::notify,
+        tray_set_waiting::tray_set_waiting,
     ]
 }

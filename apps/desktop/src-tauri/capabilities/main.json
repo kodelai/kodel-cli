@@ -7,6 +7,8 @@
     "allow-kodel-version",
     "allow-node-config",
     "allow-cli-command-status",
-    "allow-install-cli-command"
+    "allow-install-cli-command",
+    "allow-notify",
+    "allow-tray-set-waiting"
   ]
 }
