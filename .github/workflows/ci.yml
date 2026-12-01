@@ -123,6 +123,9 @@ jobs:
         working-directory: apps/desktop/src-tauri
       - run: bun run test
       - run: bun run build -- --ci
+        env:
+          # The AppImage tools are AppImages themselves, and runners have no FUSE: they unpack themselves instead.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
       - name: Smoke check of the bundles
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}bun run smoke
       - run: cargo build --locked --features e2e

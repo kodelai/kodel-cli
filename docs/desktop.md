@@ -75,6 +75,9 @@ bun run dev           # the app, built in debug
 bun run build         # release bundles: .app on macOS, .deb and AppImage on Linux
 ```
 
+Where there is no FUSE (containers, CI runners), set `APPIMAGE_EXTRACT_AND_RUN=1` for `bun run build`: the
+AppImage tools are AppImages themselves.
+
 Tauri is held at 2.12 (crates `tauri ~2.12.7`, `tauri-build ~2.7.6`; npm `@tauri-apps/api` 2.12.5,
 `@tauri-apps/cli` 2.12.6): tauri 2.13 links gtk 0.19, and `tauri-plugin-wdio-webdriver` (the e2e tests) still
 links gtk 0.18, and one build cannot link two gtk-3. Move every Tauri package up together once the plugin
