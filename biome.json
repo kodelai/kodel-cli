@@ -11,7 +11,9 @@
       "!**/.kodel/runs",
       "!fixtures/formats",
       "!apps/desktop/src-tauri/target",
-      "!apps/desktop/src-tauri/gen"
+      "!apps/desktop/src-tauri/gen",
+      "!apps/desktop/src-tauri/kodel-bundle",
+      "!apps/desktop/.cache"
     ]
   }
 }

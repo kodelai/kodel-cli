@@ -1,1 +1,4 @@
 /dist
+# What scripts/prepare-kodel.ts downloads and assembles for the bundle.
+/.cache
+/src-tauri/kodel-bundle

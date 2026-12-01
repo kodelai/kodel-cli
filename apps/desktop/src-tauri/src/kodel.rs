@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::cli_link::CliLink;
 use crate::error::{CommandError, KODEL_FAILED, KODEL_NOT_FOUND, KODEL_TIMEOUT};
 
 /// Names the `kodel` to run instead of looking for one (development and tests).
@@ -18,6 +19,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Kodel {
     program: Option<PathBuf>,
     timeout: Duration,
+    link: CliLink,
 }
 
 /// What a finished `kodel` printed.
@@ -27,22 +29,54 @@ pub struct Output {
 }
 
 impl Kodel {
+    /// A `kodel` with no bundle behind it: its command cannot be installed (`CLI_UNAVAILABLE`).
     pub fn new(program: Option<PathBuf>, timeout: Duration) -> Self {
-        Self { program, timeout }
+        let link = CliLink::for_platform(
+            None,
+            None,
+            std::env::var_os("HOME").map(PathBuf::from),
+            None,
+        );
+        Self {
+            program,
+            timeout,
+            link,
+        }
     }
 
-    /// Finds `kodel` from the environment of this process.
-    pub fn from_env() -> Self {
+    /// Where the `kodel` command goes and what it points to.
+    pub fn with_link(mut self, link: CliLink) -> Self {
+        self.link = link;
+        self
+    }
+
+    /// Finds `kodel` from the environment of this process and the app's resources (`resource_dir`, which
+    /// holds the bundled kodel in a built bundle).
+    pub fn from_env(resource_dir: Option<&Path>) -> Self {
+        let bundled = resource_dir.map(bundled_launcher);
+        let path_var = std::env::var_os("PATH");
         let program = resolve(
             std::env::var_os(KODEL_ENV).as_deref(),
-            None,
-            std::env::var_os("PATH").as_deref(),
+            bundled.as_deref(),
+            path_var.as_deref(),
         );
-        Self::new(program, DEFAULT_TIMEOUT)
+        let link = CliLink::for_platform(
+            bundled,
+            std::env::var_os("APPIMAGE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            std::env::var_os("HOME").map(PathBuf::from),
+            path_var,
+        );
+        Self::new(program, DEFAULT_TIMEOUT).with_link(link)
     }
 
     pub fn program(&self) -> Option<&Path> {
         self.program.as_deref()
+    }
+
+    pub fn link(&self) -> &CliLink {
+        &self.link
     }
 
     /// Runs `kodel` with `args` and returns what it printed, or why it did not finish well.
@@ -87,6 +121,29 @@ impl Kodel {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         })
     }
+}
+
+/// The launcher of the kodel a bundle carries: `kodel-bundle/` of `src-tauri`, copied to `<resources>/kodel`
+/// (`tauri.bundle.json`, `scripts/prepare-kodel.ts`).
+pub fn bundled_launcher(resource_dir: &Path) -> PathBuf {
+    resource_dir.join("kodel").join("bin").join("kodel")
+}
+
+/// Runs the bundled kodel in place of this process, with `args` (the app's binary started with `--kodel`, as
+/// the script the app installs for an AppImage does). Returns only if it could not.
+#[cfg(unix)]
+pub fn exec_bundled(
+    resource_dir: Option<&Path>,
+    args: impl IntoIterator<Item = OsString>,
+) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let Some(launcher) = resource_dir.map(bundled_launcher).filter(|l| l.is_file()) else {
+        return std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "this build of the app carries no kodel",
+        );
+    };
+    std::process::Command::new(launcher).args(args).exec()
 }
 
 /// Which `kodel` to run: the one named by [`KODEL_ENV`], else the one in the app bundle, else the first in
@@ -175,6 +232,23 @@ mod tests {
         let found = resolve(None, None, Some(&path));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, Some(exec.join("kodel")));
+    }
+
+    #[test]
+    fn the_bundled_launcher_is_under_kodel_bin() {
+        assert_eq!(
+            bundled_launcher(Path::new("/Applications/Kodel.app/Contents/Resources")),
+            PathBuf::from("/Applications/Kodel.app/Contents/Resources/kodel/bin/kodel")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bundled_without_a_bundle_says_so() {
+        let err = exec_bundled(Some(Path::new("/nonexistent")), Vec::<OsString>::new());
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        let err = exec_bundled(None, Vec::<OsString>::new());
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[tokio::test]

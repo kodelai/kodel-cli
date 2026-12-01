@@ -39,3 +39,30 @@ export interface KodelVersion {
 export function kodelVersion(): Promise<KodelVersion> {
   return call<KodelVersion>("kodel_version");
 }
+
+/** The `kodel` command in the PATH, as `src-tauri/src/cli_link.rs` sees it. */
+export interface CliCommandStatus {
+  /** Where the command is, or would be. */
+  path: string;
+  /** `foreign`: another kodel (npm's, say) is there, and is replaced only when the person says so. */
+  state: "missing" | "ours" | "foreign";
+  /** It is this app's and runs this app's kodel. */
+  current: boolean;
+  /** Its folder is in the PATH, so a new shell finds it. */
+  in_path: boolean;
+  /** This build carries a kodel to install (a development build does not). */
+  available: boolean;
+}
+
+export function cliCommandStatus(): Promise<CliCommandStatus> {
+  return call<CliCommandStatus>("cli_command_status");
+}
+
+/**
+ * Installs the `kodel` command, a link into the kodel this app carries. Rejects with `CLI_CONFLICT` when another
+ * kodel is there; pass `replace` only after the person agreed to replace it. On macOS the system may ask for an
+ * administrator's password (`CLI_CANCELLED` when it was not given).
+ */
+export function installCliCommand(replace = false): Promise<CliCommandStatus> {
+  return call<CliCommandStatus>("install_cli_command", { replace });
+}

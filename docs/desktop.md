@@ -19,16 +19,21 @@ apps/desktop/
   build.ts                  Bun.build of the frontend into dist/
   test/                     TypeScript unit tests (bun test)
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
-  scripts/smoke.mjs         smoke check of a built bundle
+  scripts/smoke.mjs         smoke check of a built bundle, and of the kodel it carries
+  scripts/prepare-kodel.ts  assembles the kodel a bundle carries (src-tauri/kodel-bundle/, not committed)
+  scripts/kodel-launcher.sh the bundled `kodel`: runs the bundled Node with kodel.js
+  kodel-bundle.json         the Node version the app carries, with the sha256 of each tarball
   rust-toolchain.toml       the Rust version everyone builds with (here, so the tauri CLI gets it too)
   src-tauri/
     Cargo.toml, Cargo.lock  one crate, `kodel-desktop`: a library (`kodel_desktop`) and a thin binary
     build.rs                the commands a window can be granted (AppManifest)
     tauri.conf.json         window, CSP, bundle
+    tauri.bundle.json       added by `bun run build`: prepares the kodel and puts it in the bundle
     capabilities/main.json  what the main window may call
     src/lib.rs              `configure` (commands, state, plugins) and `run`
     src/commands/           one file per command
     src/kodel.rs            finds and runs the `kodel` CLI
+    src/cli_link.rs         the `kodel` command in the PATH
     src/error.rs            the error every command returns
     tests/                  commands through the real IPC and permissions, with fake `kodel` programs
     deny.toml               licenses and sources of the Rust crates (cargo-deny)
@@ -54,9 +59,69 @@ the keychain and the updater are added with the work that needs them, not before
 
 ### Which `kodel`
 
-`src/kodel.rs` takes, in order: the program named by `KODEL_DESKTOP_KODEL`, the one in the app bundle (when
-the bundle carries Node and `kodel.js`, a later step), the first `kodel` on the `PATH`. A call has a timeout
+`src/kodel.rs` takes, in order: the program named by `KODEL_DESKTOP_KODEL`, the one the app bundle carries
+(`<resources>/kodel/bin/kodel`, below), the first `kodel` on the `PATH`. A development build (`bun run dev`,
+`cargo build`) carries none and takes the one on the `PATH`. A call has a timeout
 (10 s by default) and its process is killed when it is dropped.
+
+## The kodel the app carries
+
+A bundle carries its own `kodel`, so the app, the command line, the TUI and the daemon are one version and the
+person needs no Node of their own. `bun run build` passes `src-tauri/tauri.bundle.json` to `tauri build`; its
+`beforeBuildCommand` runs `scripts/prepare-kodel.ts`, which assembles `src-tauri/kodel-bundle/`, and its
+`bundle.resources` copies that folder to `<resources>/kodel`: `Kodel.app/Contents/Resources/kodel` on macOS,
+`/usr/lib/Kodel/kodel` in the deb, `$APPDIR/usr/lib/Kodel/kodel` in the AppImage. A plain `cargo build` or
+`cargo test` does not need it, so the Rust checks download nothing.
+
+```
+kodel/
+  bin/kodel        the launcher: follows a link back to itself, then `exec bin/node lib/kodel.js "$@"`
+  bin/node         Node, from the official release tarball
+  lib/kodel.js     the single-file build of packages/cli (`bun run build` there), and kodel-hook.js
+  lib/package.json `"type": "module"`
+  lib/node_modules/@lydell/node-pty, node-pty-<os>-<arch>
+  LICENSE.node     Node's LICENSE as released: its MIT license and the notices of everything it bundles
+  manifest.json    the target, the versions and where each piece came from
+```
+
+- **Node** is the version pinned in `kodel-bundle.json` (now 24.23.0, an LTS line; kodel needs >= 22.19),
+  for the Rust target being built (`TAURI_ENV_TARGET_TRIPLE`, else the host): `aarch64`/`x86_64` of
+  `apple-darwin` and `unknown-linux-gnu`. The `.tar.gz` comes from `nodejs.org/dist` and must match the sha256
+  pinned there; the hashes are taken once from the release's `SHASUMS256.txt` (check its signature) and never
+  from what is downloaded with the tarball. Only `bin/node` and `LICENSE` are kept: no npm, npx, corepack or
+  headers. Node's license is MIT; its `LICENSE` file also carries the licenses of the code Node includes (all
+  permissive), and it ships beside the binary as released.
+- **node-pty** (`@lydell/node-pty`, MIT, the version packages/cli depends on) and its binary package for the
+  target come from the npm registry and must match the `integrity` that `bun.lock` records. `kodel.js` finds it
+  through `createRequire(import.meta.url)`, that is in `lib/node_modules`, as an npm install would.
+- Downloads are kept in `apps/desktop/.cache/downloads` (or `KODEL_DESKTOP_DOWNLOADS`) and checked again on every
+  use; CI caches that folder.
+- **Size**: about 120 MB more unpacked (Node 117 MB, kodel.js 3.7 MB, node-pty 0.2 MB), about 45 MB in a
+  compressed AppImage or deb.
+
+To move Node up: change `node.version` and the four hashes in `kodel-bundle.json` and say so in the release
+notes. The smoke check runs the bundled kodel, so a Node that cannot run it fails there.
+
+The macOS build is unsigned: Node's binary keeps the signature of the Node project, the app has none yet.
+
+## The `kodel` command
+
+"Install the kodel command" (`install_cli_command`; `cli_command_status` says where it is and whose it is) puts a
+`kodel` in the PATH that runs the kodel of the app, like VS Code's `code`:
+
+| | where | what | rights |
+|---|---|---|---|
+| macOS | `/usr/local/bin/kodel` | a link to `Kodel.app/Contents/Resources/kodel/bin/kodel` | when the folder is not writable, macOS asks for an administrator's password (`osascript ... with administrator privileges`, the paths passed as arguments); the app never sees it. Closing the dialog is `CLI_CANCELLED` |
+| Linux, deb | `~/.local/bin/kodel` | a link to `/usr/lib/Kodel/kodel/bin/kodel` | none |
+| Linux, AppImage | `~/.local/bin/kodel` | a script that runs `<the AppImage> --kodel "$@"` (the image is mounted only while it runs, so a link into it would break); `--kodel` makes the app's binary `exec` its bundled kodel instead of opening a window | none |
+
+A `kodel` that is already there is replaced only if it is ours: a link to a launcher (it carries the line
+`# kodel-desktop: launcher`, or it is a dangling link to `.../kodel/bin/kodel` of an app that was moved or
+removed) or the AppImage script (`# kodel-desktop: appimage`). Anything else, such as the `kodel` of an npm
+install, is `CLI_CONFLICT` and nothing changes; the UI then asks the person and calls again with `replace: true`.
+A folder named `kodel` is never replaced. The answer says whether the folder is in the PATH (`in_path`): on
+Ubuntu `~/.local/bin` joins the PATH at the next login when it did not exist before. A development build has no
+bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later step.
 
 ## Building
 
@@ -72,7 +137,8 @@ From `apps/desktop`:
 ```bash
 bun run build:web     # the frontend into dist/ (the Rust build embeds it, so run it before cargo)
 bun run dev           # the app, built in debug
-bun run build         # release bundles: .app on macOS, .deb and AppImage on Linux
+bun run build         # release bundles: .app on macOS, .deb and AppImage on Linux, each with its kodel
+bun run prepare-kodel # only assemble src-tauri/kodel-bundle/ (downloads Node and node-pty the first time)
 ```
 
 Where there is no FUSE (containers, CI runners), set `APPIMAGE_EXTRACT_AND_RUN=1` for `bun run build`: the
@@ -87,11 +153,11 @@ follows.
 
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
-| Rust unit | parsing, finding `kodel`, the runner (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the placeholder | `bun run test` (also part of `bun test` at the root) |
+| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`) | `bun run test:rust` |
+| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the placeholder; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
 | End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, refuses a call it was not granted | see below |
-| Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code | `bun run smoke` after `bun run build` |
+| Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
 
