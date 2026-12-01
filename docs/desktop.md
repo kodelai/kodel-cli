@@ -1,7 +1,7 @@
 # The desktop app (`apps/desktop`)
 
 The desktop app is a [Tauri 2](https://tauri.app) shell around the same `kodel` the command line runs. Rust
-owns only what a browser cannot do: the window, and later the tray, system notifications, the keychain
+owns only what a browser cannot do: the window, the tray, system notifications, and later the keychain
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
 calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript and
 will come from the shared UI package (`packages/ui`) that the web UI uses too. Until it exists, the window
@@ -16,6 +16,7 @@ signed yet.
 apps/desktop/
   index.html, src/main.ts   the frontend entry; mounts the UI (now: src/placeholder.ts)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
+  src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
   build.ts                  Bun.build of the frontend into dist/
   test/                     TypeScript unit tests (bun test)
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
@@ -29,14 +30,16 @@ apps/desktop/
     src/lib.rs              `configure` (commands, state, plugins) and `run`
     src/commands/           one file per command
     src/kodel.rs            finds and runs the `kodel` CLI
+    src/tray.rs             the tray icon, its menu and what closing the window does
     src/error.rs            the error every command returns
     tests/                  commands through the real IPC and permissions, with fake `kodel` programs
     deny.toml               licenses and sources of the Rust crates (cargo-deny)
 ```
 
 The logic lives in the library so the tests build the same app as `main.rs` does: `configure` takes the
-builder, `run` passes the real one and the tests pass `tauri::test::mock_builder()`. Modules for the tray,
-the keychain and the updater are added with the work that needs them, not before.
+builder, `run` passes the real one and the tests pass `tauri::test::mock_builder()`. What the mock runtime
+cannot have (the tray icon, the window's close handler) is added in `run` only. Modules for the keychain and
+the updater are added with the work that needs them, not before.
 
 ## The boundary between Rust and TypeScript
 
@@ -57,6 +60,51 @@ the keychain and the updater are added with the work that needs them, not before
 `src/kodel.rs` takes, in order: the program named by `KODEL_DESKTOP_KODEL`, the one in the app bundle (when
 the bundle carries Node and `kodel.js`, a later step), the first `kodel` on the `PATH`. A call has a timeout
 (10 s by default) and its process is killed when it is dropped.
+
+## Notifications and the tray
+
+The desktop tells the person when something waits for them (a gate, a pause) even while its window is hidden.
+What triggers it comes from the node layer; the shell only gives the screens two commands:
+
+- **`notify(title, body)`**: a system notification, through the `tauri-plugin-notification` crate called from Rust.
+  The window is granted no permission of the plugin: its narrowest one, `allow-notify`, takes every option of a
+  notification (an icon path, a sound, actions) unchecked. The app's own command takes two strings and refuses,
+  with `NOTIFY_INVALID`, an empty title, a title over 120 or a body over 1000 characters, and any control
+  character (a line break is allowed in the body). `src/platform.ts` cleans and cuts what it sends to those
+  limits, so text from a node never makes it refuse; a failure is logged, never shown.
+- **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
+  beside the icon, `99+` above 99) shows it when it is not 0.
+
+The tray icon has a menu: open the window, quit. Closing the main window does not quit the app:
+
+| | Closing the window | Bringing it back |
+|---|---|---|
+| macOS | hides it; the icon stays in the menu bar and the Dock | the tray menu, or a click on the Dock icon |
+| Linux with a tray host (KDE, most panels, GNOME with the AppIndicator extension) | hides it | the tray menu (a click on the icon itself is not reported by AppIndicator) |
+| Linux without one (plain GNOME) | minimizes it: a hidden window could not be reached again | the taskbar or the dock |
+
+On Linux the icon is an AppIndicator (libayatana-appindicator, loaded at run time); whether a tray host is running
+is asked on D-Bus (the owner of `org.kde.StatusNotifierWatcher`) each time the window is closed. The library
+is required: the app does not start without it (`libappindicator` panics when it cannot load it). The `.deb`
+depends on it and the AppImage carries it.
+
+**Permission.** macOS asks the person once whether the app may notify. On desktop the plugin cannot ask or read
+that answer (it always reports "granted"): a refused notification is dropped by the system without an error.
+So a notification is only a hint: the tray and the window show what waits whatever the person answered. A debug
+build notifies as Terminal (it has no bundle of its own); a bundle notifies as `ai.kodel.desktop`.
+
+The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform.ts`: `notify` sends through the
+command above (the `runId` of a note is not used yet: opening the run from a click comes with the node layer), and
+`openInTerminal` is not offered yet, so the screens show no control for it.
+
+### Dependencies
+
+- `tauri-plugin-notification` 2.8.1 (Apache-2.0 OR MIT), the official plugin: `notify-rust` (MIT OR Apache-2.0),
+  on macOS `mac-notification-sys`, on Linux `zbus` 5 (MIT, D-Bus in pure Rust). `notify-rust` is held at 4.18 in
+  `Cargo.lock`: 4.19 moved to `zbus` 6, a second copy of the D-Bus stack.
+- `zbus` 5 on Linux, named directly for the tray host check; already in the tree through the plugin.
+- The `tray-icon` feature of `tauri` (`tray-icon`, `libappindicator`: MIT OR Apache-2.0). It needs
+  `libayatana-appindicator3` on Linux at run time and its headers to build.
 
 ## Building
 
@@ -87,13 +135,16 @@ follows.
 
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
-| Rust unit | parsing, finding `kodel`, the runner (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the placeholder | `bun run test` (also part of `bun test` at the root) |
-| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, refuses a call it was not granted | see below |
+| Rust unit | parsing, finding `kodel`, the runner, the checks of `notify`, the tray's text and close action (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`) | `bun run test:rust` |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the placeholder | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
+
+No test sees a notification on the screen or reads the tray icon: the tests check what reaches the system's
+API, and the smoke check and the e2e tests start the real app with its tray.
 
 ### End-to-end
 

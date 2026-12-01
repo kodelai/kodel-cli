@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "What the main window may call. Nothing else is granted: add a permission here only for a command or plugin API the window needs (docs/desktop.md).",
   "windows": ["main"],
-  "permissions": ["allow-kodel-version"]
+  "permissions": ["allow-kodel-version", "allow-notify", "allow-tray-set-waiting"]
 }

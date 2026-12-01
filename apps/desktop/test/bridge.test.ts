@@ -1,7 +1,7 @@
 import "./setup-window.ts";
 import { afterEach, expect, test } from "bun:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { isCommandError, kodelVersion } from "../src/bridge.ts";
+import { isCommandError, kodelVersion, notify, traySetWaiting } from "../src/bridge.ts";
 
 afterEach(() => clearMocks());
 
@@ -33,4 +33,32 @@ test("any other rejection becomes a BRIDGE_ERROR", async () => {
     code: "BRIDGE_ERROR",
     message: "Command kodel_version not allowed by ACL",
   });
+});
+
+test("notify sends the title and the body to the notify command", async () => {
+  const calls: [string, unknown][] = [];
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args]);
+    return null;
+  });
+  await notify("Gate: review", "Run r1 waits for you");
+  expect(calls).toEqual([["notify", { title: "Gate: review", body: "Run r1 waits for you" }]]);
+});
+
+test("a refused notification comes back as NOTIFY_INVALID", async () => {
+  mockIPC(() => {
+    throw { code: "NOTIFY_INVALID", message: "a notification needs a title" };
+  });
+  const error = await notify("", "x").catch((e: unknown) => e);
+  expect(error).toEqual({ code: "NOTIFY_INVALID", message: "a notification needs a title" });
+});
+
+test("traySetWaiting sends the count to tray_set_waiting", async () => {
+  const calls: [string, unknown][] = [];
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args]);
+    return null;
+  });
+  await traySetWaiting(3);
+  expect(calls).toEqual([["tray_set_waiting", { count: 3 }]]);
 });

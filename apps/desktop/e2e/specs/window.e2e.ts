@@ -25,4 +25,41 @@ describe("the main window", () => {
     });
     expect(error).not.toBe("allowed");
   });
+
+  it("sets the waiting count of the tray", async () => {
+    expect(await call("tray_set_waiting", { count: 2 })).toBe("ok");
+    expect(await call("tray_set_waiting", { count: 0 })).toBe("ok");
+  });
+
+  it("refuses a notification without a title", async () => {
+    // A valid one would show a real notification on the machine that runs the tests.
+    expect(await call("notify", { title: "", body: "x" })).toContain("NOTIFY_INVALID");
+  });
+
+  it("is granted none of the notification plugin's own API", async () => {
+    expect(await call("plugin:notification|notify", { options: { title: "t" } })).toContain(
+      "not allowed",
+    );
+  });
 });
+
+/** Calls `cmd` through the IPC of the page: "ok" if it resolves, else its error as text. */
+async function call(cmd: string, args: Record<string, unknown>): Promise<string> {
+  return browser.executeAsync(
+    (cmd: string, args: Record<string, unknown>, done: (result: string) => void) => {
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      internals.invoke(cmd, args).then(
+        () => done("ok"),
+        (e: unknown) => done(typeof e === "string" ? e : JSON.stringify(e)),
+      );
+    },
+    cmd,
+    args,
+  );
+}

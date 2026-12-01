@@ -4,21 +4,31 @@
 pub mod commands;
 pub mod error;
 pub mod kodel;
+pub mod tray;
 
 use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, Runtime};
+use tauri::{Manager, Runtime, WindowEvent};
 
+use crate::commands::notify::Notifications;
 use crate::kodel::Kodel;
+use crate::tray::{CloseAction, Waiting};
 
 /// How long `--smoke` waits for the main window to load before it fails.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Adds every command, state and plugin of the app to `builder`: `run` passes the real builder, the tests
-/// `tauri::test::mock_builder()`.
+/// `tauri::test::mock_builder()`. A test that must not show notifications calls
+/// [`Notifications::record`] on the built app's state. The tray icon is not made here but in [`run`]:
+/// the mock runtime has none.
 pub fn configure<R: Runtime>(builder: tauri::Builder<R>, kodel: Kodel) -> tauri::Builder<R> {
-    let builder = builder.manage(kodel).invoke_handler(commands::handler());
+    let builder = builder
+        .manage(kodel)
+        .manage(Notifications::default())
+        .manage(Waiting::default())
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(commands::handler());
     #[cfg(feature = "e2e")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     builder
@@ -28,7 +38,24 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>, kodel: Kodel) -> tauri:
 /// within [`SMOKE_TIMEOUT`]: the check that a built bundle starts and finds its frontend.
 pub fn run() {
     let smoke = std::env::args().any(|arg| arg == "--smoke");
-    let mut builder = configure(tauri::Builder::default(), Kodel::from_env());
+    let mut builder = configure(tauri::Builder::default(), Kodel::from_env())
+        .setup(|app| {
+            if let Err(e) = tray::create(app.handle()) {
+                eprintln!("kodel-desktop: no tray icon: {e}");
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                api.prevent_close();
+                let _ = match tray::close_action(tray::tray_shown(window.app_handle())) {
+                    CloseAction::Hide => window.hide(),
+                    CloseAction::Minimize => window.minimize(),
+                };
+            }
+        });
     if smoke {
         // Started before the app, so it also ends a start that hangs before the event loop runs.
         std::thread::spawn(|| {
@@ -44,6 +71,13 @@ pub fn run() {
         });
     }
     builder
-        .run(tauri::generate_context!())
-        .expect("error while running the Kodel desktop app");
+        .build(tauri::generate_context!())
+        .expect("error while building the Kodel desktop app")
+        .run(|_app, _event| {
+            // macOS: a click on the Dock icon of an app whose window is hidden.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main_window(_app);
+            }
+        });
 }
