@@ -1,72 +1,95 @@
-// The window against the fake `/v1` node (`test/fake-node.ts`): the node in the shared screens, and each state
-// the node can be in. The spec changes the node's mode through its test handle.
-import { $, browser, expect } from "@wdio/globals";
+// The window against the fake `/v1` node on a unix socket (`test/fake-node.ts`): every call and the node's stream go
+// through the Rust shell (`node_fetch`, `node_stream_open`), as they do against a real node. The spec changes the
+// node's mode through its test handle on the same socket, and reloads the window where the shell's own check of the
+// node is what is shown.
+import { $, $$, browser, expect } from "@wdio/globals";
+import {
+  FAKE_PROJECTS,
+  type FakeMode,
+  type FakeProject,
+  setFakeNode,
+} from "../../test/fake-node.ts";
 
-const nodeUrl = () => {
-  const url = process.env.KODEL_DESKTOP_NODE;
-  if (!url) throw new Error("wdio.conf.ts starts the fake node and sets KODEL_DESKTOP_NODE");
-  return url;
+const socket = () => {
+  const path = process.env.KODEL_DESKTOP_NODE_SOCKET;
+  if (!path)
+    throw new Error("wdio.conf.ts starts the fake node and sets KODEL_DESKTOP_NODE_SOCKET");
+  return path;
 };
 
-async function setNode(change: { mode?: string; token?: string }) {
-  const res = await fetch(`${nodeUrl()}/__test`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(change),
-  });
-  if (!res.ok) throw new Error(`the fake node refused ${JSON.stringify(change)}`);
-}
+const setNode = (change: { mode?: FakeMode; projects?: FakeProject[] }) =>
+  setFakeNode(socket(), change);
 
 const nodeState = () => $("#node-state");
 
-async function retry() {
-  await $("#node-retry").click();
-}
-
-describe("the node", () => {
+describe("the node over its socket", () => {
   after(async () => {
-    await setNode({ mode: "ok", token: process.env.KODEL_DESKTOP_NODE_TOKEN });
+    await setNode({ mode: "ok", projects: FAKE_PROJECTS });
   });
 
-  it("shows the node in the shared screens: the runs of its projects and what waits", async () => {
+  it("shows the node's projects and runs in the shared screens", async () => {
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
+    await expect($$("section.project")).toBeElementsArrayOfSize(3);
     await expect($("a.row*=Add a --json flag")).toBeDisplayed();
     await expect($("a.row*=Fix the login timeout")).toBeDisplayed();
-    // One run of `etude` waits for a person: the shared screens title the window with it.
+    // The node's stream reached the screens through the shell.
+    await expect($(".live.on")).toBeExisting();
+    // One run waits for a person: the inbox says so.
     await expect(browser).toHaveTitle("(1) Kodel");
   });
 
-  it("says when the node is not running", async () => {
+  it("keeps the screens current from the node's stream", async () => {
+    await setNode({
+      projects: [...FAKE_PROJECTS, { id: "added", state: "idle", serve: false }],
+    });
+    await expect($$("section.project")).toBeElementsArrayOfSize(4);
+    await setNode({ projects: FAKE_PROJECTS });
+    await expect($$("section.project")).toBeElementsArrayOfSize(3);
+  });
+
+  it("says when the node is not running, and finds it again by itself", async () => {
+    // The node's stream ends: the shell, watching it, checks the node again.
     await setNode({ mode: "down" });
     await expect(nodeState()).toHaveAttribute("data-state", "unreachable");
+    await expect(nodeState()).toHaveText(expect.stringContaining("node.sock"));
+    await setNode({ mode: "ok" });
+    // Asked again every few seconds, without a click.
+    await expect(nodeState()).toHaveAttribute("data-state", "ready");
+    await expect($("a.row*=Add a --json flag")).toBeDisplayed();
+    await expect($(".live.on")).toBeExisting();
   });
 
-  it("finds the node again by itself, and says it speaks another API version", async () => {
+  it("says the node is not running when nothing answers on its socket at start", async () => {
+    await setNode({ mode: "down" });
+    // A new start of the window: the shell checks the node again.
+    await browser.refresh();
+    await expect(nodeState()).toHaveAttribute("data-state", "unreachable");
+    await expect(nodeState()).toHaveText(expect.stringContaining("node.sock"));
+    await setNode({ mode: "ok" });
+    // Asked again every few seconds, without a click.
+    await expect(nodeState()).toHaveAttribute("data-state", "ready");
+  });
+
+  it("says the node speaks another API version", async () => {
     await setNode({ mode: "other-version" });
+    await browser.refresh();
     await expect(nodeState()).toHaveAttribute("data-state", "api_mismatch");
     await expect($("#node-api-detail")).toHaveText(expect.stringContaining("version 2"));
-  });
-
-  it("calls a node without the Kodel-Api header another API too", async () => {
     await setNode({ mode: "no-header" });
-    await retry();
+    await $("#node-retry").click();
     await expect($("#node-api-detail")).toHaveText(
       expect.stringContaining("does not say which version"),
     );
   });
 
-  it("says the device is not signed in when the node refuses its token", async () => {
-    await setNode({ mode: "ok", token: "kt_another_device" });
-    await retry();
-    await expect(nodeState()).toHaveAttribute("data-state", "signed_out");
-    await expect(nodeState()).toHaveText(expect.stringContaining("did not accept"));
-  });
-
-  it("shows the projects again once the node lets the device in", async () => {
-    await setNode({ token: process.env.KODEL_DESKTOP_NODE_TOKEN });
-    await retry();
+  it("says a node that does not take its socket as the way in is an older kodel", async () => {
+    await setNode({ mode: "not-local" });
+    await $("#node-retry").click();
+    await expect(nodeState()).toHaveAttribute("data-state", "error");
+    await expect(nodeState()).toHaveText(expect.stringContaining("Update kodel"));
+    await setNode({ mode: "ok" });
+    await $("#node-retry").click();
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
-    // The window counts what waits for a person across the node's projects.
     await expect(browser).toHaveTitle("(1) Kodel");
   });
 });

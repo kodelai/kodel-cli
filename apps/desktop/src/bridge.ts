@@ -1,6 +1,6 @@
 // The one place the frontend names the commands of the Rust shell (src-tauri/src/commands). Every command
 // gets a typed wrapper here; the UI imports these, never `invoke` itself.
-import { invoke } from "@tauri-apps/api/core";
+import { type Channel, invoke } from "@tauri-apps/api/core";
 
 /** What every command rejects with, as `src-tauri/src/error.rs` serializes it. */
 export interface CommandError {
@@ -41,15 +41,69 @@ export function kodelVersion(): Promise<KodelVersion> {
 }
 
 export interface NodeConfig {
-  /** The node's origin, `http(s)://host:port`. */
-  address: string;
-  /** A device token from the environment (a stand-in until the sign-in is decided), or `null`. */
-  token: string | null;
+  /** The node's unix socket, `<state base>/run/node.sock` unless `KODEL_DESKTOP_NODE_SOCKET` names another. */
+  socket: string;
 }
 
-/** Which node the window talks to (`src-tauri/src/commands/node_config.rs`). */
+/** Which node the window talks to (`src-tauri/src/commands/node_config.rs`); `BAD_NODE_SOCKET` when it cannot be placed. */
 export function nodeConfig(): Promise<NodeConfig> {
   return call<NodeConfig>("node_config");
+}
+
+/** A header as it crosses the bridge: `[name, value]`. */
+export type HeaderPair = [string, string];
+
+export interface NodeFetchRequest {
+  method: string;
+  /** The path with its query; only the node's paths for a device are sent (`src-tauri/src/node/routes.rs`). */
+  path: string;
+  headers?: HeaderPair[];
+  body?: string;
+  timeoutMs?: number;
+}
+
+export interface NodeFetchAnswer {
+  status: number;
+  headers: HeaderPair[];
+  body: string;
+}
+
+/**
+ * One call to the node over its unix socket (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401,
+ * 404) are answers; the command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`,
+ * `NODE_PATH_REFUSED`, `NODE_REQUEST_INVALID` or `BAD_NODE_SOCKET`.
+ */
+export function nodeFetch(request: NodeFetchRequest): Promise<NodeFetchAnswer> {
+  return call<NodeFetchAnswer>("node_fetch", { request });
+}
+
+/** What the body of a stream sends on its channel (`src-tauri/src/commands/node_stream.rs`). */
+export type NodeStreamMessage =
+  | { kind: "chunk"; text: string }
+  | { kind: "end" }
+  | { kind: "error"; code: string; message: string };
+
+export interface NodeStreamAnswer {
+  id: number;
+  status: number;
+  headers: HeaderPair[];
+}
+
+/**
+ * Opens a stream of the node; resolves with the head of its answer, while the body comes on `channel` (possibly
+ * before this resolves). Close it with `nodeStreamClose`.
+ */
+export function nodeStreamOpen(
+  path: string,
+  headers: HeaderPair[],
+  channel: Channel<NodeStreamMessage>,
+): Promise<NodeStreamAnswer> {
+  return call<NodeStreamAnswer>("node_stream_open", { path, headers, channel });
+}
+
+/** Stops a stream; closing one that is not open is no error. */
+export function nodeStreamClose(id: number): Promise<void> {
+  return call<void>("node_stream_close", { id });
 }
 
 /** The `kodel` command in the PATH, as `src-tauri/src/cli_link.rs` sees it. */

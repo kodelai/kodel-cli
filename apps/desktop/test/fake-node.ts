@@ -1,27 +1,31 @@
 /**
- * A fake Kodel node of the `/v1` API (TASK-JEGN), for the unit tests of the node layer and the end-to-end tests
- * of the window. It holds to the plan of that API as far as these screens use it; it is not the node and checks
- * nothing of the node's own work.
+ * A fake Kodel node of the `/v1` API (TASK-JEGN) on a unix socket, as the node listens for the local sign-in
+ * (TASK-E63M), for the unit tests of the node layer and the end-to-end tests of the window. It holds to that API
+ * as far as these screens use it; it is not the node and checks nothing of the node's own work.
  *
+ * - it listens on `<dir>/node.sock` in a temporary folder of its own; a request on the socket is the local
+ *   person, so nothing asks for a device or a token;
  * - every answer carries `Kodel-Api: 1`; a path under another version answers 404 `unknown_api_version`;
  * - errors are `{ ok: false, code, message }`;
- * - `GET /healthz` and `POST /v1/pair` need no device; everything else under `/v1` wants
- *   `Authorization: Bearer <token>`;
- * - `GET /v1/node`, `/v1/projects`, `/v1/inbox`, and the stream `/v1/events` (`event: node` with the projects,
- *   `event: runs` with one project's runs);
- * - per project, what the shared screens ask of it here: `me` and `runs`.
- *
- * The webview is another origin than the node, so the node answers CORS, preflights included, and exposes
- * `Kodel-Api`: a real node must do the same for the desktop to work (`docs/desktop.md`).
+ * - `GET /healthz`, `/v1/node`, `/v1/projects`, `/v1/inbox`, the stream `/v1/events` (`event: node` with the projects,
+ *   `event: runs`), and per project `me` and `runs`.
  *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
- * without `Kodel-Api` (an older kodel), `other-version` speaks version 2. The tests change it with `POST /__test`
- * (a body of `{ mode?, token?, projects? }`) or, in the same process, through the returned handle.
+ * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
+ * that does not take its socket as the way in). The tests change it with `POST /__test` over the socket (a body of
+ * `{ mode?, projects? }`, see `setFakeNode`) or, in the same process, through the returned handle.
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-export type FakeMode = "ok" | "down" | "no-header" | "other-version";
+export type FakeMode = "ok" | "down" | "no-header" | "other-version" | "not-local";
 
 export interface FakeProject {
   id: string;
@@ -43,16 +47,13 @@ export interface FakeSession {
 }
 
 export interface FakeNodeOptions {
-  token?: string;
   mode?: FakeMode;
   projects?: FakeProject[];
-  /** The port to listen on; 0 (the default) takes a free one. */
-  port?: number;
 }
 
 export interface FakeNode {
-  url: string;
-  token: string;
+  /** The node's socket. */
+  socket: string;
   mode: FakeMode;
   projects: FakeProject[];
   sessions: Map<string, FakeSession[]>;
@@ -62,8 +63,6 @@ export interface FakeNode {
   emitNode(): void;
   close(): Promise<void>;
 }
-
-export const FAKE_TOKEN = "kt_fake_device_token";
 
 export const FAKE_PROJECTS: FakeProject[] = [
   { id: "etude", state: "active", serve: true, serving_since: 1_764_590_000_000 },
@@ -102,7 +101,7 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
 function me(project: string) {
   return {
     ok: true,
-    device: { id: "dev-1", name: "Desktop test" },
+    device: { id: "local", name: "This computer" },
     project,
     source: "project",
     canDecide: false,
@@ -133,9 +132,9 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
   const streams = new Set<ServerResponse>();
   let eventId = 0;
 
+  const dir = mkdtempSync(join(tmpdir(), "kfn-"));
   const state = {
-    url: "",
-    token: options.token ?? FAKE_TOKEN,
+    socket: join(dir, "node.sock"),
     mode: options.mode ?? ("ok" as FakeMode),
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
@@ -145,13 +144,6 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     eventId += 1;
     res.write(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
-  /** What waits for a person across the projects: one `gate` entry for each waiting run. */
-  const inboxOf = () =>
-    [...state.sessions].flatMap(([project, list]) =>
-      list
-        .filter((r) => r.status === "waiting")
-        .map((r) => ({ project, kind: "gate", run_id: r.id, title: r.title })),
-    );
   const runsOf = (project: string) => ({
     project,
     sessions: state.sessions.get(project) ?? [],
@@ -173,11 +165,16 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (path === "/__test" && req.method === "POST") {
       const body = (await readBody(req)) as Partial<typeof state> | undefined;
       if (body?.mode) state.mode = body.mode;
-      if (body?.token) state.token = body.token;
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
-      for (const s of streams) send(s, "node", { projects: state.projects });
+      if (state.mode === "down") {
+        // A node that went away takes its open streams with it.
+        for (const s of streams) s.destroy();
+        streams.clear();
+      } else {
+        for (const s of streams) send(s, "node", { projects: state.projects });
+      }
       return;
     }
 
@@ -186,21 +183,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       return;
     }
 
-    const origin = req.headers.origin;
-    const headers: Record<string, string> = {
-      ...(state.mode === "no-header"
-        ? {}
-        : { "kodel-api": state.mode === "other-version" ? "2" : "1" }),
-      ...(origin
-        ? {
-            "access-control-allow-origin": origin,
-            "access-control-allow-headers": "authorization, content-type, last-event-id",
-            "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-            "access-control-expose-headers": "Kodel-Api",
-            vary: "Origin",
-          }
-        : {}),
-    };
+    const headers: Record<string, string> =
+      state.mode === "no-header" ? {} : { "kodel-api": state.mode === "other-version" ? "2" : "1" };
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { ...headers, "content-type": "application/json" });
       res.end(JSON.stringify(body));
@@ -208,11 +192,6 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     const fail = (status: number, code: string, message: string) =>
       json(status, { ok: false, code, message });
 
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, headers);
-      res.end();
-      return;
-    }
     if (path === "/healthz" && req.method === "GET") return json(200, { ok: true });
 
     const version = /^\/v(\d+)(\/|$)/.exec(path);
@@ -224,11 +203,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         `This node does not speak API version ${version[1]}.`,
       );
     }
-    if (path === "/v1/pair" && req.method === "POST") {
-      return fail(400, "bad_code", "This pairing code is not valid.");
-    }
-    if (req.headers.authorization !== `Bearer ${state.token}`) {
-      return fail(401, "unauthorized", "This device is not signed in.");
+    if (state.mode === "not-local") {
+      return fail(401, "not_paired", "This device is not paired.");
     }
 
     if (req.method === "GET" && path === "/v1/node") {
@@ -237,8 +213,14 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (req.method === "GET" && path === "/v1/projects") {
       return json(200, { ok: true, projects: state.projects });
     }
-    if (req.method === "GET" && path === "/v1/inbox")
-      return json(200, { ok: true, entries: inboxOf() });
+    if (req.method === "GET" && path === "/v1/inbox") {
+      const entries = state.projects.flatMap((p) =>
+        (state.sessions.get(p.id) ?? [])
+          .filter((s) => s.status === "waiting")
+          .map((s) => ({ project: p.id, kind: "gate", run_id: s.id, title: s.title })),
+      );
+      return json(200, { ok: true, entries });
+    }
     if (req.method === "GET" && path === "/v1/events") {
       res.writeHead(200, {
         ...headers,
@@ -268,9 +250,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     return fail(404, "not_found", `No route ${req.method} ${path}.`);
   }
 
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  state.url = `http://127.0.0.1:${port}`;
+  await new Promise<void>((resolve) => server.listen(state.socket, resolve));
 
   return Object.assign(state, {
     emitRuns(project: string) {
@@ -284,11 +264,40 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       streams.clear();
       // Bun's server may already count itself closed once its connections are gone; that is closed enough.
       return new Promise<void>((resolve, reject) => {
-        server.close((e) =>
-          e && (e as { code?: string }).code !== "ERR_SERVER_NOT_RUNNING" ? reject(e) : resolve(),
-        );
+        server.close((e) => {
+          rmSync(dir, { recursive: true, force: true });
+          e && (e as { code?: string }).code !== "ERR_SERVER_NOT_RUNNING" ? reject(e) : resolve();
+        });
         server.closeAllConnections();
       });
     },
+  });
+}
+
+/** Changes a fake node in another process (the e2e specs) through its test handle, over its socket. */
+export function setFakeNode(
+  socket: string,
+  change: { mode?: FakeMode; projects?: FakeProject[] },
+): Promise<void> {
+  const body = JSON.stringify(change);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        socketPath: socket,
+        path: "/__test",
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () =>
+          res.statusCode === 200
+            ? resolve()
+            : reject(new Error(`the fake node refused ${body}: ${res.statusCode}`)),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
   });
 }

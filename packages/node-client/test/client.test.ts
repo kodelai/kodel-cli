@@ -15,11 +15,11 @@ interface Seen {
 }
 
 /** A fetch that records each call and answers JSON. */
-function recorder(answer: () => Response = () => Response.json({ ok: true })) {
+function recorder(answer: (url: string) => Response = () => Response.json({ ok: true })) {
   const seen: Seen[] = [];
   const fetch: Fetch = async (url, init) => {
     seen.push({ url, init });
-    return answer();
+    return answer(url);
   };
   return { seen, fetch };
 }
@@ -221,6 +221,46 @@ describe("event streams", () => {
     expect(headersOf(seen[0]).get("accept")).toBe("text/event-stream");
     expect(got).toEqual(["open", 'sessions {"a":1}', "plain", "error"]);
     expect(client.canStream).toBe(true);
+  });
+});
+
+describe("a transport that is the way in", () => {
+  test("sends no token and no cookie, and reads the streams over its fetch", async () => {
+    const { seen, fetch } = recorder((url) =>
+      url.endsWith("/v1/events")
+        ? new Response("event: runs\ndata: {}\n\n", {
+            headers: { "content-type": "text/event-stream" },
+          })
+        : Response.json({ ok: true, projects: [] }),
+    );
+    const client = createNodeClient({
+      baseUrl: "http://kodel.node",
+      auth: { kind: "transport" },
+      fetch,
+      EventSource: undefined,
+    });
+    expect(client.canStream).toBe(true);
+    await client.projects();
+    const got: string[] = [];
+    let stream: { close(): void } | undefined;
+    await new Promise<void>((resolve) => {
+      stream = client.nodeEvents({
+        error: () => {
+          stream?.close();
+          resolve();
+        },
+        events: { runs: (d) => got.push(d) },
+      });
+    });
+    expect(got).toEqual(["{}"]);
+    for (const s of seen) {
+      expect(s.init?.credentials).toBe("omit");
+      expect(headersOf(s).get("authorization")).toBeNull();
+    }
+    expect(seen.map((s) => s.url)).toEqual([
+      "http://kodel.node/v1/projects",
+      "http://kodel.node/v1/events",
+    ]);
   });
 });
 

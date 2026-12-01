@@ -6,6 +6,9 @@
   "permissions": [
     "allow-kodel-version",
     "allow-node-config",
+    "allow-node-fetch",
+    "allow-node-stream-open",
+    "allow-node-stream-close",
     "allow-cli-command-status",
     "allow-install-cli-command",
     "allow-notify",

@@ -30,7 +30,22 @@ pub const KODEL_NOT_FOUND: &str = "KODEL_NOT_FOUND";
 pub const KODEL_FAILED: &str = "KODEL_FAILED";
 pub const KODEL_TIMEOUT: &str = "KODEL_TIMEOUT";
 pub const KODEL_BAD_OUTPUT: &str = "KODEL_BAD_OUTPUT";
-pub const BAD_NODE_ADDRESS: &str = "BAD_NODE_ADDRESS";
+/// The node's socket cannot be placed (a relative path in the environment, no home folder).
+pub const BAD_NODE_SOCKET: &str = "BAD_NODE_SOCKET";
+/// Nothing listens on the node's socket, or the connection was refused.
+pub const NODE_UNREACHABLE: &str = "NODE_UNREACHABLE";
+/// The node did not answer in time.
+pub const NODE_TIMEOUT: &str = "NODE_TIMEOUT";
+/// The node's answer was not HTTP, broke off, or was too large.
+pub const NODE_BAD_ANSWER: &str = "NODE_BAD_ANSWER";
+/// The window asked for a path or a method the allow-list does not hold (`src/node/routes.rs`).
+pub const NODE_PATH_REFUSED: &str = "NODE_PATH_REFUSED";
+/// A header that is not one, or a body too large.
+pub const NODE_REQUEST_INVALID: &str = "NODE_REQUEST_INVALID";
+/// The window already holds as many streams as it may.
+pub const NODE_TOO_MANY_STREAMS: &str = "NODE_TOO_MANY_STREAMS";
+/// An open stream broke off (sent on its channel, not as a command's error).
+pub const NODE_STREAM_BROKEN: &str = "NODE_STREAM_BROKEN";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";

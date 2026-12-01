@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { probeNode, toProject } from "../src/node/api.ts";
-import { environmentCredentials } from "../src/node/credentials.ts";
-import { FAKE_PROJECTS, FAKE_TOKEN, type FakeNode, startFakeNode } from "./fake-node.ts";
+import type { Fetch } from "@kodel-ai/node-client";
+import { probeNode } from "../src/node/api.ts";
+import { NODE_ORIGIN, NodeTransportError } from "../src/node/ipc-fetch.ts";
+import { type FakeNode, startFakeNode } from "./fake-node.ts";
 
 let node: FakeNode;
 beforeAll(async () => {
@@ -10,112 +11,112 @@ beforeAll(async () => {
 afterAll(() => node.close());
 beforeEach(() => {
   node.mode = "ok";
-  node.token = FAKE_TOKEN;
 });
 
-const signedIn = () => ({ address: node.url, token: FAKE_TOKEN });
+/**
+ * What the shell does for the window, in the test's own process: the call goes to the node's socket. A failure to
+ * connect becomes the shell's `NODE_UNREACHABLE`, as `node_fetch` answers it.
+ */
+const overSocket =
+  (socket: string): Fetch =>
+  async (input, init) => {
+    try {
+      return await fetch(input.replace(NODE_ORIGIN, "http://localhost"), { ...init, unix: socket });
+    } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") throw e;
+      throw new NodeTransportError("NODE_UNREACHABLE", String(e));
+    }
+  };
 
-test("a node that speaks /v1 and knows the device lists its projects", async () => {
-  const state = await probeNode(signedIn());
-  expect(state).toEqual({
+test("a node that speaks /v1 and lets the window in over its socket is ready", async () => {
+  expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "ready",
-    address: node.url,
-    projects: [
-      { id: "etude", state: "active", serve: true, servingSince: 1_764_590_000_000 },
-      { id: "notes", state: "idle", serve: false },
-      { id: "gone", state: "missing", serve: false, reason: "the folder is not there" },
-    ],
+    socket: node.socket,
   });
 });
 
-test("nothing at the address is a node that is not running", async () => {
+test("nothing on the socket is a node that is not running", async () => {
   node.mode = "down";
-  const state = await probeNode(signedIn());
+  expect((await probeNode(node.socket, overSocket(node.socket))).kind).toBe("unreachable");
+  const none = `${node.socket}.none`;
+  const state = await probeNode(none, overSocket(none));
   expect(state.kind).toBe("unreachable");
 });
 
 test("a node that does not answer in time is not running either", async () => {
-  const hangs = (_input: string, init?: RequestInit) =>
+  const hangs: Fetch = (_input, init) =>
     new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener("abort", () =>
         reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
       );
     });
-  const state = await probeNode(signedIn(), hangs, 50);
-  expect(state).toEqual({
+  expect(await probeNode("/s", hangs, 50)).toEqual({
     kind: "unreachable",
-    address: node.url,
+    socket: "/s",
     detail: "no answer within 0.05 s",
   });
 });
 
 test("an answer without Kodel-Api is another API, with no version to name", async () => {
   node.mode = "no-header";
-  expect(await probeNode(signedIn())).toEqual({
+  expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "api_mismatch",
-    address: node.url,
+    socket: node.socket,
     got: null,
   });
 });
 
 test("a node of another API version says which", async () => {
   node.mode = "other-version";
-  expect(await probeNode(signedIn())).toEqual({
+  expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "api_mismatch",
-    address: node.url,
+    socket: node.socket,
     got: "2",
   });
 });
 
+test("a node that refuses its socket as the way in is an older kodel", async () => {
+  node.mode = "not-local";
+  const state = await probeNode(node.socket, overSocket(node.socket));
+  expect(state).toMatchObject({ kind: "error", code: "not_let_in" });
+  expect(state.kind === "error" && state.message).toContain("Update kodel");
+});
+
 test("404 unknown_api_version is a mismatch even under the right header", async () => {
-  const fake = async (input: string) =>
+  const fake: Fetch = async (input) =>
     input.endsWith("/healthz")
       ? new Response('{"ok":true}', { headers: { "kodel-api": "1" } })
       : new Response('{"ok":false,"code":"unknown_api_version","message":"no"}', {
           status: 404,
           headers: { "kodel-api": "1" },
         });
-  expect((await probeNode(signedIn(), fake)).kind).toBe("api_mismatch");
-});
-
-test("without a token the device is not signed in, and nothing is asked with one", async () => {
-  const state = await probeNode({ address: node.url, token: undefined });
-  expect(state).toEqual({ kind: "signed_out", address: node.url, reason: "no_token" });
-});
-
-test("a token the node refuses is a device that is not signed in", async () => {
-  node.token = "kt_another";
-  const state = await probeNode(signedIn());
-  expect(state).toEqual({ kind: "signed_out", address: node.url, reason: "rejected" });
+  expect((await probeNode("/s", fake)).kind).toBe("api_mismatch");
 });
 
 test("an unexpected error of the node keeps its code and message", async () => {
-  const fake = async (input: string) =>
+  const fake: Fetch = async (input) =>
     input.endsWith("/healthz")
       ? new Response('{"ok":true}', { headers: { "kodel-api": "1" } })
       : new Response('{"ok":false,"code":"registry_broken","message":"cannot read"}', {
           status: 500,
           headers: { "kodel-api": "1" },
         });
-  expect(await probeNode(signedIn(), fake)).toEqual({
+  expect(await probeNode("/s", fake)).toEqual({
     kind: "error",
-    address: node.url,
+    socket: "/s",
     code: "registry_broken",
     message: "cannot read",
   });
 });
 
-test("an entry of /v1/projects that is not a project is left out", () => {
-  expect(toProject(FAKE_PROJECTS[0])).toBeDefined();
-  for (const bad of [null, 1, {}, { id: "", state: "idle" }, { id: "x", state: "sleeping" }]) {
-    expect(toProject(bad)).toBeUndefined();
-  }
-});
-
-test("the environment's token is given only for the node it was given for", async () => {
-  const credentials = environmentCredentials({ address: "http://127.0.0.1:4317", token: "kt_1" });
-  expect(await credentials.tokenFor("http://127.0.0.1:4317")).toBe("kt_1");
-  expect(await credentials.tokenFor("http://127.0.0.1:5000")).toBeUndefined();
-  const none = environmentCredentials({ address: "http://127.0.0.1:4317", token: null });
-  expect(await none.tokenFor("http://127.0.0.1:4317")).toBeUndefined();
+test("a refusal of the shell itself is an error, not a node that is away", async () => {
+  const refused: Fetch = async () => {
+    throw new NodeTransportError("NODE_PATH_REFUSED", "the window may not ask for that");
+  };
+  expect(await probeNode("/s", refused)).toEqual({
+    kind: "error",
+    socket: "/s",
+    code: "NODE_PATH_REFUSED",
+    message: "the window may not ask for that",
+  });
 });

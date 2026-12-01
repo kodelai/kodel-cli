@@ -46,9 +46,9 @@ test("any other rejection becomes a BRIDGE_ERROR", async () => {
 
 test("nodeConfig calls the node_config command and returns its answer", async () => {
   mockIPC((cmd) => {
-    if (cmd === "node_config") return { address: "http://127.0.0.1:4317", token: null };
+    if (cmd === "node_config") return { socket: "/home/a/.kodel/run/node.sock" };
   });
-  expect(await nodeConfig()).toEqual({ address: "http://127.0.0.1:4317", token: null });
+  expect(await nodeConfig()).toEqual({ socket: "/home/a/.kodel/run/node.sock" });
 });
 
 test("installCliCommand passes replace and returns the new status", async () => {

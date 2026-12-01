@@ -5,6 +5,9 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "kodel_version",
             "node_config",
+            "node_fetch",
+            "node_stream_open",
+            "node_stream_close",
             "cli_command_status",
             "install_cli_command",
             "notify",

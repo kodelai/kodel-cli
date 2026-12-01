@@ -4,44 +4,30 @@
   overflow-wrap: anywhere;
 }
 
-.node-notice .hint,
-.node-foot .hint {
+.node-notice .hint {
   margin-top: 24px;
 }
 
-.node-notice .hint.cli-command,
-.node-foot .hint.cli-command {
+.node-notice .hint.cli-command {
   margin-top: 4px;
-}
-
-.node-foot {
-  padding: 8px 16px;
-}
-
-.project-row:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.project-row .badge {
-  position: static;
-  align-self: center;
 }
 
 .desktop-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 12px;
   background: var(--band);
   border-bottom: 1px solid var(--line);
 }
 
-.desktop-bar .btn {
-  padding: 4px 10px;
-  min-height: 0;
+.desktop-bar .hint,
+.desktop-bar .hint.cli-command {
+  margin: 0;
 }
 
-.desktop-bar-title {
-  font-weight: 600;
+.desktop-bar .btn {
+  padding: 2px 10px;
+  min-height: 0;
 }

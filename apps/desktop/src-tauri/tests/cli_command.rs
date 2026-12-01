@@ -53,9 +53,13 @@ impl Drop for Dir {
 
 fn app(link: CliLink) -> App<MockRuntime> {
     let kodel = Kodel::new(None, Duration::from_secs(5)).with_link(link);
-    kodel_desktop::configure(mock_builder(), kodel)
-        .build(tauri::generate_context!())
-        .expect("the app builds")
+    kodel_desktop::configure(
+        mock_builder(),
+        kodel,
+        kodel_desktop::node::Node::at("/nonexistent/node.sock"),
+    )
+    .build(tauri::generate_context!())
+    .expect("the app builds")
 }
 
 type Window = tauri::WebviewWindow<MockRuntime>;

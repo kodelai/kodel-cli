@@ -20,9 +20,13 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn app(kodel: Kodel) -> App<MockRuntime> {
-    kodel_desktop::configure(mock_builder(), kodel)
-        .build(tauri::generate_context!())
-        .expect("the app builds")
+    kodel_desktop::configure(
+        mock_builder(),
+        kodel,
+        kodel_desktop::node::Node::at("/nonexistent/node.sock"),
+    )
+    .build(tauri::generate_context!())
+    .expect("the app builds")
 }
 
 fn kodel(name: &str) -> Kodel {
@@ -129,32 +133,6 @@ fn a_window_without_a_capability_cannot_call_the_command() {
 fn an_unknown_command_is_refused() {
     let app = app(kodel("kodel-ok"));
     assert!(invoke(&app, "main", "no_such_command").is_err());
-}
-
-#[test]
-fn node_config_answers_an_address_and_maybe_a_token() {
-    let app = app(kodel("kodel-ok"));
-    let config = invoke(&app, "main", "node_config").expect("the command answers");
-    assert!(
-        config["address"]
-            .as_str()
-            .is_some_and(|a| a.starts_with("http")),
-        "{config}"
-    );
-    assert!(
-        config["token"].is_null() || config["token"].is_string(),
-        "{config}"
-    );
-}
-
-#[test]
-fn a_window_without_a_capability_cannot_read_the_node_config() {
-    let app = app(kodel("kodel-ok"));
-    let err = invoke(&app, "other", "node_config").expect_err("refused");
-    assert!(
-        err.as_str().unwrap_or_default().contains("not allowed"),
-        "{err}"
-    );
 }
 
 /// An app whose notifications are kept for the test instead of shown.

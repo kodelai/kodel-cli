@@ -1,10 +1,10 @@
 /** @jsxImportSource preact */
 /**
- * The desktop's own level above the shared screens: which node, and whether it is there and lets this device in.
- * Once it does, the shared `App` of `@kodel-ai/ui` takes over with a client for the node: its projects, the runs
- * of each, what waits across them. One local node for now; the factory of several nodes builds on this.
+ * The desktop's own level above the shared screens: whether its node is there and speaks this API; then the
+ * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to the node's
+ * unix socket (`node/ipc-fetch.ts`). One local node for now; the factory of several nodes builds on this.
  */
-import { createNodeClient, type Fetch } from "@kodel-ai/node-client";
+import { createNodeClient } from "@kodel-ai/node-client";
 import { App, ClientContext, PlatformContext } from "@kodel-ai/ui";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
@@ -17,15 +17,15 @@ import {
   traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
-import { API_VERSION, type NodeState, type NodeTarget, probeNode } from "./node/api.ts";
-import { environmentCredentials } from "./node/credentials.ts";
+import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
+import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { type NodeWatch, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
 
 /** How often a node that is not there is asked again. */
 const RETRY_MS = 3_000;
 
-const globalFetch: Fetch = (input, init) => fetch(input, init);
+const nodeFetch = ipcFetch();
 
 function KodelStatus() {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
@@ -111,19 +111,20 @@ function mismatchText(got: string | null): string {
 
 function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetry: () => void }) {
   const { node, onRetry } = props;
-  const where = <code>{node.address}</code>;
+  const where = <code>{node.socket}</code>;
   switch (node.kind) {
     case "connecting":
       return (
         <Notice state="connecting" title="Connecting…">
-          <p class="muted">Looking for the Kodel node at {where}.</p>
+          <p class="muted">Looking for the Kodel node on {where}.</p>
         </Notice>
       );
     case "unreachable":
       return (
         <Notice state="unreachable" title="Kodel is not running" onRetry={onRetry}>
           <p>
-            Nothing answers at {where} ({node.detail}). Start the Kodel node on this computer.
+            Nothing answers on {where} ({node.detail}). Start the Kodel node on this computer:{" "}
+            <code>kodel daemon run</code>.
           </p>
           <p class="muted">Trying again every few seconds…</p>
         </Notice>
@@ -131,22 +132,8 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
     case "api_mismatch":
       return (
         <Notice state="api_mismatch" title="This node speaks another API version" onRetry={onRetry}>
-          <p>The node at {where} answers, but not in a way this app understands.</p>
+          <p>The node on {where} answers, but not in a way this app understands.</p>
           <p id="node-api-detail">{mismatchText(node.got)}</p>
-        </Notice>
-      );
-    case "signed_out":
-      return (
-        <Notice state="signed_out" title="Not signed in" onRetry={onRetry}>
-          {node.reason === "rejected" ? (
-            <p>The node at {where} did not accept this device's token: it may have been revoked.</p>
-          ) : (
-            <p>This app has no device token for the node at {where}.</p>
-          )}
-          <p class="muted">
-            Signing in from the app is not there yet. Until it is, start the app with{" "}
-            <code>KODEL_DESKTOP_NODE_TOKEN</code> set to a device token of that node.
-          </p>
         </Notice>
       );
     case "error":
@@ -160,60 +147,28 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
   }
 }
 
-/** The shared screens for the node, with the desktop's lines at their foot. */
-function NodeScreens(props: { target: NodeTarget; watch: NodeWatch }) {
-  const { target, watch } = props;
-  const client = useMemo(
-    () =>
-      watchedClient(
-        createNodeClient({
-          baseUrl: target.address,
-          auth: { kind: "bearer", token: target.token ?? "" },
-          fetch: globalFetch,
-        }),
-        watch,
-      ),
-    [target, watch],
-  );
-  return (
-    <div class="node" id="node-state" data-state="ready">
-      <ClientContext.Provider value={client}>
-        <PlatformContext.Provider value={DESKTOP_PLATFORM}>
-          <App />
-        </PlatformContext.Provider>
-      </ClientContext.Provider>
-      <footer class="node-foot">
-        <KodelStatus />
-        <CliCommand />
-      </footer>
-    </div>
-  );
-}
-
 export function Shell() {
-  const [target, setTarget] = useState<NodeTarget | undefined>();
-  const [node, setNode] = useState<NodeState>({ kind: "connecting", address: "…" });
-  const [waiting, setWaiting] = useState<Record<string, number>>({});
+  const [node, setNode] = useState<NodeState>({ kind: "connecting", socket: "…" });
+  const [socket, setSocket] = useState<string | undefined>();
 
   useEffect(() => {
     nodeConfig()
-      .then(async (config) => {
-        const token = await environmentCredentials(config).tokenFor(config.address);
-        setNode({ kind: "connecting", address: config.address });
-        setTarget({ address: config.address, token });
+      .then((config) => {
+        setNode({ kind: "connecting", socket: config.socket });
+        setSocket(config.socket);
       })
       .catch((e: unknown) => {
         const error: CommandError = isCommandError(e)
           ? e
           : { code: "BRIDGE_ERROR", message: String(e) };
-        setNode({ kind: "error", address: "(no address)", ...error });
+        setNode({ kind: "error", socket: "(no socket)", ...error });
       });
   }, []);
 
   const check = useCallback(async () => {
-    if (!target) return;
-    setNode(await probeNode(target));
-  }, [target]);
+    if (socket === undefined) return;
+    setNode(await probeNode(socket, nodeFetch));
+  }, [socket]);
 
   useEffect(() => {
     void check();
@@ -225,8 +180,9 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // The tray counts what waits in every project, from the node's stream that `App` opens (`node/watch.ts`);
-  // the same stream tells the shell when the node changed or went away.
+  // The tray counts what waits in every project, from the node's stream that `App` opens (`node/watch.ts`); the
+  // same stream tells the shell when the node changed or went away, and the shell checks it again.
+  const [waiting, setWaiting] = useState<Record<string, number>>({});
   const ready = node.kind === "ready";
   const watch = useMemo<NodeWatch>(
     () => ({
@@ -235,7 +191,6 @@ export function Shell() {
     }),
     [check],
   );
-
   const waitingAll = ready ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
   useEffect(() => {
     // The tray is a hint: a failure is only logged.
@@ -246,6 +201,28 @@ export function Shell() {
     if (!ready) document.title = "Kodel";
   }, [ready]);
 
+  // One client for the node, its calls over the IPC: the screens pick the project themselves.
+  const client = useMemo(
+    () =>
+      watchedClient(
+        createNodeClient({ baseUrl: NODE_ORIGIN, auth: { kind: "transport" }, fetch: nodeFetch }),
+        watch,
+      ),
+    [watch],
+  );
+
   if (node.kind !== "ready") return <NodeNotice node={node} onRetry={() => void check()} />;
-  return target ? <NodeScreens target={target} watch={watch} /> : null;
+  return (
+    <>
+      <nav class="desktop-bar" id="node-state" data-state="ready">
+        <KodelStatus />
+        <CliCommand />
+      </nav>
+      <ClientContext.Provider value={client}>
+        <PlatformContext.Provider value={DESKTOP_PLATFORM}>
+          <App />
+        </PlatformContext.Provider>
+      </ClientContext.Provider>
+    </>
+  );
 }

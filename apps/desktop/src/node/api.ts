@@ -1,12 +1,12 @@
 /**
- * The desktop's check of a node before the shared screens take over: whether it is there, speaks our API and
- * lets this device in. Everything after that goes through `@kodel-ai/node-client`.
+ * Whether the window's node is there and speaks the API of these screens, before the screens are shown. The calls
+ * go through the shell to the node's unix socket (`ipc-fetch.ts`); there is no device and no token to check: the
+ * socket is the way in (TASK-E63M).
  *
- * Every answer of a `/v1` node carries `Kodel-Api: <version>`; an address that answers without it is not such a
- * node (an older `kodel web`, something else on the port). A cross-origin page reads that header only when the
- * node lists it in `Access-Control-Expose-Headers`.
+ * Every answer of a `/v1` node carries `Kodel-Api: <version>`; something that answers without it is not such a node.
  */
 import type { Fetch } from "@kodel-ai/node-client";
+import { NODE_ORIGIN } from "./ipc-fetch.ts";
 
 /** The version of the node's API these screens speak. */
 export const API_VERSION = "1";
@@ -14,86 +14,50 @@ export const API_HEADER = "kodel-api";
 /** How long a check of the node waits before it calls the node not running. */
 export const PROBE_TIMEOUT_MS = 3_000;
 
-export type ProjectState = "active" | "idle" | "off" | "error" | "missing";
-const PROJECT_STATES: readonly string[] = ["active", "idle", "off", "error", "missing"];
-
-export interface Project {
-  id: string;
-  state: ProjectState;
-  /** Whether `kodel serve` works this project. */
-  serve: boolean;
-  /** Since when it does, in milliseconds. */
-  servingSince?: number;
-  /** Why the project is in `error` or `missing`. */
-  reason?: string;
-}
-
-/** Where the window stands with its node; every state but `ready` is a screen of its own. */
+/** Where the window stands with its node; every state but `ready` is a screen of its own. `socket` is where it looked. */
 export type NodeState =
-  | { kind: "connecting"; address: string }
-  /** Nothing answers at the address, or it does not answer in time. */
-  | { kind: "unreachable"; address: string; detail: string }
+  | { kind: "connecting"; socket: string }
+  /** Nothing listens on the socket, or the node does not answer in time. */
+  | { kind: "unreachable"; socket: string; detail: string }
   /** Something answers, but not in this API version: `got` is its `Kodel-Api`, `null` when it sends none. */
-  | { kind: "api_mismatch"; address: string; got: string | null }
-  /** The node wants a device: none was given (`no_token`), or it refused the one given (`rejected`). */
-  | { kind: "signed_out"; address: string; reason: "no_token" | "rejected" }
-  /** The node answered with an error these screens do not expect. */
-  | { kind: "error"; address: string; code: string; message: string }
-  | { kind: "ready"; address: string; projects: Project[] };
-
-export interface NodeTarget {
-  address: string;
-  /** The device token, or undefined when the app has none for this node (`credentials.ts`). */
-  token: string | undefined;
-}
-
-export const authHeaders = (token: string | undefined): Record<string, string> =>
-  token === undefined ? {} : { authorization: `Bearer ${token}` };
+  | { kind: "api_mismatch"; socket: string; got: string | null }
+  /** The node answered with an error these screens do not expect, or the shell could not ask it. */
+  | { kind: "error"; socket: string; code: string; message: string }
+  | { kind: "ready"; socket: string };
 
 /** A fetch that gives up after `ms`: a node that hangs is as good as one that is not running. */
-async function fetchWithin(
-  doFetch: Fetch,
-  url: string,
-  init: RequestInit,
-  ms: number,
-): Promise<Response> {
+async function fetchWithin(doFetch: Fetch, url: string, ms: number): Promise<Response> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), ms);
   try {
-    return await doFetch(url, { ...init, signal: abort.signal });
+    return await doFetch(url, { method: "GET", signal: abort.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** The shell's codes that mean nothing answers on the socket, as against a fault of the window or the shell. */
+const NOT_THERE = new Set(["NODE_UNREACHABLE", "NODE_TIMEOUT", "NODE_BAD_ANSWER"]);
+
 type Answer =
   | { kind: "answer"; res: Response; body: Record<string, unknown> | undefined }
-  | Extract<NodeState, { kind: "unreachable" | "api_mismatch" }>;
+  | Extract<NodeState, { kind: "unreachable" | "api_mismatch" | "error" }>;
 
 /** One GET of the node, checked for the API version before anything else is read from it. */
-async function get(
-  target: NodeTarget,
-  path: string,
-  doFetch: Fetch,
-  timeoutMs: number,
-): Promise<Answer> {
-  const { address } = target;
+async function get(socket: string, path: string, doFetch: Fetch, ms: number): Promise<Answer> {
   let res: Response;
   try {
-    res = await fetchWithin(
-      doFetch,
-      `${address}${path}`,
-      { method: "GET", credentials: "omit", headers: authHeaders(target.token) },
-      timeoutMs,
-    );
+    res = await fetchWithin(doFetch, `${NODE_ORIGIN}${path}`, ms);
   } catch (e) {
-    const detail =
-      e instanceof Error && e.name === "AbortError"
-        ? `no answer within ${timeoutMs / 1000} s`
-        : e instanceof Error
-          ? e.message
-          : String(e);
-    return { kind: "unreachable", address, detail };
+    const code = (e as { code?: unknown } | undefined)?.code;
+    const message = e instanceof Error ? e.message : String(e);
+    if (e instanceof Error && e.name === "AbortError") {
+      return { kind: "unreachable", socket, detail: `no answer within ${ms / 1000} s` };
+    }
+    if (typeof code === "string" && !NOT_THERE.has(code)) {
+      return { kind: "error", socket, code, message };
+    }
+    return { kind: "unreachable", socket, detail: message };
   }
   let body: Record<string, unknown> | undefined;
   try {
@@ -104,60 +68,47 @@ async function get(
   }
   const got = res.headers.get(API_HEADER);
   if (got !== API_VERSION || body?.code === "unknown_api_version") {
-    return { kind: "api_mismatch", address, got };
+    return { kind: "api_mismatch", socket, got };
   }
   return { kind: "answer", res, body };
 }
 
-/** One project of `/v1/projects`, or undefined for an entry that is not one (it is left out, not guessed). */
-export function toProject(raw: unknown): Project | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const p = raw as Record<string, unknown>;
-  if (typeof p.id !== "string" || p.id === "") return undefined;
-  if (typeof p.state !== "string" || !PROJECT_STATES.includes(p.state)) return undefined;
-  return {
-    id: p.id,
-    state: p.state as ProjectState,
-    serve: p.serve === true,
-    ...(typeof p.serving_since === "number" ? { servingSince: p.serving_since } : {}),
-    ...(typeof p.reason === "string" ? { reason: p.reason } : {}),
-  };
-}
+const failure = (
+  socket: string,
+  path: string,
+  res: Response,
+  body: Record<string, unknown> | undefined,
+): Extract<NodeState, { kind: "error" }> => ({
+  kind: "error",
+  socket,
+  code: typeof body?.code === "string" ? body.code : "bad_answer",
+  message: typeof body?.message === "string" ? body.message : `${path} answered ${res.status}`,
+});
 
 /**
- * Checks the node and lists its projects: `GET /healthz` (no device needed) says it is there and speaks this
- * API, then `GET /v1/projects` with the device's token.
+ * Checks the node: `GET /healthz` says it is there and speaks this API, then `GET /v1/projects` that it lets the
+ * window in. A 401 there is a node that does not take the socket as the way in (older than TASK-E63M).
  */
 export async function probeNode(
-  target: NodeTarget,
-  doFetch: Fetch = (input, init) => fetch(input, init),
+  socket: string,
+  doFetch: Fetch,
   timeoutMs = PROBE_TIMEOUT_MS,
 ): Promise<Exclude<NodeState, { kind: "connecting" }>> {
-  const { address } = target;
-  const health = await get({ address, token: undefined }, "/healthz", doFetch, timeoutMs);
+  const health = await get(socket, "/healthz", doFetch, timeoutMs);
   if (health.kind !== "answer") return health;
-  if (!health.res.ok) {
-    return {
-      kind: "error",
-      address,
-      code: String(health.body?.code ?? "unhealthy"),
-      message: String(health.body?.message ?? `/healthz answered ${health.res.status}`),
-    };
-  }
-  if (target.token === undefined) return { kind: "signed_out", address, reason: "no_token" };
-  const listed = await get(target, "/v1/projects", doFetch, timeoutMs);
+  if (!health.res.ok) return failure(socket, "/healthz", health.res, health.body);
+  const listed = await get(socket, "/v1/projects", doFetch, timeoutMs);
   if (listed.kind !== "answer") return listed;
   const { res, body } = listed;
-  if (res.status === 401) return { kind: "signed_out", address, reason: "rejected" };
-  if (!res.ok || body?.ok !== true || !Array.isArray(body.projects)) {
+  if (res.status === 401) {
     return {
       kind: "error",
-      address,
-      code: typeof body?.code === "string" ? body.code : "bad_answer",
+      socket,
+      code: "not_let_in",
       message:
-        typeof body?.message === "string" ? body.message : `/v1/projects answered ${res.status}`,
+        "The node did not let this app in over its socket: it may be a kodel older than the local sign-in. Update kodel.",
     };
   }
-  const projects = body.projects.map(toProject).filter((p): p is Project => p !== undefined);
-  return { kind: "ready", address, projects };
+  if (!res.ok || body?.ok !== true) return failure(socket, "/v1/projects", res, body);
+  return { kind: "ready", socket };
 }

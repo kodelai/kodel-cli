@@ -21,8 +21,14 @@ tauri-build = { version = "~2.7.6", features = [] }
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Already in the tree through tauri; named here for `process` and `time` (spawning kodel with a timeout).
-tokio = { version = "1", features = ["process", "time"] }
+# Already in the tree through tauri; named here for `process` and `time` (spawning kodel with a timeout) and `net`
+# (the node's unix socket), `macros` for `select!`.
+tokio = { version = "1", features = ["process", "time", "net", "rt", "macros"] }
+# HTTP/1.1 to the node over its unix socket (`src/node/`): the parser and the chunked bodies of a maintained
+# client rather than our own. Client and HTTP/1 only; all MIT, and the same versions the e2e build already links.
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
 # System notifications. The window is granted none of its permissions: only the app's own `notify` command
 # calls it, from Rust (docs/desktop.md, "Notifications and the tray").
 tauri-plugin-notification = "2.8.1"

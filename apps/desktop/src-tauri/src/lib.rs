@@ -1,10 +1,11 @@
-//! The Kodel desktop shell. It owns the window and the bridge to the `kodel` CLI; everything else (the node,
-//! its daemon, SSH, the pipelines) lives in `kodel` itself and is reached through it.
+//! The Kodel desktop shell. It owns the window, the bridge to the `kodel` CLI and the window's way to its node (over
+//! the node's unix socket, `node`); everything else (the node itself, SSH, the pipelines) lives in `kodel`.
 
 pub mod cli_link;
 pub mod commands;
 pub mod error;
 pub mod kodel;
+pub mod node;
 pub mod tray;
 
 use std::time::Duration;
@@ -14,25 +15,43 @@ use tauri::{Manager, Runtime, WindowEvent};
 
 use crate::commands::notify::Notifications;
 use crate::kodel::Kodel;
+use crate::node::Node;
 use crate::tray::{CloseAction, Waiting};
 
 /// How long `--smoke` waits for the main window to load before it fails.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Adds every command, state and plugin of the app to `builder`: `run` passes the real builder, the tests
-/// `tauri::test::mock_builder()`. A test that must not show notifications calls
+/// `tauri::test::mock_builder()` (and a [`Node`] on a fake node's socket). A test that must not show notifications calls
 /// [`Notifications::record`] on the built app's state. The tray icon is not made here but in [`run`]:
 /// the mock runtime has none.
-pub fn configure<R: Runtime>(builder: tauri::Builder<R>, kodel: Kodel) -> tauri::Builder<R> {
+pub fn configure<R: Runtime>(
+    builder: tauri::Builder<R>,
+    kodel: Kodel,
+    node: Node,
+) -> tauri::Builder<R> {
     let builder = builder
         .manage(kodel)
+        .manage(node)
         .manage(Notifications::default())
         .manage(Waiting::default())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(commands::handler());
+        .invoke_handler(commands::handler())
+        .on_page_load(page_loaded);
     #[cfg(feature = "e2e")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     builder
+}
+
+/// A page that starts loading leaves the streams of the one before it behind: its channels lead nowhere, and they
+/// would hold the node's connections and the window's share of streams until the node ended them.
+pub fn page_loaded<R: Runtime>(
+    webview: &tauri::Webview<R>,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    if payload.event() == PageLoadEvent::Started {
+        webview.state::<Node>().streams().close_all();
+    }
 }
 
 /// Starts the app. With `--smoke` it exits 0 once the main window has loaded its page, and 1 if it has not
@@ -54,7 +73,7 @@ pub fn run() {
         let found = kodel.program().map(|p| p.display().to_string());
         println!("smoke: kodel {}", found.as_deref().unwrap_or("not found"));
     }
-    let mut builder = configure(tauri::Builder::default(), kodel)
+    let mut builder = configure(tauri::Builder::default(), kodel, Node::from_env())
         .setup(|app| {
             if let Err(e) = tray::create(app.handle()) {
                 eprintln!("kodel-desktop: no tray icon: {e}");
@@ -80,6 +99,7 @@ pub fn run() {
             std::process::exit(1);
         });
         builder = builder.on_page_load(|webview, payload| {
+            page_loaded(webview, payload);
             if webview.label() == "main" && payload.event() == PageLoadEvent::Finished {
                 println!("smoke: main window loaded {}", payload.url());
                 webview.app_handle().exit(0);

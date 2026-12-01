@@ -2157,6 +2157,9 @@ dependencies = [
 name = "kodel-desktop"
 version = "0.1.0"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
  "tauri",

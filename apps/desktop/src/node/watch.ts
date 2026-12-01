@@ -1,8 +1,8 @@
 /**
  * The shell's view of the node's event stream, without a stream of its own. `App` opens the node's stream through
- * its client; the shell gives it a client whose `nodeEvents` also hands every event to the shell. A second stream
- * would cost a second long-lived connection, and WebKitGTK keeps only two per host: with both taken by streams,
- * every other call to the node waits forever.
+ * its client; the shell gives it a client whose `nodeEvents` also hands every event to the shell. One stream, not
+ * two: each holds a connection to the node's socket and a share of the window's streams in the Rust shell (when the
+ * webview read the node itself, WebKitGTK's two connections per host made a second stream block every call).
  */
 import type { EventHandlers, NodeClient, Session } from "@kodel-ai/node-client";
 

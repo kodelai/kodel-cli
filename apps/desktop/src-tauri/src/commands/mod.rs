@@ -4,6 +4,8 @@
 pub mod cli_command;
 pub mod kodel_version;
 pub mod node_config;
+pub mod node_fetch;
+pub mod node_stream;
 pub mod notify;
 pub mod tray_set_waiting;
 
@@ -14,6 +16,9 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
     tauri::generate_handler![
         kodel_version::kodel_version,
         node_config::node_config,
+        node_fetch::node_fetch,
+        node_stream::node_stream_open,
+        node_stream::node_stream_close,
         cli_command::cli_command_status,
         cli_command::install_cli_command,
         notify::notify,

@@ -4,8 +4,8 @@ The desktop app is a [Tauri 2](https://tauri.app) shell around the same `kodel` 
 owns only what a browser cannot do: the window, the tray, system notifications, and later the keychain
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
 calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
-shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that finds the
-node and checks that it lets the app in (see "The node" below).
+shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that checks
+the node first (see "The node" below). The window reaches its node only through Rust, over the node's unix socket.
 
 It is built for macOS and Linux. Windows comes later; until then Windows users use the web UI. Builds are not
 signed yet.
@@ -15,14 +15,13 @@ signed yet.
 ```
 apps/desktop/
   index.html, src/main.tsx  the frontend entry; renders src/shell.tsx
-  src/shell.tsx             the node's states, then the node in the shared screens (`App`)
-  src/node/                 the check of the node: api.ts (/healthz, /v1/projects), credentials.ts (the
-                            sign-in seam)
-  src/platform.ts           the `Platform` the shared screens get (notifications)
+  src/shell.tsx             the node's states, then the shared screens (`App`) with one client for the node
+  src/node/                 the node layer: ipc-fetch.ts (the `fetch` of the client, over IPC), api.ts (the check
+                            of the node: /healthz, /v1/projects), watch.ts (the shell's view of App's stream)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
   src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
   build.ts                  Bun.build of the frontend into dist/
-  test/                     TypeScript unit tests (bun test) and fake-node.ts, a fake `/v1` node
+  test/                     TypeScript unit tests (bun test) and fake-node.ts, a fake `/v1` node on a unix socket
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
   scripts/smoke.mjs         smoke check of a built bundle, and of the kodel it carries
   scripts/prepare-kodel.ts  assembles the kodel a bundle carries (src-tauri/kodel-bundle/, not committed)
@@ -37,11 +36,13 @@ apps/desktop/
     capabilities/main.json  what the main window may call
     src/lib.rs              `configure` (commands, state, plugins) and `run`
     src/commands/           one file per command
+    src/node/               the node's socket, the allow-list of its paths, HTTP/1.1 over the socket
     src/kodel.rs            finds and runs the `kodel` CLI
     src/cli_link.rs         the `kodel` command in the PATH
     src/tray.rs             the tray icon, its menu and what closing the window does
     src/error.rs            the error every command returns
-    tests/                  commands through the real IPC and permissions, with fake `kodel` programs
+    tests/                  commands through the real IPC and permissions, with fake `kodel` programs and a fake
+                            node on a unix socket (tests/node.rs)
     deny.toml               licenses and sources of the Rust crates (cargo-deny)
 ```
 
@@ -61,9 +62,8 @@ the updater are added with the work that needs them, not before.
   grants the main window exactly what it uses. It does not take `core:default`: a core API (events, window
   control) is added by name when the UI needs it. A window with any other label gets nothing.
 - **CSP** (`tauri.conf.json`): scripts, styles, fonts and images only from the app itself (images also as
-  `data:`), connections to the IPC and to loopback (`http://127.0.0.1:*`, `http://localhost:*`), where a local
-  node and a tunnel to a remote one listen. Any port, because the node's port comes from the config at run time
-  and the CSP is fixed at build time. A node reached over HTTPS adds its origin here. `withGlobalTauri` is off.
+  `data:`), connections only to the IPC. The window opens no connection of its own, to the node or anywhere
+  else: its calls to the node go through Rust (see "The node"). `withGlobalTauri` is off.
 - **`freezePrototype` is off.** It freezes `Object.prototype`, and Preact (the shared screens) copies a vnode by
   assignment, including its own `constructor` field: under a frozen prototype that assignment throws, and no
   screen ever re-renders. The CSP above (no inline or foreign scripts) is what keeps other code out of the
@@ -78,44 +78,70 @@ the updater are added with the work that needs them, not before.
 
 ## The node
 
-The window talks to one node for now: the address of `KODEL_DESKTOP_NODE`, `http://127.0.0.1:4317` by default,
-which the Rust command `node_config` reads (an origin, `http` or `https`; anything else is `BAD_NODE_ADDRESS`).
-Several nodes (the factory) build on the same layer later.
+The window talks to one node for now: the local one, over its unix socket. The person decided (2026-12-01) that
+the local desktop signs in with no pairing and no token: a request on the node's socket is the person, as a paired
+device is (TASK-E63M builds the node's side). The socket is `<state base>/run/node.sock`, found by the rule `kodel`
+uses for the state base (`KODEL_STATE_DIR`, an absolute path, else `~/.kodel`; a relative one is
+`BAD_NODE_SOCKET`), so the app finds the node that `kodel daemon` runs for the same environment.
+`KODEL_DESKTOP_NODE_SOCKET` names another socket (development, the tests). The Rust command `node_config` says
+which socket, for the screens to show.
+
+**The window reaches the node only through Rust.** The webview cannot open a unix socket, and its CSP allows only
+IPC. `src-tauri/src/node/` speaks HTTP/1.1 over the socket (`hyper`'s client, a connection per request), and two
+commands carry the window's calls:
+
+- `node_fetch { method, path, headers, body, timeoutMs }` answers `{ status, headers, body }` as the node gave
+  them (a 401 or a 404 is an answer, not an error), without `Set-Cookie`. 30 s by default, 120 s at most.
+- `node_stream_open { path, headers, channel }` opens a stream (`GET /v1/events`, a run's `agent/events`) and
+  answers `{ id, status, headers }` once the node sent the head; the body follows on the `tauri::ipc::Channel` as
+  `chunk` messages (text, a character never cut in two), then one `end` or one `error`. Messages may come before
+  the answer of `open`. `node_stream_close { id }` stops it and hangs up; closing one that is not open is no
+  error. A window holds at most 32 streams. A page that starts loading in the window (a reload) ends the streams
+  of the page before it with an `error` (`page_loaded` in `src/lib.rs`): their channels lead nowhere.
+
+Both take only the paths of the node's route table for a device (`packages/cli/src/web/scope.ts`, `auth:
+"device"`) and `GET /healthz`, each with its method, and a stream only as a stream: not the pairing, not `/mcp`,
+not the page's files (`src-tauri/src/node/routes.rs`; a test reads `scope.ts` and fails when the two part). A path
+outside it, or one that is not a plain request target (no leading `/`, a fragment, a space, `..` as a segment), is
+`NODE_PATH_REFUSED` and never reaches the node. Only `accept`, `content-type` and `last-event-id` are sent on; a
+cookie and `Authorization` are dropped, whatever the window passes. The other errors: `NODE_UNREACHABLE` (nothing
+listens on the socket), `NODE_TIMEOUT`, `NODE_BAD_ANSWER` (not HTTP, broken off, larger than 32 MiB),
+`NODE_REQUEST_INVALID` (a body over 4 MiB, a header that is not one), `NODE_TOO_MANY_STREAMS`.
+
+**The frontend** gives `@kodel-ai/node-client` the `fetch` of `src/node/ipc-fetch.ts` and the way in `{ kind:
+"transport" }` (the `fetch` is the way in: no header, no cookie, streams read over that `fetch`). That `fetch`
+sends a call asking for `text/event-stream` to `node_stream_open` and feeds the channel into the body of its
+`Response`; every other call goes to `node_fetch`. The events themselves, `Last-Event-ID` and the reconnect stay
+in `fetchEvents` of `node-client`, as for any client: Rust only carries bytes. Aborting a call, or cancelling a
+stream's body, closes the stream in Rust, also when it is given up on while it opens.
 
 Before it shows anything, the window checks the node (`src/node/api.ts`):
 
 | State | When | Shown |
 |---|---|---|
 | `connecting` | the check is under way | "Connecting…" |
-| `unreachable` | `GET /healthz` gets no answer within 3 s | "Kodel is not running"; asked again every 3 s |
+| `unreachable` | nothing listens on the socket, or `GET /healthz` gets no answer within 3 s | "Kodel is not running", the socket, `kodel daemon run`; asked again every 3 s |
 | `api_mismatch` | an answer without `Kodel-Api: 1`, or 404 `unknown_api_version` | which version it speaks and what to update |
-| `signed_out` | no device token, or 401 on `/v1/projects` | "Not signed in" |
-| `error` | any other error of the node | its code and message |
-| `ready` | `GET /v1/projects` answers | the shared screens |
+| `error` | a 401 on `/v1/projects` (a node that does not take its socket as the way in: older than TASK-E63M, "update kodel"), any other error of the node, or the shell's own refusal | its code and message |
+| `ready` | `GET /v1/projects` answers | the shared `App` of `packages/ui`, under a bar with the version of kodel and the `kodel` command |
 
-Once the node is ready, the window mounts the shared `App` of `packages/ui` with a `@kodel-ai/node-client` client
-for that node, which speaks `/v1` itself: the node's projects, the runs of each, what waits across them. With it
-goes a `Platform` (`src/platform.ts`: notifications, below; no terminal yet). The count of what waits in every
-project goes to the tray (`tray_set_waiting`), from a stream of the node's events the shell keeps for that.
+From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
+stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
+notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the
+client it hands `App` (`src/node/watch.ts`): the `runs` events give the count of what waits in every project,
+which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's failure makes the shell check the
+node again, so a node that goes away shows "Kodel is not running" again.
 
-One seam is meant to go away, and it lives in one file:
+**Accepted risk** (the person's decision of 2026-12-01; the node states it in `docs/daemon.md` with TASK-E63M): any
+process of this OS user, an agent with a shell included, can reach the node's socket and gets the person's rights
+there: approve a gate, cancel a run, start a task, write to an agent. The desktop adds nothing to that and takes
+nothing from it: it is one more client of the socket. What it keeps closed is the window: a page in the window has
+no way to the node but the allow-list above, and there is no token it could leak.
 
-- **Sign-in** (`src/node/credentials.ts`). How the app gets a device token for a node is not decided. Every token
-  comes from a `NodeCredentials`; the only one now reads `KODEL_DESKTOP_NODE_TOKEN` (through `node_config`), for
-  development and the e2e tests. Without it the window shows "not signed in". It goes with the local sign-in over
-  the node's unix socket (TASK-E63M on the node, the desktop side in progress).
-
-**Known issue on Linux.** WebKitGTK hands a page the bytes of a streamed `fetch` response late: the end of a chunk
-waits for the next bytes the server sends (`curl` gets them at once). An event of the node's stream can so reach
-the screens only with the node's next ping, up to 25 s later, and the e2e test "says when the node is not running"
-fails on Linux for it. It goes with the stream over the Rust side (`tauri::ipc::Channel`), which the local
-sign-in brings. WebKitGTK also keeps two connections per host, so the window opens one stream only: the shell
-watches the one `App` opens (`src/node/watch.ts`).
-
-What the window needs of a node, besides the `/v1` routes: it is another origin (`tauri://localhost` on macOS and
-Linux), so the node must answer CORS for it, preflights included (`Authorization`, `Last-Event-ID`), accept the
-device token as `Authorization: Bearer` on `/v1`, and list `Kodel-Api` in `Access-Control-Expose-Headers`, or the
-window cannot read the version and calls every node another API.
+Until TASK-E63M is merged no `kodel daemon` listens on the socket, so a development build shows "Kodel is not
+running" against a real node; the tests run against the fake node. A remote node comes later, through a socket on
+this machine too: a tunnel (`ssh -L <local socket>:<remote node.sock>`) that `kodel` holds, with no pairing and no
+token either.
 
 ## The kodel the app carries
 
@@ -220,6 +246,10 @@ command above (the `runId` of a note is not used yet: opening the run from a cli
 - `zbus` 5 on Linux, named directly for the tray host check; already in the tree through the plugin.
 - The `tray-icon` feature of `tauri` (`tray-icon`, `libappindicator`: MIT OR Apache-2.0). It needs
   `libayatana-appindicator3` on Linux at run time and its headers to build.
+- For the node's socket: `hyper` 1 (features `client`, `http1`), `hyper-util` (feature `tokio`, for `TokioIo`)
+  and `http-body-util`, all MIT, the same versions the e2e build already linked through its WebDriver plugin. A
+  maintained HTTP/1.1 parser and chunked bodies (the node's streams are chunked) rather than a client of our own;
+  no TLS, no pool, no HTTP/2. `tokio` gains `net` and `rt` (it is in the tree through tauri).
 
 ## Building
 
@@ -251,10 +281,10 @@ follows.
 
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
-| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`) | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the check of the node against the fake node (`test/fake-node.ts`), with the real `node-client`; the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
-| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; the node in the shared screens, and every state of the node | see below |
+| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it) |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
@@ -277,10 +307,11 @@ cd e2e && bun install && bun run test      # on Linux: xvfb-run -a bun run test
 ```
 
 `KODEL_DESKTOP_E2E_BINARY` points the tests at another binary. They set `KODEL_DESKTOP_KODEL` to the fake
-`kodel-ok`, so the window shows a known version, and start the fake `/v1` node of `test/fake-node.ts` on a free
-port (`KODEL_DESKTOP_NODE`, `KODEL_DESKTOP_NODE_TOKEN`). The fake node implements the routes and the stream the
-window uses, CORS and the `Kodel-Api` header, and a test handle (`POST /__test`) that the specs use to switch it
-off, to another API version, to no header, or to another token. The e2e tools are installed apart from the workspace (their
+`kodel-ok`, so the window shows a known version, and start the fake `/v1` node of `test/fake-node.ts` on a unix
+socket in a temporary folder (`KODEL_DESKTOP_NODE_SOCKET`). The fake node implements the routes and the stream the
+screens use and the `Kodel-Api` header, and a test handle (`POST /__test` on the same socket) that the specs use to
+switch it off, to another API version, to no header, or to a node that refuses its socket (401), and to change its
+projects. The e2e tools are installed apart from the workspace (their
 own `bun.lock`), so a `bun install` at the root does not fetch WebdriverIO; `node scripts/check-licenses.mjs
 --dir apps/desktop/e2e` checks their licenses.
 
