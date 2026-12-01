@@ -1,8 +1,10 @@
 // Runs the specs against a build with the `e2e` feature (`cargo build --features e2e`), which carries the
 // embedded WebDriver server; release builds never do. `kodel` is a fake from the Rust fixtures, so the
-// window shows a known version.
+// window shows a known version, and the node is the fake `/v1` node of `test/fake-node.ts`, started here before
+// the app and handed to it (and to the specs, which change its mode) through the environment.
 import { join } from "node:path";
 import { browser } from "@wdio/globals";
+import { type FakeNode, startFakeNode } from "../test/fake-node.ts";
 
 const tauriDir = join(import.meta.dirname, "..", "src-tauri");
 const binary =
@@ -10,7 +12,18 @@ const binary =
 
 process.env.KODEL_DESKTOP_KODEL ??= join(tauriDir, "tests", "fixtures", "kodel-ok");
 
+let node: FakeNode | undefined;
+
 export const config: WebdriverIO.Config = {
+  // The workers and the app they start inherit the launcher's environment.
+  onPrepare: async () => {
+    node = await startFakeNode();
+    process.env.KODEL_DESKTOP_NODE = node.url;
+    process.env.KODEL_DESKTOP_NODE_TOKEN = node.token;
+  },
+  onComplete: async () => {
+    await node?.close();
+  },
   runner: "local",
   specs: ["./specs/**/*.e2e.ts"],
   maxInstances: 1,

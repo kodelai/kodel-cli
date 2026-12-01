@@ -2,7 +2,8 @@ import { $, browser, expect } from "@wdio/globals";
 
 describe("the main window", () => {
   it("loads the app", async () => {
-    await expect(browser).toHaveTitle("Kodel");
+    // "Kodel", or "(n) Kodel" when n runs wait for a person.
+    await expect(browser).toHaveTitle(expect.stringMatching(/^(\(\d+\) )?Kodel$/));
   });
 
   it("shows the version of kodel through the Rust command", async () => {

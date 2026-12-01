@@ -1,4 +1,4 @@
-// Stands in for the shared UI (packages/ui) until it exists: shows that the window, the bridge and kodel work.
+// The line at the foot of the node screens: which `kodel` the app runs, through the Rust command.
 import { type CommandError, type KodelVersion, kodelVersion } from "./bridge.ts";
 
 export type Status =
@@ -26,21 +26,4 @@ export async function loadStatus(
   } catch (e) {
     return { kind: "error", error: e as CommandError };
   }
-}
-
-export async function mount(root: HTMLElement): Promise<void> {
-  root.innerHTML = "";
-  const box = document.createElement("section");
-  box.className = "placeholder";
-  const title = document.createElement("h1");
-  title.textContent = "Kodel";
-  const status = document.createElement("p");
-  status.id = "kodel-status";
-  status.dataset.state = "loading";
-  status.textContent = statusText({ kind: "loading" });
-  box.append(title, status);
-  root.append(box);
-  const loaded = await loadStatus();
-  status.dataset.state = loaded.kind;
-  status.textContent = statusText(loaded);
 }

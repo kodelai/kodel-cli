@@ -4,5 +4,5 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework"]
   },
-  "include": ["wdio.conf.ts", "specs"]
+  "include": ["wdio.conf.ts", "specs", "../test/fake-node.ts"]
 }
