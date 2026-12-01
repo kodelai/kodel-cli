@@ -46,6 +46,7 @@ import {
   type ServerRole,
   type SessionAdapter,
   SessionError,
+  type SessionListEntry,
   type SubtaskRef,
   type Task,
   type TaskFilter,
@@ -121,7 +122,8 @@ import {
   formatTask,
   formatTaskTable,
 } from "./task-format";
-import { workerGoneLine } from "./worker-launcher";
+import { workerGoneLine, workerRunOf } from "./worker-launcher";
+import { workerStatusOf } from "./worker-launcher-session";
 
 export interface CliEnv {
   cwd: string;
@@ -275,26 +277,39 @@ function failedBranches(state: RunState): boolean {
 const describePauses = (state: RunState): string[] =>
   state.pauses.map((p) => `${plain(p.reason)} at ${plain(p.node)}`);
 
-/** Every visit of a run, as "node#attempt", with " [branch]" in a fork; a run with a fork has several. */
-const describeVisits = (state: RunState): string[] =>
-  state.active.map(
-    (v) =>
-      `${plain(v.node)}#${v.attempt}${v.fork === undefined ? "" : ` [${plain(v.fork.branch)}]`}`,
-  );
+/** One visit as "node#attempt", with " [branch]" in a fork. */
+const describeVisit = (v: RunState["active"][number]): string =>
+  `${plain(v.node)}#${v.attempt}${v.fork === undefined ? "" : ` [${plain(v.fork.branch)}]`}`;
+
+/** Every visit of a run; a run with a fork has several. */
+const describeVisits = (state: RunState): string[] => state.active.map(describeVisit);
+
+/**
+ * Where a running run is: the steps being worked, then the gates that wait for a person (`waiting at
+ * approve#1 (gate)`), so a run that waits at a gate does not read as running.
+ */
+function describeWhere(state: RunState): string {
+  const working = state.active.filter((v) => v.phase !== "human").map(describeVisit);
+  const gates = state.active.filter((v) => v.phase === "human").map(describeVisit);
+  const parts: string[] = [];
+  if (working.length > 0) parts.push(`${plain(String(state.status))} at ${working.join(", ")}`);
+  if (gates.length > 0) {
+    parts.push(`waiting at ${gates.join(", ")} (${gates.length === 1 ? "gate" : "gates"})`);
+  }
+  return parts.length > 0 ? parts.join(", ") : plain(String(state.status));
+}
 
 function describeRun(
   state: RunState | undefined,
   unreadable?: { code: string; format?: number },
 ): string {
   if (!state) return unreadableStatus(unreadable);
-  const status = plain(String(state.status));
   const paused = describePauses(state).join("; ");
   if (state.status === "paused") return `paused (${paused || "?"})`;
   if (state.status === "completed" && failedBranches(state))
     return "completed with failed branches";
-  const at = describeVisits(state).join(", ");
   const held = paused ? ` (paused: ${paused})` : "";
-  return at ? `${status} at ${at}${held}` : `${status}${held}`;
+  return `${describeWhere(state)}${held}`;
 }
 
 /** The journal events that are a decision of a person (or of whoever the project lets decide). */
@@ -601,21 +616,45 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * What a cancel (NE3N) works with: the runs of this project, the start lock, and the stops of its
    * background agents and engine sessions, all as kodel's own end of them (`finish`), not a person's.
    */
+  /** The session records of the project, as `kodel agent ls` reads them. */
+  const sessionAdapter = async (): Promise<SessionAdapter> => {
+    if (env.agent?.sessions) return env.agent.sessions();
+    const { root } = await project();
+    return pipesAdapter({
+      root,
+      environment: env.environment ?? process.env,
+      launcher: env.sessionLauncher ?? {
+        exec: process.execPath,
+        args: [process.argv[1] ?? "kodel"],
+      },
+    });
+  };
+
+  /**
+   * The agent of each run (`kw-<run>`) with the words of `kodel agent ls` for its state, by run id. Nothing where
+   * the records cannot be listed (Windows, a read that fails): the list of runs is still printed.
+   */
+  const runAgents = async (): Promise<Map<string, string> | undefined> => {
+    if (process.platform === "win32" && env.agent?.sessions === undefined) return undefined;
+    const rows = await (await sessionAdapter()).list().catch(() => undefined);
+    if (rows === undefined) return undefined;
+    const byRun = new Map<string, SessionListEntry[]>();
+    for (const row of rows) {
+      const runId = row.name === undefined ? undefined : workerRunOf(row.name)?.runId;
+      if (runId === undefined) continue;
+      byRun.set(runId, [...(byRun.get(runId) ?? []), row]);
+    }
+    const agents = new Map<string, string>();
+    for (const [runId, entries] of byRun) {
+      const worker = workerStatusOf(entries);
+      if (worker !== undefined) agents.set(runId, `${worker.name} ${worker.label}`);
+    }
+    return agents;
+  };
+
   const cancelPorts = async (given?: LocalPipelineHost): Promise<CancelPorts> => {
     const h = given ?? (await host());
-    const { root } = await project();
-    const environment = env.environment ?? process.env;
-    const sessions = async (): Promise<SessionAdapter> =>
-      env.agent?.sessions
-        ? env.agent.sessions()
-        : pipesAdapter({
-            root,
-            environment,
-            launcher: env.sessionLauncher ?? {
-              exec: process.execPath,
-              args: [process.argv[1] ?? "kodel"],
-            },
-          });
+    const sessions = sessionAdapter;
     return {
       open: (runId) => h.open(runId),
       withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
@@ -1277,6 +1316,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }
         if (runs.length === 0) env.out("no runs yet\n");
         const rows: string[][] = [];
+        const agents = runs.length === 0 ? undefined : await runAgents().catch(() => undefined);
         for (const { meta, state, unreadable } of runs) {
           // Only a run that works somewhere other than the root says where.
           const where = state?.workdir === undefined ? "-" : plain(state.workdir);
@@ -1291,12 +1331,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             plain(meta.runId),
             plain(meta.pipeline),
             `${describeRun(state, unreadable)}${note}`,
+            plain(agents?.get(meta.runId) ?? (agents === undefined ? "?" : "-")),
             where,
             plain(slugOf(meta, state)),
             plain(meta.task),
           ]);
         }
-        const header = ["RUN", "PIPELINE", "STATUS", "WORKDIR", "SLUG", "TASK"];
+        const header = ["RUN", "PIPELINE", "STATUS", "AGENT", "WORKDIR", "SLUG", "TASK"];
         if (rows.length > 0) {
           for (const line of formatTable(header, rows, opts.headers !== false))
             env.out(`${line}\n`);

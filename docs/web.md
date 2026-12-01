@@ -12,8 +12,9 @@ view and the same decisions as `kodel tui`, and the decisions go through the sam
 kodel web
 ```
 
-The server listens on `127.0.0.1:4317`. Open the address it prints. The first time, it also prints a QR
-code: scan it (or open the link) to pair the browser. Options:
+The server listens on `127.0.0.1:4317`. Open the address it prints. At a terminal it also prints a QR code
+with a one-time pairing link each time it starts, whether devices are paired already or not: scan it (or open
+the link) to pair a new browser, with no second terminal for `kodel web pair`. Options:
 
 | Option | What it does |
 | --- | --- |
@@ -33,9 +34,14 @@ A device (a phone, a browser) is paired once and stays paired until you revoke i
 kodel web pair
 ```
 
-prints a one-time code as a QR code and a link. The code works once, for five minutes. Opening it asks
+prints a one-time code as a QR code and a link (so does `kodel web` at a terminal, at each start). The code
+works once, for five minutes. Opening it asks
 for a name for the device and pairs it: the browser keeps a long random token in a cookie (`HttpOnly`,
 `SameSite=Strict`, `Secure` when the address is `https:`). There are no passwords.
+
+**Pairing is for this machine, not for one project.** The paired devices are kept in `~/.kodel/web/`
+(`devices.json`), so a device paired with the server of one project opens the server of any other project on
+this machine; both commands say so.
 
 ```bash
 kodel web devices
@@ -46,7 +52,8 @@ page it has open stops getting updates within a few seconds. "Unpair" in the UI 
 device you are on.
 
 `kodel web pair` and `kodel web revoke` need a person at a terminal, like `kodel gate`. `kodel web`
-itself can run without one (under a service manager), but then it never prints a pairing code.
+itself can run without one (under a service manager), but then it never prints a pairing code; it says when
+no device is paired yet.
 
 ## Opening it from another device
 
@@ -128,7 +135,8 @@ refusal), and the request obeys the rules below (`Origin`, JSON, a paired device
 
 When a run's background agent is driven over its engine's protocol (`worker: sdk`, `docs/engines.md`), the run's
 screen has an **Agent** tab above the timeline: the engine and its state, what the agent says (the open answer as it
-is written, then the whole one), the tools it calls and how they ended, what was refused, and, where the engine
+is written, then the whole one), each message a person sent it (as sent, after redaction, plain text), the tools it
+calls and how they ended, what was refused, and, where the engine
 reports them (claude, codex), how much of its usage limits is used. **Interrupt** ends the running turn; the session
 stays and takes the next message. The box below sends the agent a message: where the engine takes a message into a
 running turn (codex, opencode) it goes in at once, else it waits for the end of the turn and the box says so. A run
@@ -152,7 +160,8 @@ The routes (a paired device's cookie; a token of `/mcp` opens none of them: `401
 | `POST /api/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
 
 Both writes answer `403 read_only` where the server cannot write, and obey the rules below (`Origin`, JSON, a paired
-device). Each one that went through is printed and appended to the audit log, and the words of a message never are:
+device). Each one that went through is printed and appended to the audit log, and the words of a message never are
+(they are in the agent's feed, `message.person`, which the stream, `kodel agent logs` and the TUI card show):
 `device <id> sent a message to the agent of <run> (<n> characters)`, `device <id> interrupted the agent of <run>`.
 Every string of the stream is redacted again with the project's rules before it leaves the machine.
 

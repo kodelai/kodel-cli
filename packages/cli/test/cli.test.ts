@@ -18,6 +18,7 @@ import { plain, runCli } from "../src/cli";
 import { INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { SKILLS } from "../src/init/skills";
 import type { WorkerLauncher } from "../src/worker-launcher";
+import { FakeSessions } from "./fake-sessions";
 
 let dir: string;
 
@@ -360,7 +361,7 @@ describe("status", () => {
     expect(list.out).toContain(id);
     expect(list.out).toContain("demo");
     const [header, row] = list.out.split("\n");
-    expect(header).toMatch(/^RUN\s+PIPELINE\s+STATUS\s+WORKDIR\s+SLUG\s+TASK$/);
+    expect(header).toMatch(/^RUN\s+PIPELINE\s+STATUS\s+AGENT\s+WORKDIR\s+SLUG\s+TASK$/);
     expect(row?.indexOf("demo")).toBe(header?.indexOf("PIPELINE"));
     const bare = await cli("status", "--no-headers");
     expect(bare.out.split("\n").length).toBe(list.out.split("\n").length - 1);
@@ -370,6 +371,46 @@ describe("status", () => {
     expect(row).toMatch(/ - +t +t$/);
     expect(one.out).toContain("waiting:   approve (gate)");
     expect(one.out).toContain("integrity: ok");
+  });
+
+  test("fhxb_status_names_the_agent_of_each_run_and_its_state", async () => {
+    const id = await runAtGate();
+    const sessions = new FakeSessions();
+    const status = async () => {
+      let out = "";
+      const code = await runCli(["status"], {
+        cwd: dir,
+        out: (t) => {
+          out += t;
+        },
+        err: () => {},
+        interactive: true,
+        environment: {},
+        select: async () => [],
+        confirm: async () => true,
+        agent: { sessions: async () => sessions },
+      });
+      expect(code).toBe(0);
+      const [header, ...rows] = out.split("\n");
+      const column = header?.indexOf("AGENT") ?? -1;
+      expect(column).toBeGreaterThan(0);
+      const row = rows.find((r) => r.startsWith(id)) ?? "";
+      expect(row).toContain("waiting at approve#1 (gate)");
+      return row.slice(column);
+    };
+    // A session that is no run's agent is not named: the run has none, a dash.
+    sessions.add({ id: "a_000000003_sh00", name: "sh1", status: { state: "running" } });
+    expect(await status()).toMatch(/^- /);
+    // The first session of the run ended; the resumed one (`-d<seq>`) is the run's agent now.
+    sessions.add({ id: "a_000000001_one0", name: `kw-${id}`, status: { state: "exited" } });
+    expect(await status()).toStartWith(`kw-${id} exited `);
+    sessions.add({
+      id: "a_000000002_two0",
+      name: `kw-${id}-d7`,
+      mode: "sdk",
+      status: { state: "running" },
+    });
+    expect(await status()).toStartWith(`kw-${id}-d7 running `);
   });
 
   test("--json lists the runs as an array of objects", async () => {
@@ -1730,7 +1771,9 @@ describe("a store made from the golden runs of the stored formats", () => {
     const list = await cli("status");
     expect(list.out).toContain(`${id}`);
     expect(list.out).not.toContain("format 1");
-    expect(list.out).toContain("running at approve#1");
+    // a run at a gate reads as waiting, not running
+    expect(list.out).toContain("waiting at approve#1 (gate)");
+    expect(list.out).not.toContain("running at approve#1");
   });
 });
 

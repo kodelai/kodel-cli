@@ -685,10 +685,12 @@ export async function authProbe(
     return { known: false };
   }
   if (clock() - started >= timeoutMs) return { known: false };
-  const line = stdout.split("\n").find((l) => l.trim().startsWith("{"));
-  if (line === undefined) return { known: false };
+  // claude prints the object on one line or pretty over several (2.1.333 does), maybe after other lines.
+  const start = stdout.search(/^\s*\{/m);
+  const end = stdout.lastIndexOf("}");
+  if (start < 0 || end < start) return { known: false };
   try {
-    const parsed: unknown = JSON.parse(line.trim());
+    const parsed: unknown = JSON.parse(stdout.slice(start, end + 1));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return { known: false };
     }

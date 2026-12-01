@@ -373,9 +373,9 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     const client = world.connect();
     await eventually(() => client.welcome !== undefined);
     // a message during a turn: taken (SENT) and queued, not given to the engine yet (steer false)
-    client.write(encodeSend({ text: "later please" }));
+    client.write(encodeSend({ text: `later please ${SECRET}` }));
     await eventually(() => client.sent.length === 1);
-    expect(client.sent[0]).toEqual({ bytes: Buffer.byteLength("later please") });
+    expect(client.sent[0]).toEqual({ bytes: Buffer.byteLength(`later please ${SECRET}`) });
     expect(world.adapter.calls.filter((c) => c.kind === "send").length).toBe(1);
     // the interrupt ends the turn; the queued message is the next turn's, a person's
     client.write(encodeInterrupt());
@@ -385,7 +385,13 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["start", "person"]);
     expect(
       world.adapter.calls.filter((c) => c.kind === "send").map((c) => (c as { text: string }).text),
-    ).toEqual(["go", "later please"]);
+    ).toEqual(["go", `later please ${SECRET}`]);
+    // the person's message is in the feed, with its turn, redacted like every other text; the prompt is not
+    const said = ofType(world.feed(), "message.person");
+    expect(said).toEqual([
+      expect.objectContaining({ turn: 2, text: "later please [REDACTED:github-token]" }),
+    ]);
+    expect(world.feedText().includes(SECRET)).toBe(false);
     await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
     // an interrupt with no turn running does nothing
     client.write(encodeInterrupt());

@@ -416,7 +416,7 @@ describe("t40 several gates at once", () => {
     expect(decided.code).toBe(0);
     expect(decided.asked[0]).toContain('Approve "b-gate"');
     expect((await run.state()).active.map((v) => v.node)).toEqual(["a-gate"]);
-    expect(decided.out).toContain("running at a-gate#1");
+    expect(decided.out).toContain("waiting at a-gate#1 [a] (gate)");
     // and a node that is not waiting is refused as before
     const wrong = await cli("gate", "approve", run.runId, "--node", "merge");
     expect(wrong.code).not.toBe(0);
@@ -455,7 +455,7 @@ describe("t40 several gates at once", () => {
     // and the gates of a fork show as its visits
     const gated = await atBothGates();
     const gates = await cli("status", gated.run.runId);
-    expect(gates.out).toContain("status:    running at a-gate#1 [a], b-gate#1 [b]\n");
+    expect(gates.out).toContain("status:    waiting at a-gate#1 [a], b-gate#1 [b] (gates)\n");
     expect(gates.out).toContain("active:    a-gate#1 [a]\n");
     expect(gates.out).toContain("active:    b-gate#1 [b]\n");
     expect(gates.out).toContain("waiting:   a-gate (gate)\n");

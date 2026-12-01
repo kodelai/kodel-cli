@@ -16,6 +16,7 @@ import {
   type SdkSubscription,
   SessionError,
   type SessionEvent,
+  eventText,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
 import { shortDir, socketSkipReason } from "../../local/test/helpers/socket-env";
@@ -24,7 +25,7 @@ import { CLAUDE_CAPABILITIES } from "../src/claude-sdk";
 import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { OPENCODE_CAPABILITIES } from "../src/opencode-worker";
 import { type AgentLink, parseCursor, webAgent } from "../src/web/agent";
-import { chatControls } from "../src/web/app/chat-model";
+import { chatControls, chatReduce, EMPTY_CHAT } from "../src/web/app/chat-model";
 import { loadAssets } from "../src/web/assets";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -467,6 +468,32 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     } finally {
       await web.close();
     }
+  });
+
+  test("fhxb_web_chat_shows_what_the_person_sent", () => {
+    const feed = [
+      started(1),
+      event(2, { type: "turn.started", turn: 1, origin: "start" }),
+      event(3, { type: "turn.completed", turn: 1, status: "ok" }),
+      event(4, { type: "turn.started", turn: 2, origin: "person" }),
+      event(5, { type: "message.person", turn: 2, text: "Use **the** other file" }),
+      event(6, { type: "message.completed", turn: 2, text: "Done." }),
+    ];
+    const chat = feed.reduce(chatReduce, EMPTY_CHAT);
+    const person = chat.lines.find((l) => l.kind === "person");
+    // As sent, plain text: the page does not read a person's words as markdown.
+    expect(person).toEqual({ key: "5", kind: "person", text: "Use **the** other file" });
+    // Before the agent's answer.
+    expect(chat.lines.findIndex((l) => l.kind === "person")).toBeLessThan(
+      chat.lines.findIndex((l) => l.kind === "message"),
+    );
+    const cut = chatReduce(
+      EMPTY_CHAT,
+      event(7, { type: "message.person", turn: 3, text: "long", truncated: true }),
+    );
+    expect(cut.lines[0]?.text).toBe("long\n\n[the message was cut]");
+    // The tail of the session (`kodel agent logs`, the TUI card) names it as the person's.
+    expect(eventText(feed[4] as SessionEvent)).toBe("[person] Use **the** other file");
   });
 
   test("fhxb_web_chat_hides_what_the_engine_lacks", async () => {

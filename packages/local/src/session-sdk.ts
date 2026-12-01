@@ -870,11 +870,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   };
 
   // ── turns
+  /** A person's message into the feed, through the one rule of redaction: the readers show what was sent. */
+  const personSaid = (text: string): void => {
+    out({ ...head(), type: "message.person", turn, ...done(text) });
+  };
   const beginTurn = (text: string, origin: "start" | "person" | "wake"): void => {
     if (over || engine === undefined) return;
     turn++;
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
+    if (origin === "person") personSaid(text);
     out({ ...head(), type: "session.status", status: "working" });
     try {
       engine.send(text);
@@ -953,6 +958,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
         engine.steer(text).then(
           (taken) => {
+            if (taken && !over) personSaid(text);
             if (taken || over) return;
             if (inTurn === undefined && started) beginTurn(text, "person");
             else queue.push(text);

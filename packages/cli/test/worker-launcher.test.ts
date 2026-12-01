@@ -595,6 +595,14 @@ describe("task_9pns the claude profile", () => {
       loggedIn: true,
     });
     expect(await authProbe(probe("not json"), () => 0)).toEqual({ known: false });
+    // claude 2.1.333 prints the object pretty, over several lines.
+    expect(
+      await authProbe(probe('{\n  "loggedIn": true,\n  "authMethod": "claude.ai"\n}\n'), () => 0),
+    ).toEqual({ known: true, loggedIn: true });
+    expect(await authProbe(probe('a notice\n{\n  "loggedIn": false\n}\n'), () => 0)).toEqual({
+      known: true,
+      loggedIn: false,
+    });
     expect(
       await authProbe(
         async () => {

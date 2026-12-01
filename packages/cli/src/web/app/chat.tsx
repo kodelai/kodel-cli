@@ -125,6 +125,11 @@ export function ChatPanel(props: {
             <div key={l.key} class="chat-msg">
               <Markdown text={l.text} />
             </div>
+          ) : l.kind === "person" ? (
+            <div key={l.key} class="chat-msg chat-person">
+              <span class="chat-from">You</span>
+              {l.text}
+            </div>
           ) : (
             <div key={l.key} class={`chat-line chat-${l.kind}${l.ok === false ? " t-bad" : ""}`}>
               {l.text}

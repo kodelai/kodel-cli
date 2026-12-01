@@ -164,8 +164,8 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
             answer: auth === undefined || !auth.known ? "unknown" : auth.loggedIn ? "yes" : "no",
             fix:
               auth?.known === true
-                ? `run ${p.auth.login}`
-                : `${p.program} did not say: run ${p.auth.status}, and ${p.auth.login} if it is signed out`,
+                ? `run \`${p.auth.login}\``
+                : `${p.program} did not answer: run \`${p.auth.status}\`; if it says signed out, run \`${p.auth.login}\``,
           };
     // An engine that cannot say it is asked nothing.
     const probe = async () =>
@@ -177,7 +177,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
         check: `${p.name} version`,
         answer: "unknown",
         value: `${program} is not run: engines.${p.name}.terminal.command is not as committed`,
-        fix: `commit ${CONFIG} or put its engines block back, then run kodel agent doctor again`,
+        fix: `commit ${CONFIG} or put its engines block back, then run \`kodel agent doctor\` again`,
       });
       // The sign-in probe is the profile's own program, never the block's.
       say(signedIn((await which(p.program)) === undefined ? undefined : await probe()));
@@ -190,7 +190,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
         check: `${p.name} version`,
         answer: printed === undefined ? "unknown" : "yes",
         ...(printed === undefined ? {} : { value: printed }),
-        fix: `${program} --version printed no version: run it yourself and see what it says`,
+        fix: `\`${program} --version\` printed no version: run it yourself and see what it says`,
       });
       say(signedIn(await probe()));
     }
@@ -205,7 +205,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     (value) => ({ ok: true as const, value }),
     (error: unknown) => ({ ok: false as const, reason: reasonOf(error) }),
   );
-  const fixConfig = `make ${CONFIG} readable (the reason is above), then run kodel agent doctor again`;
+  const fixConfig = `make ${CONFIG} readable (the reason is above), then run \`kodel agent doctor\` again`;
   const readText =
     ctx.readText ?? ((path: string) => readFile(path, "utf8").catch(() => undefined));
   if (config.ok) {
@@ -274,7 +274,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     more: enginesQuestion(found).slice(1),
     fix:
       found.state === "differs"
-        ? `commit ${CONFIG} if the change is yours, or put the engines block back (git diff ${CONFIG})`
+        ? `commit ${CONFIG} if the change is yours, or put the engines block back (\`git diff ${CONFIG}\`)`
         : found.state === "untracked"
           ? `commit ${CONFIG}: a change of its engines block is then seen before an agent starts`
           : `let git read the committed ${CONFIG} here (the reason is above)`,
@@ -306,7 +306,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       check: person.ok ? "a worker can start" : "a worker cannot start",
       answer: person.ok ? "yes" : "no",
       ...(person.ok ? {} : { value: person.reason }),
-      fix: "see the lines marked ✗ and ? above, then run kodel agent doctor again",
+      fix: "see the lines marked ✗ and ? above, then run `kodel agent doctor` again",
     },
     "",
   );
@@ -318,7 +318,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
           check: "kodel serve cannot start one",
           answer: "no",
           value: daemon.reason,
-          fix: "kodel agent start and s in the TUI still can; see the lines marked ✗ and ? above",
+          fix: "`kodel agent start` and `s` in the TUI still can; see the lines marked ✗ and ? above",
         },
         "",
       );

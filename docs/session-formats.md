@@ -385,7 +385,9 @@ What the folder holds besides the common files:
   type, read and written through one codec (`decodeEvents`, `encodeEvent` in
   `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
   engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
-  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.completed`,
+  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.person` (the
+  text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when
+  the engine took it there), `message.completed`,
   `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
   `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
   so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine

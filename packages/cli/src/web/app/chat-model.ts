@@ -34,7 +34,7 @@ export function chatControls(
 export interface ChatLine {
   /** The event it came from; a streamed message keeps the key of its turn. */
   key: string;
-  kind: "message" | "tool" | "turn" | "denied" | "error" | "note";
+  kind: "message" | "person" | "tool" | "turn" | "denied" | "error" | "note";
   text: string;
   ok?: boolean;
 }
@@ -82,6 +82,13 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         },
         { working: true },
       );
+    case "message.person":
+      // What the person sent, as the holder redacted it: plain text, never read as markdown.
+      return add({
+        key,
+        kind: "person",
+        text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+      });
     case "message.delta": {
       const live = state.live?.turn === e.turn ? state.live.text : "";
       return { ...state, live: { turn: e.turn, text: live + e.text } };

@@ -306,19 +306,23 @@ async function rememberedAddress(dir: string): Promise<string | undefined> {
   }
 }
 
+/** Devices are kept in the state base, not in the project: a paired device opens every project of the machine. */
+export const PAIRING_SCOPE =
+  "Pairing is for this machine: a paired device opens the web UI of every project here, not only this one.";
+
 export async function printPairing(io: WebIo, devices: DeviceStore, url: string | undefined) {
   const { code, expiresAt } = await devices.createPairing();
   const minutes = Math.round((expiresAt - Date.now()) / 60_000);
   if (url === undefined) {
     io.out(
-      `Pairing code (one use, ${minutes} minutes): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n`,
+      `Pairing code (one use, ${minutes} minutes): ${code}\nOpen the web UI's address with #pair=${code} at the end.\n${PAIRING_SCOPE}\n`,
     );
     return;
   }
   const link = `${url.replace(/\/+$/, "")}/#pair=${code}`;
-  io.out(`\nScan with your phone to pair it (one use, ${minutes} minutes):\n\n`);
+  io.out(`\nScan with your phone to pair a new device (one use, ${minutes} minutes):\n\n`);
   io.out(`${renderUnicodeCompact(link, { border: 2 })}\n\n`);
-  io.out(`or open ${link}\n\n`);
+  io.out(`or open ${link}\n${PAIRING_SCOPE}\n\n`);
 }
 
 export async function pairCommand(io: WebIo, base: string, url: string | undefined) {
@@ -443,8 +447,9 @@ export async function serveWeb(io: WebIo, options: ServeOptions): Promise<void> 
   }
   const paired = await devices.list();
   if (io.interactive) {
-    if (paired.length === 0) await printPairing(io, devices, main);
-    else io.out(`${paired.length} device(s) paired. Another one: kodel web pair\n`);
+    // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
+    if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
+    await printPairing(io, devices, main);
   } else if (paired.length === 0) {
     io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
   }

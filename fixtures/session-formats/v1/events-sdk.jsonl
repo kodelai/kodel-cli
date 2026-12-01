@@ -9,8 +9,9 @@
 {"v":1,"seq":9,"ts":1700000000000,"type":"turn.completed","turn":1,"status":"ok","cost":{"usd":0.42},"tokens":{"input":1200,"output":310,"cache_read":800}}
 {"v":1,"seq":10,"ts":1700000000000,"type":"session.status","status":"idle"}
 {"v":1,"seq":11,"ts":1700000000000,"type":"turn.started","turn":2,"origin":"person"}
-{"v":1,"seq":12,"ts":1700000000000,"type":"session.status","status":"working"}
-{"v":1,"seq":13,"ts":1700000000000,"type":"tool.started","turn":2,"tool":"tool_2_0","name":"Read"}
-{"v":1,"seq":14,"ts":1700000000000,"type":"tool.completed","turn":2,"tool":"tool_2_0","ok":true,"summary":"plan.md"}
-{"v":1,"seq":15,"ts":1700000000000,"type":"error","message":"the engine went away"}
-{"v":1,"seq":16,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}
+{"v":1,"seq":12,"ts":1700000000000,"type":"message.person","turn":2,"text":"go on"}
+{"v":1,"seq":13,"ts":1700000000000,"type":"session.status","status":"working"}
+{"v":1,"seq":14,"ts":1700000000000,"type":"tool.started","turn":2,"tool":"tool_2_0","name":"Read"}
+{"v":1,"seq":15,"ts":1700000000000,"type":"tool.completed","turn":2,"tool":"tool_2_0","ok":true,"summary":"plan.md"}
+{"v":1,"seq":16,"ts":1700000000000,"type":"error","message":"the engine went away"}
+{"v":1,"seq":17,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}

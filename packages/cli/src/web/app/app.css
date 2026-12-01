@@ -1588,3 +1588,15 @@ input.field {
 .chat-live {
   white-space: pre-wrap;
 }
+.chat-person {
+  white-space: pre-wrap;
+  background: var(--band);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 4px 0;
+}
+.chat-from {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}

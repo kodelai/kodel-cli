@@ -205,7 +205,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(missing.answer("claude version")).toBeUndefined();
     const out = await doctor({ auth: `${JSON.stringify({ loggedIn: false })}\n` });
     expect(out.answer("claude signed in")).toBe("no");
-    expect(out.fix("claude signed in")).toBe("run claude auth login");
+    expect(out.fix("claude signed in")).toBe("run `claude auth login`");
     for (const auth of ["not json", new Error("spawn failed"), "{}"]) {
       const r = await doctor({ auth });
       expect(r.answer("claude signed in"), String(auth)).toBe("unknown");
@@ -486,7 +486,7 @@ describe("t47 kodel agent doctor: how the report reads", () => {
     expect(daemonOnly.lines.slice(-3)).toEqual([
       "✓ a worker can start",
       "✗ kodel serve cannot start one  nobody is there to answer",
-      "    → kodel agent start and s in the TUI still can; see the lines marked ✗ and ? above",
+      "    → `kodel agent start` and `s` in the TUI still can; see the lines marked ✗ and ? above",
     ]);
   });
 
@@ -786,14 +786,14 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
     expect(signedIn.execs).toContainEqual(["codex", "--version"]);
     const out = await doctor({ engines, version: "codex-cli 0.165.0", auth: "Not logged in\n" });
     expect(out.answer("codex signed in")).toBe("no");
-    expect(out.fix("codex signed in")).toBe("run codex login");
+    expect(out.fix("codex signed in")).toBe("run `codex login`");
     const silent = await doctor({ engines, version: "codex-cli 0.165.0", auth: "\n" });
     expect(silent.fix("codex signed in")).toBe(
-      "codex did not say: run codex login status, and codex login if it is signed out",
+      "codex did not answer: run `codex login status`; if it says signed out, run `codex login`",
     );
     // claude's own words are as they were.
     expect(silent.fix("claude signed in")).toBe(
-      "claude did not say: run claude auth status, and claude auth login if it is signed out",
+      "claude did not answer: run `claude auth status`; if it says signed out, run `claude auth login`",
     );
     // Without worker: sdk, codex is no worker: no row of it.
     const none = await doctor({ engines: { state: "committed", engines: {} } });
