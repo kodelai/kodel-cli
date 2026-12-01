@@ -54,6 +54,12 @@ export function inboxLink(entry: InboxView): string {
   return "#/runs";
 }
 
+/**
+ * Whether an entry waits for the person. `node_serving` (AC-27) only says that the node starts and resumes agents
+ * in a project: it is shown, but it is not counted and not drawn as waiting.
+ */
+export const isWaiting = (entry: InboxView): boolean => entry.kind !== "node_serving";
+
 /** What an entry is about, in a few words. */
 export function inboxText(entry: InboxView): string {
   const what: Record<string, string> = {
@@ -68,6 +74,7 @@ export function inboxText(entry: InboxView): string {
     worker_stalled: "Agent stalled",
     worker_not_moving: "Agent not moving",
     unreadable: "Can't be read",
+    node_serving: "Agents start here",
   };
   const subject = entry.title ?? entry.run_id ?? entry.task ?? entry.key ?? "";
   return `${what[entry.kind] ?? entry.kind}${subject === "" ? "" : ` · ${subject}`}`;

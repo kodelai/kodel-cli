@@ -12,7 +12,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
-import { groupRuns, inboxLink, pickProject } from "@kodel-ai/ui/projects";
+import { groupRuns, inboxLink, inboxText, isWaiting, pickProject } from "@kodel-ai/ui/projects";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -554,6 +554,19 @@ describe("jegn the node's /v1 API", () => {
     expect(pickProject([], "x")).toBeUndefined();
     expect(inboxLink({ project: "api", kind: "gate", run_id: "r_2" })).toBe("#/run/r_2");
     expect(inboxLink({ project: "api", kind: "task_approval", key: "T-1" })).toBe("#/task/T-1");
+  });
+
+  test("jegn_turn_on_is_announced: the page shows node_serving apart, not as waiting", () => {
+    const serving = {
+      project: "web",
+      kind: "node_serving",
+      title: "the node starts and resumes agents here",
+    };
+    const gate = { project: "api", kind: "gate", run_id: "r_2" };
+    // Only what waits for the person is counted (the tab's badge, the page's title); the turn-on is shown apart.
+    expect([serving, gate].filter(isWaiting)).toEqual([gate]);
+    expect(inboxText(serving)).toBe("Agents start here · the node starts and resumes agents here");
+    expect(inboxText(gate)).toBe("Approve · r_2");
   });
 
   test("jegn_node_refuses_a_taken_port", async () => {

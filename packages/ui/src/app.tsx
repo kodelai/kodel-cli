@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
-import { groupRuns, type InboxView, type ProjectView, pickProject } from "./projects";
+import { groupRuns, type InboxView, isWaiting, type ProjectView, pickProject } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { TaskScreen, TasksTab } from "./tasks";
 import { Modal, Toast } from "./ui";
@@ -332,7 +332,7 @@ export function App() {
   if (me === null) return <PairScreen onPaired={whoami} />;
 
   const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
-  const waiting = inbox.length;
+  const waiting = inbox.filter(isWaiting).length;
   const tab: TabName = route.kind === "tab" ? route.tab : route.kind === "task" ? "tasks" : "runs";
   document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
 

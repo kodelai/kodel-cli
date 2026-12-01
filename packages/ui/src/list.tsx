@@ -14,7 +14,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
-import { type InboxView, inboxLink, inboxText, type ProjectRuns } from "./projects";
+import { type InboxView, inboxLink, inboxText, isWaiting, type ProjectRuns } from "./projects";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -329,13 +329,45 @@ function ProjectBody(props: { group: ProjectRuns; q: string; now: number; onOpen
   );
 }
 
-/** What waits for the person in every project, each entry with its project; a tap opens it there. */
+/**
+ * What waits for the person in every project, each entry with its project; a tap opens it there. Below it, apart
+ * and not counted, the projects where the node starts and resumes agents (AC-27).
+ */
 function Inbox(props: { entries: InboxView[]; many: boolean; onProject: (id: string) => void }) {
+  const waiting = props.entries.filter(isWaiting);
+  const serving = props.entries.filter((e) => !isWaiting(e));
+  return (
+    <>
+      <InboxBand
+        title="Waiting for you"
+        entries={waiting}
+        dot="dot-waiting"
+        many={props.many}
+        onProject={props.onProject}
+      />
+      <InboxBand
+        title="Agents start here"
+        entries={serving}
+        dot="dot-running"
+        many={props.many}
+        onProject={props.onProject}
+      />
+    </>
+  );
+}
+
+function InboxBand(props: {
+  title: string;
+  entries: InboxView[];
+  dot: string;
+  many: boolean;
+  onProject: (id: string) => void;
+}) {
   if (props.entries.length === 0) return null;
   return (
     <section>
       <div class="band">
-        <span class="band-title">Waiting for you</span>
+        <span class="band-title">{props.title}</span>
         <span>{props.entries.length}</span>
       </div>
       {props.entries.map((e, i) => (
@@ -345,7 +377,7 @@ function Inbox(props: { entries: InboxView[]; many: boolean; onProject: (id: str
           href={inboxLink(e)}
           onClick={() => props.onProject(e.project)}
         >
-          <span class="dot dot-waiting" />
+          <span class={`dot ${props.dot}`} />
           <span class="row-main">
             <span class="row-title">{inboxText(e)}</span>
             <span class="row-meta">
