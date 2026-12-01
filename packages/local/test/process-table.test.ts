@@ -27,6 +27,22 @@ describe("process table", () => {
     ).toBe(false);
   });
 
+  test("t47_lstart_with_a_padded_day_is_the_same_start", () => {
+    // `ps -o lstart= -p <pid>` keeps the padding of a day of one digit; a row of `ps -A` is joined with one space.
+    expect(
+      sameIdentity(
+        { method: "ps-lstart", value: "Tue Dec  1 00:24:21 2026" },
+        { method: "ps-lstart", value: "Tue Dec 1 00:24:21 2026" },
+      ),
+    ).toBe(true);
+    expect(
+      sameIdentity(
+        { method: "ps-lstart", value: "Tue Dec  1 00:24:21 2026" },
+        { method: "ps-lstart", value: "Tue Dec 1 00:24:22 2026" },
+      ),
+    ).toBe(false);
+  });
+
   test("tA_live_process_and_a_gone_pid", () => {
     expect(liveProcess(process.pid)).toBe(true);
     expect(liveProcess(0)).toBe(false);

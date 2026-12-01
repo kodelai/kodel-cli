@@ -73,8 +73,13 @@ export const processIdentity = (pid: number): ProcessIdentity | undefined => {
 export const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity): boolean | undefined => {
   if (a.method !== b.method) return undefined;
   if (a.boot !== undefined && b.boot !== undefined && a.boot !== b.boot) return false;
+  // `ps` pads a day of one digit (`Dec  1`); a row of the whole table is read field by field and joined with one
+  // space, a single reading keeps the padding: the same start is told either way.
+  if (a.method === "ps-lstart") return spaced(a.value) === spaced(b.value);
   return a.value === b.value;
 };
+
+const spaced = (value: string): string => value.trim().replace(/\s+/g, " ");
 
 /** Every descendant of `pid`, children first; a walk of the process table by parent id. */
 export const descendantsOf = (pid: number): number[] => {

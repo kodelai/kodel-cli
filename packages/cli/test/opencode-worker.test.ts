@@ -5,7 +5,6 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -633,10 +632,19 @@ describe("fhxb the live opencode adapter", () => {
       // Every request had the password: none was refused.
       expect(logged(fake, "refused")).toEqual([]);
       // The password is in no file of the session's folder or the fake's log.
-      const password = (session.nativeAttach?.()?.env.OPENCODE_SERVER_PASSWORD ?? "") as string;
-      expect(createHash("sha256").update(password).digest("hex")).toBe(
-        start.passwordHash as string,
-      );
+      const native = session.nativeAttach?.();
+      const password = (native?.env.OPENCODE_SERVER_PASSWORD ?? "") as string;
+      expect(password.length).toBeGreaterThan(0);
+      // The password the native TUI is given is the server's: the server takes it, and refuses another.
+      const server = native?.argv[native.argv.indexOf("--server") + 1] ?? "";
+      const asked = (secret: string) =>
+        fetch(`${server}/api/session/active`, {
+          headers: {
+            authorization: `Basic ${Buffer.from(`opencode:${secret}`).toString("base64")}`,
+          },
+        }).then((r) => r.status);
+      expect(await asked(password)).not.toBe(401);
+      expect(await asked(`${password}x`)).toBe(401);
       expect(readFileSync(join(dir, "bin", "fake-opencode.log"), "utf8")).not.toContain(password);
       // The native channel releases finished values only.
       const whole = new OpencodeSdkAdapter();
