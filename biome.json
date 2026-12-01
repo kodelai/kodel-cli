@@ -9,7 +9,9 @@
       "!notes",
       "!examples",
       "!**/.kodel/runs",
-      "!fixtures/formats"
+      "!fixtures/formats",
+      "!apps/desktop/src-tauri/target",
+      "!apps/desktop/src-tauri/gen"
     ]
   }
 }

@@ -160,6 +160,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
+- `apps/desktop` (`@kodel-ai/desktop`, private): the desktop app, a Tauri 2 shell in Rust (`src-tauri/`) around the `kodel` CLI, with a TypeScript frontend. Rust owns only the window and the system services; the logic stays in `kodel` (`docs/desktop.md`).
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.
 
@@ -275,7 +276,16 @@ bun test
 bun run build && node scripts/check-artifact.mjs
 ```
 
-(These are the commands CI runs on Linux and macOS. A separate `pty` job on Linux and macOS installs the
+The desktop app adds a Rust toolchain (pinned in `apps/desktop/src-tauri/rust-toolchain.toml`) and its own
+steps, which only the `desktop` CI job runs (`docs/desktop.md`):
+
+```bash
+(cd apps/desktop && bun run build:web)
+(cd apps/desktop/src-tauri && cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test)
+(cd apps/desktop && bun run build -- --ci && bun run smoke)
+```
+
+(The commands above the desktop block are the ones CI runs on Linux and macOS. A separate `pty` job on Linux and macOS installs the
 packed CLI and runs the terminal-session checks on a real PTY with `KODEL_REQUIRE_PTY=1`: `bun test` in a sandbox
 or under Bun alone skips them.)
 
