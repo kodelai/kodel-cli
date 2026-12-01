@@ -2,28 +2,9 @@
  * The node's projects as the page keeps them (TASK-JEGN): which one is open, the runs of each, and what
  * waits for the person across all of them. Pure, so a test reads it without a browser.
  */
-import type { Session } from "../../tui/session";
+import type { InboxView, ProjectView, Session } from "@kodel-ai/node-client";
 
-export interface ProjectView {
-  id: string;
-  state: "active" | "idle" | "off" | "error" | "missing";
-  reason?: string;
-  serve?: boolean;
-  serving_since?: number;
-  counts?: { runs?: number; waiting?: number; agents?: number };
-}
-
-/** One thing that waits for a person, with the project it is in (`/v1/inbox`). */
-export interface InboxView {
-  project: string;
-  kind: string;
-  run_id?: string;
-  task?: string;
-  key?: string;
-  title?: string;
-  node_slug?: string;
-  command?: string;
-}
+export type { InboxView, ProjectView } from "@kodel-ai/node-client";
 
 export interface ProjectRuns {
   project: string;

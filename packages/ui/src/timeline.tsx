@@ -4,8 +4,9 @@
  * tool it called as one line that opens to its input and result. A run's log is cut into its steps by
  * the time each step went on; the step at work is open, the others are folded.
  */
+
+import type { GateDetail, LogEntry } from "@kodel-ai/node-client";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { GateDetail, LogEntry } from "../../tui/session";
 import { groupsOf, type Notice, noticeOf } from "./groups";
 import { Markdown } from "./md";
 import { clock, duration, Prose } from "./ui";

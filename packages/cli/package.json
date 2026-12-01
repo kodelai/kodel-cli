@@ -34,7 +34,9 @@
   },
   "devDependencies": {
     "@kodel-ai/local": "workspace:*",
+    "@kodel-ai/node-client": "workspace:*",
     "@kodel-ai/pipeline-core": "workspace:*",
+    "@kodel-ai/ui": "workspace:*",
     "zod": "^3.24.0"
   },
   "optionalDependencies": {

@@ -8,6 +8,7 @@
  * server (`Origin`), as JSON, so another site cannot make a browser send it. Every project is answered
  * with its own API and its own redaction.
  */
+import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 import { type ForcedWarning, KodelError, redactText } from "@kodel-ai/pipeline-core";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -39,6 +40,8 @@ import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
 import { isMcpRoute, matchRoute, type RouteKey, routeKey, SCOPE, STREAM_ROUTES } from "./scope";
 
+export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
+
 export const COOKIE = "kodel_device";
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
 /** Failed pairings an address may make in a window, and in all. */
@@ -64,21 +67,6 @@ export interface WebResponse {
   headers: Record<string, string>;
   body: string | Uint8Array;
 }
-
-/** One row of a diff as the page draws it: the parsing and the colours are done here. */
-export interface WebDiffRow {
-  kind: "hunk" | "ctx" | "add" | "del" | "note";
-  old?: number;
-  new?: number;
-  segs: { text: string; type?: string }[];
-  /** Where a comment on this row lands; none for a row that is not a line of the file. */
-  place?: string;
-}
-
-export type WebDiff =
-  | { kind: "rows"; rows: WebDiffRow[]; truncated: boolean }
-  | { kind: "missing" }
-  | { kind: "error"; message: string };
 
 /** What the server can read and do, the same functions the terminal UI is given. */
 export interface WebApi {

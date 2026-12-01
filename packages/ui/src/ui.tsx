@@ -1,8 +1,9 @@
 /** @jsxImportSource preact */
 /** Small pieces every screen uses: the dialog, the notice, a time and a status chip. */
+
+import type { Session } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Session } from "../../tui/session";
 
 export function Modal(props: {
   title: string;

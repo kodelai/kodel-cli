@@ -19,13 +19,13 @@ import {
   type SessionEvent,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import { chatControls, chatReduce, EMPTY_CHAT } from "@kodel-ai/ui/chat-model";
 import { shortDir, socketSkipReason } from "../../local/test/helpers/socket-env";
 import type { FakeEngineScript } from "../../testkit/src/fake-engine-adapter";
 import { CLAUDE_CAPABILITIES } from "../src/claude-sdk";
 import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { OPENCODE_CAPABILITIES } from "../src/opencode-worker";
 import { type AgentLink, parseCursor, webAgent } from "../src/web/agent";
-import { chatControls, chatReduce, EMPTY_CHAT } from "../src/web/app/chat-model";
 import { loadAssets } from "../src/web/assets";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";

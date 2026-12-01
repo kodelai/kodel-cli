@@ -12,6 +12,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
+import { groupRuns, inboxLink, pickProject } from "@kodel-ai/ui/projects";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -21,7 +22,6 @@ import { runCli } from "../src/cli";
 import type { GateDetail, Session } from "../src/tui/session";
 import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
 import type { AgentStream } from "../src/web/agent";
-import { groupRuns, inboxLink, pickProject } from "../src/web/app/projects";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {

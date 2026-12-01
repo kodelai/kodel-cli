@@ -1,0 +1,495 @@
+/**
+ * What a node's API answers: the shapes the web UI, the desktop app and the terminal UI read. This file is the
+ * contract: the CLI's server and screens import these types from here, so a change of a shape is a change of the
+ * contract. It knows nothing of the CLI and only names types of the engine (`@kodel-ai/pipeline-core`).
+ */
+import type {
+  DependencyRef,
+  ExecutorSource,
+  SdkCapabilities,
+  SessionState,
+  TaskState,
+} from "@kodel-ai/pipeline-core";
+import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
+
+// The runs: the list and the card of a run.
+
+/** `unreadable`: nothing can be decided about it, so it does not wait for anyone. */
+export type Status = "waiting" | "running" | "failed" | "done" | "canceled" | "unreadable";
+
+/** What a run needs from a person, in the order the engine itself puts them (the first blocks the rest). */
+export type Need = "hand_edit" | "pipeline_edit" | "paused" | "approve";
+
+/** `working`: the engine runs a command or a check. `agent`: the agent's turn. `quiet`: nothing heard for long. */
+export type Activity = "working" | "agent" | "quiet";
+
+export type StepState = "done" | "running" | "waiting" | "pending" | "failed";
+
+export interface StepLine {
+  name: string;
+  state: StepState;
+  note?: string;
+}
+
+/** The agent session the run was last worked in, as the journal records it (`load.ts`). */
+export interface AgentSession {
+  id: string;
+  /** Where the engine got the id from: only `observed-env` is exact. */
+  source: ExecutorSource;
+  /** What the session is called in the agent's own log, when the journal has it. */
+  name?: string;
+  /** The copy of the agent's log found the session to call this run's tools. */
+  proven: boolean;
+}
+
+/**
+ * One decision that waits in a run: a gate or a paused step. A fork can hold several; the screen lets
+ * the person pick one, and `a` / `r` / `c` act on the picked one by its node and attempt.
+ */
+export interface DecisionRef {
+  kind: "gate" | "pause";
+  node: string;
+  /** The attempt of a gate (the one the person looked at); a pause has none. */
+  attempt?: number;
+  prompt: string;
+  /** The command that decides it, as the engine words it. */
+  command: string;
+}
+
+/** What the checks said before anything is written: the questions to ask, or why not. */
+export type CheckResult =
+  | { ok: true; questions: string[] }
+  | { ok: false; message: string; needsReason?: true };
+
+/** What came of a write: the notice for the person. */
+export interface DecisionOutcome {
+  ok: boolean;
+  message: string;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  /** The session the run was last worked in; absent when the journal names none. */
+  agentSession?: AgentSession;
+  pipeline: string;
+  status: Status;
+  need?: Need;
+  activity?: Activity;
+  /** The step the run is at, or why it ended. */
+  step: string;
+  /**
+   * The start of what the time column counts: when the wait began (waiting), when the run started
+   * (running) or when it ended (finished). Milliseconds, like every time the engine keeps.
+   */
+  since: number;
+  /** How long nothing was heard from a run that is `quiet`. */
+  quietMs?: number;
+  workdir?: string;
+  /** The key of the task the engine tied this run to; absent when the run is not tied to one. */
+  taskKey?: string;
+  /** The root of the checkout that made the run, when it is another one: `kodel serve` here leaves it alone. */
+  foreignRoot?: string;
+  /** The card's lines about what is asked of the person. */
+  headline?: string;
+  prompt?: string;
+  /** What waits behind this need, once it is decided (a pipeline edit that holds an approval). */
+  after?: string;
+  /** The command that decides it, as the engine words it. */
+  command?: string;
+  /**
+   * Every gate and pause of a waiting run that a key here can decide, the one the engine names first
+   * in front. Empty when what waits is not one of them (a change of the pipeline, a hand edit). Not
+   * set at all on sample data: the older keys then stand.
+   */
+  decisions?: DecisionRef[];
+  /** What waits for a person in a run shown as running, which a key here cannot decide. */
+  besides?: { kind: "gate" | "pause"; node: string; command: string }[];
+  /** Why a failed run failed. */
+  reason?: string;
+  /**
+   * The last wait a person had to decide, the decision after it and whether an agent moved since,
+   * as the journal has them (`worker-resume.ts`): what the card of a run with a background agent reads.
+   */
+  lastWait?: WaitMark;
+  decision?: DecisionMark;
+  moved?: boolean;
+  /** The latest background worker of the run that `kodel serve` saw gone (`worker_note`). */
+  workerGone?: WorkerGone;
+  steps: StepLine[];
+  log: string[];
+}
+
+/** What the engine itself found out, as opposed to what the agent says. */
+export interface CheckLine {
+  node: string;
+  label: string;
+  passed: boolean;
+  ms?: number;
+}
+
+export interface Finding {
+  severity: string;
+  location: string;
+  description: string;
+}
+
+export type ChangeSummary =
+  | { kind: "files"; files: [string, number][]; totalFiles: number; totalLines: number }
+  | { kind: "none" }
+  | { kind: "unavailable"; reason: string }
+  | { kind: "no_repo" };
+
+/** One try at a step: what it ended with and everything that was found out about it. */
+export interface Attempt {
+  n: number;
+  /** The label the step ended with, or nothing while it is still going. */
+  outcome?: string;
+  ok?: boolean;
+  ms?: number;
+  exit?: number;
+  /** Why a command or a check failed, or why a person rejected. */
+  reason?: string;
+  /** What the agent said it did; it is the agent's word, not checked. */
+  summary?: string;
+  checks: CheckLine[];
+  decision?: { decision: string; reason?: string };
+  review?: { completeness: string; findings: Finding[] };
+  /** The journal records of this try, formatted. */
+  log: string[];
+  /** When the try began, and when it ended (nothing while it goes on), in milliseconds. */
+  from?: number;
+  to?: number;
+}
+
+/** One thing the agent said or did, with a tool call joined to its result. */
+export interface LogEntry {
+  ts: number;
+  kind: "text" | "you" | "call" | "subagent";
+  text: string;
+  tool?: string;
+  result?: { ok: boolean; ms?: number; size?: number; text?: string };
+  /** For a subagent: what it said and called in its own log, when that log can be read. */
+  children?: LogEntry[];
+}
+
+/** One entry of a run into a step, in the order it happened: the call list of the run. */
+export interface Visit {
+  slug: string;
+  kind: string;
+  human: boolean;
+  state: StepState;
+  /** The step was entered again after something failed. */
+  rework: boolean;
+  attempt: Attempt;
+}
+
+/** One row of the comments a person made at the gate. */
+export interface Comment {
+  severity: string;
+  location: string;
+  description: string;
+}
+
+export interface Metrics {
+  /** Time the run was not waiting for a person, and time it was. */
+  workMs: number;
+  waitMs: number;
+  stepsDone: number;
+  stepsTotal: number;
+  /** Entries into a step beyond the first. */
+  retries: number;
+  checksPassed: number;
+  checksTotal: number;
+  /** From the agent's own logs, when they can be read. */
+  tokens?: { total: number; cost?: number; approx: boolean };
+}
+
+export interface AgentWords {
+  text: string;
+  ts: number;
+  /** Where it came from: the agent's log, or the summary a step left in the journal. */
+  from: "log" | "journal";
+  /** For a summary: the step that left it. */
+  step?: string;
+}
+
+/** One version of an attachment the run keeps (T-45), as the card shows it. */
+export interface AttachmentVersionView {
+  version: number;
+  /** `text`, or the kind of image. */
+  type: string;
+  bytes: number;
+  lines?: number;
+  /** The step that wrote it. */
+  node: string;
+  attempt: number;
+  at: number;
+  /** False for an image: it was stored as given, not scanned for secrets. */
+  scanned: boolean;
+  /** `missing` and `changed` have nothing to show: the stored file is not what the run recorded. */
+  state: "ok" | "missing" | "changed";
+  /** For an image whose stored file verifies: where it is, for the person to open. */
+  path?: string;
+}
+
+/** An attachment of the run: every version of one name, oldest first. */
+export interface AttachmentView {
+  name: string;
+  versions: AttachmentVersionView[];
+  /** A version was written since the run stopped at the gate. */
+  fresh?: boolean;
+}
+
+/** Everything the card of a run waiting at a human step shows beyond the list row. */
+export interface GateDetail {
+  /** A run waiting at a human step, or one that is going on: the second has no question to answer. */
+  kind: "gate" | "running";
+  /** The step the run waits at, or is at. */
+  node: string;
+  /** The try the gate is on; comments are kept against it. */
+  attempt: number;
+  /** `gate 2 of 2` on the way this run takes, or `step 3 of 7` for a run that is going on. */
+  position: string;
+  prompt: string;
+  instructions?: string;
+  report?: AgentWords;
+  visits: Visit[];
+  /** The latest attempt of each step, as the engine judged it. */
+  checks: CheckLine[];
+  changes: ChangeSummary;
+  /** Files that changed after the checks passed: the agent kept working. */
+  changedAfterChecks: string[];
+  /** What the run keeps besides the project files, by name; absent on a host that keeps none. */
+  attachments?: AttachmentView[];
+  comments: Comment[];
+  metrics: Metrics;
+  /** What the agent said and the tools it called, when its log can be read. */
+  agentLog?: LogEntry[];
+  /** The journal of the run, oldest first. */
+  journal: string[];
+}
+
+/** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */
+export interface WorkerGone {
+  worker: string;
+  id?: string;
+  reason: string;
+  /** When it was seen gone (milliseconds). */
+  at: number;
+  exit_code?: number;
+}
+
+// The tasks.
+
+export interface TaskRow {
+  key: string;
+  title: string;
+  state: TaskState;
+  status: string;
+  priority?: string;
+  parent?: string;
+  runCount: number;
+  /** An agent made or changed the task and no person approved it since (`kodel task approve`). */
+  waitsForApproval?: boolean;
+  /** The dependencies that hold the task back from `kodel serve`; absent when none does. */
+  blockedBy?: string[];
+}
+
+/** The links of a task as the card shows them and the start warning reads them. */
+export interface TaskLinkData {
+  dependsOn?: string[];
+  dependencies?: DependencyRef[];
+  blocks?: string[];
+  conflictsWith?: string[];
+}
+
+export interface TaskComment {
+  text: string;
+  at: string;
+  by?: string;
+}
+
+/** Everything the card of a task shows. */
+export interface TaskCardData extends TaskLinkData {
+  key: string;
+  title: string;
+  state: TaskState;
+  status: string;
+  priority?: string;
+  parent?: string;
+  waitsForApproval?: boolean;
+  blockedBy?: string[];
+  runs: string[];
+  body?: string;
+  comments: TaskComment[];
+  subtasks: { key: string; title: string }[];
+}
+
+export type TasksLoad =
+  | {
+      status: "ready";
+      /** Every state, in the adapter's order. */
+      rows: TaskRow[];
+      /** The adapter has more than the page that was read. */
+      more: boolean;
+      /** Task files the adapter could not read, and rows it sent that were dropped. */
+      problems: number;
+      /** The unstarted tasks, in the adapter's order: the Backlog filters and cuts them when it draws. */
+      todo: TaskRow[];
+      /** There are more unstarted tasks than were read. */
+      todoCut: boolean;
+    }
+  | { status: "off" }
+  | { status: "error"; message: string };
+
+export type CardSlot =
+  | { status: "loading" }
+  | { status: "ready"; card: TaskCardData }
+  | { status: "failed"; message: string };
+
+/** What the form of a new task sends: the fields `TaskService.create` takes from a person here. */
+export interface NewTaskInput {
+  title: string;
+  body?: string;
+  priority?: string;
+  parent?: string;
+}
+
+// The agent of a run of `worker: sdk`.
+
+/** The agent of a run as the page sees it: its latest session, driven over the engine's own protocol. */
+export interface AgentView {
+  /** The session record (`kw-<run>` or `kw-<run>-d<seq>`): the first half of the stream's cursor. */
+  id: string;
+  name: string;
+  mode: "sdk";
+  engine?: string;
+  /** `running` while its holder lives; any other state shows the feed it kept. */
+  state: SessionState | "unknown";
+  capabilities: SdkCapabilities;
+}
+
+// Questions about a run (the fork of the agent's session).
+
+/** Lines of the diff the question is about: where they are, what they say, and the person's note on them. */
+export interface AskRef {
+  place: string;
+  code: string;
+  note: string;
+}
+
+export interface AskTurn {
+  question: string;
+  refs?: AskRef[];
+  at: number;
+  state: "running" | "done" | "failed";
+  /** What the fork has said so far; its final answer once it is done. */
+  answer: string;
+  /** One short line per tool the fork called, in order. */
+  tools: string[];
+  error?: string;
+  cost?: number;
+}
+
+export interface AskThread {
+  turns: AskTurn[];
+}
+
+// Diffs, cancels and decisions.
+
+/** One row of a diff as the page draws it: the parsing and the colours are done here. */
+export interface WebDiffRow {
+  kind: "hunk" | "ctx" | "add" | "del" | "note";
+  old?: number;
+  new?: number;
+  segs: { text: string; type?: string }[];
+  /** Where a comment on this row lands; none for a row that is not a line of the file. */
+  place?: string;
+}
+
+export type WebDiff =
+  | { kind: "rows"; rows: WebDiffRow[]; truncated: boolean }
+  | { kind: "missing" }
+  | { kind: "error"; message: string };
+
+/** What a cancel of a run did (`kodel run cancel`, the page's cancel). */
+export interface CancelAnswer {
+  ok: true;
+  run_id: string;
+  status: "canceled";
+  /** The run was already canceled: nothing was written, only the stop was tried again. */
+  noop: boolean;
+  task: { key: string; still_open: true } | null;
+  branch?: string;
+  worktree?: string;
+  /** For the person to run when they no longer want the run's worktree and branch. */
+  remove_commands: string[];
+  /** Agents of the run that could not be stopped, with why; `kodel agent stop` ends them. */
+  agents_left: string[];
+  notes: string[];
+}
+
+export interface Me {
+  device: { id: string; name: string };
+  project: string;
+  source: "demo" | "project";
+  canDecide: boolean;
+  canComment: boolean;
+  canAsk: boolean;
+  canTasks: boolean;
+  canCommentTask: boolean;
+  canCreateTask: boolean;
+  canCancel: boolean;
+  canStartTask: boolean;
+  canStopAgent: boolean;
+  /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
+  canChat: boolean;
+}
+
+/** What the server says about a start or a stop that was asked for; the words are the engine's. */
+export interface WarningView {
+  why: "full" | "blocked" | "conflict";
+  reason: string;
+}
+export type ActionAnswer<R> =
+  | {
+      step: "confirm";
+      flow: number;
+      pipelines?: string[];
+      /** The engines the person may choose the agent among, the default first; absent when there is one. */
+      engines?: string[];
+      warnings?: WarningView[];
+      note?: string;
+    }
+  | { step: "done"; result: R };
+export type StartResultView =
+  | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
+  | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+export type StopResultView =
+  | { status: "stopped"; agent: string; run_id: string; note: string }
+  | { status: "refused"; why: string; reason: string; retry?: true };
+
+// ── the node (TASK-JEGN) ────────────────────────────────────────────────────────
+
+/** A registered project as the node shows it (`/v1/projects`). */
+export interface ProjectView {
+  id: string;
+  state: "active" | "idle" | "off" | "error" | "missing";
+  reason?: string;
+  serve?: boolean;
+  serving_since?: number;
+  counts?: { runs?: number; waiting?: number; agents?: number };
+}
+
+/** One thing that waits for a person, with the project it is in (`/v1/inbox`). */
+export interface InboxView {
+  project: string;
+  kind: string;
+  run_id?: string;
+  task?: string;
+  key?: string;
+  title?: string;
+  node_slug?: string;
+  command?: string;
+}

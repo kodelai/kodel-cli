@@ -1,0 +1,7 @@
+/**
+ * The screens of a Kodel node (Preact), shared by the web UI a node serves and the desktop app. An entry gives
+ * them a node client and a platform through `ClientContext` and `PlatformContext`; `web.tsx` is the web UI's.
+ */
+export { App } from "./app";
+export { ClientContext, PlatformContext, useClient, usePlatform } from "./context";
+export { type Platform, WEB_PLATFORM } from "./platform";

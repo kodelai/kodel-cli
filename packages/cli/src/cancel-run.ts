@@ -11,6 +11,7 @@
  * `host.cancel()` itself stops nothing (T-42: a cancel ends the run, not the engine session of its step);
  * stopping the run's agents is what this command does on top of it.
  */
+import type { CancelAnswer } from "@kodel-ai/node-client";
 import {
   type AgentDecision,
   type Decision,
@@ -18,6 +19,8 @@ import {
   MAX_CANCEL_REASON,
 } from "@kodel-ai/pipeline-core";
 import { plain } from "./plain";
+
+export type { CancelAnswer } from "@kodel-ai/node-client";
 
 /** What the command needs of a run; `LocalRun` fits it. */
 export interface CancelableRun {
@@ -45,22 +48,6 @@ export interface CancelInput {
   reason: string;
   /** The agent cancels on the person's instruction (a manager); absent for a person's own cancel. */
   byAgent?: AgentDecision;
-}
-
-export interface CancelAnswer {
-  ok: true;
-  run_id: string;
-  status: "canceled";
-  /** The run was already canceled: nothing was written, only the stop was tried again. */
-  noop: boolean;
-  task: { key: string; still_open: true } | null;
-  branch?: string;
-  worktree?: string;
-  /** For the person to run when they no longer want the run's worktree and branch. */
-  remove_commands: string[];
-  /** Agents of the run that could not be stopped, with why; `kodel agent stop` ends them. */
-  agents_left: string[];
-  notes: string[];
 }
 
 export type CancelResult = CancelAnswer | { ok: false; error: KodelError };

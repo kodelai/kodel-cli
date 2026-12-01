@@ -279,6 +279,30 @@ entry with its `project`. Every answer of a project goes through that project's 
 cannot be served is the node's own words, redacted as well. No path adds or removes a project, a device or a token,
 or makes a pairing code: those are a person's commands at a terminal.
 
+## How the page is built
+
+The page is the same code the desktop app will use, in two packages of this repository:
+
+- `packages/node-client` (`@kodel-ai/node-client`): the client of one node's API. It is made with the node's
+  address and the way in: `createNodeClient({ baseUrl, auth: { kind: "cookie" } })` for a page the node serves
+  (the browser sends the paired device's cookie to its own origin), or `auth: { kind: "bearer", token }` for a
+  client the node does not serve (a device token, sent as `Authorization: Bearer` on every call and every
+  event stream; the streams are then read over `fetch`, since the browser's `EventSource` cannot send a header).
+  Its `contract.ts` holds the shapes of the answers; the CLI's server and its terminal UI import them from
+  there, so a change of a shape is a change of the contract. It does not depend on the CLI.
+- `packages/ui` (`@kodel-ai/ui`): the screens (Preact) and their styles. A screen reads its node's client and
+  the platform it runs in from a context (`ClientContext`, `PlatformContext`); the web entry (`web.tsx`) gives
+  one client for the page's own origin with the cookie, and a platform with nothing in it (a desktop app adds
+  system notifications and a terminal of its own through the same `Platform` interface).
+
+The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
+`/v1/inbox`, `/v1/events`) is about that one.
+
+`kodel daemon run` serves them as one script and one stylesheet: the built CLI carries both in itself
+(`scripts/build-cli.mjs`), and run from source under Bun the page is built when the server starts. A node
+accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
+come (`401` for now), and opens only the MCP endpoint.
+
 ## What protects it
 
 - Nothing but the page itself, its script and styles, and `/healthz` answers without a paired device;

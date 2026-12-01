@@ -1,9 +1,8 @@
 /** @jsxImportSource preact */
-/** The web UI: pairing, the list of runs (kept current by the server's event stream) and a run. */
-import { render } from "preact";
+/** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
+import { ApiError, type Me, type Session } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Session } from "../../tui/session";
-import { ApiError, api, EVENTS_URL, type Me, setProject } from "./api";
+import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { groupRuns, type InboxView, type ProjectView, pickProject } from "./projects";
@@ -97,6 +96,7 @@ function guessName(): string {
 }
 
 function PairScreen(props: { code?: string; onPaired: () => void }) {
+  const api = useClient();
   const [name, setName] = useState(guessName());
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
@@ -157,7 +157,8 @@ const routeKey = (r: Route) =>
           ? `task:${r.key}`
           : "pair";
 
-function App() {
+export function App() {
+  const api = useClient();
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
@@ -201,15 +202,18 @@ function App() {
   }, []);
 
   /** Opens a project: the calls of the page go to it from now on, and the device remembers it. */
-  const choose = useCallback((id: string) => {
-    setProject(id);
-    setCurrent(id);
-    try {
-      localStorage.setItem(PROJECT_KEY, id);
-    } catch {
-      // Remembered for this page only.
-    }
-  }, []);
+  const choose = useCallback(
+    (id: string) => {
+      api.setProject(id);
+      setCurrent(id);
+      try {
+        localStorage.setItem(PROJECT_KEY, id);
+      } catch {
+        // Remembered for this page only.
+      }
+    },
+    [api],
+  );
 
   const whoami = useCallback(() => {
     api
@@ -233,8 +237,7 @@ function App() {
         if (e instanceof ApiError && e.status === 401) setMe(null);
         else setUnreachable(true);
       });
-  }, [project, choose]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once at the start; a switch asks itself
+  }, [api, project, choose]);
   useEffect(whoami, []);
 
   const refreshInbox = useCallback(() => {
@@ -255,7 +258,6 @@ function App() {
       .sessions()
       .then((r) => setRuns((old) => new Map(old).set(project, r)))
       .catch(() => undefined);
-    // biome-ignore lint/correctness/useExhaustiveDependencies: only a switch of the project asks again
   }, [project]);
 
   useLayoutEffect(() => {
@@ -275,32 +277,34 @@ function App() {
   useEffect(() => {
     if (!signedIn) return;
     refreshInbox();
-    const events = new EventSource(EVENTS_URL);
-    events.addEventListener("open", () => setLive(true));
-    events.addEventListener("error", () => {
-      setLive(false);
-      // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
-      whoami();
-    });
-    events.addEventListener("runs", (e) => {
-      const data = JSON.parse((e as MessageEvent<string>).data) as {
-        project: string;
-        sessions: Session[];
-        proposals: number;
-      };
-      setRuns((old) =>
-        new Map(old).set(data.project, { sessions: data.sessions, proposals: data.proposals }),
-      );
-      setNow(Date.now());
-      refreshInbox();
-    });
-    events.addEventListener("node", (e) => {
-      const data = JSON.parse((e as MessageEvent<string>).data) as { projects: ProjectView[] };
-      setProjects(data.projects);
-      refreshInbox();
+    const events = api.nodeEvents({
+      open: () => setLive(true),
+      error: () => {
+        setLive(false);
+        // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
+        whoami();
+      },
+      events: {
+        runs: (raw) => {
+          const data = JSON.parse(raw) as {
+            project: string;
+            sessions: Session[];
+            proposals: number;
+          };
+          setRuns((old) =>
+            new Map(old).set(data.project, { sessions: data.sessions, proposals: data.proposals }),
+          );
+          setNow(Date.now());
+          refreshInbox();
+        },
+        node: (raw) => {
+          const data = JSON.parse(raw) as { projects: ProjectView[] };
+          setProjects(data.projects);
+          refreshInbox();
+        },
+      },
     });
     return () => events.close();
-    // biome-ignore lint/correctness/useExhaustiveDependencies: one stream for as long as the device is in
   }, [signedIn]);
 
   if (route.kind === "pair" && !me) {
@@ -413,6 +417,3 @@ function App() {
     </div>
   );
 }
-
-const root = document.getElementById("app");
-if (root) render(<App />, root);
