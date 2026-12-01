@@ -1,4 +1,5 @@
-// Builds the frontend into dist/, which tauri.conf.json serves in the window. Bun.build, like the web UI.
+// Builds the frontend into dist/, which tauri.conf.json serves in the window: the shared screens of
+// packages/ui with the desktop's own level above them. Bun.build, like the web UI.
 import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,7 +10,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 const result = await Bun.build({
-  entrypoints: [join(here, "src/main.ts")],
+  entrypoints: [join(here, "src/main.tsx")],
   outdir: out,
   target: "browser",
   format: "esm",
@@ -22,3 +23,5 @@ if (!result.success) {
 }
 cpSync(join(here, "index.html"), join(out, "index.html"));
 cpSync(join(here, "src/main.css"), join(out, "main.css"));
+// The styles of the shared screens, as the web UI a node serves has them.
+cpSync(join(here, "..", "..", "packages", "ui", "src", "app.css"), join(out, "app.css"));

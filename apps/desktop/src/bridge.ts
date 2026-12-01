@@ -39,3 +39,15 @@ export interface KodelVersion {
 export function kodelVersion(): Promise<KodelVersion> {
   return call<KodelVersion>("kodel_version");
 }
+
+export interface NodeConfig {
+  /** The node's origin, `http(s)://host:port`. */
+  address: string;
+  /** A device token from the environment (a stand-in until the sign-in is decided), or `null`. */
+  token: string | null;
+}
+
+/** Which node the window talks to (`src-tauri/src/commands/node_config.rs`). */
+export function nodeConfig(): Promise<NodeConfig> {
+  return call<NodeConfig>("node_config");
+}

@@ -1,7 +1,7 @@
 import "./setup-window.ts";
 import { afterEach, expect, test } from "bun:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { isCommandError, kodelVersion } from "../src/bridge.ts";
+import { isCommandError, kodelVersion, nodeConfig } from "../src/bridge.ts";
 
 afterEach(() => clearMocks());
 
@@ -33,4 +33,11 @@ test("any other rejection becomes a BRIDGE_ERROR", async () => {
     code: "BRIDGE_ERROR",
     message: "Command kodel_version not allowed by ACL",
   });
+});
+
+test("nodeConfig calls the node_config command and returns its answer", async () => {
+  mockIPC((cmd) => {
+    if (cmd === "node_config") return { address: "http://127.0.0.1:4317", token: null };
+  });
+  expect(await nodeConfig()).toEqual({ address: "http://127.0.0.1:4317", token: null });
 });

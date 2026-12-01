@@ -3,9 +3,9 @@
 The desktop app is a [Tauri 2](https://tauri.app) shell around the same `kodel` the command line runs. Rust
 owns only what a browser cannot do: the window, and later the tray, system notifications, the keychain
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
-calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript and
-will come from the shared UI package (`packages/ui`) that the web UI uses too. Until it exists, the window
-shows a placeholder.
+calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
+shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that finds the
+node and lists its projects (see "The node" below).
 
 It is built for macOS and Linux. Windows comes later; until then Windows users use the web UI. Builds are not
 signed yet.
@@ -14,10 +14,14 @@ signed yet.
 
 ```
 apps/desktop/
-  index.html, src/main.ts   the frontend entry; mounts the UI (now: src/placeholder.ts)
+  index.html, src/main.tsx  the frontend entry; renders src/shell.tsx
+  src/shell.tsx             the node's states, its projects, and a project in the shared screens (`App`)
+  src/node/                 the node layer: api.ts (/healthz, /v1/projects), routes.ts (the route seam),
+                            credentials.ts (the sign-in seam)
+  src/platform.ts           the `Platform` the shared screens get (no-ops for now)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
   build.ts                  Bun.build of the frontend into dist/
-  test/                     TypeScript unit tests (bun test)
+  test/                     TypeScript unit tests (bun test) and fake-node.ts, a fake `/v1` node
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
   scripts/smoke.mjs         smoke check of a built bundle
   rust-toolchain.toml       the Rust version everyone builds with (here, so the tauri CLI gets it too)
@@ -49,14 +53,54 @@ the keychain and the updater are added with the work that needs them, not before
   grants the main window exactly what it uses. It does not take `core:default`: a core API (events, window
   control) is added by name when the UI needs it. A window with any other label gets nothing.
 - **CSP** (`tauri.conf.json`): scripts, styles, fonts and images only from the app itself (images also as
-  `data:`), connections only to the IPC. The addresses of nodes (`127.0.0.1:<port>`, a tunnel) are added with
-  the node client. `withGlobalTauri` is off and `freezePrototype` on.
+  `data:`), connections to the IPC and to loopback (`http://127.0.0.1:*`, `http://localhost:*`), where a local
+  node and a tunnel to a remote one listen. Any port, because the node's port comes from the config at run time
+  and the CSP is fixed at build time. A node reached over HTTPS adds its origin here. `withGlobalTauri` is off.
+- **`freezePrototype` is off.** It freezes `Object.prototype`, and Preact (the shared screens) copies a vnode by
+  assignment, including its own `constructor` field: under a frozen prototype that assignment throws, and no
+  screen ever re-renders. The CSP above (no inline or foreign scripts) is what keeps other code out of the
+  window.
 
 ### Which `kodel`
 
 `src/kodel.rs` takes, in order: the program named by `KODEL_DESKTOP_KODEL`, the one in the app bundle (when
 the bundle carries Node and `kodel.js`, a later step), the first `kodel` on the `PATH`. A call has a timeout
 (10 s by default) and its process is killed when it is dropped.
+
+## The node
+
+The window talks to one node for now: the address of `KODEL_DESKTOP_NODE`, `http://127.0.0.1:4317` by default,
+which the Rust command `node_config` reads (an origin, `http` or `https`; anything else is `BAD_NODE_ADDRESS`).
+Several nodes (the factory) build on the same layer later.
+
+Before it shows anything, the window checks the node (`src/node/api.ts`):
+
+| State | When | Shown |
+|---|---|---|
+| `connecting` | the check is under way | "Connecting…" |
+| `unreachable` | `GET /healthz` gets no answer within 3 s | "Kodel is not running"; asked again every 3 s |
+| `api_mismatch` | an answer without `Kodel-Api: 1`, or 404 `unknown_api_version` | which version it speaks and what to update |
+| `signed_out` | no device token, or 401 on `/v1/projects` | "Not signed in" |
+| `error` | any other error of the node | its code and message |
+| `ready` | `GET /v1/projects` answers | the projects, kept current by `GET /v1/events` (`node`, `runs`) |
+
+Opening a project mounts the shared `App` of `packages/ui` with a `@kodel-ai/node-client` client for that node
+and a `Platform` (`src/platform.ts`, every member a no-op until notifications and the terminal are added).
+
+Two seams are meant to go away, and each lives in one file:
+
+- **Routes** (`src/node/routes.ts`). `node-client` still calls the routes of a node of one project (`/api/me`,
+  `/api/sessions`, `/api/runs/…`, `/api/events`). The project's client gets a `fetch` that moves them to
+  `/v1/projects/{id}/…` (`sessions` to `runs`) and cuts the node's one stream to that project's `runs` events,
+  renamed `sessions`. It goes once `node-client` speaks `/v1` itself (TASK-JEGN).
+- **Sign-in** (`src/node/credentials.ts`). How the app gets a device token for a node is not decided. Every token
+  comes from a `NodeCredentials`; the only one now reads `KODEL_DESKTOP_NODE_TOKEN` (through `node_config`), for
+  development and the e2e tests. Without it the window shows "not signed in".
+
+What the window needs of a node, besides the `/v1` routes: it is another origin (`tauri://localhost` on macOS and
+Linux), so the node must answer CORS for it, preflights included (`Authorization`, `Last-Event-ID`), accept the
+device token as `Authorization: Bearer` on `/v1`, and list `Kodel-Api` in `Access-Control-Expose-Headers`, or the
+window cannot read the version and calls every node another API.
 
 ## Building
 
@@ -89,8 +133,8 @@ follows.
 |---|---|---|
 | Rust unit | parsing, finding `kodel`, the runner (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
 | Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the placeholder | `bun run test` (also part of `bun test` at the root) |
-| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, refuses a call it was not granted | see below |
+| TypeScript unit | `bridge.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the node layer and the route seam against the fake node (`test/fake-node.ts`), with the real `node-client` | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, refuses a call it was not granted; the fake node's projects, a project in the shared screens, and every state of the node | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
@@ -110,7 +154,10 @@ cd e2e && bun install && bun run test      # on Linux: xvfb-run -a bun run test
 ```
 
 `KODEL_DESKTOP_E2E_BINARY` points the tests at another binary. They set `KODEL_DESKTOP_KODEL` to the fake
-`kodel-ok`, so the window shows a known version. The e2e tools are installed apart from the workspace (their
+`kodel-ok`, so the window shows a known version, and start the fake `/v1` node of `test/fake-node.ts` on a free
+port (`KODEL_DESKTOP_NODE`, `KODEL_DESKTOP_NODE_TOKEN`). The fake node implements the routes and the stream the
+window uses, CORS and the `Kodel-Api` header, and a test handle (`POST /__test`) that the specs use to switch it
+off, to another API version, to no header, or to another token. The e2e tools are installed apart from the workspace (their
 own `bun.lock`), so a `bun install` at the root does not fetch WebdriverIO; `node scripts/check-licenses.mjs
 --dir apps/desktop/e2e` checks their licenses.
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { loadStatus, statusText } from "../src/placeholder.ts";
+import { loadStatus, statusText } from "../src/kodel-status.ts";
 
 test("a found kodel is shown with its version", async () => {
   const status = await loadStatus(async () => ({ version: "1.2.3" }));
