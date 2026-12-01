@@ -5,9 +5,11 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { stat } from "node:fs/promises";
+import { appendFile, mkdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
+  addProject,
+  canonicalRoot,
   createManagerReads,
   enginesAgainstHead,
   findProjectRoot,
@@ -19,15 +21,19 @@ import {
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
+  nodePlace,
   openTaskService,
   type ProjectRoot,
+  readNodeRecord,
+  readRegistry,
   readServeStatus,
+  removeProject,
   resolveBase,
   resolveStoragePlace,
-  SERVE_EXIT_REFUSED,
   type StoragePlace,
   servePlace,
   serveTasksOf,
+  setProjectServe,
   type UnattendedEngines,
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
@@ -55,6 +61,7 @@ import {
   type TaskSummary,
   type ToolResult,
 } from "@kodel-ai/pipeline-core";
+import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -113,6 +120,7 @@ import {
   restartProbe,
   runMonitor,
 } from "./monitor-command";
+import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import { plain, UNSAFE_CODES } from "./plain";
 import { formatTable } from "./table";
 import {
@@ -231,6 +239,19 @@ const JOURNAL_GRACE_MS = 3000;
 
 /** The exit code of `wait` that gave up: not 0 (it reported a decision) and not 1 (it failed). */
 const WAIT_GAVE_UP = 2;
+
+/** Aborted at the first `SIGINT` or `SIGTERM`. */
+function stopSignal(): AbortSignal {
+  const controller = new AbortController();
+  const done = () => {
+    process.off("SIGINT", done);
+    process.off("SIGTERM", done);
+    controller.abort();
+  };
+  process.once("SIGINT", done);
+  process.once("SIGTERM", done);
+  return controller.signal;
+}
 
 function wholeSeconds(text: string): number {
   if (!/^\d+$/.test(text.trim())) {
@@ -523,48 +544,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .exitOverride()
     .configureOutput({ writeOut: env.out, writeErr: env.err });
 
-  // Found once, the first time a command needs it; the notes go to stderr (stdout is the protocol of
-  // `mcp` and the data of `--json`).
-  let found: Promise<ProjectRoot> | undefined;
-  const project = (): Promise<ProjectRoot> => {
-    found ??= (async () => {
-      const result = await findProjectRoot(env.cwd, {
-        explicit: program.opts<{ root?: string }>().root,
-        env: env.environment ?? {},
-      });
-      if (result.via === "worktree") {
-        env.err(`kodel: using the project at ${plain(result.root)}: you are in a worktree of it\n`);
-      } else if (result.climbed) {
-        env.err(`kodel: using the project at ${plain(result.root)}: it is above this folder\n`);
-      }
-      return result;
-    })();
-    return found;
-  };
-  // Where the config says the history is kept. Asked once per command, the first time it is needed
-  // (a command that reads a config the loader refuses says so once, not at every use); the server
-  // asks again at each call that opens a run, through `watchStorage`, silently.
-  const resolvePlace = async (silent: boolean): Promise<StoragePlace> => {
-    const { root, dataDir } = await project();
-    return resolveStoragePlace({
-      root,
-      dataDir,
+  // The project of the command's folder (or `--root`); the notes go to stderr (stdout is the protocol
+  // of `mcp` and the data of `--json`).
+  const locateFromCwd = async (): Promise<ProjectRoot> => {
+    const result = await findProjectRoot(env.cwd, {
+      explicit: program.opts<{ root?: string }>().root,
       env: env.environment ?? {},
-      // A config the loader refuses still names the place for a command that only reads; say so.
-      ...(silent
-        ? {}
-        : {
-            onConfigProblem: (message: string) =>
-              env.err(
-                `kodel: the config was refused (${plain(message)}); reading the place it names\n`,
-              ),
-          }),
     });
-  };
-  let placed: Promise<StoragePlace> | undefined;
-  const storagePlace = (): Promise<StoragePlace> => {
-    placed ??= resolvePlace(false);
-    return placed;
+    if (result.via === "worktree") {
+      env.err(`kodel: using the project at ${plain(result.root)}: you are in a worktree of it\n`);
+    } else if (result.climbed) {
+      env.err(`kodel: using the project at ${plain(result.root)}: it is above this folder\n`);
+    }
+    return result;
   };
 
   /**
@@ -583,52 +575,136 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       () => false,
     );
   };
-  const host = async () => {
-    const { root, dataDir } = await project();
-    return new LocalPipelineHost({
-      root,
-      storeRoot: dataDir,
-      storage: await storagePlace(),
-      ...engineHostOptions("human", {
-        root,
-        ...(env.environment === undefined ? {} : { environment: env.environment }),
-        ...(env.sessionLauncher ? { launcher: env.sessionLauncher } : {}),
-      }),
-    });
-  };
-  const storeRoot = async () => (await project()).dataDir;
-
-  /** The one launcher of background workers, for `tui` and `serve` alike (`worker-factory.ts`). */
-  const openWorkerLauncher = async (engines?: () => Promise<UnattendedEngines>) => {
-    const { root, dataDir } = await project();
-    const { openWorkerLauncher: open } = await import("./worker-factory");
-    return open({
-      root,
-      dataDir,
-      environment: env.environment ?? process.env,
-      self: env.sessionLauncher ?? { exec: process.execPath, args: [process.argv[1] ?? "kodel"] },
-      ...(env.platform === undefined ? {} : { platform: env.platform }),
-      ...(engines === undefined ? {} : { engines }),
-    });
-  };
 
   /**
-   * What a cancel (NE3N) works with: the runs of this project, the start lock, and the stops of its
-   * background agents and engine sessions, all as kodel's own end of them (`finish`), not a person's.
+   * What works with one project: its root, the place of its history, its host, its launcher of
+   * background workers and the ports of a cancel. A command uses the project of its folder; `kodel
+   * daemon` builds one set for each project of the registry (TASK-JEGN).
    */
-  /** The session records of the project, as `kodel agent ls` reads them. */
-  const sessionAdapter = async (): Promise<SessionAdapter> => {
-    if (env.agent?.sessions) return env.agent.sessions();
-    const { root } = await project();
-    return pipesAdapter({
-      root,
-      environment: env.environment ?? process.env,
-      launcher: env.sessionLauncher ?? {
-        exec: process.execPath,
-        args: [process.argv[1] ?? "kodel"],
-      },
-    });
+  const scopeOf = (locate: () => Promise<ProjectRoot>) => {
+    // Found once, the first time it is needed.
+    let found: Promise<ProjectRoot> | undefined;
+    const project = (): Promise<ProjectRoot> => {
+      found ??= locate();
+      return found;
+    };
+    // Where the config says the history is kept. Asked once per command, the first time it is needed
+    // (a command that reads a config the loader refuses says so once, not at every use); the server
+    // asks again at each call that opens a run, through `watchStorage`, silently.
+    const resolvePlace = async (silent: boolean): Promise<StoragePlace> => {
+      const { root, dataDir } = await project();
+      return resolveStoragePlace({
+        root,
+        dataDir,
+        env: env.environment ?? {},
+        // A config the loader refuses still names the place for a command that only reads; say so.
+        ...(silent
+          ? {}
+          : {
+              onConfigProblem: (message: string) =>
+                env.err(
+                  `kodel: the config was refused (${plain(message)}); reading the place it names\n`,
+                ),
+            }),
+      });
+    };
+    let placed: Promise<StoragePlace> | undefined;
+    const storagePlace = (): Promise<StoragePlace> => {
+      placed ??= resolvePlace(false);
+      return placed;
+    };
+    const host = async () => {
+      const { root, dataDir } = await project();
+      return new LocalPipelineHost({
+        root,
+        storeRoot: dataDir,
+        storage: await storagePlace(),
+        ...engineHostOptions("human", {
+          root,
+          ...(env.environment === undefined ? {} : { environment: env.environment }),
+          ...(env.sessionLauncher ? { launcher: env.sessionLauncher } : {}),
+        }),
+      });
+    };
+    const storeRoot = async () => (await project()).dataDir;
+
+    /** The one launcher of background workers, for `tui` and `serve` alike (`worker-factory.ts`). */
+    const openWorkerLauncher = async (engines?: () => Promise<UnattendedEngines>) => {
+      const { root, dataDir } = await project();
+      const { openWorkerLauncher: open } = await import("./worker-factory");
+      return open({
+        root,
+        dataDir,
+        environment: env.environment ?? process.env,
+        self: env.sessionLauncher ?? { exec: process.execPath, args: [process.argv[1] ?? "kodel"] },
+        ...(env.platform === undefined ? {} : { platform: env.platform }),
+        ...(engines === undefined ? {} : { engines }),
+      });
+    };
+
+    /**
+     * What a cancel (NE3N) works with: the runs of this project, the start lock, and the stops of its
+     * background agents and engine sessions, all as kodel's own end of them (`finish`), not a person's.
+     */
+    /** The session records of the project, as `kodel agent ls` reads them. */
+    const sessionAdapter = async (): Promise<SessionAdapter> => {
+      if (env.agent?.sessions) return env.agent.sessions();
+      const { root } = await project();
+      return pipesAdapter({
+        root,
+        environment: env.environment ?? process.env,
+        launcher: env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [process.argv[1] ?? "kodel"],
+        },
+      });
+    };
+
+    const cancelPorts = async (given?: LocalPipelineHost): Promise<CancelPorts> => {
+      const h = given ?? (await host());
+      const sessions = sessionAdapter;
+      return {
+        open: (runId) => h.open(runId),
+        withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
+        finishWorkers: async (runId) => {
+          const launcher = await (env.agent?.launcher ?? openWorkerLauncher)();
+          await launcher.finish(runId);
+        },
+        stopSession: async (id) => {
+          try {
+            await (await sessions()).stop(id, { by: "finish" });
+          } catch (error) {
+            // A session that has already ended is what a stop wants.
+            const gone =
+              error instanceof SessionError &&
+              (error.code === "NOT_RUNNING" || error.code === "NOT_FOUND");
+            if (!gone) throw error;
+          }
+        },
+      };
+    };
+    return {
+      project,
+      resolvePlace,
+      storagePlace,
+      host,
+      storeRoot,
+      openWorkerLauncher,
+      sessionAdapter,
+      cancelPorts,
+    };
   };
+  type ProjectScope = ReturnType<typeof scopeOf>;
+  const main = scopeOf(locateFromCwd);
+  const {
+    project,
+    storagePlace,
+    host,
+    storeRoot,
+    openWorkerLauncher,
+    sessionAdapter,
+    cancelPorts,
+  } = main;
 
   /**
    * The agent of each run (`kw-<run>`) with the words of `kodel agent ls` for its state, by run id. Nothing where
@@ -650,30 +726,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (worker !== undefined) agents.set(runId, `${worker.name} ${worker.label}`);
     }
     return agents;
-  };
-
-  const cancelPorts = async (given?: LocalPipelineHost): Promise<CancelPorts> => {
-    const h = given ?? (await host());
-    const sessions = sessionAdapter;
-    return {
-      open: (runId) => h.open(runId),
-      withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
-      finishWorkers: async (runId) => {
-        const launcher = await (env.agent?.launcher ?? openWorkerLauncher)();
-        await launcher.finish(runId);
-      },
-      stopSession: async (id) => {
-        try {
-          await (await sessions()).stop(id, { by: "finish" });
-        } catch (error) {
-          // A session that has already ended is what a stop wants.
-          const gone =
-            error instanceof SessionError &&
-            (error.code === "NOT_RUNNING" || error.code === "NOT_FOUND");
-          if (!gone) throw error;
-        }
-      },
-    };
   };
 
   /** The project as `agent start`, `prune` and `doctor` read it (`agent-commands.ts`). */
@@ -840,9 +892,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       monitor?: boolean;
       /** How the manager's instructions spell `kodel monitor` in place of this build's own line (`--monitor-command`). */
       monitorCommand?: string;
+      /** The project's set of functions; the command's own by default (the node passes each project's). */
+      scope?: ProjectScope;
+      /** Never ask the client in a dialog, whatever `decisions.dialog` says (MCP over HTTP, TASK-JEGN AC-6). */
+      noDialog?: boolean;
     },
   ) {
     const { role, readOnly, toolSet } = input;
+    const { storagePlace, resolvePlace, openWorkerLauncher, cancelPorts } = input.scope ?? main;
     const overrides = await loadMcpRoles(resolved.dataDir);
     let tasks: TaskService | undefined;
     let runLink: RunTaskLink | undefined;
@@ -879,7 +936,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const noDecisions = input.decisions === false;
     const fromConfig = await loadConfig(resolved.dataDir)
       .then((config) => ({
-        dialog: config.decisions.dialog,
+        dialog: input.noDialog === true ? false : config.decisions.dialog,
         agentDecisions: {
           gate: config.decisions.agent.gate,
           pipelineChange: config.decisions.agent.pipeline_change,
@@ -1056,6 +1113,127 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }),
         ...(dialogTimeoutMs === undefined ? {} : { dialogTimeoutMs }),
       } satisfies ServerOptions,
+    };
+  }
+
+  /**
+   * What the web server serves for one project: the API of the page (decisions, comments, tasks, the
+   * starts and stops, the cancel, the chat with an sdk agent, the questions with `--ask`), the work a
+   * decision starts, the project's redaction and, with `--mcp`, the manager's MCP server per kind of
+   * token. `kodel web` built it for its one project; the node builds one per registered project.
+   */
+  async function projectWeb(
+    scope: ProjectScope,
+    opts: { base: string; ask: boolean; mcp: boolean },
+  ): Promise<{
+    api: import("./web/handler").WebApi;
+    work: import("./tui/decide").WorkHandle;
+    redact: (text: string) => string;
+    mcp?: import("./web/command").ProjectMcp;
+  }> {
+    const { projectApi } = await import("./web/command");
+    const { createDecisionTools } = await import("./tui/decide");
+    const h = await scope.host();
+    const { root, dataDir } = await scope.project();
+    const tools = createDecisionTools(h, { hardStop: () => stopAndWait(h) });
+    // Questions to the agent are off unless the person who starts the server turns them on.
+    let asker: import("./web/ask").Asker | undefined;
+    if (opts.ask) {
+      const { Asker } = await import("./web/ask");
+      const { askDir, locateRunSession } = await import("./web/command");
+      asker = new Asker({
+        dir: askDir(opts.base, root),
+        locate: (runId) => locateRunSession(h, root, runId),
+        redact: (text) => h.historyRedact(text),
+      });
+    }
+    const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
+    const taskReaders = tuiTaskOptions(await openTasksForTui(dataDir));
+    let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
+    // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
+    const { webActing } = await import("./web/acting");
+    const opened = await openTaskService({ storeRoot: dataDir }).catch(() => undefined);
+    let launcher: ReturnType<typeof scope.openWorkerLauncher> | undefined;
+    api = {
+      ...api,
+      ...webActing({
+        platform: env.platform ?? process.platform,
+        acting: {
+          host: h,
+          launcher: () => (launcher ??= scope.openWorkerLauncher()),
+          ...(opened === undefined ? {} : { tasks: opened.service }),
+          serve: async () => (await loadConfig(dataDir)).serve,
+          dialog: async () => (await loadConfig(dataDir)).decisions.dialog,
+          worktreesDir: async () => resolve(root, (await loadConfig(dataDir)).worktree.dir),
+          root,
+          version: pkg.version,
+        },
+      }),
+    };
+    // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
+    if ((env.platform ?? process.platform) !== "win32") {
+      const { webAgent } = await import("./web/agent");
+      const environment = env.environment ?? process.env;
+      api = {
+        ...api,
+        ...webAgent({
+          statuses: async (ids) => {
+            launcher ??= scope.openWorkerLauncher();
+            return (await launcher).statuses(ids);
+          },
+          adapter: pipesAdapter({
+            root,
+            environment,
+            launcher: env.sessionLauncher ?? {
+              exec: process.execPath,
+              args: [process.argv[1] ?? "kodel"],
+            },
+          }),
+          redact: (text) => h.historyRedact(text),
+        }),
+      };
+    }
+    let mcp: import("./web/command").ProjectMcp | undefined;
+    if (opts.mcp) {
+      // The manager role, read-only for a read-only token: a client on another machine works
+      // no run. Each kind is built once, at its first session; every session gets its own server.
+      // The node builds this anew when the project's config changes (AC-22).
+      const resolved = await scope.project();
+      const kinds = new Map<boolean, ReturnType<typeof projectMcp>>();
+      const { createServer } = await import("./mcp-server");
+      mcp = async (token) => {
+        let parts = kinds.get(token.readOnly);
+        if (parts === undefined) {
+          parts = projectMcp(resolved, {
+            role: "manager",
+            readOnly: token.readOnly,
+            decisions: true,
+            waitHint: false,
+            noEngine: true,
+            // The HTTP client is on another machine: it is never shown a decision dialog.
+            noDialog: true,
+            toolSet: toolSetFor("manager", token.readOnly),
+            scope,
+          });
+          kinds.set(token.readOnly, parts);
+          // A server that could not be built is built again at the next session, and the
+          // person sees why where the server was started.
+          parts.catch((error: unknown) => {
+            kinds.delete(token.readOnly);
+            env.err(
+              `kodel: the MCP tools cannot be served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
+            );
+          });
+        }
+        const p = await parts;
+        return createServer(p.host, pkg.version, p.tasks, p.runLink, p.options);
+      };
+    }
+    return {
+      api,
+      work: tools.work,
+      redact: (text) => h.historyRedact(text),
+      ...(mcp === undefined ? {} : { mcp }),
     };
   }
 
@@ -1520,81 +1698,56 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     });
 
+  // D-10: `kodel serve` and `kodel web` are replaced by the node; they start nothing and name it.
   program
     .command("serve")
-    .description(
-      "Start each matching task in a background agent and resume it after your decisions, as the serve block of the config says; runs until stopped (--status only reads)",
-    )
-    .option(
-      "--status",
-      "say whether kodel serve runs here, its limits and start rules, and what waits; changes nothing",
-    )
+    .description("Replaced by kodel daemon: says what to run instead and starts nothing")
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .option("--status", "replaced by kodel daemon status --project <id>")
     .action(async (opts: { status?: boolean }) => {
-      const environment = env.environment ?? process.env;
-      if (opts.status) {
-        const { root, dataDir } = await project();
-        const { printServeStatus } = await import("./serve-command");
-        await printServeStatus({
-          root,
-          dataDir,
-          host: await host(),
-          launcher: await openWorkerLauncher(),
-          place: servePlace({ base: resolveBase(environment), root }),
-          version: pkg.version,
-          out: env.out,
-          ...(env.platform === undefined ? {} : { platform: env.platform }),
-        });
-        return;
-      }
-      const refuse = (message: string) => {
-        env.err(`kodel: ${plain(message)}\n`);
-        exitCode = SERVE_EXIT_REFUSED;
-      };
-      if ((env.platform ?? process.platform) === "win32") {
-        return refuse(
-          "PLATFORM_UNSUPPORTED: agents are not supported on Windows yet; kodel serve starts no workers",
-        );
-      }
-      // A worker has `KODEL_ENGINE` in its environment: it cannot start a daemon of its own.
-      if (environment.KODEL_ENGINE !== undefined) {
-        return refuse(
-          "kodel serve is for a person or a service manager; it will not run from a command the engine runs (KODEL_ENGINE is set)",
-        );
-      }
-      let located: ProjectRoot;
-      try {
-        located = await project();
-      } catch (error) {
-        // Outside a project: a restart by a service manager would not fix it.
-        return refuse(error instanceof Error ? error.message : String(error));
-      }
-      const { root, dataDir } = located;
-      let place: ReturnType<typeof servePlace>;
-      try {
-        place = servePlace({ base: resolveBase(environment), root });
-      } catch (error) {
-        // A state base that cannot be placed (a relative KODEL_STATE_DIR) is not fixed by a restart either.
-        return refuse(error instanceof Error ? error.message : String(error));
-      }
-      const { runServe } = await import("./serve-command");
-      exitCode = await runServe({
-        root,
-        dataDir,
-        host: await host(),
-        openLauncher: openWorkerLauncher,
-        place,
-        version: pkg.version,
-        build: `${BUILD.version}+${BUILD.commit}`,
-        out: env.out,
-        err: env.err,
-        ...(env.serveSignal === undefined ? {} : { signal: env.serveSignal }),
-      });
+      env.err(
+        opts.status
+          ? "kodel: kodel serve was replaced by kodel daemon: its status is kodel daemon status --project <id> (kodel project ls lists the ids)\n"
+          : "kodel: kodel serve was replaced by kodel daemon: run `kodel project add` here once, then `kodel daemon run` (status: kodel daemon status)\n",
+      );
+      exitCode = NODE_EXIT_REFUSED;
     });
 
   const web = program
     .command("web")
     .description(
-      "Serve the web UI: the runs of this project and what waits for you, from a browser or a phone",
+      "Replaced by kodel daemon (which serves the web UI); pair, devices, revoke and token are here as before",
+    )
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .option(
+      "--url <address>",
+      "the address the UI is opened at from outside, for the pairing code (kodel web pair)",
+    )
+    .action(async () => {
+      env.err(
+        "kodel: kodel web was replaced by kodel daemon: run `kodel project add` here once, then `kodel daemon run` (with --ask, --mcp, --port as before); kodel web pair|devices|revoke|token work as before\n",
+      );
+      exitCode = NODE_EXIT_REFUSED;
+    });
+
+  /** The scope of a registered project: its root is the registry's, never the command's folder. */
+  const scopeOfEntry = (entry: RegistryEntry) =>
+    scopeOf(() =>
+      findProjectRoot(entry.path, { explicit: entry.path, env: env.environment ?? {} }),
+    );
+
+  const daemon = program
+    .command("daemon")
+    .description(
+      "The one kodel process of this user: it serves every registered project (the serve work, the web UI, the API, MCP with --mcp)",
+    );
+
+  daemon
+    .command("run")
+    .description(
+      "Run the node until stopped: the serve work of each registered project whose serve is on, and the web UI and API of all of them",
     )
     .option("--port <port>", "the port to listen on", "4317")
     .option(
@@ -1606,167 +1759,338 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "--url <address>",
       "the address the UI is opened at from outside (a TLS proxy, Tailscale Serve); it goes in the pairing code",
     )
-    .option("--demo", "show sample runs instead of this project's")
     .option(
       "--ask",
-      "let paired devices ask questions about a run to a read-only copy of its Claude Code session",
+      "let paired devices ask questions about a run to a read-only copy of its Claude Code session, in every project",
     )
     .option(
       "--mcp",
-      "serve the manager's MCP tools at /mcp to clients that carry a token (kodel web token add)",
+      "serve the manager's MCP tools at /v1/projects/<id>/mcp to clients that carry a token (kodel web token add)",
     )
+    .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
     .action(
       async (opts: {
         port: string;
         host: string;
         url?: string;
-        demo?: boolean;
         ask?: boolean;
         mcp?: boolean;
+        demo?: boolean;
       }) => {
-        const port = Number(opts.port);
-        if (!Number.isInteger(port) || port < 0 || port > 65_535) {
-          throw new UserError(`--port must be a port number (got ${opts.port})`);
-        }
-        const { demoApi, projectApi, serveWeb } = await import("./web/command");
-        const base = resolveBase(env.environment ?? process.env);
-        let api: import("./web/handler").WebApi;
-        let work: import("./tui/decide").WorkHandle | undefined;
-        let mcp: import("./web/command").ServeOptions["mcp"];
-        let redact: ((text: string) => string) | undefined;
-        if (opts.mcp === true && opts.demo === true) {
-          throw new UserError("--mcp serves a project's runs; it does not go with --demo");
-        }
-        if (opts.mcp === true && (env.environment ?? process.env).KODEL_ENGINE !== undefined) {
-          throw new UserError(
-            "--mcp does not start from a command the engine runs (KODEL_ENGINE is set): the manager is served to an agent started outside kodel",
+        const environment = env.environment ?? process.env;
+        const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+        const refuse = (message: string) => {
+          env.err(`kodel: ${plain(message)}\n`);
+          exitCode = NODE_EXIT_REFUSED;
+        };
+        // An agent cannot start a node of its own (Principle 6): the mark and the session say so.
+        if (environment.KODEL_ENGINE !== undefined) {
+          return refuse(
+            "kodel daemon is for a person or a service manager; it will not run from a command the engine runs (KODEL_ENGINE is set)",
           );
         }
-        if (opts.demo) {
-          api = await demoApi(Date.now());
-        } else {
-          const { createDecisionTools } = await import("./tui/decide");
-          const h = await host();
-          const { root, dataDir } = await project();
-          redact = (text) => h.historyRedact(text);
-          const tools = createDecisionTools(h, { hardStop: () => stopAndWait(h) });
-          work = tools.work;
-          // Questions to the agent are off unless the person who starts the server turns them on.
-          let asker: import("./web/ask").Asker | undefined;
-          if (opts.ask === true) {
-            const { Asker } = await import("./web/ask");
-            const { askDir, locateRunSession } = await import("./web/command");
-            asker = new Asker({
-              dir: askDir(base, root),
-              locate: (runId) => locateRunSession(h, root, runId),
-              redact: (text) => h.historyRedact(text),
-            });
-          }
-          const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
-          const taskReaders = tuiTaskOptions(await openTasksForTui(dataDir));
-          api = projectApi(h, root, tools, asker, taskReaders, cancelPorts);
-          {
-            // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
-            const { webActing } = await import("./web/acting");
-            const { openTaskService } = await import("@kodel-ai/local");
-            const opened = await openTaskService({ storeRoot: dataDir }).catch(() => undefined);
-            let launcher: ReturnType<typeof openWorkerLauncher> | undefined;
-            api = {
-              ...api,
-              ...webActing({
-                platform: env.platform ?? process.platform,
-                acting: {
-                  host: h,
-                  launcher: () => (launcher ??= openWorkerLauncher()),
-                  ...(opened === undefined ? {} : { tasks: opened.service }),
-                  serve: async () => (await loadConfig(dataDir)).serve,
-                  dialog: async () => (await loadConfig(dataDir)).decisions.dialog,
-                  worktreesDir: async () => resolve(root, (await loadConfig(dataDir)).worktree.dir),
-                  root,
-                  version: pkg.version,
-                },
-              }),
-            };
-            // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
-            if ((env.platform ?? process.platform) !== "win32") {
-              const { webAgent } = await import("./web/agent");
-              const environment = env.environment ?? process.env;
-              api = {
-                ...api,
-                ...webAgent({
-                  statuses: async (ids) => {
-                    launcher ??= openWorkerLauncher();
-                    return (await launcher).statuses(ids);
-                  },
-                  adapter: pipesAdapter({
-                    root,
-                    environment,
-                    launcher: env.sessionLauncher ?? {
-                      exec: process.execPath,
-                      args: [process.argv[1] ?? "kodel"],
-                    },
-                  }),
-                  redact: (text) => h.historyRedact(text),
-                }),
-              };
-            }
-          }
-          if (opts.mcp === true) {
-            // The manager role, read-only for a read-only token: a client on another machine works
-            // no run. Each kind is built once, at its first session; every session gets its own server.
-            const resolved = await project();
-            const kinds = new Map<boolean, ReturnType<typeof projectMcp>>();
-            const { createServer } = await import("./mcp-server");
-            mcp = async (token) => {
-              let parts = kinds.get(token.readOnly);
-              if (parts === undefined) {
-                parts = projectMcp(resolved, {
-                  role: "manager",
-                  readOnly: token.readOnly,
-                  decisions: true,
-                  waitHint: false,
-                  noEngine: true,
-                  toolSet: toolSetFor("manager", token.readOnly),
-                });
-                kinds.set(token.readOnly, parts);
-                // A server that could not be built is built again at the next session, and the
-                // person sees why where the server was started.
-                parts.catch((error: unknown) => {
-                  kinds.delete(token.readOnly);
-                  env.err(
-                    `kodel: the MCP tools cannot be served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
-                  );
-                });
-              }
-              const p = await parts;
-              return createServer(p.host, pkg.version, p.tasks, p.runLink, p.options);
-            };
-          }
+        if (env.insideSession?.() === "inside") return refuse(INSIDE_SESSION_REFUSAL);
+        const port = Number(opts.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+          return refuse(`--port must be a port number (got ${opts.port})`);
         }
-        const signal = () =>
-          new Promise<void>((resolve) => {
-            const done = () => {
-              process.off("SIGINT", done);
-              process.off("SIGTERM", done);
-              resolve();
-            };
-            process.once("SIGINT", done);
-            process.once("SIGTERM", done);
-          });
-        const first = signal();
-        await serveWeb(env, {
-          api,
+        if (opts.mcp === true && opts.demo === true) {
+          return refuse("--mcp serves the projects' runs; it does not go with --demo");
+        }
+        let base: string;
+        try {
+          base = resolveBase(environment);
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
+        const { startNodeWeb, demoNodeSource } = await import("./web/node-web");
+        const io = { out: env.out, err: env.err, interactive: env.interactive };
+        const listen = {
           base,
           host: opts.host,
           port,
           ...(opts.url === undefined ? {} : { url: opts.url }),
-          ...(work === undefined ? {} : { work }),
-          ...(mcp === undefined ? {} : { mcp }),
-          ...(redact === undefined ? {} : { redact }),
-          signals: { first, second: first.then(signal) },
+          mcp: opts.mcp === true,
+          interactive: env.interactive,
+        };
+        if (opts.demo === true) {
+          // Sample runs only: no registry, no node record, no serve record is read or written.
+          const signal = env.serveSignal ?? stopSignal();
+          let started: Awaited<ReturnType<typeof startNodeWeb>>;
+          try {
+            started = await startNodeWeb(io, {
+              ...listen,
+              source: await demoNodeSource(Date.now()),
+            });
+          } catch (error) {
+            return refuse(error instanceof Error ? error.message : String(error));
+          }
+          await new Promise<void>((done) =>
+            signal.aborted
+              ? done()
+              : signal.addEventListener("abort", () => done(), { once: true }),
+          );
+          await started.close(NODE_DRAIN_MS);
+          return;
+        }
+        const { runNode } = await import("./daemon-command");
+        const { openProjectRuntime } = await import("./node/runtime");
+        const webs = new Map<string, import("./web/node-web").NodeWebProject>();
+        const auditFile = join(base, "web", "audit.log");
+        const audit = (line: string) => {
+          const stamped = `${new Date().toISOString()} ${plain(line)}`;
+          void mkdir(join(base, "web"), { recursive: true, mode: 0o700 })
+            .then(() => appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }))
+            .catch(() => undefined);
+        };
+        const started = Date.now();
+        const build = `${BUILD.version}+${BUILD.commit}`;
+        let url = "";
+        exitCode = await runNode({
+          base,
+          build,
+          platform,
+          host: opts.host,
+          port,
+          ...(opts.url === undefined ? {} : { url: opts.url }),
+          mcp: opts.mcp === true,
+          ask: opts.ask === true,
+          out: env.out,
+          err: env.err,
+          audit,
+          ...(env.serveSignal === undefined ? {} : { signal: env.serveSignal }),
+          open: (entry, log) =>
+            openProjectRuntime({
+              entry,
+              scope: scopeOfEntry(entry),
+              web: (scope) =>
+                projectWeb(scope, { base, ask: opts.ask === true, mcp: opts.mcp === true }),
+              platform,
+              environment,
+              launcher: env.sessionLauncher ?? {
+                exec: process.execPath,
+                args: [process.argv[1] ?? "kodel"],
+              },
+              version: pkg.version,
+              log,
+              webs,
+            }),
+          startWeb: async (node) => {
+            const opened = await startNodeWeb(io, {
+              ...listen,
+              source: {
+                projects: () => node()?.projects() ?? [],
+                project: (id) =>
+                  node()
+                    ?.projects()
+                    .some((p) => p.id === id)
+                    ? webs.get(id)
+                    : undefined,
+                node: () => ({
+                  pid: process.pid,
+                  started,
+                  build,
+                  url,
+                  mcp: opts.mcp === true,
+                  ask: opts.ask === true,
+                }),
+              },
+            });
+            url = opened.url;
+            return opened;
+          },
         });
       },
     );
+
+  daemon
+    .command("status")
+    .description(
+      "Say whether the node runs and how each registered project stands; reads its record, needs no login and no network",
+    )
+    .option("--project <id>", "also the serve limits, start rules and queues of this project")
+    .action(async (opts: { project?: string }) => {
+      const base = resolveBase(env.environment ?? process.env);
+      const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+      const { printNodeStatus } = await import("./daemon-command");
+      await printNodeStatus({
+        base,
+        platform,
+        now: Date.now(),
+        out: env.out,
+        ...(opts.project === undefined ? {} : { project: opts.project }),
+        printProject: async (entry) => {
+          const scope = scopeOfEntry(entry);
+          const { root, dataDir } = await scope.project();
+          const { printServeStatus } = await import("./serve-command");
+          await printServeStatus({
+            root,
+            dataDir,
+            host: await scope.host(),
+            launcher: await scope.openWorkerLauncher(),
+            place: servePlace({ base, root }),
+            version: pkg.version,
+            out: env.out,
+            ...(env.platform === undefined ? {} : { platform: env.platform }),
+          });
+        },
+      });
+    });
+
+  daemon
+    .command("stop")
+    .description("Stop the node of this state base, after a confirmation; the agents go on")
+    .action(async () => {
+      requireHuman();
+      const { stopNode } = await import("./daemon-command");
+      await stopNode({
+        base: resolveBase(env.environment ?? process.env),
+        platform: (env.platform ?? process.platform) as NodeJS.Platform,
+        out: env.out,
+        confirm: (question) => env.confirm(question),
+      }).catch((error: unknown) => {
+        throw new UserError(error instanceof Error ? error.message : String(error));
+      });
+    });
+
+  const projects = program
+    .command("project")
+    .description(
+      "The registry of the node: the projects kodel daemon serves (projects.yaml in the state base)",
+    );
+
+  /** What `project add` and the toggles say when no node runs for this state base. */
+  const nodeLine = async (base: string): Promise<string | undefined> => {
+    const read = await readNodeRecord(nodePlace({ base }), {
+      platform: (env.platform ?? process.platform) as NodeJS.Platform,
+    }).catch(() => undefined);
+    if (read?.kind === "record" && read.alive) return undefined;
+    return `no kodel daemon runs for this state base (${plain(base)}): start it with kodel daemon run\n`;
+  };
+
+  projects
+    .command("add")
+    .description("Register this project with the node of this user (a person's command)")
+    .option(
+      "--id <id>",
+      "the id of the project in the registry and in the addresses (default: the folder's name)",
+    )
+    .option(
+      "--serve",
+      "let the node start and resume agents here too (asks first; serve.enabled must be true as well)",
+    )
+    .action(async (opts: { id?: string; serve?: boolean }) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const { root } = await project();
+      if (opts.serve === true) {
+        await mustConfirm(
+          `Let kodel daemon start and resume agents in ${plain(root)}, by the serve block of its config?`,
+        );
+      }
+      const added = await addProject(base, {
+        root,
+        ...(opts.id === undefined ? {} : { id: opts.id }),
+        ...(opts.serve === true ? { serve: true } : {}),
+      });
+      env.out(
+        `added ${plain(added.id)}: ${plain(added.path)}${added.serve ? " (serve on)" : " (serve off: kodel project serve on)"}\n`,
+      );
+      // D-14: a device or a token reaches every project of the node.
+      const { webDir } = await import("./web/command");
+      const { DeviceStore } = await import("./web/devices");
+      const { TokenStore } = await import("./web/tokens");
+      const devices = (await new DeviceStore(webDir(base)).list().catch(() => [])).length;
+      const tokens = (await new TokenStore(webDir(base)).list().catch(() => [])).length;
+      env.out(
+        `${devices} paired device${devices === 1 ? "" : "s"} and ${tokens} token${tokens === 1 ? "" : "s"} can now reach this project (a device can decide and message its agents)\n`,
+      );
+      const line = await nodeLine(base);
+      if (line !== undefined) env.out(line);
+    });
+
+  /** The entry a command names, or the one of the project of this folder. */
+  const entryOf = async (base: string, id: string | undefined): Promise<RegistryEntry> => {
+    const registry = await readRegistry(base);
+    if (id !== undefined) {
+      const found = registry.projects.find((p) => p.id === id);
+      if (found === undefined) {
+        throw new UserError(`no project "${id}" in the registry; see kodel project ls`);
+      }
+      return found;
+    }
+    const { root } = await project();
+    const real = await canonicalRoot(root);
+    const found = registry.projects.find((p) => p.path === real);
+    if (found === undefined) {
+      throw new UserError(`this project (${root}) is not in the registry: kodel project add`);
+    }
+    return found;
+  };
+
+  projects
+    .command("rm [id]")
+    .description(
+      "Take a project out of the registry (this one by default): the node does nothing more there; its agents go on",
+    )
+    .action(async (id: string | undefined) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const entry = await entryOf(base, id);
+      await mustConfirm(`Take ${plain(entry.id)} (${plain(entry.path)}) out of the registry?`);
+      await removeProject(base, entry.id);
+      env.out(`removed ${plain(entry.id)}\n`);
+    });
+
+  projects
+    .command("ls")
+    .description("List the registered projects")
+    .action(async () => {
+      const registry = await readRegistry(resolveBase(env.environment ?? process.env));
+      if (registry.projects.length === 0) {
+        env.out("no project is registered: kodel project add, in a project\n");
+        return;
+      }
+      const lines = formatTable(
+        ["ID", "SERVE", "PATH"],
+        registry.projects.map((p) => [plain(p.id), p.serve ? "on" : "off", plain(p.path)]),
+        true,
+      );
+      env.out(`${lines.join("\n")}\n`);
+    });
+
+  projects
+    .command("serve <switch> [id]")
+    .description(
+      "Turn on or off whether the node starts and resumes agents in a project (this one by default); off, then on, also lifts a pause of its starts",
+    )
+    .action(async (to: string, id: string | undefined) => {
+      if (to !== "on" && to !== "off") throw new UserError(`say on or off (got ${to})`);
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const entry = await entryOf(base, id);
+      if (to === "on") {
+        await mustConfirm(
+          `Let kodel daemon start and resume agents in ${plain(entry.id)}, by the serve block of its config?`,
+        );
+      }
+      await setProjectServe(base, entry.id, to === "on");
+      if (to === "off") {
+        env.out(
+          `${plain(entry.id)}: serve off (the node starts and resumes no agent there; its agents go on)\n`,
+        );
+      } else {
+        const enabled = await loadConfig(join(entry.path, ".kodel")).then(
+          (c) => c.serve.enabled,
+          () => false,
+        );
+        env.out(
+          `${plain(entry.id)}: serve on (${enabled ? "serve.enabled is true in its config: the node acts from its next cycle" : "serve.enabled is not true in its config: the node waits for it"})\n`,
+        );
+      }
+      const line = await nodeLine(base);
+      if (line !== undefined) env.out(line);
+    });
 
   web
     .command("pair")
@@ -1804,7 +2128,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
 
   const token = web
     .command("token")
-    .description("The tokens MCP clients send to the web server's /mcp endpoint (kodel web --mcp)");
+    .description(
+      "The tokens MCP clients send to the node's MCP endpoints (kodel daemon run --mcp)",
+    );
 
   token
     .command("add")
@@ -2775,7 +3101,7 @@ Examples:
   task
     .command("approve <key>")
     .description(
-      "Approve a task an agent made or changed, so that kodel serve may start it (a person's command)",
+      "Approve a task an agent made or changed, so that kodel daemon may start it (a person's command)",
     )
     .action(async (key: string) => {
       requireHuman();
@@ -2787,7 +3113,7 @@ Examples:
         env.out(`${plain(shown.key)} does not wait for an approval\n`);
         return;
       }
-      await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel serve may start it?`);
+      await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);
       const answer = answered(await service.approve({ key: shown.key, seen: shown.updated_at }));
       env.out(`approved ${plain((answer.task as Task).key)}\n`);
     });

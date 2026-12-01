@@ -28,7 +28,7 @@ This repository adds these rules:
   the agent may do). The same goes for the `decisions` block of the project config: it says what the
   agent may decide for the person (`docs/decisions.md`), so only the person changes it. So do the `storage`
   and `project_id` keys, which say where the history is kept (`docs/history.md`), the `serve` block, which
-  says what `kodel serve` starts on its own (`docs/serve.md`), the `mcp` block, which says which tools each
+  says what `kodel daemon` starts on its own in the project (`docs/serve.md`), the `mcp` block, which says which tools each
   role of the server serves (`docs/mcp-roles.md`), and the `engines` block, which says which
   programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed).
 - Do not edit the files in `.kodel/pipelines/` while a run is going. To change the pipeline of a run, ask
@@ -39,16 +39,19 @@ This repository adds these rules:
   write into `.kodel/pipelines/` yourself. The proposal waits in `.kodel/proposals/` (with `storage: home`, in the
   project's folder under `~/.kodel`; do not edit it) until the person accepts it.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run cancel`, `pipeline changes apply|discard|restore`,
-  `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke` or
-  `agent stop|rm|exec|forget-name|attach|start|prune`: they
-  refuse to run without a terminal; the web UI's pairing and token commands ask for no confirmation, and of the
+  `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`,
+  `daemon stop`, `project add|rm|serve` or `agent stop|rm|exec|forget-name|attach|start|prune`: they
+  refuse to run without a terminal; the web UI's pairing and token commands, `project add` without `--serve` and
+  `project serve off` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
   exec`, which starts a command as an agent, and `agent attach`, which connects a person's terminal to an agent that
   runs in one of its own, ask for none; `agent start`, which starts the coding agent in a terminal of its own, asks
   only when the `engines` block is not the committed one; `agent prune` asks nothing when it removes nothing: with
   `--dry-run`, or with no finished agent to remove), so trying them only fails.
   `agent ls`, `agent logs` and `agent doctor` (whether a background agent can start here) only read and are yours.
-- Do not run `kodel serve` (it refuses under `KODEL_ENGINE`, but not in your own shell): the person starts it. A
+- Do not run `kodel daemon run` (it refuses under `KODEL_ENGINE` and inside a kodel agent session, but not in your
+  own shell), and never write the node's registry (`projects.yaml` in the state base, `~/.kodel` by default) or its
+  records by hand: the person starts the node and says which projects it serves (`docs/daemon.md`). A
   task you create or change with the `task_*` tools is not started by it until the person runs
   `kodel task approve <key>`: tell them so. That approval limits only what the daemon starts on its own: a person
   starts a task by hand (`s` in the TUI, Start in the web UI) without it, and so can a manager whose config has
@@ -84,7 +87,7 @@ This repository adds these rules:
   with the command of each (`--node <slug>` when several wait).
 - Two things are called a worker; keep them apart. A **fork worker** is the subagent of a fork (the rules
   above): it lives inside your session, reports to you and never starts `kodel wait`. A **background agent**
-  is the agent of a whole run that kodel itself started (`s` in `kodel tui`, `kodel serve`, `kodel agent start
+  is the agent of a whole run that kodel itself started (`s` in `kodel tui`, `kodel daemon`, `kodel agent start
   --pipeline`), the session `kw-<run>` of `kodel agent ls`. If you are one, you are the driver of your run:
   at a `waiting` answer you tell what waits, start the wait command exactly as the answer spells it (in the
   background) and end your turn, whatever `agent_hints.wait` says for other agents, and you go on when it
@@ -123,9 +126,10 @@ Humans: `bun packages/cli/src/main.ts status` lists runs, `report` shows where t
 until a run stops waiting for a person (see above); the same
 binary has `gate`, `resume`, `ack`, `seal`, `migrate` (takes a run to the newest stored format, one way), and `pipeline changes` (`show`, `apply`, `discard`, `history`,
 `restore`) for a change of the pipeline of a run that is going, and `pipeline proposals` (`show`, `apply`,
-`discard`) for a pipeline the agent proposed outside a run, and `serve`, a daemon that starts matching tasks in
-background agents and resumes them after a decision, by the `serve` block of the project config
-(`docs/serve.md`; off by default). A background agent runs in a terminal of its own by default (`kodel agent attach kw-<run>`, or `o` in `kodel tui`, opens it and `Ctrl+\` leaves it running; the committed
+`discard`) for a pipeline the agent proposed outside a run, and `daemon run`, one process for every project the
+person registered (`project add`): it serves the web UI and, where the person turned it on (`project serve on`
+and the `serve` block of the project config), starts matching tasks in background agents and resumes them after
+a decision (`docs/daemon.md`, `docs/serve.md`; off by default). A background agent runs in a terminal of its own by default (`kodel agent attach kw-<run>`, or `o` in `kodel tui`, opens it and `Ctrl+\` leaves it running; the committed
 line `engines: { claude: { worker: print } }` keeps `claude -p`), and `agent start`, `agent prune` and `agent doctor` start one by hand, remove
 the finished ones and say whether one can start here. With `decisions: { dialog: true }` in the project
 config (off by default), a client that can show a form (MCP elicitation) is also asked there at a gate, a
@@ -156,7 +160,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|serve`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
@@ -242,10 +246,19 @@ after the format is declared frozen every new field bumps `v`. Session errors ar
 `SESSION_ERROR_CODES`, outside the MCP error contract. The `t41_*` tests do not cover this family; its own tests do
 (`docs/session-formats.md`).
 
-The **record of `kodel serve`** (`<state base>/serve/<uid>/<checkout key>.json`) is machine-local state of the same
+The **serve record** of a project (`<state base>/serve/<uid>/<checkout key>.json`, written by `kodel daemon` for
+each registered project whose serve is on, as `kodel serve` wrote it before) is machine-local state of the same
 kind: it follows rules 1-5 like the session records, with a `v` on the record, one codec in
 `pipeline-core/src/serve/record.ts` and fixtures in `fixtures/serve-formats/`; its `decode` ignores unknown optional
 fields of a known `v` and refuses a newer `v` with "upgrade kodel" (`docs/serve.md`).
+
+The **record of the node** (`<state base>/daemon/<uid>.json`, `kodel daemon`, TASK-JEGN) is a family of its own
+under the same rules: a `v` on the record, one codec in `pipeline-core/src/node/record.ts`, fixtures in
+`fixtures/daemon-formats/` (`v<N>/`, one directory for every version the codec reads), a `decode` that ignores
+unknown optional fields of a known `v` and refuses a newer `v` with "upgrade kodel", and an `encode` that writes
+every field or refuses. The `t41_*` tests do not cover it; its own tests do (`jegn_node_record_*`,
+`jegn_node_codec_has_a_fixture_directory`). The node's **registry** (`projects.yaml` in the state base) is a
+user-written file with `version`, like the project config, and it is the person's (`docs/daemon.md`).
 
 Decision T-41 (a run keeps its format; `kodel migrate` is the person's way up) is refuted if a user
 outside this repository reports a run of a supported format refused, orphaned or changed by an update.

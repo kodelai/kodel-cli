@@ -345,7 +345,7 @@ default).
 `via` one of `tui` (`s` in the terminal UI), `web` (Start in the web UI), `cli` (`kodel agent start --pipeline`) or
 `manager` (an agent's `manager_start_task`, `docs/mcp-roles.md`). An agent's start also keeps the words it says the person
 told it (`agent_instruction`, redacted, at most 2000 characters) and `forced`, the warnings the start went past
-(`full`, `blocked`, `conflict`), as the engine found them. A run started by `kodel serve` or by `pipeline_start` has no
+(`full`, `blocked`, `conflict`), as the engine found them. A run started by `kodel daemon` or by `pipeline_start` has no
 `origin`: no field means "not one of these paths".
 
 **`origin` is not `executor`.** `executor` says who acted (the client, the session, the model, the name of the agent's
@@ -362,7 +362,7 @@ with `kodel agent rm`; the event stays. Format and compatibility: `docs/run-form
 
 ## A worker that is gone (`worker_note`)
 
-`kodel serve` (`docs/serve.md`) journals `worker_note` when a background worker of a run is gone: `what` (`gone`),
+`kodel daemon` (`docs/serve.md`) journals `worker_note` when a background worker of a run is gone: `what` (`gone`),
 `worker` (the record's name, `kw-<run id>` or `kw-<run id>-d<seq>` for a resume), `id` (the record's id; absent when
 no record was made), `reason` (`lost`: the holder is gone; `killed`: killed; `exited`: outside a wait;
 `not_started`: the launch failed and made no record), `exit_code` (when the worker exited) and `at` (when it was seen

@@ -51,7 +51,7 @@ export interface ActingPorts {
   version: string;
 }
 
-const WINDOWS = "agents and kodel serve do not run on Windows yet";
+const WINDOWS = "agents do not run on Windows yet: kodel daemon starts none there";
 
 /** How many bytes of an agent's output are read for the lines asked for. */
 const LOG_BYTES_PER_LINE = 512;

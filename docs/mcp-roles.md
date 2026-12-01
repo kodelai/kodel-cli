@@ -38,7 +38,7 @@ person, served only under their keys of `decisions.agent` (below):
 | `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
 | `manager_run_report` | Where the time of a run went and what was redone. |
 | `manager_gate_changes` | The files a run changed since it started, as the person is shown them at a gate, and the attachments the run keeps (the latest version of each, `new` on one written since the run stopped at the gate) with their `attachments_fingerprint`. |
-| `manager_serve_status` | What `kodel serve` is doing for this checkout. |
+| `manager_serve_status` | What `kodel daemon` is doing for this checkout. |
 | `manager_agents` | The background agents of the project (`kodel agent ls`). |
 | `manager_agent_log` | The last lines one of them wrote (`unverified`: the agent wrote them). |
 | `manager_watch` | Waits up to `wait_s` seconds until something new waits for the person or a run starts or ends, and returns the events (the new inbox entries and the run events, each with its `id`) and a cursor that outlives the server and is shared with `kodel monitor` (The watch, below). |
@@ -50,7 +50,7 @@ tools. The key is read again at every call: a tool whose key was turned off answ
 
 | Tool | What it does |
 | --- | --- |
-| `manager_start_task` | Starts the run of a task and a background agent for it, as `s` does in the TUI (`key`, optional `pipeline`, `instruction`, `force`). It needs no `kodel task approve`, which only holds back what `kodel serve` starts on its own, and it needs no daemon or `serve.start` rule. Without `force` it answers `started: false` with `why` `full` (`serve.max_runs` or `serve.max_workers` is reached, with `counts`), `blocked` or `conflict` (the task's links), these being warnings (`warnings` lists every one, `hint` says how to go on); with `force: true` it starts the task past them and the journal records which (`run_started.origin.forced`). `force` never goes past `has_run` (the task has an open run), `done`, `agent_failed` (the run was made and no agent started: `run_id` says which, any agent can continue it with `pipeline_next_step`) or `not_ready` (the environment, an uncommitted or missing pipeline, no start lock, Windows; `retry` when another start holds the lock). The pipeline is the committed one. |
+| `manager_start_task` | Starts the run of a task and a background agent for it, as `s` does in the TUI (`key`, optional `pipeline`, `instruction`, `force`). It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own, and it needs no daemon or `serve.start` rule. Without `force` it answers `started: false` with `why` `full` (`serve.max_runs` or `serve.max_workers` is reached, with `counts`), `blocked` or `conflict` (the task's links), these being warnings (`warnings` lists every one, `hint` says how to go on); with `force: true` it starts the task past them and the journal records which (`run_started.origin.forced`). `force` never goes past `has_run` (the task has an open run), `done`, `agent_failed` (the run was made and no agent started: `run_id` says which, any agent can continue it with `pipeline_next_step`) or `not_ready` (the environment, an uncommitted or missing pipeline, no start lock, Windows; `retry` when another start holds the lock). The pipeline is the committed one. |
 | `manager_stop_agent` | Stops the background agent of a run (`run_id`, optional `instruction`). The run is not cancelled: it stays open with its task and holds the tasks that conflict with it, and neither the daemon nor the TUI starts the agent again. The answer says how to go on (after a decision of the person, `s` in the TUI; an agent stopped at work can be continued by any agent of the project with `pipeline_next_step`). A terminal a person has attached to the agent is closed with it. `stopped: false` says why (no agent, already stopped, the run is over, another checkout's run, the agent is still starting: `retry`). |
 
 Their answers are redacted, cut and bounded like the history tools', and say that they are data, never
@@ -72,9 +72,12 @@ the attachments as they are now in `details`, and on a manager that refusal serv
 
 ## Over HTTP
 
-`kodel web --mcp` serves the manager role at `/mcp` to a client on another machine that carries a token
-(`kodel web token add`; `--read-only` for a token that is served only the tools that write nothing). The role,
-the `mcp` block and `--read-only` apply as above; a client there is never a worker (`docs/web.md`).
+`kodel daemon run --mcp` serves the manager role at `/v1/projects/<id>/mcp` of each registered project (and at
+`/mcp` while one project is registered) to a client on another machine that carries a token (`kodel web token
+add`; `--read-only` for a token that is served only the tools that write nothing). The node gives the role from
+the token; the client does not choose it. The token is checked before the project is looked up, a session sees
+only the project of its address, and such a server never shows a decision dialog, whatever `decisions.dialog`
+says. The role, the `mcp` block and `--read-only` apply as above; a client there is never a worker (`docs/web.md`).
 
 ## The `mcp` block
 
@@ -135,7 +138,7 @@ or a bare `--read-only`.
 
 ## Under `KODEL_ENGINE`
 
-Every child of a kodel session carries `KODEL_ENGINE=1`: the background workers of `kodel serve` and of the TUI,
+Every child of a kodel session carries `KODEL_ENGINE=1`: the background workers of `kodel daemon` and of the TUI,
 a command or a check the engine runs, an agent a person started with `kodel agent exec` or `kodel agent start`
 (their own agent in a terminal session; the command says it before the agent starts). There a server with no
 `--role` is a worker, and a manager does not start. Such an agent has no history tools and none of the
@@ -153,18 +156,18 @@ The server of a background worker is `kodel mcp --role worker --no-decisions --n
 terminal of its own has `--wait-command <command>` in place of `--no-wait-hint`, `docs/engines.md`). The launcher works
 out the worker's set from the config the way that server does, at the preflight and again just before every
 start and every resume, and allows the worker exactly those tools. If the set does not resolve (an unusable
-`mcp` block), nothing is spawned: `kodel serve` is idle with the reason (it reads the whole config every cycle),
+`mcp` block), nothing is spawned: `kodel daemon` is idle with the reason (it reads the whole config every cycle),
 the TUI shows it in its start and resume messages, and a refusal that still reaches a resume is not counted as
 one of the run's three resume attempts.
 
 One case is accepted: the config is broken in the seconds between that check and `claude` starting its server.
 The worker then has `Bash` and `Edit` and no kodel tool. Its prompt tells it to stop if the kodel tools are
-missing; the session ends as a dead worker that `kodel serve` and the TUI report, and the run and its task are
+missing; the session ends as a dead worker that `kodel daemon` and the TUI report, and the run and its task are
 as they were. The resume prompt also says that the tools may have changed since the session began.
 
 ## `kodel init`
 
-`kodel init` writes the server of the person's own agent with no role. When it rewrites a kodel server entry
+`kodel init` writes the server of the person's own agent with no role. When it rewrites a kodel daemonr entry
 (the Codex block on every run, the others with `--force`) it keeps `--role <role>` and `--read-only` found after
 `mcp` in the entry it replaces, and says so. `--server-command` still takes the command without `mcp`.
 
@@ -179,7 +182,7 @@ there and writes nothing. It has three consumers, and each makes a source of its
 - `manager_inbox`, which is one full look of the same source: the inbox and the events are built from one set of
   facts, so they agree over one disk (except where one sees the processes and the other does not, below).
 
-A manager on another machine (`kodel web --mcp`) has the two tools and no command to start; events over HTTP are
+A manager on another machine (`kodel daemon run --mcp`) has the two tools and no command to start; events over HTTP are
 TASK-7PJ3.
 
 ### What wakes a manager, and what does not

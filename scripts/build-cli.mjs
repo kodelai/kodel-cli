@@ -1,6 +1,6 @@
 // Builds the CLI bundles and stamps the commit into them, so a run can say which build served it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,10 +50,34 @@ const web = (() => {
   }
 })();
 
-for (const [entry, out, extra] of [
-  ["src/main.ts", "dist/kodel.js", ["--define", `__KODEL_WEB_APP__=${web}`]],
-  ["src/hook-bin.ts", "dist/kodel-hook.js", []],
-]) {
+// The main bundle carries the page: through a file, since as an argument it would pass Linux's 128 KiB limit.
+{
+  const dir = mkdtempSync(join(tmpdir(), "kodel-web-define-"));
+  try {
+    const webFile = join(dir, "web-app.json");
+    writeFileSync(webFile, web);
+    const built = spawnSync(
+      "bun",
+      [
+        join(cli, "..", "..", "scripts", "bundle-cli.ts"),
+        "src/main.ts",
+        "dist/kodel.js",
+        commit,
+        webFile,
+      ],
+      { cwd: cli, stdio: "inherit" },
+    );
+    if (built.status !== 0) {
+      if (built.error) console.error(`kodel: the bundle cannot be built: ${built.error.message}`);
+      process.exit(built.status ?? 1);
+    }
+    chmodSync(join(cli, "dist/kodel.js"), 0o755);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const [entry, out, extra] of [["src/hook-bin.ts", "dist/kodel-hook.js", []]]) {
   const built = spawnSync(
     "bun",
     [

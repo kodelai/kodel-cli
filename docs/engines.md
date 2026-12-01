@@ -46,7 +46,7 @@ A profile name is lowercase letters, digits, `-` and `_`. A variable name may no
 
 This part of the block is **on** in this build, whatever the flag of engine steps says. The profile named
 `claude` also says how kodel starts Claude Code as the background agent of a run (`s` in `kodel tui`,
-`kodel serve`, `kodel agent start --pipeline`). Decision T-47 (`docs/decisions.md`).
+`kodel daemon`, `kodel agent start --pipeline`). Decision T-47 (`docs/decisions.md`).
 
 ```yaml
 engines:
@@ -138,7 +138,7 @@ not.
 
 **How the agent is started.** In a terminal: `claude <flags> -- "<prompt>\n"`, with `--session-id <uuid>` (the
 launcher chooses the id of the conversation and stores it; nothing the agent prints is read as an id),
-`--mcp-config <json> --strict-mcp-config` (the run's kodel server, `kodel mcp --role worker --no-decisions
+`--mcp-config <json> --strict-mcp-config` (the run's kodel daemonr, `kodel mcp --role worker --no-decisions
 --wait-command <command>`, is the only MCP server of the session), `--permission-mode dontAsk`, an allow list without the decision tools and a deny list
 with them and with every command that is a person's. The prompt always ends with a newline and comes after
 `--`: a one-word prompt that names a subcommand of `claude` (`doctor`, `mcp`) would otherwise run that
@@ -191,7 +191,7 @@ status`.
 
 **What holds a codex agent** (the spike of codex, TC-45):
 
-- **Decisions:** its kodel server serves no decision tool (`--no-decisions`).
+- **Decisions:** its kodel daemonr serves no decision tool (`--no-decisions`).
 - **A person's commands:** kodel's three guards only (codex has no deny list `-c` reaches). Its sandbox refuses
   `/bin/ps`, so the second guard walks the parents one by one (`lsof -R`, `docs/decisions.md`).
 - **The person's files:** its sandbox. Commands write the worktree of the run and, of the main checkout's `.git`,
@@ -251,7 +251,7 @@ saw stay listed there.
 
 **What holds an opencode agent** (the spike of opencode, TC-26, TC-27, TC-45):
 
-- **Decisions:** its kodel server serves no decision tool (`--no-decisions`), and the rules deny the two decision
+- **Decisions:** its kodel daemonr serves no decision tool (`--no-decisions`), and the rules deny the two decision
   tools by name.
 - **A person's commands:** kodel's three guards, and `shell` rules that deny every person's command (and `kodel wait`)
   in every spelling of the binary.

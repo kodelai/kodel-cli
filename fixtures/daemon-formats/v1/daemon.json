@@ -1,0 +1,44 @@
+{
+  "v": 1,
+  "pid": 4242,
+  "identity": {
+    "method": "ps-lstart",
+    "value": "Tue Dec  1 10:10:00 2026"
+  },
+  "started": 1796117400000,
+  "cycle_at": 1796117405012,
+  "build": "0.1.0+fixture",
+  "state_base": "/kodel-fixture/state",
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 4317
+  },
+  "url": "http://127.0.0.1:4317/",
+  "mcp": true,
+  "ask": true,
+  "projects": [
+    {
+      "id": "etude",
+      "path": "/kodel-fixture/code/etude",
+      "state": "active",
+      "serving_since": 1796117401004
+    },
+    {
+      "id": "my-app",
+      "path": "/kodel-fixture/code/my-app",
+      "state": "off"
+    },
+    {
+      "id": "docs",
+      "path": "/kodel-fixture/code/docs",
+      "state": "error",
+      "reason": "the project cannot be opened; see kodel daemon status"
+    },
+    {
+      "id": "old",
+      "path": "/kodel-fixture/code/old",
+      "state": "missing",
+      "reason": "the project folder is not there"
+    }
+  ]
+}

@@ -8,7 +8,8 @@
     "./web": "./src/web.tsx",
     "./app.css": "./src/app.css",
     "./chat-model": "./src/chat-model.ts",
-    "./groups": "./src/groups.ts"
+    "./groups": "./src/groups.ts",
+    "./projects": "./src/projects.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",

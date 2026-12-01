@@ -34,11 +34,26 @@ describe("the address of the node", () => {
       auth: { kind: "cookie" },
       fetch,
     });
+    // The node's own calls, then the calls about the project the screen has open (TASK-JEGN).
+    await client.projects().catch(() => undefined);
+    await client.inbox().catch(() => undefined);
+    client.setProject("my app");
+    expect(client.project()).toBe("my app");
     await client.me();
     await client.detail("r_1/x", { kind: "gate", node: "review step", prompt: "", command: "" });
+    await client.check("r_1", { kind: "gate", node: "n", prompt: "", command: "" }, "approve");
+    await client.decide("r_1", 1).catch(() => undefined);
+    await client.stopAgent("r_1");
+    await client.tasks().catch(() => undefined);
     expect(seen.map((s) => s.url)).toEqual([
-      "http://127.0.0.1:4317/api/me",
-      "http://127.0.0.1:4317/api/runs/r_1%2Fx/detail?kind=gate&node=review%20step",
+      "http://127.0.0.1:4317/v1/projects",
+      "http://127.0.0.1:4317/v1/inbox",
+      "http://127.0.0.1:4317/v1/projects/my%20app/me",
+      "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1%2Fx?kind=gate&node=review%20step",
+      "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/decisions/check",
+      "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/decisions",
+      "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/agent/stop",
+      "http://127.0.0.1:4317/v1/projects/my%20app/tasks",
     ]);
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
@@ -157,6 +172,7 @@ describe("event streams", () => {
       EventSource: FakeSource satisfies EventSourceLike,
     });
     const got: string[] = [];
+    client.setProject("p");
     const stream = client.agentEvents("r 1", {
       open: () => got.push("open"),
       events: { agent: (d) => got.push(`agent ${d}`), message: (d) => got.push(`msg ${d}`) },
@@ -167,7 +183,7 @@ describe("event streams", () => {
     stream.close();
     expect(opened).toEqual([
       {
-        url: "http://127.0.0.1:4317/api/runs/r%201/agent/events",
+        url: "http://127.0.0.1:4317/v1/projects/p/runs/r%201/agent/events",
         types: ["open", "agent", "message"],
         closed: true,
       },
@@ -190,7 +206,7 @@ describe("event streams", () => {
     const got: string[] = [];
     let stream: { close(): void } | undefined;
     await new Promise<void>((resolve) => {
-      stream = client.sessionEvents({
+      stream = client.nodeEvents({
         open: () => got.push("open"),
         error: () => {
           got.push("error");
@@ -200,7 +216,7 @@ describe("event streams", () => {
         events: { sessions: (d) => got.push(`sessions ${d}`), message: (d) => got.push(d) },
       });
     });
-    expect(seen[0]?.url).toBe("https://node.test/api/events");
+    expect(seen[0]?.url).toBe("https://node.test/v1/events");
     expect(headersOf(seen[0]).get("authorization")).toBe("Bearer kdt_secret");
     expect(headersOf(seen[0]).get("accept")).toBe("text/event-stream");
     expect(got).toEqual(["open", 'sessions {"a":1}', "plain", "error"]);
@@ -228,7 +244,7 @@ describe("fetchEvents", () => {
           }
           return next;
         },
-        "https://node.test/api/events",
+        "https://node.test/v1/events",
         {},
         { events: { message: (d) => got.push(d) } },
         async () => undefined,
@@ -247,7 +263,7 @@ describe("fetchEvents", () => {
           calls++;
           return Response.json({ ok: false }, { status: 401 });
         },
-        "https://node.test/api/events",
+        "https://node.test/v1/events",
         {},
         { error: () => resolve(), events: {} },
         async () => undefined,
@@ -266,7 +282,7 @@ describe("fetchEvents", () => {
       await new Promise<void>((resolve) => {
         const s = fetchEvents(
           async () => stream("event: bad\ndata: 1\n\nevent: __proto__\ndata: 2\n\ndata: after\n\n"),
-          "https://node.test/api/events",
+          "https://node.test/v1/events",
           {},
           {
             error: () => {
@@ -305,7 +321,7 @@ describe("fetchEvents", () => {
           }
           return stream("retry: 0\n\n");
         },
-        "https://node.test/api/events",
+        "https://node.test/v1/events",
         {},
         { events: {} },
         async (ms) => {
@@ -331,7 +347,7 @@ describe("fetchEvents", () => {
     await new Promise<void>((resolve) => {
       const s = fetchEvents(
         async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
-        "https://node.test/api/events",
+        "https://node.test/v1/events",
         {},
         {
           error: () => {

@@ -163,7 +163,7 @@ export const SECTIONS = ["Sessions", "Pipeline", "Tasks", "Report"] as const;
  */
 export type ServeView = { kind: "off" } | { kind: "active" | "silent"; pid: number; since: number };
 
-const SERVE_RESUMES = " at your decision · kodel serve resumes it";
+const SERVE_RESUMES = " at your decision · kodel daemon resumes it";
 
 /** The card's line for a run whose resume the daemon does: how the agent ended, then who resumes it. */
 export const serveResumesLine = (worker: WorkerStatus): string =>
@@ -664,7 +664,10 @@ function withOffers(m: Model): Model {
       worker.stopped !== true &&
       s.foreignRoot === undefined &&
       m.serve.kind === "active"
-        ? { line: serveResumesLine(worker), why: "kodel serve resumes the agent in its next cycle" }
+        ? {
+            line: serveResumesLine(worker),
+            why: "kodel daemon resumes the agent in its next cycle",
+          }
         : offer;
   }
   return { ...m, offers };

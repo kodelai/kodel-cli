@@ -116,7 +116,7 @@ function NewTaskSheet(props: {
         ))}
       </div>
       <p class="muted small">
-        A new task is not started by <code>kodel serve</code> until you run{" "}
+        A new task is not started by <code>kodel daemon</code> until you run{" "}
         <code>kodel task approve</code>.
       </p>
     </Modal>

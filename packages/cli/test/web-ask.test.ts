@@ -13,6 +13,7 @@ import { Asker, type AskProcess, type Spawner } from "../src/web/ask";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi } from "../src/web/handler";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 beforeEach(async () => {
@@ -74,7 +75,7 @@ const located = { ok: true as const, sessionId: "run-session-1", cwd: "/work/tre
 describe("asking the agent", () => {
   test("t44_ask_is_a_flag_of_the_server_not_a_config_key", async () => {
     let out = "";
-    await runCli(["web", "--help"], {
+    await runCli(["daemon", "run", "--help"], {
       cwd: dir,
       out: (t) => {
         out += t;
@@ -97,7 +98,7 @@ describe("asking the agent", () => {
     delete api.askThread;
     const devices = new DeviceStore(join(dir, "web"));
     const web = createHandler({
-      api,
+      source: sourceOf([{ api }]),
       devices,
       assets: { html: "", js: "", css: "" },
       secureCookie: false,
@@ -106,7 +107,7 @@ describe("asking the agent", () => {
     const { code } = await devices.createPairing();
     const paired = await web.handle({
       method: "POST",
-      path: "/api/pair",
+      path: "/v1/pair",
       query: new URLSearchParams(),
       headers: {
         host: "127.0.0.1:4317",
@@ -119,7 +120,7 @@ describe("asking the agent", () => {
     const cookie = (paired.headers["set-cookie"] ?? "").split(";")[0] ?? "";
     const me = await web.handle({
       method: "GET",
-      path: "/api/me",
+      path: at("demo", "/me"),
       query: new URLSearchParams(),
       headers: { host: "127.0.0.1:4317", cookie },
       body: "",
@@ -128,7 +129,7 @@ describe("asking the agent", () => {
     expect(JSON.parse(String(me.body)).canAsk).toBe(false);
     const asked = await web.handle({
       method: "POST",
-      path: "/api/runs/r_1/ask",
+      path: at("demo", "/runs/r_1/ask"),
       query: new URLSearchParams(),
       headers: {
         host: "127.0.0.1:4317",

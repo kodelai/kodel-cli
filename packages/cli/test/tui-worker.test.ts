@@ -2657,7 +2657,7 @@ describe("t44 the TUI with kodel serve", () => {
       since: NOW - 3_600_000,
     });
     expect(m.offers.r_1?.offer).toBeUndefined();
-    expect(screen(m)).toContain("agent exited at your decision · kodel serve resumes it");
+    expect(screen(m)).toContain("agent exited at your decision · kodel daemon resumes it");
     expect(screen(m)).not.toContain("s resumes");
     expect(lines(m)[0]).toContain("serve on (pid 4242)");
     expect(footer(m)).not.toContain("s resume");
@@ -2715,7 +2715,7 @@ describe("t44 the TUI with kodel serve", () => {
     const left = withWorkers(model([decidedSession()]), statuses(["r_1", signalled]), false, serve);
     expect(left.offers.r_1?.offer).toBeUndefined();
     expect(screen(left, WIDER)).toContain(
-      "agent killed (SIGTERM) at your decision · kodel serve resumes it",
+      "agent killed (SIGTERM) at your decision · kodel daemon resumes it",
     );
     expect(footer(left)).not.toContain("s resume");
     // While the TUI runs a step of its own the line names the same end.
@@ -2803,7 +2803,7 @@ describe("t44 the TUI with kodel serve", () => {
     await wait(150);
     expect(reads.length).toBeGreaterThan(0);
     expect(t.last()).toContain("serve on (pid 4242)");
-    expect(t.last()).toContain("kodel serve resumes it");
+    expect(t.last()).toContain("kodel daemon resumes it");
     expect(launcher.resumes).toEqual([]);
     kind = "silent";
     await wait(150);

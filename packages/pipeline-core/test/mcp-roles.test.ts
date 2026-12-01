@@ -701,7 +701,7 @@ describe("5m9d the texts", () => {
   test("5m9d_no_role_instructions_match_the_golden_text", () => {
     // The golden files were written from `main` before any edit of this change and are never
     // regenerated here. What differs is listed, and each entry is asserted on its own.
-    const REPLACED = [
+    const REPLACED: { from: string; to: string; tasks?: boolean }[] = [
       {
         from: "pipeline_next_step only reads; it never takes a step.",
         to: "pipeline_next_step never takes a step.",
@@ -709,7 +709,23 @@ describe("5m9d the texts", () => {
       {
         // T-47: the `engines` block is the person's, said after rule 5.
         from: "is pipeline_propose_change, and a person accepts it.",
-        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it.",
+        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`.",
+      },
+      {
+        // TASK-JEGN: kodel daemon starts the tasks; kodel serve is gone.
+        from: "is not started by `kodel serve` until",
+        to: "is not started by `kodel daemon` until",
+        tasks: true,
+      },
+      {
+        from: "Where the tracker keeps links, `kodel serve` also starts",
+        to: "Where the tracker keeps links, `kodel daemon` also starts",
+        tasks: true,
+      },
+      {
+        from: "and do not run `kodel serve` or `kodel task approve` yourself.",
+        to: "and do not run `kodel daemon run` or `kodel task approve` yourself.",
+        tasks: true,
       },
     ];
     const ADDED = [/^9e\. To look after the runs for the person: manager_inbox lists /];
@@ -741,15 +757,17 @@ describe("5m9d the texts", () => {
       expect(kept.length, file).toBe(before.length);
       let replaced = 0;
       before.forEach((line, i) => {
-        const change = REPLACED.find((r) => line.includes(r.from));
-        if (change === undefined) {
-          expect(kept[i], `${file} line ${i + 1}`).toBe(line);
-        } else {
-          replaced += 1;
-          expect(kept[i], `${file} line ${i + 1}`).toBe(line.replace(change.from, change.to));
-        }
+        const changes = REPLACED.filter((r) => line.includes(r.from));
+        replaced += changes.length;
+        expect(kept[i], `${file} line ${i + 1}`).toBe(
+          changes.reduce((text, change) => text.replace(change.from, change.to), line),
+        );
       });
-      expect(replaced, file).toBe(REPLACED.length);
+      // The rule of the task tools is in the instructions only where tasks are on.
+      const taskRules = REPLACED.filter((r) => r.tasks === true).length;
+      expect(replaced, file).toBe(
+        file.includes("tasks") ? REPLACED.length : REPLACED.length - taskRules,
+      );
       // The added rule stands after 9c, and after 9d (the attachment tools, T-45) where the host keeps
       // attachments, and before the dialog rule, so the others keep their numbers.
       const at = lines.findIndex((line) => line.startsWith("9e. "));

@@ -1,0 +1,160 @@
+/**
+ * The set of objects the node keeps for one registered project (TASK-JEGN): the page's API and its
+ * MCP servers (`projectWeb` in `cli.ts`, as `kodel web` built them), the inbox the page lists, and the
+ * serve cycle (`createServeDaemon`, as `kodel serve` ran it). Built again when the project's config
+ * changes; the old one takes no new call and finishes the ones in hand.
+ */
+import {
+  createManagerReads,
+  createServeDaemon,
+  type LocalPipelineHost,
+  openTaskService,
+  type ProjectRoot,
+  type ServeRecordHandle,
+  type ServeTasksPort,
+  type StoragePlace,
+  serveTasksOf,
+} from "@kodel-ai/local";
+import type { InboxItem } from "@kodel-ai/pipeline-core";
+import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
+import { openMonitorSource } from "../monitor-command";
+import type { WorkHandle } from "../tui/decide";
+import type { WebApi } from "../web/handler";
+import type { NodeWebProject } from "../web/node-web";
+import { serveLauncherOf } from "../worker-factory";
+import type { WorkerLauncher } from "../worker-launcher";
+import type { ProjectRuntime } from "./daemon";
+
+/** What the node needs of a project's scope (`scopeOf` in `cli.ts`). */
+export interface RuntimeScope {
+  project(): Promise<ProjectRoot>;
+  host(): Promise<LocalPipelineHost>;
+  storagePlace(): Promise<StoragePlace>;
+  openWorkerLauncher(): Promise<WorkerLauncher>;
+}
+
+export interface BuiltWeb {
+  api: WebApi;
+  work: WorkHandle;
+  redact: (text: string) => string;
+  mcp?: NodeWebProject["mcp"];
+}
+
+export interface OpenRuntimeInput<S extends RuntimeScope> {
+  entry: RegistryEntry;
+  scope: S;
+  /** Builds the page's API and MCP servers of the project (`projectWeb`). */
+  web(scope: S): Promise<BuiltWeb>;
+  platform: NodeJS.Platform;
+  environment: Record<string, string | undefined>;
+  launcher: { exec: string; args: string[] };
+  version: string;
+  log(line: string): void;
+  /** The pages' view of the projects: the runtime puts its part in, and takes it out when it closes. */
+  webs: Map<string, NodeWebProject>;
+}
+
+/** Every string of a value through the project's redaction: what leaves the process is redacted. */
+export function redactDeep<T>(value: T, redact: (text: string) => string): T {
+  if (typeof value === "string") return redact(value) as T;
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, redact)) as T;
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, redactDeep(v, redact)]),
+    ) as T;
+  }
+  return value;
+}
+
+/**
+ * The shared list names projects side by side: a command of one is spelled with its `--root`, so it is
+ * run against that project from any folder (TC-7).
+ */
+export function withRoot(item: InboxItem, root: string): InboxItem {
+  const { command } = item;
+  if (command === undefined || !command.startsWith("kodel ") || command.includes("--root ")) {
+    return item;
+  }
+  const quoted = /^[\w./-]+$/.test(root) ? root : `'${root.replaceAll("'", "'\\''")}'`;
+  return { ...item, command: `kodel --root ${quoted} ${command.slice("kodel ".length)}` };
+}
+
+export async function openProjectRuntime<S extends RuntimeScope>(
+  input: OpenRuntimeInput<S>,
+): Promise<ProjectRuntime> {
+  const { entry, scope } = input;
+  const built = await input.web(scope);
+  const host = await scope.host();
+  const { root, dataDir } = await scope.project();
+  const place = await scope.storagePlace().catch(() => undefined);
+  const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
+  let tasks: ServeTasksPort | undefined;
+  try {
+    const opened = await openTaskService({ storeRoot: dataDir });
+    if (opened !== undefined) tasks = serveTasksOf(opened.service);
+  } catch (error) {
+    input.log(
+      `the tracker cannot be opened (${error instanceof Error ? error.message : String(error)}); no task is started`,
+    );
+  }
+  // The inbox of the page is the manager's (TASK-VAKC): one reckoning, so the page, `manager_inbox`
+  // and `kodel monitor` list the same things.
+  const reads = createManagerReads({
+    host,
+    ...(tasks === undefined ? {} : { tasks }),
+    ...(place === undefined
+      ? {}
+      : {
+          source: () =>
+            openMonitorSource({
+              host,
+              root,
+              dataDir,
+              place,
+              environment: input.environment,
+              launcher: input.launcher,
+            }),
+        }),
+  });
+  const project: NodeWebProject = {
+    id: entry.id,
+    api: built.api,
+    redact: built.redact,
+    ...(built.mcp === undefined ? {} : { mcp: built.mcp }),
+    inbox: async (): Promise<InboxItem[]> => {
+      const data = await reads.inbox?.();
+      return redactDeep(
+        (data?.items ?? []).map((item) => withRoot(item, root)),
+        built.redact,
+      );
+    },
+  };
+  input.webs.set(entry.id, project);
+  return {
+    serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined) {
+      if (launcher === undefined) throw new Error("no agents run on Windows");
+      return createServeDaemon({
+        root,
+        storeRoot: dataDir,
+        host,
+        launcher: serveLauncherOf(launcher),
+        ...(tasks === undefined ? {} : { tasks }),
+        record,
+        log: input.log,
+        version: input.version,
+        ...(memory === undefined ? {} : { memory }),
+      });
+    },
+    async close(drainMs: number) {
+      if (input.webs.get(entry.id) === project) input.webs.delete(entry.id);
+      // The engine work a decision on the page started is waited for, at most `drainMs`.
+      if (!built.work.pending()) return;
+      const finished = await Promise.race([
+        built.work.wait().then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), drainMs).unref?.()),
+      ]);
+      if (!finished) await built.work.stop().catch(() => undefined);
+    },
+  };
+}

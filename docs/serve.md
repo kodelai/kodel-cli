@@ -1,8 +1,11 @@
-# `kodel serve`: start and resume background workers
+# The serve work: start and resume background workers
 
-`kodel serve` is a daemon for one checkout. Every 5 seconds it looks at the tasks, the runs and the
-background workers (the agents `s` starts in `kodel tui`) and does four things, by rules you write in the
-project config:
+The serve work of a project is done by `kodel daemon`, the one node of your user (`docs/daemon.md`), in each
+registered project whose serve is on in the registry and whose config has `serve.enabled: true`. It used to be
+a daemon of its own for one checkout, `kodel serve`; that command now only names its replacement (decision
+D-10 of TASK-JEGN), and "the daemon" on this page is the node's work in one project. Every 5 seconds it looks
+at the tasks, the runs and the background workers (the agents `s` starts in `kodel tui`) of the project and
+does four things, by rules you write in the project config:
 
 - it **starts** a task that matches your rule in a background worker, within two limits;
 - it **resumes** a worker that ended at a gate or a pause once you have decided, with no TUI open;
@@ -12,8 +15,8 @@ project config:
 It decides nothing about a run: it never approves a gate, resumes a pause, accepts a change or acks a state.
 Those stay your commands. The design decision is **T-44** (see the end of this page).
 
-It runs in the foreground, prints one plain, redacted line per event, and is meant to be run by a service
-manager (examples below). It needs tasks (`docs/tasks.md`) and the same things a worker started from the
+The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
+service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the
 TUI needs: `claude` on the `PATH` and signed in, a git repository and `worktree.mode: auto`. It does not run
 on Windows yet.
 
@@ -158,7 +161,7 @@ A task is started when all of these hold:
 The launcher's preflight also works out the tools of the worker's own server (`kodel mcp --role worker`) from the
 config. If they do not resolve (an `mcp` block that cannot be used, `docs/mcp-roles.md`), nothing is started: a
 worker whose server would not start would run with no kodel tool. The daemon reads the whole config every cycle,
-so with such a block it is `idle` with the reason, in its log and in `kodel serve --status`.
+so with such a block it is `idle` with the reason, in its log and in `kodel daemon status --project <id>`.
 
 Tasks go in one computed order across all the rules (see [Task links](#task-links-what-waits-and-in-which-order));
 without links that is the tracker's priority order, then the older task first. A rule decides only
@@ -249,7 +252,7 @@ wait, oldest decision first, and every waiting resume goes before any new start.
 `manager_start_task`) counts the same places, but is a warning, not a bar: it says `full` and which of `max_runs` and
 `max_workers` is reached (with the counts), and goes ahead only when you confirm it (a manager passes `force: true`, which an
 agent is told to do only when you said so). The count then goes over the limit and the daemon starts nothing new until
-the counts are under them (see "Starting by hand" below). With an active daemon the TUI leaves resumes to it (the card says `kodel serve resumes it`), so they keep
+the counts are under them (see "Starting by hand" below). With an active daemon the TUI leaves resumes to it (the card says `kodel daemon resumes it`), so they keep
 `max_workers`. There are two exceptions, both runs the daemon does not resume: a run an agent moved on since
 your decision, and a run whose terminal worker you stopped at the wait (`kodel agent stop`). The TUI still
 offers `s resumes` for each, and that resume ignores both limits.
@@ -302,7 +305,7 @@ a lost holder), or after your decision without any agent having called the engin
 holder left behind after its own timeout, error or signal is your stop too). If it was a terminal worker and
 your stop found it at the wait, the TUI offers `s resumes` after your decision, also while the daemon runs; a
 terminal worker stopped at work, and a print worker you stopped, are sessions that are over and get no offer.
-The session `kodel serve` or the TUI ends itself because its run is over is stopped by kodel, not by you: its
+The session the node or the TUI ends itself because its run is over is stopped by kodel, not by you: its
 record says so, and it is never taken for one you stopped. An agent you quit from inside
 (`/exit`, `Ctrl+D` while attached) is `exited`, not `stopped`: kodel does not read what is typed, so it is
 resumed like any worker that ended at a wait; `kodel agent stop` is the way to end one for the daemon. A
@@ -483,9 +486,9 @@ You may let a rule start such tasks without approval: `approval: any` in its `ma
 block, and the default stays `required`; a rule with `any` starts what an agent wrote as it is, so give it a
 pipeline whose gates you read (the `triage` rule above).
 
-## `kodel serve --status`
+## `kodel daemon status --project <id>`
 
-Prints, and changes nothing: whether a daemon runs for this checkout (its pid, since when, active or idle and
+What `kodel serve --status` printed. Prints, and changes nothing: whether the node serves this project (its pid, since when, active or idle and
 why, its state base), the counts against the limits (`working N of max_workers`, `alive M`, `runs with a worker K of
 max_runs`), every stalled worker with the places it holds, your start rules in order (`rule 1:`, `rule 2:`, ...),
 why starts are blocked, what waits for a place, and open runs with a task and no agent. Then the two queues
@@ -498,18 +501,17 @@ what the next cycle would do; a separate command will (TASK-H9QP).
 
 ## Exit codes
 
-| code | when | a service manager should |
-| --- | --- | --- |
-| 0 | `SIGTERM`, `SIGINT` or `SIGHUP`; the action in hand is finished, workers go on (a second signal ends it at once, with 130 for `SIGINT` and 143 otherwise) | stop |
-| 75 | the config outside the `serve` block, or the kodel build on disk, changed | start it again |
-| 78 | what a restart does not fix: not in a project, Windows, `KODEL_ENGINE` set (a worker cannot start it), another daemon for this checkout, a daemon record that cannot be read or was written by a newer kodel, a daemon record that cannot be written (no permission, a full disk, a state base that is not a folder or not an absolute path), another `kodel serve` that took over the record | not start it again |
-
-The refusal for another daemon names it: `kodel serve is already running for this project (pid 4242, since …)`.
+The node's exit codes are in `docs/daemon.md`. In one project: a change of the config outside the `serve`
+block builds the project again (it no longer ends the process with 75), and a serve record another process
+holds (`kodel serve is already running for this project (pid 4242, since …)`, a `kodel serve` of an older
+build) marks the project `error`; nothing is done in it until the record is free.
 
 ## The daemon's record
 
-`<state base>/serve/<uid>/<checkout key>.json`, where the state base is `KODEL_STATE_DIR`, else `~/.kodel`. It
-is machine-local state, not history, and is written after every cycle (a temporary file, then a rename):
+`<state base>/serve/<uid>/<checkout key>.json`, where the state base is `KODEL_STATE_DIR`, else `~/.kodel`. The
+node writes one for each project whose serve is on in the registry (not on Windows), removes it when it stops,
+when the serve is turned off and when the project is removed; the TUI, `manager_serve_status` and `kodel
+monitor` read it. Its `pid` is the node's. It is machine-local state, not history, and is written after every cycle (a temporary file, then a rename):
 
 ```json
 {
@@ -536,13 +538,14 @@ belongs to another process) is taken over. A record that is empty or half-writte
 file is older than 5 seconds (its maker died while making it); a younger one is being made, and the second
 daemon refuses and names the file. Any other record that cannot be read, or that a newer kodel wrote, makes a
 second daemon refuse and name the file. Before each write the daemon checks that the file is still its own
-(its pid and start); if another `kodel serve` took it over, it stops with 78. The format has one codec (`v`; unknown optional fields of a known `v`
+(its pid and start); if another process took it over, the node does nothing more in the project until it
+can take the record again. The format has one codec (`v`; unknown optional fields of a known `v`
 are ignored, a newer `v` is refused with "upgrade kodel") and a fixture in `fixtures/serve-formats/`.
 
 ## The TUI with a daemon
 
 With no daemon, or an idle one, the TUI works as before. With an active daemon the header shows `serve on (pid
-N)`, and a run the TUI would offer `s resumes` for reads `agent exited at your decision · kodel serve resumes
+N)`, and a run the TUI would offer `s resumes` for reads `agent exited at your decision · kodel daemon resumes
 it`, except the two the daemon does not resume (a run an agent moved on since your decision, and a run whose
 terminal worker you stopped at the wait): those keep `s resumes`. A daemon whose process is gone is seen at the next refresh; one that finished no cycle for 2 minutes is
 named in the header and `s resumes` is offered again. A daemon record the TUI cannot read counts as no daemon:
@@ -555,50 +558,8 @@ of this checkout that it read as ended.
 
 ## Running it as a service
 
-What a unit needs:
-
-- **Workers must outlive the daemon.** Stopping or restarting the service must not kill the workers it
-  started: `KillMode=process` for systemd, `AbandonProcessGroup` for launchd.
-- **78 means do not restart.** systemd: `RestartPreventExitStatus=78`. launchd restarts it anyway, at most
-  every `ThrottleInterval` (60 s), with one log line each time.
-- **The same state base** as your shell and the TUI (`KODEL_STATE_DIR`, else `~/.kodel` of the same user),
-  otherwise neither sees the daemon.
-- **A `PATH` with `kodel`, `claude`, `git` and `node`**, and the environment `claude` needs to be signed in.
-- **A terminal worker needs the built kodel on Node** with its optional package `@lydell/node-pty`; a
-  daemon started from source under Bun refuses every terminal start (commit `worker: print` for it).
-- **Linger** for a systemd user unit (`loginctl enable-linger $USER`); without it the unit ends at logout.
-
-systemd (Linux):
-
-```ini
-# ~/.config/systemd/user/kodel-serve.service   (systemctl --user enable --now kodel-serve; loginctl enable-linger $USER)
-[Service]
-WorkingDirectory=%h/code/my-app
-ExecStart=/usr/bin/env kodel serve
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-Restart=on-failure
-RestartSec=10
-RestartPreventExitStatus=78
-KillMode=process
-[Install]
-WantedBy=default.target
-```
-
-launchd (macOS):
-
-```xml
-<!-- ~/Library/LaunchAgents/ai.kodel.serve.my-app.plist   (launchctl bootstrap gui/$UID <file>) -->
-<plist version="1.0"><dict>
-  <key>Label</key><string>ai.kodel.serve.my-app</string>
-  <key>ProgramArguments</key><array><string>/usr/local/bin/kodel</string><string>serve</string></array>
-  <key>WorkingDirectory</key><string>/Users/me/code/my-app</string>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ThrottleInterval</key><integer>60</integer>
-  <key>AbandonProcessGroup</key><true/>
-  <key>StandardOutPath</key><string>/Users/me/Library/Logs/kodel-serve.log</string>
-</dict></plist>
-```
+One unit runs `kodel daemon run` for every project: `docs/daemon.md` has the units and what they need. The
+per-project units of `kodel serve` stop working with 78; `docs/daemon.md` says how to move.
 
 ## What the daemon writes
 
@@ -611,10 +572,10 @@ launchd (macOS):
 
 ## Limits
 
-- **One checkout, one user, one machine, one state base.** A daemon under another state base is not seen by
-  the TUI or by a second `kodel serve`; each then resumes and counts only its own workers, and only the start
-  lock (kept beside the run history's own locks) is shared. A second clone may run its own daemon, but clones that share tasks through git
-  can start one task twice: run one daemon per tracker.
+- **One user, one machine, one state base.** A node under another state base is not seen by the TUI or by
+  the node of this one; each then resumes and counts only its own workers, and only the start
+  lock (kept beside the run history's own locks) is shared. A second clone may be registered too, but clones that share tasks through git
+  can start one task twice: turn serve on in one clone per tracker.
 - **It reads the working tree.** A checkout of another branch brings that branch's config and task files, and
   a `git stash -u` or `git clean` that removes run folders and task changes makes a started task look new. Run
   it in a checkout that stays on one branch and ignores `.kodel/runs`.
@@ -630,10 +591,11 @@ launchd (macOS):
 
 ## Accepted risks
 
-- **Anything that can edit the config can turn the daemon on.** The block is in a tracked file and is read
-  every cycle. An agent with a shell can add or widen it and can start `kodel serve`; a `git pull`, merge or
-  checkout can turn it on or change its rules within 5 seconds. What stands against it: the MCP server's
-  instructions (and, in this repository, `AGENTS.md`), the refusal under `KODEL_ENGINE` (a worker cannot start
+- **Anything that can edit the config or the registry can turn the work on** (`docs/daemon.md`, Accepted
+  risks). The block is in a tracked file and is read every cycle. An agent with a shell can add or widen it and
+  write the registry; a `git pull`, merge or checkout can turn it on or change its rules within 5 seconds in a
+  registered project whose serve is on. Every turn-on is announced (`docs/daemon.md`). What stands against it: the MCP server's
+  instructions (and, in this repository, `AGENTS.md`), the refusal of `kodel daemon run` under `KODEL_ENGINE` (a worker cannot start
   it), the task mark, the two limits and the gates of your pipeline. For your own interactive agent, that text
   is the only guard.
 - **An agent can change the links of a task you approved.** A change of `depends_on` or `conflicts_with`

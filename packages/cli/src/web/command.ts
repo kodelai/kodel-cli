@@ -4,7 +4,7 @@
  * at one, so a program that starts the server gets no way in from it.
  */
 import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
@@ -12,7 +12,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
 import { plain } from "../plain";
-import type { DecisionSource, DecisionTools, WorkHandle } from "../tui/decide";
+import type { DecisionSource, DecisionTools } from "../tui/decide";
 import { addComment, type GateSource, loadDiff, loadRunCard, removeComment } from "../tui/gate";
 import { loadSessions, type SessionSource } from "../tui/load";
 import type { TuiOptions } from "../tui/run";
@@ -25,11 +25,9 @@ import {
   type AskThread,
   type AskTurn,
 } from "./ask";
-import { loadAssets } from "./assets";
 import { type Device, DeviceStore } from "./devices";
-import { createHandler, sameSite, type WebApi } from "./handler";
-import { createMcpEndpoint, MCP_PATH } from "./mcp-http";
-import { startWebServer } from "./server";
+import type { WebApi } from "./handler";
+import { MCP_PATH } from "./mcp-http";
 import { type McpToken, TokenStore } from "./tokens";
 
 export const DEFAULT_PORT = 4317;
@@ -263,7 +261,7 @@ export const webDir = (base: string) => join(base, "web");
 export const askDir = (base: string, root: string) =>
   join(webDir(base), "asks", createHash("sha256").update(root).digest("hex").slice(0, 16));
 
-const isLoopback = (host: string) =>
+export const isLoopback = (host: string) =>
   host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.");
 
 /** Tailscale hands out addresses from 100.64.0.0/10: such an address is the one a phone reaches. */
@@ -289,7 +287,7 @@ export function addressesOf(host: string, port: number): string[] {
 }
 
 /** The address of the server that runs now, kept so that `kodel web pair` can put it in the code. */
-async function rememberAddress(dir: string, url: string): Promise<void> {
+export async function rememberAddress(dir: string, url: string): Promise<void> {
   await writeFile(
     join(dir, "server.json"),
     `${JSON.stringify({ v: 1, url, pid: process.pid })}\n`,
@@ -353,8 +351,8 @@ export async function tokenAddCommand(
   const address = (await rememberedAddress(dir)) ?? "http://<this machine>:4317";
   io.out(
     `Token ${info.id} for "${plain(info.name)}" (manager${info.readOnly ? ", read-only" : ""}). It is shown once:\n\n  ${token}\n\n` +
-      `Claude Code on the other machine:\n\n  claude mcp add --transport http kodel ${address}${MCP_PATH} --header "Authorization: Bearer ${token}"\n\n` +
-      `The server serves it when started with --mcp. Revoke it with: kodel web token revoke ${info.id}\n`,
+      `Claude Code on the other machine (<project> is the id of a registered project):\n\n  claude mcp add --transport http kodel ${address}/v1/projects/<project>/mcp --header "Authorization: Bearer ${token}"\n\n` +
+      `While one project is registered, ${address}${MCP_PATH} serves it too. The node serves it when started with --mcp. Revoke it with: kodel web token revoke ${info.id}\n`,
   );
 }
 
@@ -369,103 +367,5 @@ export function formatTokens(list: McpToken[]): string {
     .join("\n")}\n`;
 }
 
-export interface ServeOptions {
-  api: WebApi;
-  base: string;
-  host: string;
-  port: number;
-  /** The address the server is opened at from outside, when it sits behind a proxy or Tailscale. */
-  url?: string;
-  work?: WorkHandle;
-  /** Resolves when the person asks the server to stop (a signal); a second one stops at once. */
-  signals?: { first: Promise<void>; second: Promise<void> };
-  /** `--mcp`: a new manager server for one session of a token at `/mcp`. */
-  mcp?: (token: McpToken) => Promise<McpServer>;
-  /** The redaction of the project, its own rules included; without one, the built-in rules. */
-  redact?: (text: string) => string;
-}
-
-export async function serveWeb(io: WebIo, options: ServeOptions): Promise<void> {
-  const dir = webDir(options.base);
-  const devices = new DeviceStore(dir);
-  const publicUrl = options.url === undefined ? undefined : new URL(options.url);
-  if (publicUrl && publicUrl.protocol !== "https:" && publicUrl.protocol !== "http:") {
-    throw new Error(`--url must be an http(s) address (got ${options.url})`);
-  }
-  const auditFile = join(dir, "audit.log");
-  const audit = (line: string) => {
-    const stamped = `${new Date().toISOString()} ${plain(line)}`;
-    io.out(`${stamped}\n`);
-    void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
-  };
-  const handler = createHandler({
-    api: options.api,
-    devices,
-    assets: await loadAssets(),
-    ...(publicUrl ? { publicUrl } : {}),
-    secureCookie: publicUrl?.protocol === "https:",
-    audit,
-    ...(options.redact === undefined ? {} : { redact: options.redact }),
-  });
-  const serverFor = options.mcp;
-  const mcp = serverFor
-    ? createMcpEndpoint({
-        tokens: new TokenStore(dir),
-        serverFor,
-        originAllowed: (origin, host) => sameSite(origin, host, publicUrl),
-        audit,
-      })
-    : undefined;
-  const web = startWebServer({ handler, api: options.api, ...(mcp ? { mcp } : {}) });
-  await new Promise<void>((resolve, reject) => {
-    web.server.once("error", reject);
-    web.server.listen(options.port, options.host, () => resolve());
-  });
-  const port = (() => {
-    const a = web.server.address();
-    return typeof a === "object" && a !== null ? a.port : options.port;
-  })();
-  const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
-  const main = addresses[0] ?? `http://127.0.0.1:${port}`;
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await rememberAddress(dir, main);
-
-  io.out(
-    `Kodel web UI for ${plain(options.api.project)}${options.api.source === "demo" ? " (sample data)" : ""}\n`,
-  );
-  for (const a of addresses) io.out(`  ${a}\n`);
-  if (!isLoopback(options.host) && publicUrl?.protocol !== "https:") {
-    io.err(
-      "kodel: this address is not encrypted. Over Tailscale that is fine; on the open internet put a TLS proxy in front and pass --url https://... (docs/web.md)\n",
-    );
-  }
-  if (mcp) {
-    const tokens = await new TokenStore(dir).list();
-    io.out(
-      `MCP (manager tools): ${main}${MCP_PATH} · ${tokens.length === 0 ? "no token yet: kodel web token add --name <client>" : `${tokens.length} token(s)`}\n`,
-    );
-  }
-  const paired = await devices.list();
-  if (io.interactive) {
-    // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
-    if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
-    await printPairing(io, devices, main);
-  } else if (paired.length === 0) {
-    io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
-  }
-  io.out("Ctrl-C stops the server.\n");
-
-  if (!options.signals) return;
-  await options.signals.first;
-  io.out("Stopping…\n");
-  await web.close();
-  await mcp?.close();
-  if (options.work?.pending()) {
-    io.out("Waiting for the engine work your decisions started (Ctrl-C again to stop it)…\n");
-    const outcome = await Promise.race([
-      options.work.wait().then(() => "done" as const),
-      options.signals.second.then(() => "stop" as const),
-    ]);
-    if (outcome === "stop") await options.work.stop().catch(() => undefined);
-  }
-}
+/** What the node builds a project's MCP server with: a new manager server for one session of a token. */
+export type ProjectMcp = (token: McpToken) => Promise<McpServer>;

@@ -1,6 +1,7 @@
 # Web UI
 
-`kodel web` serves the runs of a project to a browser: what waits for you, what the agent wrote, the
+The node (`kodel daemon run`) serves the runs of every registered project to a browser, at one address: what
+waits for you, what the agent wrote, the
 code it changed, the steps and their checks, and the logs. You can approve, reject (with a reason),
 resume a paused step and comment on a step, a file or a line, from a laptop or a phone. It is the same
 view and the same decisions as `kodel tui`, and the decisions go through the same checks as
@@ -9,7 +10,8 @@ view and the same decisions as `kodel tui`, and the decisions go through the sam
 ## Starting it
 
 ```bash
-kodel web
+kodel project add      # once, in each project the node should serve
+kodel daemon run
 ```
 
 The server listens on `127.0.0.1:4317`. Open the address it prints. At a terminal it also prints a QR code
@@ -21,10 +23,16 @@ the link) to pair a new browser, with no second terminal for `kodel web pair`. O
 | `--port <n>` | the port (default 4317) |
 | `--host <address>` | the address to listen on; `0.0.0.0` for every network interface |
 | `--url <address>` | the address the UI is opened at from outside (a TLS proxy, Tailscale Serve); it goes into the QR code, and its host is accepted as the page's origin |
-| `--demo` | sample runs instead of this project's; nothing is written |
+| `--demo` | sample runs instead of the projects'; nothing is read or written |
 
-Ctrl-C stops the server. If your decisions started engine work (a command after a gate, say), it waits
-for that work first; a second Ctrl-C stops it.
+Ctrl-C stops the node. The calls it is answering get their answers for a few seconds, then they are cut with
+`503 stopping`; the event streams end and the MCP sessions close. A project that is rebuilt (its config changed)
+or removed from the registry is let go the same way: its MCP sessions end once their calls are answered (a client
+connects again), and the streams of its agents close.
+
+The page has a project switcher, the runs of each project under its name in the registry's order, and one list of
+what waits for you in every project ("Waiting for you"), each entry with its project. A port another program holds
+is refused with a message that names `--port`.
 
 ## Pairing a device
 
@@ -34,24 +42,23 @@ A device (a phone, a browser) is paired once and stays paired until you revoke i
 kodel web pair
 ```
 
-prints a one-time code as a QR code and a link (so does `kodel web` at a terminal, at each start). The code
+prints a one-time code as a QR code and a link (so does `kodel daemon run` at a terminal, at each start). The code
 works once, for five minutes. Opening it asks
 for a name for the device and pairs it: the browser keeps a long random token in a cookie (`HttpOnly`,
 `SameSite=Strict`, `Secure` when the address is `https:`). There are no passwords.
 
 **Pairing is for this machine, not for one project.** The paired devices are kept in `~/.kodel/web/`
-(`devices.json`), so a device paired with the server of one project opens the server of any other project on
-this machine; both commands say so.
+(`devices.json`), so a paired device opens every project the node serves on this machine; both commands say so.
 
 ```bash
 kodel web devices
 ```
 
 lists the paired devices; `kodel web revoke <id>` unpairs one at once: its next request is refused, and a
-page it has open stops getting updates within a few seconds. "Unpair" in the UI does the same for the
-device you are on.
+page it has open stops getting updates within a few seconds. The page itself cannot unpair (no path of the API
+changes the devices, the tokens or the registry): it names the command.
 
-`kodel web pair` and `kodel web revoke` need a person at a terminal, like `kodel gate`. `kodel web`
+`kodel web pair` and `kodel web revoke` need a person at a terminal, like `kodel gate`. The node
 itself can run without one (under a service manager), but then it never prints a pairing code; it says when
 no device is paired yet.
 
@@ -66,7 +73,7 @@ your code and take the device's token, so do not open it over the internet witho
 traffic encrypted. Nothing is exposed to the internet.
 
 ```bash
-kodel web --host 0.0.0.0
+kodel daemon run --host 0.0.0.0
 ```
 
 The QR code then points at the computer's Tailscale address (`100.x.y.z`). Install Tailscale on the
@@ -79,7 +86,7 @@ tailscale serve --bg 4317
 ```
 
 ```bash
-kodel web --url https://<machine>.<tailnet>.ts.net
+kodel daemon run --url https://<machine>.<tailnet>.ts.net
 ```
 
 ### A server with a public IP
@@ -92,7 +99,7 @@ caddy reverse-proxy --from kodel.example.com --to 127.0.0.1:4317
 ```
 
 ```bash
-kodel web --url https://kodel.example.com
+kodel daemon run --url https://kodel.example.com
 ```
 
 A certificate needs a domain name. Without one, a name like `203-0-113-7.sslip.io` resolves to the
@@ -115,7 +122,7 @@ Two buttons act on the machine the server runs on, through the same functions as
 tools (`docs/mcp-roles.md`):
 
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
-  agent, as `s` does. It needs no `kodel task approve`, which only holds back what `kodel serve` starts on its own
+  agent, as `s` does. It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own
   (`docs/tasks.md`). The page asks to confirm first; the confirmation is kept by the server, and only a second call that
   names it starts anything. The confirmation lists the warnings that apply (the limits `serve.max_runs` and
   `serve.max_workers`, a task it waits for, a task it conflicts with); a start you confirm goes ahead of exactly those
@@ -150,14 +157,14 @@ sdk`"). A message or an interrupt decides nothing about the run and leaves no re
 decided only with Approve or Reject (or `kodel gate`). Protecting this is open debt, the task TASK-TMCH: until it is
 done, the pairing of a device is the only gate in front of it.
 
-The routes (a paired device's cookie; a token of `/mcp` opens none of them: `401 not_paired`):
+The routes (a paired device's cookie; a token of the MCP endpoint opens none of them: `401 not_paired`):
 
 | Route | Answer |
 | --- | --- |
-| `GET /api/runs/<id>/agent` | `{"ok":true,"agentSession":{id, name, mode:"sdk", engine, state, capabilities}}`; `404 no_agent` when the run's latest agent is not an sdk one |
-| `GET /api/runs/<id>/agent/events[?from=<session>:<seq>][&native=1]` | `text/event-stream` of the run's latest session: first `event: agent` (the same view), then each event with `id: <session>:<seq>`, and `event: end` when the session's stream ends. `Last-Event-ID` wins over `from`; a cursor of another session, or one older than the feed keeps, starts at its beginning (or at `log.truncated`). The engine's raw events only with `native=1`, and only those the holder releases (`docs/session-formats.md`). `404 no_agent` |
-| `POST /api/runs/<id>/agent/interrupt` | `{"ok":true}`; `409 not_running` when no session of the agent runs |
-| `POST /api/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
+| `GET /v1/projects/<project>/runs/<id>/agent` | `{"ok":true,"agentSession":{id, name, mode:"sdk", engine, state, capabilities}}`; `404 no_agent` when the run's latest agent is not an sdk one |
+| `GET /v1/projects/<project>/runs/<id>/agent/events[?from=<session>:<seq>][&native=1]` | `text/event-stream` of the run's latest session: first `event: agent` (the same view), then each event with `id: <session>:<seq>`, and `event: end` when the session's stream ends. `Last-Event-ID` wins over `from`; a cursor of another session, or one older than the feed keeps, starts at its beginning (or at `log.truncated`). The engine's raw events only with `native=1`, and only those the holder releases (`docs/session-formats.md`). `404 no_agent` |
+| `POST /v1/projects/<project>/runs/<id>/agent/interrupt` | `{"ok":true}`; `409 not_running` when no session of the agent runs |
+| `POST /v1/projects/<project>/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
 
 Both writes answer `403 read_only` where the server cannot write, and obey the rules below (`Origin`, JSON, a paired
 device). Each one that went through is printed and appended to the audit log, and the words of a message never are
@@ -174,7 +181,7 @@ offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/eng
 Off by default. Started with
 
 ```bash
-kodel web --ask
+kodel daemon run --ask
 ```
 
 a run's screen has an agent button at the top right: a paired device can ask why
@@ -200,8 +207,9 @@ does not know.
 
 ## The manager's tools over HTTP (`--mcp`)
 
-`kodel web --mcp` also serves MCP at `/mcp` (Streamable HTTP), so that an agent on another machine can look
-after the runs of this one: what waits for you, the history, a gate's changes, the tasks. It serves the
+`kodel daemon run --mcp` also serves MCP (Streamable HTTP) at `/v1/projects/<project>/mcp` for each project, and at
+`/mcp` while exactly one project is registered, so that an agent on another machine can look after the runs of this
+one: what waits for you, the history, a gate's changes, the tasks. It serves the
 **manager** role only (`docs/mcp-roles.md`): an agent elsewhere works no run, since the files of a run are
 here. The decision tools and the two acting tools (`manager_start_task`, `manager_stop_agent`) are served only as far as
 `decisions.agent` in the project config allows, as for any manager; a `--read-only` token gets none of them. The keys
@@ -223,7 +231,7 @@ kodel web token revoke <id>
 `token add` prints the line that connects Claude Code on the other machine:
 
 ```bash
-claude mcp add --transport http kodel https://<address>/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http kodel https://<address>/v1/projects/<project>/mcp --header "Authorization: Bearer <token>"
 ```
 
 There is no OAuth: a client that can send a header connects (Claude Code, Cursor and the like); a connector
@@ -233,18 +241,43 @@ internet can be read on the way.
 
 What protects the endpoint:
 
-- a call without a valid token is refused (`401`); ten wrong tokens from one address in a minute and it is told to
+- a call without a valid token is refused (`401`), before the project is looked for; ten wrong tokens from one address in a minute and it is told to
   wait (`429`);
 - a session belongs to the token that opened it: another token that names it is told there is no such session;
   a revoked token is refused at its next call, and its open sessions are closed within a minute;
 - a request from a page of another site (an `Origin` that is not this server's) is refused;
-- at most 32 sessions are open at once, and one left alone for 30 minutes is closed;
+- at most 32 sessions are open at once in each project, and one left alone for 30 minutes is closed;
+- the node builds its servers with the decision dialog off: a client over HTTP is never shown one;
 - every session opened and every tool called (its name, never its arguments) goes to the audit log, with the
   token that called it; a call of `manager_cancel_run` also names its run (`... called manager_cancel_run (run
   <id>)`). A read-only token is never served that tool, and a full one only with `decisions.agent.cancel_run`
   (`docs/decisions.md`).
 
 `--mcp` is refused under `KODEL_ENGINE` and with `--demo`.
+
+## The API (`/v1`)
+
+The page speaks to the node over a versioned API; every answer carries `Kodel-Api: 1`, an error is
+`{"ok":false,"code","message"}`, and a path of another version (`/v2/...`) is `404 unknown_api_version`. A paired
+device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens the MCP endpoint and nothing else
+(`401` anywhere else). A write must come from a page of this server, as JSON. The table of routes is
+`packages/cli/src/web/scope.ts`.
+
+| Path | Method | Who |
+| --- | --- | --- |
+| `/healthz` | GET | anyone |
+| `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
+| `/v1/node`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
+| `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
+
+`/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
+`event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
+cannot be served is the node's own words, redacted as well. No path adds or removes a project, a device or a token,
+or makes a pairing code: those are a person's commands at a terminal.
 
 ## How the page is built
 
@@ -262,9 +295,13 @@ The page is the same code the desktop app will use, in two packages of this repo
   one client for the page's own origin with the cookie, and a platform with nothing in it (a desktop app adds
   system notifications and a terminal of its own through the same `Platform` interface).
 
-`kodel web` serves them as one script and one stylesheet: the built CLI carries both in itself
+The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
+`/v1/inbox`, `/v1/events`) is about that one.
+
+`kodel daemon run` serves them as one script and one stylesheet: the built CLI carries both in itself
 (`scripts/build-cli.mjs`), and run from source under Bun the page is built when the server starts. A node
-accepts only the cookie on its `/api` for now; the token is for the node's versioned API to come.
+accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
+come (`401` for now), and opens only the MCP endpoint.
 
 ## What protects it
 
@@ -284,7 +321,7 @@ accepts only the cookie on its `/api` for now; the token is for the node's versi
   that asked, and a device cannot complete another one's.
 - The diff, the tasks and the agent's answers are passed through the same redaction as the run history,
   the project's own rules included, before they leave the machine.
-- `kodel web` and a person's `kodel web pair|revoke|token` change `devices.json` and `tokens.json` one at a
+- The node and a person's `kodel web pair|revoke|token` change `devices.json` and `tokens.json` one at a
   time (a lock file beside each), so neither undoes the other's change.
 - Each pairing, decision and comment is printed and appended to `~/.kodel/web/audit.log` with the
   device that made it.

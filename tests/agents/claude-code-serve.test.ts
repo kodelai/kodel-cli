@@ -1,6 +1,7 @@
 /**
- * `kodel serve` with the real `claude` (TASK-G8KM, T-44): the daemon is the real CLI process from
- * source, its workers are real background sessions, and the person decides the gate through the host,
+ * `kodel daemon` serving one project with the real `claude` (TASK-G8KM, T-44; the node since TASK-JEGN): the
+ * project is registered with its serve on as a person does (`kodel project add --serve`), the node is the real
+ * CLI process from source (`kodel daemon run`), its workers are real background sessions, and the person decides the gate through the host,
  * as `kodel gate` does. It covers the two done-when cases of the plan in one run: a matching task is
  * started, its worker stops at the gate, the daemon resumes it after the decision in a later cycle and
  * the run finishes; and with `max_runs: 1` a second matching task starts only after the first run
@@ -10,7 +11,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { join } from "node:path";
-import { PipesSessionAdapter } from "../../packages/local/src";
+import { addProject, PipesSessionAdapter } from "../../packages/local/src";
 import {
   agentEnv,
   decideGate,
@@ -102,7 +103,7 @@ async function until<T>(
   throw new Error(`timed out waiting for ${what}; the daemon said:\n${log()}`);
 }
 
-describe("t44 kodel serve with the real claude", () => {
+describe("t44 kodel daemon serving a project with the real claude", () => {
   scenario(
     "t44_live_serve_runs_a_task_through_a_gate",
     async () => {
@@ -133,13 +134,19 @@ describe("t44 kodel serve with the real claude", () => {
       });
       adapters.push(adapter);
 
-      // The daemon: the real CLI from source, as a person or a service manager starts it.
+      // The project registered with its serve on, as `kodel project add --serve` does; then the node: the
+      // real CLI from source, as a person or a service manager starts it, on a port of its own.
+      await addProject(sandbox.stateDir, { root: sandbox.dir, id: "tiny", serve: true });
       let out = "";
-      const daemon = spawn(process.execPath, [MAIN_TS, "--root", sandbox.dir, "serve"], {
-        cwd: sandbox.dir,
-        env: environment as NodeJS.ProcessEnv,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const daemon = spawn(
+        process.execPath,
+        [MAIN_TS, "daemon", "run", "--port", "0", "--host", "127.0.0.1"],
+        {
+          cwd: sandbox.dir,
+          env: environment as NodeJS.ProcessEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
       daemons.push(daemon);
       daemon.stdout?.on("data", (chunk: Buffer) => {
         out += chunk.toString();

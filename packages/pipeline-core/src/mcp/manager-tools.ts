@@ -87,9 +87,9 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
   },
   {
     name: "manager_serve_status",
-    title: "What kodel serve is doing",
+    title: "What kodel daemon is doing in this project",
     description:
-      "What the project's `kodel serve` daemon is doing: whether it runs, whether it is idle and why, the workers it started and the ones that are gone. `off` with a reason where there is none. " +
+      "What `kodel daemon` is doing in this project: whether it serves it, whether it is idle and why, the workers it started and the ones that are gone. `off` with a reason where there is none. " +
       `${PERSONS} ${DATA}`,
     shape: {},
     readOnly: true,
@@ -165,7 +165,7 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     name: "manager_start_task",
     title: "Start a task",
     description:
-      "Start the run of a task and a background agent for it, as the person does with `s` in the terminal UI. It does not need `kodel task approve` (that only holds back what `kodel serve` starts on its own). `started: true` names the run and the agent. `started: false` says `why`: `full` (the limits `serve.max_runs` or `serve.max_workers` are reached, with `counts`), `blocked` (a task it waits for is not done), `conflict` (a task it conflicts with has a run) — these are warnings, `warnings` lists every one and `hint` says how to go on; `has_run` (the task has a run already), `done` (the task is closed), `agent_failed` (the run was made and no agent started: `run_id` and `hint` say how to continue it), `not_ready` (this machine cannot start it now, with the reason; `retry` when another start holds the lock). `force: true` starts the task all the same past the warnings and nothing else: use it only when the person told you, in this chat, to start it anyway; the journal records what was overridden. A refusal is never a reason to force on your own. " +
+      "Start the run of a task and a background agent for it, as the person does with `s` in the terminal UI. It does not need `kodel task approve` (that only holds back what `kodel daemon` starts on its own). `started: true` names the run and the agent. `started: false` says `why`: `full` (the limits `serve.max_runs` or `serve.max_workers` are reached, with `counts`), `blocked` (a task it waits for is not done), `conflict` (a task it conflicts with has a run) — these are warnings, `warnings` lists every one and `hint` says how to go on; `has_run` (the task has a run already), `done` (the task is closed), `agent_failed` (the run was made and no agent started: `run_id` and `hint` say how to continue it), `not_ready` (this machine cannot start it now, with the reason; `retry` when another start holds the lock). `force: true` starts the task all the same past the warnings and nothing else: use it only when the person told you, in this chat, to start it anyway; the journal records what was overridden. A refusal is never a reason to force on your own. " +
       "`instruction` is the person's words that asked for it, kept in the journal. " +
       DATA,
     shape: {
@@ -209,7 +209,7 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     name: "manager_stop_agent",
     title: "Stop a run's agent",
     description:
-      "Stop the background agent that works a run. The run stays open with its task and holds the tasks that conflict with it; nothing starts the agent again by itself (kodel serve and the terminal UI do not), and the run is not cancelled. `stopped: true` has a `note` that says how the run goes on; `stopped: false` says `why` (no agent, already stopped, the run is over, another checkout's run, the agent is still starting: `retry`). A terminal a person had attached to the agent is closed with it. `instruction` is the person's words that asked for it, kept in the journal. " +
+      "Stop the background agent that works a run. The run stays open with its task and holds the tasks that conflict with it; nothing starts the agent again by itself (kodel daemon and the terminal UI do not), and the run is not cancelled. `stopped: true` has a `note` that says how the run goes on; `stopped: false` says `why` (no agent, already stopped, the run is over, another checkout's run, the agent is still starting: `retry`). A terminal a person had attached to the agent is closed with it. `instruction` is the person's words that asked for it, kept in the journal. " +
       DATA,
     shape: {
       run_id: runId,
