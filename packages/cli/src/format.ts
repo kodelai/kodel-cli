@@ -471,7 +471,7 @@ export function formatReport(
     }
   }
   if ((report.workers_gone ?? []).length > 0) {
-    lines.push("", "background agents that kodel serve saw gone:");
+    lines.push("", "background agents that the daemon saw gone:");
     for (const gone of report.workers_gone ?? []) {
       // Local time, as `kodel agent ls`, status and the TUI give the same note.
       const at = new Date(gone.at);

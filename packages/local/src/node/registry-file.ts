@@ -1,0 +1,234 @@
+/**
+ * The registry of the node on disk, `<state base>/projects.yaml` (TASK-JEGN): the projects one
+ * `kodel daemon` serves. Read on every cycle of the node, so a change by `kodel project add|rm|serve`
+ * is picked up without a restart. A change is made under a lock file, from the file as it is then, and
+ * written with a rename, so two writers at once both land and a reader never sees half a file.
+ */
+import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { KodelError } from "@kodel-ai/pipeline-core";
+import {
+  defaultProjectId,
+  PROJECT_ID_PATTERN,
+  parseRegistry,
+  type Registry,
+  type RegistryEntry,
+  registryText,
+} from "@kodel-ai/pipeline-core/node";
+import { parse } from "yaml";
+import { loadConfig } from "../config";
+import { canonicalRoot, DATA_DIR } from "../project-locate";
+
+export const REGISTRY_FILE = "projects.yaml";
+
+/** How long a change waits for another writer, and when a lock is stale (the task store's rule). */
+const LOCK_WAIT_MS = 3_000;
+const LOCK_STALE_MS = 15_000;
+
+export const registryFile = (base: string): string => join(base, REGISTRY_FILE);
+
+const LIST_HINT = "see kodel project ls";
+
+/** The registry; a missing file is an empty one. Throws `CONFIG_INVALID` naming the file. */
+export async function readRegistry(base: string): Promise<Registry> {
+  const file = registryFile(base);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return parseRegistry(undefined);
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch (error) {
+    throw new KodelError(
+      "CONFIG_INVALID",
+      `${file}: not valid YAML: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    return parseRegistry(raw);
+  } catch (error) {
+    if (error instanceof KodelError) throw new KodelError(error.code, `${file}: ${error.message}`);
+    throw error;
+  }
+}
+
+/**
+ * One writer at a time, as the task store does it: a lock file made with `wx` beside the registry;
+ * one a crashed process left is taken over once it is old.
+ */
+async function withLock<T>(base: string, work: () => Promise<T>): Promise<T> {
+  const lock = `${registryFile(base)}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await writeFile(lock, String(process.pid), { flag: "wx", mode: 0o600 });
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // The state base was removed under us (or not made yet): make it, then try again until the deadline.
+      if (code === "ENOENT" && Date.now() <= deadline) {
+        await mkdir(base, { recursive: true, mode: 0o700 });
+        continue;
+      }
+      if (code !== "EEXIST") throw error;
+      const held = await lstat(lock).catch(() => undefined);
+      // Released between the two calls: take it again, never unlink it (it may be another writer's by then).
+      if (!held) continue;
+      if (Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+        await unlink(lock).catch(() => undefined);
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new KodelError(
+          "STATE_LOCKED",
+          `${registryFile(base)} is being changed by another process; try again in a moment`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 20));
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await unlink(lock).catch(() => undefined);
+  }
+}
+
+/**
+ * Change the registry: under the lock, `change` gets the file as it is now and returns the new one
+ * (or throws to change nothing). Returns what was written.
+ */
+export async function updateRegistry(
+  base: string,
+  change: (registry: Registry) => Registry | Promise<Registry>,
+): Promise<Registry> {
+  await mkdir(base, { recursive: true, mode: 0o700 });
+  return withLock(base, async () => {
+    const next = await change(await readRegistry(base));
+    const text = registryText(next);
+    const file = registryFile(base);
+    const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    const handle = await open(tmp, "wx", 0o600);
+    try {
+      await handle.writeFile(text);
+    } finally {
+      await handle.close();
+    }
+    try {
+      await rename(tmp, file);
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
+    return parseRegistry(parse(text));
+  });
+}
+
+const refused = (message: string) => new KodelError("INVALID_ARGUMENTS", message);
+
+/** The `project_id` of a checkout kept with `storage: home`; nothing when the config cannot be read. */
+async function homeProjectId(root: string): Promise<string | undefined> {
+  try {
+    const config = await loadConfig(join(root, DATA_DIR));
+    return config.storage === "home" ? config.project_id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface AddProjectInput {
+  /** The checkout; brought to its canonical path. */
+  root: string;
+  /** The id; by default made from the folder's name. */
+  id?: string;
+  serve?: boolean;
+}
+
+/**
+ * Register a checkout. Refuses one already registered (under any spelling `canonicalRoot` brings to
+ * one), a taken or empty id, and a second checkout of one `storage: home` project (their histories
+ * would be one).
+ */
+export async function addProject(base: string, input: AddProjectInput): Promise<RegistryEntry> {
+  const path = await canonicalRoot(input.root);
+  let id = input.id;
+  if (id === undefined) {
+    id = defaultProjectId(basename(path));
+    if (id === undefined) {
+      throw refused(`no id can be made from the folder name of ${path}; give one with --id`);
+    }
+  } else if (!PROJECT_ID_PATTERN.test(id)) {
+    throw refused(
+      `id "${id}" must be lowercase letters, digits and -, at most 40, not starting with -`,
+    );
+  }
+  const chosen = id;
+  const entry: RegistryEntry = {
+    id: chosen,
+    path,
+    serve: input.serve ?? false,
+    ...(input.serve === true ? { serve_on_at: Date.now() } : {}),
+  };
+  const projectId = await homeProjectId(path);
+  await updateRegistry(base, async (registry) => {
+    const same = registry.projects.find((other) => other.path === path);
+    if (same !== undefined) {
+      throw refused(`${path} is already registered as ${same.id}; ${LIST_HINT}`);
+    }
+    if (registry.projects.some((other) => other.id === chosen)) {
+      throw refused(`the id ${chosen} is taken; give another with --id (${LIST_HINT})`);
+    }
+    if (projectId !== undefined) {
+      for (const other of registry.projects) {
+        if ((await homeProjectId(other.path)) === projectId) {
+          throw refused(
+            `${other.id} (${other.path}) keeps its history under the same project_id ${projectId} (storage: home): one checkout of it is served; remove it first or give this clone another project_id`,
+          );
+        }
+      }
+    }
+    return { ...registry, projects: [...registry.projects, entry] };
+  });
+  return entry;
+}
+
+const unknownId = (id: string) => refused(`no project ${id} is registered; ${LIST_HINT}`);
+
+/** Unregister a project; returns the entry it removed. */
+export async function removeProject(base: string, id: string): Promise<RegistryEntry> {
+  let removed: RegistryEntry | undefined;
+  await updateRegistry(base, (registry) => {
+    removed = registry.projects.find((entry) => entry.id === id);
+    if (removed === undefined) throw unknownId(id);
+    return { ...registry, projects: registry.projects.filter((entry) => entry.id !== id) };
+  });
+  return removed as RegistryEntry;
+}
+
+/** Turn the node's serving of a project on or off; returns the entry as written. */
+export async function setProjectServe(
+  base: string,
+  id: string,
+  on: boolean,
+): Promise<RegistryEntry> {
+  let changed: RegistryEntry | undefined;
+  await updateRegistry(base, (registry) => {
+    if (!registry.projects.some((entry) => entry.id === id)) throw unknownId(id);
+    return {
+      ...registry,
+      projects: registry.projects.map((entry) => {
+        if (entry.id !== id) return entry;
+        const { serve_on_at: _was, ...rest } = entry;
+        changed = on
+          ? { ...rest, serve: true, serve_on_at: Date.now() }
+          : { ...rest, serve: false };
+        return changed;
+      }),
+    };
+  });
+  return changed as RegistryEntry;
+}

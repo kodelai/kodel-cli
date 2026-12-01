@@ -400,7 +400,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     });
     expect(daemonOnly.ok).toBe(true);
     expect(daemonOnly.answer("a worker can start")).toBe("yes");
-    expect(daemonOnly.answer("kodel serve cannot start one")).toBe(
+    expect(daemonOnly.answer("kodel daemon cannot start one")).toBe(
       "no (claude will first ask whether the folder is trusted)",
     );
     // Every line is a check and its answer, in the order of the seven.
@@ -485,7 +485,7 @@ describe("t47 kodel agent doctor: how the report reads", () => {
     });
     expect(daemonOnly.lines.slice(-3)).toEqual([
       "✓ a worker can start",
-      "✗ kodel serve cannot start one  nobody is there to answer",
+      "✗ kodel daemon cannot start one  nobody is there to answer",
       "    → `kodel agent start` and `s` in the TUI still can; see the lines marked ✗ and ? above",
     ]);
   });

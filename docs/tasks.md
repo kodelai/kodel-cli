@@ -151,11 +151,11 @@ one. While tasks are off every command refuses and says how to turn them on.
 
 ## Tasks an agent made or changed: `kodel task approve`
 
-`kodel serve` (`docs/serve.md`) starts tasks on its own, so a task an agent wrote must not start work
+`kodel daemon` (`docs/serve.md`) starts tasks on its own, so a task an agent wrote must not start work
 before you have read it. Kodel marks such tasks:
 
 - `task_create` marks the task as an agent's (`created_by: agent`); a task made with a run, by an agent
-  or by `kodel task add --run`, also keeps that run as `created_in_run`, which `kodel serve` does not count
+  or by `kodel task add --run`, also keeps that run as `created_in_run`, which `kodel daemon` does not count
   as a run that started the task;
 - a `task_update` that changes the title, body, status, priority or parent (also by `clear`) sets
   `agent_edited_at`; a comment, a run or a field does not, and neither does what the engine itself does to
@@ -166,7 +166,7 @@ before you have read it. Kodel marks such tasks:
 
 A marked task **waits for an approval** until an approval is later than the last agent edit (equal times
 wait). `kodel task show` and the TUI say `waits for approval`, `kodel task list` says `waits` in its `APPROVE`
-column, and `kodel serve` does not start it unless a rule of your `serve` block says `approval: any`
+column, and `kodel daemon` does not start it unless a rule of your `serve` block says `approval: any`
 (`docs/serve.md`).
 Approve it with:
 
@@ -180,7 +180,7 @@ An agent edit after that makes the task wait again. The agent is told that a tas
 not started until you approve it, so it tells you; it never runs the command itself. A task without a mark
 (every task from before this change too) counts as yours.
 
-**The approval is about the daemon only.** `kodel task approve` limits what `kodel serve` starts on its own. A task is
+**The approval is about the daemon only.** `kodel task approve` limits what `kodel daemon` starts on its own. A task is
 started by hand without it, and by hand changes nothing about it: `s` in the TUI, Start in the web UI, and a manager's
 `manager_start_task` (`decisions.agent.start_task`, `docs/decisions.md`) start a task that still waits for approval,
 leave the approval mark and `agent_edited_at` as they were, and count a dependency that is closed but waits for approval
@@ -189,14 +189,14 @@ as done. A start by hand still obeys the limits and the links as a warning that 
 The mark is set by the writer, so it holds against an agent that uses the task tools, not against one that
 edits `.kodel/tasks/*.yaml` with a shell, an MCP server of an older build, or task files that arrive by
 `git pull`: those make tasks without a mark. A tracker that cannot keep the mark (its capability
-`provenance` is not `true`) has nothing started by `kodel serve`.
+`provenance` is not `true`) has nothing started by `kodel daemon`.
 
 ## Links: `depends_on` and `conflicts_with`
 
 A task may name tasks it waits for and tasks it must not run beside. A tracker offers this when its
 capability `links` is `true`; the `local` adapter does.
 
-- `depends_on`: this task waits for those. `kodel serve` does not start it while one of them is open.
+- `depends_on`: this task waits for those. `kodel daemon` does not start it while one of them is open.
 - `conflicts_with`: do not run the two at the same time (they touch the same code, say). It holds both
   ways, whichever task it was written on.
 
@@ -226,7 +226,7 @@ itself and a cycle of `depends_on` of any depth (`INVALID_TASK`; the message spe
 
 **What holds a task back** (`docs/serve.md`, "Task links"): a dependency that is open, or missing, or
 closed but waiting for your approval. `declined` counts as done: the task goes on, and `task show`, the
-card and `kodel serve --status` say `(declined)` beside the dependency, so you can see that what it waited
+card and `kodel daemon status --project <id>` say `(declined)` beside the dependency, so you can see that what it waited
 for was not done.
 
 **Links and the approval mark.** A change of `depends_on` or `conflicts_with` through the task tools
@@ -240,7 +240,7 @@ chain of tasks that did not wait for approval needs nothing from you.
 **`depends_on` orders starts, not code.** A task is `done` when its run completes; the dependent's worktree
 is cut from `HEAD` at that moment, whether or not the dependency's branch has been merged.
 
-**Links hold back `kodel serve` only, and warn a start by hand.** A run started by hand (`s` in the TUI, Start in the
+**Links hold back `kodel daemon` only, and warn a start by hand.** A run started by hand (`s` in the TUI, Start in the
 web UI, `manager_start_task`) shows what the links say (a task it waits for that is not done, a task it conflicts with
 that has a run) as a warning and goes ahead when you confirm it (`force: true` for a manager). A dependency that waits for
 approval is not a warning there. `pipeline_start` with a `task_key` in a session is not checked against them.
@@ -368,10 +368,10 @@ approval is not a warning there. `pipeline_start` with a `task_key` in a session
   the row reads `◆ not moving` and the card `the agent has not gone on since your decision · o opens it`. A
   terminal agent with a step open that printed nothing and called nothing for 30 minutes reads `◆ stalled`
   (card: `agent stalled · o opens it`). One that ended at the wait (it quit, a reboot) is offered `s resumes`
-  after your decision, as below, or resumed by `kodel serve`; one that ended after it had gone on reads `agent
+  after your decision, as below, or resumed by `kodel daemon`; one that ended after it had gone on reads `agent
   died after your decision`. One whose process still runs without a holder reads `agent lost (holder gone,
   child still runs)` with `its process still runs without a holder; stop it: kodel agent stop <id>`, and no
-  resume is offered until you stop it. When the run is over, its terminal session is stopped (by `kodel serve`,
+  resume is offered until you stop it. When the run is over, its terminal session is stopped (by `kodel daemon`,
   else by an open TUI at its next refresh).
 - **A print agent (`worker: print`) exits at a gate; `s` resumes it after your decision.** With no `kodel wait` the agent writes what
   you have to decide and ends its turn, so `claude -p` exits 0: the row reads `agent waiting for you`. Decide
@@ -387,7 +387,7 @@ approval is not a warning there. `pipeline_start` with a `task_key` in a session
   second `s`+`y` make one resume and the other is told `already resumed`. The row reads `agent resuming`, then
   `agent running (session N)`. Not offered, and the card says why: an agent that still runs; a print agent
   that was stopped (`kodel agent stop`), timed out or is lost (a terminal agent that ended in one of those ways
-  at the wait is offered `s`, and one you stopped is offered it even while `kodel serve` runs, which never
+  at the wait is offered `s`, and one you stopped is offered it even while `kodel daemon` runs, which never
   resumes it); an exit that was not at a wait (a crash: `agent exited (1), not at
   a gate`; any agent continues the run with `pipeline_next_step` and the run id); a run that is over or waits
   again; a decision an agent made for you (`decisions.agent`: it goes on itself); a record of that decision that
@@ -469,10 +469,10 @@ approved_at: 2026-10-22T12:00:00.000Z       # the last `kodel task approve` (her
   characters makes the file a problem, like any malformed field; a well-formed key that names no task, and
   a cycle, are not problems of the list: they hold back their own task and `kodel task doctor` names them.
 - **A kodel from before the links ignores them.** It reads such a file, keeps both keys when it writes it
-  back (moved to the end of the file), shows nothing of them, and **its `kodel serve` starts a task that is
+  back (moved to the end of the file), shows nothing of them, and **its `kodel daemon` starts a task that is
   blocked**. The daemon on your own machine is not the risk (it exits when the build on disk changes); an
   older install of a teammate, another checkout with an older build and an MCP server started before the
-  update are. Update every kodel that runs `kodel serve` on the repository before you rely on the links.
+  update are. Update every kodel that runs `kodel daemon` on the repository before you rely on the links.
 
 - `declined` counts as `done` for `state`; the status name and the comment tell them apart.
 - Two branches can in theory draw the same key (about 0.05% for two branches of 20 new tasks each); git

@@ -263,10 +263,17 @@ export interface ServeDaemonDeps {
    * start of the daemon that runs (or nothing ever watched), so that it can list the stalled workers.
    */
   quietFrom?: number;
+  /**
+   * What an earlier daemon of the same project kept in memory (its launches, give-ups, deaths in a
+   * row): `kodel daemon` builds a project anew when its config changes and carries this over, so an
+   * edit of the config does not lift a pause or a give-up (TASK-JEGN AC-22).
+   */
+  memory?: ServeMemory;
 }
 
 export type ServeCycleResult =
-  | { kind: "active" }
+  /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
+  | { kind: "active"; blocked?: string }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -380,7 +387,7 @@ function fullTaskViewOf(task: Task): ServeTaskView {
  * The text of the config without its `serve` block: a change of it ends the daemon (75). `undefined`
  * when it does not parse: the daemon stays idle with the parse error, as for a config that does not load.
  */
-async function configStamp(storeRoot: string): Promise<string | undefined> {
+export async function configStamp(storeRoot: string): Promise<string | undefined> {
   let text: string;
   try {
     text = await readFile(join(storeRoot, CONFIG_FILE), "utf8");
@@ -410,13 +417,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const caller: Caller = { name: CALLER, version: deps.version };
   const started = now();
 
-  let memory: ServeMemory = {
-    attempts: {},
-    mine: [],
-    dead_in_a_row: 0,
-    logged: [],
-    unlaunched: [],
-  };
+  let memory: ServeMemory =
+    deps.memory === undefined
+      ? {
+          attempts: {},
+          mine: [],
+          dead_in_a_row: 0,
+          logged: [],
+          unlaunched: [],
+        }
+      : structuredClone(deps.memory);
   /** `UNPARSED` when the first read of the config did not parse: the first one that does is a change. */
   let baseConfig: string | undefined;
   let baseBuild: string | undefined;
@@ -467,7 +477,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     if (config.worktree.mode !== "auto") {
       return {
         ok: false,
-        reason: "worktree.mode is off; kodel serve starts tasks only with worktree.mode: auto",
+        reason: "worktree.mode is off; kodel daemon starts tasks only with worktree.mode: auto",
       };
     }
     const tasks = deps.tasks;
@@ -989,7 +999,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     else {
       baseConfig ??= config;
       if (config !== baseConfig) {
-        return "the config outside the serve block changed; kodel serve exits to be started again";
+        return "the config outside the serve block changed; the project is built again";
       }
     }
     // A build that cannot be read now is no change: the first stamp read is the base.
@@ -998,7 +1008,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       if (build !== undefined) {
         baseBuild ??= build;
         if (build !== baseBuild) {
-          return "the kodel build on disk changed; kodel serve exits to be started again";
+          return "the kodel build on disk changed; kodel daemon exits to be started again";
         }
       }
     }
@@ -1019,7 +1029,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       "record",
       written.ok
         ? undefined
-        : `the record of kodel serve was not written: ${messageOf(written.error)}`,
+        : `the serve record of this project was not written: ${messageOf(written.error)}`,
     );
     return undefined;
   };
@@ -1112,7 +1122,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         max_runs: plan.counts.max_runs,
       },
     });
-    return refusedBy(refused) ?? { kind: "active" };
+    const blocked =
+      preflight !== undefined && !preflight.result.ok ? preflight.result.reason : undefined;
+    return refusedBy(refused) ?? { kind: "active", ...(blocked === undefined ? {} : { blocked }) };
   };
 
   return {

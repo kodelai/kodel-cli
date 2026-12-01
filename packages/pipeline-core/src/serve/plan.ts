@@ -759,7 +759,7 @@ export function planServe(input: ServeInput): ServePlan {
       (memory.mine.includes(u.runId) && !memory.logged.includes(`ended:launch:${u.runId}`)),
   );
   const paused = memory.dead_in_a_row >= DEAD_IN_A_ROW;
-  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; kodel serve starts nothing more until it is restarted`;
+  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; kodel daemon starts nothing more in this project until kodel project serve off, then on`;
   if (paused) {
     lines.once("paused", { problem: "paused", detail: pausedDetail });
   } else {
@@ -855,7 +855,7 @@ export function planServe(input: ServeInput): ServePlan {
         lines.once(`resume_failed:${run.runId}:${verdict.seq}`, {
           problem: "resume_failed",
           runId: run.runId,
-          detail: `not resumed after ${START_ATTEMPTS} attempts: ${tried.reason}; continue the run with any agent, or stop kodel serve and resume it in the TUI`,
+          detail: `not resumed after ${START_ATTEMPTS} attempts: ${tried.reason}; continue the run with any agent, or turn the node's serve off for this project (kodel project serve off) and resume it in the TUI`,
         });
         continue;
       }

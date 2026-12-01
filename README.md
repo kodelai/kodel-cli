@@ -96,15 +96,17 @@ only a person decides.
 | `kodel report [run]` | Where the time went and what was redone in a run. |
 | `kodel pipeline changes ...` | Review a change to the pipeline of a run that is going. |
 | `kodel pipeline proposals ...` | Review a pipeline the agent proposed outside a run. |
-| `kodel serve [--status]` | Start matching tasks in background agents and resume them after your decisions, as the `serve` block of the config says (`docs/serve.md`). |
-| `kodel task approve <key>` | Let `kodel serve` start a task an agent made or changed. |
+| `kodel daemon run` | The one node of your user: the web UI, the API and, in each registered project whose serve is on, the starts and resumes the `serve` block of its config says (`docs/daemon.md`); `kodel daemon status` and `stop` beside it. |
+| `kodel project add` | Register this project with the node; `kodel project serve on` lets the node start agents here. |
+| `kodel task approve <key>` | Let `kodel daemon` start a task an agent made or changed. |
 | `kodel feedback [text]` | Send a bug report, an idea or a note to the Kodel developers. |
 
 Run `kodel <command> --help` for the options.
 
-`kodel serve` is a daemon you can run for a checkout: it starts the tasks your rules match in background
-agents and resumes them after you decide, and decides nothing itself. It is off until you turn it on in the
-project config ([docs/serve.md](https://github.com/kodelai/kodel-cli/blob/main/docs/serve.md)).
+`kodel daemon` is one process for all your registered projects: it serves the web UI and, where you turned
+it on, starts the tasks your rules match in background agents and resumes them after you decide; it decides
+nothing itself. It replaces `kodel serve` and `kodel web`
+([docs/daemon.md](https://github.com/kodelai/kodel-cli/blob/main/docs/daemon.md)).
 
 ## How it is built
 

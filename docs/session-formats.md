@@ -180,7 +180,7 @@ one, each only while its pid, group and start time are still those of the listin
 ## Who asked for a stop
 
 `stop.json` says who asked, in `by`: `stop` is a person (`kodel agent stop`), `finish` is kodel itself, which
-ends the terminal session of a run that is over (`kodel serve`, or an open TUI). Any other value, and a record
+ends the terminal session of a run that is over (`kodel daemon`, or an open TUI). Any other value, and a record
 from before the two were told apart (every one said `stop`), reads as a person's: nobody else is ever taken
 for the person. A person's record is never replaced, and a person's stop replaces a `finish` record, so the
 file keeps the person's word whichever came first.
@@ -191,7 +191,7 @@ stop record was there when the holder wrote its last record. A holder that had a
 timeout, a `holder_error`, a signal) and left its program running is still stopped by the person who then runs
 `kodel agent stop`: the record keeps `killed (timeout)`, the status says `stoppedBy: person`, and `agent ls`
 reads `stopped (after timeout)`. "A person stopped it" is `stoppedBy: person` (or the reason `stopped` from an
-adapter that keeps no stop record); `kodel serve` leaves such an agent of a run to the person
+adapter that keeps no stop record); `kodel daemon` leaves such an agent of a run to the person
 (`docs/serve.md`), and never one with `stoppedBy: finish`. A stop record that cannot be read makes the
 session `CANNOT_READ` once it is over: it is never read as "nobody asked". A live session names no stop.
 
@@ -225,7 +225,7 @@ that reaches one stream in pieces with the other stream writing in between can e
 
 `kodel agent start [prompt]` (for a person) runs the coding agent of the `claude` profile in a terminal of its
 own, in the project root, and attaches unless `--bg`; it prints the argv, what a start nobody watches may
-meet, and that a kodel server the agent starts for itself is a worker inside the session (`docs/mcp-roles.md`). With `--pipeline <name>` the prompt is the task of a new run and the session is that run's worker
+meet, and that a kodel daemonr the agent starts for itself is a worker inside the session (`docs/mcp-roles.md`). With `--pipeline <name>` the prompt is the task of a new run and the session is that run's worker
 (`kw-<run>`), started by the same launcher as `s` in the TUI (`docs/serve.md`). `kodel agent exec --pty --attach
 -- <command>` starts any command and attaches at once.
 
@@ -432,7 +432,7 @@ at) for an opencode session, and `tmp/` for a codex one.
 `CANNOT_READ` row of `kodel agent ls`, and every other session is listed as before (TC-43 pins that path of the
 code in this build; a real older build was not run against it). While its holder or its process lives, that
 build's `agent rm` refuses it (`STILL_RUNNING`, "still runs; stop it first"), its `agent prune` leaves it and its
-name is not freed; its `kodel serve` counts the run's place as taken. Once the session is over, the person removes
+name is not freed; its `kodel daemon` counts the run's place as taken. Once the session is over, the person removes
 it with this build. The feed is a file such a build never opens.
 
 **Golden files** (taken from a real holder with a scripted engine adapter, `fixtures/session-formats/README.md`):

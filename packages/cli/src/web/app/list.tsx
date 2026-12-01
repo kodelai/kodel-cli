@@ -8,6 +8,7 @@ import { useRef, useState } from "preact/hooks";
 import { type RowLabel, rowLabels } from "../../tui/label";
 import { formatAge, type Session, sortSessions } from "../../tui/session";
 import { Icon } from "./icons";
+import { type InboxView, inboxLink, inboxText, type ProjectRuns } from "./projects";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -124,12 +125,12 @@ const NEED_LABEL: Record<string, { text: string; kind: string }> = {
   hand_edit: { text: "Ack", kind: "other" },
 };
 
-function Row(props: { s: Session; now: number; label: RowLabel | undefined }) {
+function Row(props: { s: Session; now: number; label: RowLabel | undefined; onOpen: () => void }) {
   const { s } = props;
   const p = s.status === "running" ? progress(s) : undefined;
   const label = s.status === "waiting" && s.need ? NEED_LABEL[s.need] : undefined;
   return (
-    <a class="row" href={`#/run/${encodeURIComponent(s.id)}`}>
+    <a class="row" href={`#/run/${encodeURIComponent(s.id)}`} onClick={props.onOpen}>
       <span class={`dot dot-${s.status}`} />
       <span class="row-main">
         <span class="row-title">
@@ -173,6 +174,7 @@ function Section(props: {
   now: number;
   labels: Map<string, RowLabel>;
   limit?: number;
+  onOpen: () => void;
 }) {
   const [, redraw] = useState(0);
   if (props.rows.length === 0) return null;
@@ -200,7 +202,15 @@ function Section(props: {
       </button>
       {isFolded
         ? null
-        : shown.map((s) => <Row key={s.id} s={s} now={props.now} label={props.labels.get(s.id)} />)}
+        : shown.map((s) => (
+            <Row
+              key={s.id}
+              s={s}
+              now={props.now}
+              label={props.labels.get(s.id)}
+              onOpen={props.onOpen}
+            />
+          ))}
       {!isFolded && shown.length < props.rows.length ? (
         <button
           type="button"
@@ -217,32 +227,154 @@ function Section(props: {
   );
 }
 
+const matches = (s: Session, q: string) =>
+  q === "" ||
+  s.title.toLowerCase().includes(q) ||
+  (s.agentSession?.name ?? "").toLowerCase().includes(q) ||
+  s.pipeline.toLowerCase().includes(q) ||
+  (s.taskKey ?? "").toLowerCase().includes(q);
+
+/** The runs of one project: what needs the person, what works, what finished, what cannot be read. */
+function ProjectBody(props: { group: ProjectRuns; q: string; now: number; onOpen: () => void }) {
+  const { group, q, now, onOpen } = props;
+  if (group.state === "error" || group.state === "missing") {
+    return (
+      <p class="empty">
+        {group.state === "missing"
+          ? "The project's folder is gone."
+          : "This project cannot be served."}
+        {group.reason ? ` ${group.reason}` : ""}
+      </p>
+    );
+  }
+  if (group.sessions === undefined) {
+    return (
+      <div aria-hidden="true">
+        {[0, 1, 2].map((i) => (
+          <div key={i} class="row">
+            <span class="dot" />
+            <span class="row-main">
+              <span class="sk sk-title" />
+              <span class="sk sk-meta" />
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const sorted = sortSessions(group.sessions).filter((s) => matches(s, q));
+  if (sorted.length === 0) {
+    return (
+      <p class="empty">
+        {q === "" ? "No runs yet. Start one from your coding agent." : "Nothing matches."}
+      </p>
+    );
+  }
+  const labels = rowLabels(group.sessions);
+  // Newest first by when they ended, whatever the way they ended.
+  const finished = sorted
+    .filter((s) => s.status === "done" || s.status === "failed" || s.status === "canceled")
+    .sort((a, b) => b.since - a.since);
+  const id = (part: string) => `${group.project}:${part}`;
+  return (
+    <>
+      {group.proposals > 0 && q === "" ? (
+        <a class="notice" href="#/pipelines">
+          {group.proposals === 1
+            ? "A pipeline proposal waits for you"
+            : `${group.proposals} pipeline proposals wait for you`}
+        </a>
+      ) : null}
+      <Section
+        id={id("waiting")}
+        title="Needs you"
+        rows={sorted.filter((s) => s.status === "waiting")}
+        now={now}
+        labels={labels}
+        onOpen={onOpen}
+      />
+      <Section
+        id={id("running")}
+        title="Working"
+        rows={sorted.filter((s) => s.status === "running")}
+        now={now}
+        labels={labels}
+        onOpen={onOpen}
+      />
+      <Section
+        id={id("finished")}
+        title="Finished"
+        rows={finished}
+        now={now}
+        labels={labels}
+        limit={25}
+        onOpen={onOpen}
+      />
+      <Section
+        id={id("unreadable")}
+        title="Can't be read"
+        rows={sorted.filter((s) => s.status === "unreadable")}
+        now={now}
+        labels={labels}
+        limit={5}
+        onOpen={onOpen}
+      />
+    </>
+  );
+}
+
+/** What waits for the person in every project, each entry with its project; a tap opens it there. */
+function Inbox(props: { entries: InboxView[]; many: boolean; onProject: (id: string) => void }) {
+  if (props.entries.length === 0) return null;
+  return (
+    <section>
+      <div class="band">
+        <span class="band-title">Waiting for you</span>
+        <span>{props.entries.length}</span>
+      </div>
+      {props.entries.map((e, i) => (
+        <a
+          key={`${e.project}:${e.kind}:${e.run_id ?? e.task ?? e.key ?? i}:${e.node_slug ?? ""}`}
+          class="row"
+          href={inboxLink(e)}
+          onClick={() => props.onProject(e.project)}
+        >
+          <span class="dot dot-waiting" />
+          <span class="row-main">
+            <span class="row-title">{inboxText(e)}</span>
+            <span class="row-meta">
+              {props.many ? <span>{e.project}</span> : null}
+              {e.node_slug ? (
+                <span>
+                  {props.many ? " · " : ""}
+                  {e.node_slug}
+                </span>
+              ) : null}
+            </span>
+          </span>
+        </a>
+      ))}
+    </section>
+  );
+}
+
 export function RunsTab(props: {
-  sessions: Session[] | undefined;
-  proposals: number;
+  /** The runs of every project, in the registry's order. */
+  groups: ProjectRuns[];
+  /** The project the page has open. */
+  current: string;
+  inbox: InboxView[];
   now: number;
   live: boolean;
-  project: string;
+  onProject: (id: string) => void;
   onMore: () => void;
 }) {
   const [query, setQuery] = useState<string | undefined>();
   // The field is always there: a phone opens its keyboard only for a focus given right in the tap.
   const field = useRef<HTMLInputElement>(null);
-  const { now } = props;
+  const { now, groups } = props;
   const q = query?.trim().toLowerCase() ?? "";
-  const sorted = sortSessions(props.sessions ?? []).filter(
-    (s) =>
-      q === "" ||
-      s.title.toLowerCase().includes(q) ||
-      (s.agentSession?.name ?? "").toLowerCase().includes(q) ||
-      s.pipeline.toLowerCase().includes(q) ||
-      (s.taskKey ?? "").toLowerCase().includes(q),
-  );
-  const labels = rowLabels(props.sessions ?? []);
-  // Newest first by when they ended, whatever the way they ended.
-  const finished = sorted
-    .filter((s) => s.status === "done" || s.status === "failed" || s.status === "canceled")
-    .sort((a, b) => b.since - a.since);
+  const many = groups.length > 1;
   return (
     <div class="screen">
       <header class="bar">
@@ -262,7 +394,23 @@ export function RunsTab(props: {
               <h1>Runs</h1>
               <span class="bar-sub">
                 <span class={`live ${props.live ? "on" : ""}`} />
-                {props.project}
+                {many ? (
+                  <select
+                    class="project-pick"
+                    aria-label="Project"
+                    value={props.current}
+                    onChange={(e) => props.onProject((e.target as HTMLSelectElement).value)}
+                  >
+                    {groups.map((g) => (
+                      <option key={g.project} value={g.project}>
+                        {g.project}
+                        {g.state === "error" || g.state === "missing" ? ` (${g.state})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  props.current
+                )}
               </span>
             </div>
             <button
@@ -293,62 +441,26 @@ export function RunsTab(props: {
           </button>
         )}
       </header>
-      {props.sessions === undefined ? (
-        <div aria-hidden="true">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} class="row">
-              <span class="dot" />
-              <span class="row-main">
-                <span class="sk sk-title" />
-                <span class="sk sk-meta" />
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : sorted.length === 0 ? (
-        <p class="empty">
-          {q === "" ? "No runs yet. Start one from your coding agent." : "Nothing matches."}
-        </p>
-      ) : (
-        <>
-          {props.proposals > 0 && q === "" ? (
-            <a class="notice" href="#/pipelines">
-              {props.proposals === 1
-                ? "A pipeline proposal waits for you"
-                : `${props.proposals} pipeline proposals wait for you`}
-            </a>
-          ) : null}
-          <Section
-            id="waiting"
-            title="Needs you"
-            rows={sorted.filter((s) => s.status === "waiting")}
+      {q === "" ? <Inbox entries={props.inbox} many={many} onProject={props.onProject} /> : null}
+      {groups.map((g) =>
+        many ? (
+          <section key={g.project} class={`project ${g.project === props.current ? "on" : ""}`}>
+            <h2 class="project-head">
+              <button type="button" class="text-btn" onClick={() => props.onProject(g.project)}>
+                {g.project}
+              </button>
+            </h2>
+            <ProjectBody group={g} q={q} now={now} onOpen={() => props.onProject(g.project)} />
+          </section>
+        ) : (
+          <ProjectBody
+            key={g.project}
+            group={g}
+            q={q}
             now={now}
-            labels={labels}
+            onOpen={() => props.onProject(g.project)}
           />
-          <Section
-            id="running"
-            title="Working"
-            rows={sorted.filter((s) => s.status === "running")}
-            now={now}
-            labels={labels}
-          />
-          <Section
-            id="finished"
-            title="Finished"
-            rows={finished}
-            now={now}
-            labels={labels}
-            limit={25}
-          />
-          <Section
-            id="unreadable"
-            title="Can't be read"
-            rows={sorted.filter((s) => s.status === "unreadable")}
-            now={now}
-            labels={labels}
-            limit={5}
-          />
-        </>
+        ),
       )}
     </div>
   );

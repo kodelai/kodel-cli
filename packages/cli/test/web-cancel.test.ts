@@ -19,6 +19,7 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 beforeEach(async () => {
@@ -106,12 +107,13 @@ async function setup(api: WebApi) {
   const devices = new DeviceStore(join(dir, "web"));
   const audit: string[] = [];
   const handler = createHandler({
-    api,
+    source: sourceOf([
+      { api, redact: (text) => text.replace(/sk-[A-Za-z0-9]{10,}/g, "[REDACTED]") },
+    ]),
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
     audit: (line) => audit.push(line),
-    redact: (text) => text.replace(/sk-[A-Za-z0-9]{10,}/g, "[REDACTED]"),
   });
   const pair = async (name = "phone") => {
     const paired = await devices.redeemPairing((await devices.createPairing()).code, name);
@@ -119,9 +121,9 @@ async function setup(api: WebApi) {
     return paired.credential;
   };
   const check = (cookie: string, runId: string, reason: unknown) =>
-    handler.handle(request("POST", `/api/runs/${runId}/cancel/check`, cookie, { reason }));
+    handler.handle(request("POST", at("p", `/runs/${runId}/cancel/check`), cookie, { reason }));
   const decide = (cookie: string, runId: string, flow: unknown) =>
-    handler.handle(request("POST", `/api/runs/${runId}/cancel/decide`, cookie, { flow }));
+    handler.handle(request("POST", at("p", `/runs/${runId}/cancel/decide`), cookie, { flow }));
   return { handler, audit, pair, check, decide };
 }
 
@@ -130,7 +132,9 @@ describe("cancel from the web UI", () => {
     const { api, canceled } = fakeApi();
     const { pair, check, decide, handler } = await setup(api);
     const cookie = await pair();
-    expect(bodyOf(await handler.handle(request("GET", "/api/me", cookie))).canCancel).toBe(true);
+    expect(bodyOf(await handler.handle(request("GET", at("p", "/me"), cookie))).canCancel).toBe(
+      true,
+    );
     const checked = await check(cookie, "r_run", "  wrong approach  ");
     expect(checked.status).toBe(200);
     const flow = bodyOf(checked).flow;
@@ -181,7 +185,9 @@ describe("cancel from the web UI", () => {
     const { api } = fakeApi(false);
     const { pair, check, decide, handler } = await setup(api);
     const cookie = await pair();
-    expect(bodyOf(await handler.handle(request("GET", "/api/me", cookie))).canCancel).toBe(false);
+    expect(bodyOf(await handler.handle(request("GET", at("p", "/me"), cookie))).canCancel).toBe(
+      false,
+    );
     for (const answer of [await check(cookie, "r_run", "why"), await decide(cookie, "r_run", 1)]) {
       expect(answer.status).toBe(403);
       expect(bodyOf(answer).code).toBe("read_only");

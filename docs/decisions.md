@@ -27,7 +27,7 @@ can turn on for itself protects nothing.
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a
 person with `kodel run cancel <run> --reason <text>`, the "Cancel run" button of the web UI, or `x` on the
 run in `kodel tui`. Each asks for a reason and a confirmation. The run ends as `canceled` for good:
-`kodel wait` returns, `kodel serve` does not resume it, and every list shows it as canceled. Its open
+`kodel wait` returns, `kodel daemon` does not resume it, and every list shows it as canceled. Its open
 steps, gates, pauses and the holds of fork workers are closed, and a worker that reports a step after it
 is refused. The journal's `run_finished` keeps the `reason`; an agent's cancel adds `decided_by: agent`
 and its `instruction` (and `decided_via: manager` in format 2).
@@ -106,7 +106,7 @@ the person on this machine, and each exists only under its own key:
 | `stop_agent` | `manager_stop_agent` | stops the background agent of a run; the run stays open |
 
 What `start_task` gives the agent: **a start without `kodel task approve`**. `task approve` only holds back what
-`kodel serve` starts on its own (`docs/tasks.md`); a task an agent wrote, and not yet approved, is started by the
+`kodel daemon` starts on its own (`docs/tasks.md`); a task an agent wrote, and not yet approved, is started by the
 tool all the same, and a dependency that is closed but waits for approval counts as done. With `force: true` it also
 gives a start **past the limits (`serve.max_runs`, `serve.max_workers`) and against the links of the task** (a task
 it waits for that is not done, a task it conflicts with that has a run). `force` goes past those warnings only: a
@@ -121,12 +121,12 @@ the warnings the start went past, as the engine found them (`docs/run-formats.md
 event `agent_stopped` with its words (at most 500 characters), and the record of the session says the stop came through
 a manager. A person's own start (`s`, the web UI's Start) is marked `by: person` and needs no key.
 
-`stop_agent` does not cancel the run: it stays open with its task, and `kodel serve` and the TUI do not start the
+`stop_agent` does not cancel the run: it stays open with its task, and `kodel daemon` and the TUI do not start the
 agent again (the stop is a person's for them). The answer says how to go on.
 
 The web UI's Start and Stop agent buttons need none of these keys: a person at a paired page is not an agent
 (`docs/web.md`). The two keys are shared by every manager server of the project, the one an agent starts over
-stdio and the one `kodel web --mcp` gives a token without `--read-only`.
+stdio and the one `kodel daemon run --mcp` gives a token without `--read-only`.
 
 **An older kodel refuses a config with these keys.** The block is strict, so a build from before `start_task` and
 `stop_agent` answers `CONFIG_INVALID` for the whole project config, not only for the new tools: with the keys in the
@@ -144,7 +144,7 @@ The gate and change decision tools are served by a server with no role and by a 
 a server started with `--role worker`, and any server under `KODEL_ENGINE` (a background worker, an agent started
 with `kodel agent exec` or `kodel agent start`), decides nothing for the person whatever this block says, and its texts have no word of the
 tools. On a manager the tools point to `manager_inbox`, their answer is a short state of the run and no step, and the
-journal marks the decision `decided_via: manager`; `kodel serve` then resumes the run's worker as after a person's
+journal marks the decision `decided_via: manager`; `kodel daemon` then resumes the run's worker as after a person's
 decision. `manager_start_task` and `manager_stop_agent` follow the same rule under their own keys. The `mcp.roles` block cannot give the worker a decision tool or either of them, and it can give a manager the tools that work
 a run: such a manager, with `decisions.agent` on, approves the gates of its own work, which is what a server with no
 role already allows (`docs/mcp-roles.md`).
@@ -156,7 +156,7 @@ function plans, one launcher starts each run's agent once, one lock admits a sta
 decides nothing about a run (no gate, pause, change of the pipeline or `ack`; a resume after your decision only
 gives the run an agent again) and writes only the fact that a worker is gone (`worker_note`). A task an agent
 made or changed waits until a person runs `kodel task approve`, and the `serve` block is the person's, like this
-one: the agent is told not to edit it and not to run `kodel serve` or `kodel task approve`. Test plan: the `t44_*`
+one: the agent is told not to edit it and not to run `kodel daemon` or `kodel task approve`. Test plan: the `t44_*`
 tests; the refutation criteria are at the end of `docs/serve.md`.
 
 The person decided that a rule of the block may start tasks an agent wrote without an approval:
@@ -179,7 +179,7 @@ decide. Kodel never types into a session.*
 
 What keeps such an agent from deciding:
 
-- **Its kodel server serves no decision tool.** The server of a background agent is `kodel mcp
+- **Its kodel daemonr serves no decision tool.** The server of a background agent is `kodel mcp
   --role worker --no-decisions`, whatever `decisions.agent` says, and it is the only MCP server of the session
   (`--strict-mcp-config`). It shows no dialog; with `decisions.dialog` on, every background agent is refused
   at its start.
@@ -237,7 +237,7 @@ What stays open, stated and not closed:
 - A person can switch a worker's permission mode in the agent's own interface; the lists then hold as that
   mode says.
 - A plain `kodel agent start` (no `--pipeline`) is your own agent, not the worker of a run: it gets no server,
-  no lists and no permission mode from kodel. It is still a kodel session, so the kodel server it starts for
+  no lists and no permission mode from kodel. It is still a kodel session, so the kodel daemonr it starts for
   itself (the project's `.mcp.json`) is a worker (`KODEL_ENGINE`, `docs/mcp-roles.md`): it decides nothing
   whatever `decisions.agent` says, and a server set to `--role manager` does not start there. The command says
   so before it starts the agent. To let an agent decide, or to look after the runs, start it outside kodel.
@@ -257,7 +257,7 @@ still include its session's holder; a session is held alive for good by a proces
 *A background agent of `worker: sdk` (`docs/engines.md`) is driven by its holder over the engine's own protocol:
 claude, codex or opencode. The holder decides nothing: whatever the engine asks (a permission, a question to you)
 is refused at once, and the one message it sends the agent after your decision only asks it to call
-`pipeline_next_step`. Its kodel server is `kodel mcp --role worker --no-decisions --no-wait-hint`, whatever
+`pipeline_next_step`. Its kodel daemonr is `kodel mcp --role worker --no-decisions --no-wait-hint`, whatever
 `decisions.agent` says.*
 
 What holds the agent of each engine (AC-20; the details are in `docs/engines.md`, "What holds a codex agent" and

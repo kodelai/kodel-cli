@@ -808,7 +808,7 @@ describe("t47 kodel agent start --resume", () => {
       [
         "the worker of a run",
         stopped({ name: "kw-r_0mw53d7fj_o2lc" }),
-        "is the agent of a run that you stopped: kodel serve leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision",
+        "is the agent of a run that you stopped: kodel daemon leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision",
       ],
       [
         "the resumed worker of a run",
@@ -847,9 +847,9 @@ describe("t47 kodel agent start --resume", () => {
     const kw = (over: Partial<SessionListEntry>) =>
       resumeProblem(stopped({ name: "kw-r_0mw53d7fj_o2lc", ...over }));
     const BOTH =
-      "if it ended at a wait and the run still goes, kodel serve or s in kodel tui resumes it after your decision";
+      "if it ended at a wait and the run still goes, kodel daemon or s in kodel tui resumes it after your decision";
     const NOBODY = "did not end at a wait: nothing resumes it";
-    const YOURS = "that you stopped: kodel serve leaves it to you; if it was at a wait";
+    const YOURS = "that you stopped: kodel daemon leaves it to you; if it was at a wait";
     const ends: [string, Partial<SessionListEntry>, string, string?][] = [
       ["stopped by the person", {}, YOURS, "kodel serve or s"],
       [

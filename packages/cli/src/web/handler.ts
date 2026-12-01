@@ -1,10 +1,12 @@
 /**
- * The web UI's requests, as a function from a request to a response: no sockets, so that every rule
- * (who may call what, from where) is tested without a port. `server.ts` puts it on `node:http`.
+ * The node's web API (`/v1`, TASK-JEGN), as a function from a request to a response: no sockets, so that
+ * every rule (who may call what, from where, for which project) is tested without a port. `server.ts`
+ * puts it on `node:http`; `scope.ts` is the table of what it answers.
  *
  * Who may call: a paired device (`devices.ts`), by its cookie. Nothing but the app's own files, the
  * health check and the pairing itself answer without one. A write must come from a page of this very
- * server (`Origin`), as JSON, so another site cannot make a browser send it.
+ * server (`Origin`), as JSON, so another site cannot make a browser send it. Every project is answered
+ * with its own API and its own redaction.
  */
 import { type ForcedWarning, KodelError, redactText } from "@kodel-ai/pipeline-core";
 import { z } from "zod";
@@ -34,6 +36,8 @@ import {
   REF_NOTE_CHARS,
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
+import type { NodeWebSource } from "./node-web";
+import { isMcpRoute, matchRoute, type RouteKey, routeKey, SCOPE, STREAM_ROUTES } from "./scope";
 
 export const COOKIE = "kodel_device";
 const COOKIE_MAX_AGE_S = 365 * 24 * 60 * 60;
@@ -136,18 +140,17 @@ export interface Assets {
 }
 
 export interface HandlerOptions {
-  api: WebApi;
+  /** The projects the node serves, and the node itself. */
+  source: NodeWebSource;
   devices: DeviceStore;
   assets: Assets;
   /** The address the server is opened at from outside (`--url`); its host is let in as an origin. */
   publicUrl?: URL;
   /** Whether the cookie is sent over HTTPS only: on when the public address is `https:`. */
   secureCookie: boolean;
-  /** One line about what a device did (paired, decided, commented, left). */
-  audit(line: string): void;
+  /** One line about what a device did (paired, decided, commented), with the project it did it in. */
+  audit(line: string, project?: string): void;
   clock?: () => number;
-  /** The redaction of the project, its own rules included; without one, the built-in rules. */
-  redact?: (text: string) => string;
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -268,10 +271,13 @@ const SECURITY_HEADERS: Record<string, string> = {
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
 };
 
+/** Every answer names the version of the API it speaks. */
+export const API_VERSION = { "kodel-api": "1" };
+
 function respond(status: number, type: string, body: string, extra: Record<string, string> = {}) {
   return {
     status,
-    headers: { ...SECURITY_HEADERS, "content-type": type, ...extra },
+    headers: { ...SECURITY_HEADERS, ...API_VERSION, "content-type": type, ...extra },
     body,
   };
 }
@@ -346,20 +352,54 @@ export function sameSite(origin: string, host: string | undefined, publicUrl?: U
   return host !== undefined && from === host;
 }
 
-// ── the handler ─────────────────────────────────────────────────────────────
-
-export interface Handler {
-  handle(request: WebRequest): Promise<WebResponse>;
-  /** The device a request comes from, or nothing: what the event stream checks too. */
-  authenticate(headers: WebRequest["headers"]): Promise<Device | undefined>;
+/** Every string of a JSON-like value through `redact`; keys and other values as they are. */
+export function redactAll<T>(value: T, redact: (text: string) => string): T {
+  if (typeof value === "string") return redact(value) as T;
+  if (Array.isArray(value)) return value.map((v) => redactAll(v, redact)) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, redactAll(v, redact)] as const),
+    ) as T;
+  }
+  return value;
 }
 
-export function createHandler(options: HandlerOptions): Handler {
-  const { api, devices, assets } = options;
-  const clock = options.clock ?? Date.now;
-  const redact = options.redact ?? ((text: string) => redactText(text));
-  const failures = new Map<string, { count: number; until: number }>();
-  let failuresAll = { count: 0, until: 0 };
+/** A reason of a project's state as the pages get it: fixed words from the node, redacted all the same. */
+export function projectViews(source: NodeWebSource) {
+  return source.projects().map((p) => {
+    const own = source.project(p.id)?.redact;
+    const clean = (text: string) => redactText(own ? own(text) : text);
+    return {
+      id: p.id,
+      state: p.state,
+      ...(p.reason === undefined ? {} : { reason: clean(p.reason) }),
+      ...(p.serve === undefined ? {} : { serve: p.serve }),
+      ...(p.serving_since === undefined ? {} : { serving_since: p.serving_since }),
+      ...(p.counts === undefined ? {} : { counts: p.counts }),
+    };
+  });
+}
+
+// ── one project's routes ────────────────────────────────────────────────────
+
+type ProjectRoute = (
+  key: RouteKey,
+  request: WebRequest,
+  device: Device,
+  params: Record<string, string>,
+) => Promise<WebResponse>;
+
+/**
+ * The routes of one project, with the state a two-step action keeps (a check, then its decision): each
+ * project has its own, so a flow of one project never decides in another.
+ */
+function projectRoutes(
+  api: WebApi,
+  redact: (text: string) => string,
+  audit: (line: string) => void,
+  clock: () => number,
+  id: string,
+): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
     number,
@@ -403,6 +443,404 @@ export function createHandler(options: HandlerOptions): Handler {
   const redactStop = (r: ManualStopResult): ManualStopResult =>
     r.status === "stopped" ? { ...r, note: redact(r.note) } : { ...r, reason: redact(r.reason) };
 
+  const tasksOff = () => fail(404, "tasks_off", "This server reads no tasks.");
+
+  const startTask = async (request: WebRequest, device: Device, key: string) => {
+    const start = api.startTask;
+    if (!start) return fail(403, "read_only", "Tasks cannot be started here.");
+    const body = parse(startBody, request.body);
+    if (!body) return fail(400, "bad_request", "The request is not understood.");
+    try {
+      if (body.flow === undefined) {
+        const checked = await start.check(key);
+        if (!checked.ok) {
+          return json(200, { ok: true, step: "done", result: redactStart(checked.result) });
+        }
+        const flow = nextFlow++;
+        const warnings = checked.warnings.map((w) => w.why);
+        remember(flow, {
+          kind: "start",
+          device: device.id,
+          key,
+          warnings,
+          ...(checked.engines === undefined ? {} : { engines: checked.engines }),
+          at: clock(),
+        });
+        return json(200, {
+          ok: true,
+          step: "confirm",
+          flow,
+          pipelines: checked.pipelines,
+          ...(checked.engines === undefined ? {} : { engines: checked.engines }),
+          warnings: checked.warnings.map((w) => ({ ...w, reason: redact(w.reason) })),
+          ...(checked.note === undefined ? {} : { note: redact(checked.note) }),
+        });
+      }
+      const asked = actions.get(body.flow);
+      actions.delete(body.flow);
+      if (asked?.kind !== "start" || asked.device !== device.id || asked.key !== key) {
+        return fail(409, "not_checked", "Nothing was asked for this start; look again.");
+      }
+      if (body.engine !== undefined && !(asked.engines ?? []).includes(body.engine)) {
+        return fail(400, "bad_engine", `${body.engine} was not offered for this start.`);
+      }
+      const result = await start.start({
+        key,
+        ...(body.pipeline === undefined ? {} : { pipeline: body.pipeline }),
+        ...(body.engine === undefined ? {} : { engine: body.engine }),
+        force: asked.warnings,
+      });
+      audit(
+        result.status === "started"
+          ? `device ${device.id} started ${key} (run ${result.run_id})`
+          : `device ${device.id} tried to start ${key}: refused (${result.why})`,
+      );
+      return json(200, { ok: true, step: "done", result: redactStart(result) });
+    } catch (error) {
+      if (error instanceof KodelError && error.code === "TASK_NOT_FOUND") {
+        return fail(404, "not_found", "There is no such task.");
+      }
+      if (error instanceof KodelError && error.code === "INVALID_ARGUMENTS") {
+        return fail(400, "bad_pipeline", redact(error.message));
+      }
+      throw error;
+    }
+  };
+
+  return async (key, request, device, params) => {
+    const runId = params.run ?? "";
+    const taskKey = params.key ?? "";
+    switch (key) {
+      case "GET /v1/projects/{id}/me":
+        return json(200, {
+          ok: true,
+          device,
+          project: id,
+          source: api.source,
+          canDecide: api.decide !== undefined,
+          canComment: api.addComment !== undefined,
+          canAsk: api.ask !== undefined,
+          canTasks: api.tasks !== undefined,
+          canCommentTask: api.addTaskComment !== undefined,
+          canCreateTask: api.createTask !== undefined,
+          canCancel: api.cancel !== undefined,
+          canStartTask: api.startTask !== undefined,
+          canStopAgent: api.stopAgent !== undefined,
+          canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
+        });
+      case "GET /v1/projects/{id}/runs": {
+        const loaded = await api.sessions();
+        return json(200, {
+          ok: true,
+          sessions: redactAll(loaded.sessions, redact),
+          proposals: loaded.proposals,
+        });
+      }
+      case "GET /v1/projects/{id}/tasks":
+        if (!api.tasks || !api.task) return tasksOff();
+        return json(200, { ok: true, tasks: redactTasks(await api.tasks(), redact) });
+      case "POST /v1/projects/{id}/tasks": {
+        if (!api.tasks || !api.task) return tasksOff();
+        if (!api.createTask) return fail(403, "read_only", "Tasks cannot be created here.");
+        const body = parse(newTaskBody, request.body);
+        if (!body) return fail(400, "bad_request", "The task is not understood.");
+        const title = cleanLine(body.title);
+        const text = body.body === undefined ? "" : cleanText(body.body).trim();
+        const parent = body.parent === undefined ? "" : cleanLine(body.parent);
+        if (title === "") return fail(400, "bad_request", "A task needs a title.");
+        const made = await api.createTask({
+          title,
+          ...(text === "" ? {} : { body: text }),
+          ...(body.priority === undefined ? {} : { priority: body.priority }),
+          ...(parent === "" ? {} : { parent }),
+        });
+        audit(`device ${device.id} created task ${made.key}`);
+        return json(200, { ok: true, key: made.key });
+      }
+      case "GET /v1/projects/{id}/tasks/{key}":
+      case "POST /v1/projects/{id}/tasks/{key}/comments":
+      case "POST /v1/projects/{id}/tasks/{key}/start": {
+        if (!api.tasks || !api.task) return tasksOff();
+        if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
+        if (key === "GET /v1/projects/{id}/tasks/{key}") {
+          return json(200, { ok: true, task: redactCard(await api.task(taskKey), redact) });
+        }
+        if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
+          return await startTask(request, device, taskKey);
+        }
+        if (!api.addTaskComment) return fail(403, "read_only", "Comments cannot be written here.");
+        const body = parse(taskCommentBody, request.body);
+        if (!body) return fail(400, "bad_request", "The comment is not understood.");
+        const text = cleanText(body.text).trim();
+        if (text === "") return fail(400, "bad_request", "The comment is empty.");
+        await api.addTaskComment(taskKey, text);
+        audit(`device ${device.id} commented on task ${taskKey}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/runs/{run}": {
+        const kind = request.query.get("kind");
+        const node = request.query.get("node");
+        const pick: DecisionRef | undefined =
+          (kind === "gate" || kind === "pause") && node
+            ? { kind, node, prompt: "", command: "" }
+            : undefined;
+        const detail = await api.detail(runId, pick);
+        return detail
+          ? json(200, { ok: true, detail: redactAll(detail, redact) })
+          : fail(404, "not_found", "This run has nothing to show.");
+      }
+      case "GET /v1/projects/{id}/runs/{run}/ask":
+        if (!api.askThread) return fail(403, "ask_off", "Questions are off for this project.");
+        return json(200, { ok: true, thread: redactAll(await api.askThread(runId), redact) });
+      case "POST /v1/projects/{id}/runs/{run}/ask": {
+        if (!api.ask) return fail(403, "ask_off", "Questions are off for this project.");
+        const body = parse(askBody, request.body);
+        if (!body) return fail(400, "bad_request", "The question is not understood.");
+        try {
+          const question = body.question ?? "";
+          const refs = (body.refs ?? []).map((r) => ({
+            place: r.place,
+            code: r.code,
+            note: r.note ?? "",
+          }));
+          const thread = await api.ask(runId, question, refs);
+          audit(
+            `device ${device.id} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
+          );
+          return json(200, { ok: true, thread: redactAll(thread, redact) });
+        } catch (error) {
+          if (error instanceof AskError) {
+            return fail(error.code === "bad_question" ? 400 : 409, error.code, error.message);
+          }
+          throw error;
+        }
+      }
+      case "GET /v1/projects/{id}/runs/{run}/diff": {
+        const path = request.query.get("path");
+        if (!path) return fail(400, "bad_request", "Which file?");
+        return json(200, { ok: true, diff: diffRows(path, await api.diff(runId, path), redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/comments": {
+        if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");
+        const body = parse(commentBody, request.body);
+        if (!body) return fail(400, "bad_request", "The comment is not understood.");
+        await api.addComment(runId, body.node, body.attempt, {
+          severity: body.severity,
+          location: body.location,
+          description: body.description,
+        });
+        audit(`device ${device.id} commented on ${runId} ${body.node}#${body.attempt}`);
+        return json(200, { ok: true });
+      }
+      case "DELETE /v1/projects/{id}/runs/{run}/comments": {
+        if (!api.deleteComment) return fail(403, "read_only", "Comments cannot be written here.");
+        const body = parse(deleteCommentBody, request.body);
+        if (!body) return fail(400, "bad_request", "Which comment?");
+        await api.deleteComment(runId, body.node, body.attempt, body.index);
+        audit(`device ${device.id} removed a comment on ${runId} ${body.node}#${body.attempt}`);
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/decisions/check": {
+        if (!api.check) return fail(403, "read_only", "Decisions cannot be made here.");
+        const body = parse(checkBody, request.body);
+        if (!body) return fail(400, "bad_request", "The decision is not understood.");
+        const flow = nextFlow++;
+        const decision: DecisionRequest = {
+          flow,
+          ref: body.ref as DecisionRef,
+          decision: body.decision,
+          ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
+        };
+        const result = await api.check(runId, decision);
+        if (result.ok) {
+          flows.set(flow, { device: device.id, runId, request: decision, at: clock() });
+          for (const [k, f] of flows) if (clock() - f.at > 30 * 60_000) flows.delete(k);
+        }
+        return json(200, { ok: true, flow, result: redactAll(result, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/decisions": {
+        if (!api.decide) return fail(403, "read_only", "Decisions cannot be made here.");
+        const body = parse(decideBody, request.body);
+        if (!body) return fail(400, "bad_request", "The decision is not understood.");
+        const checked = flows.get(body.flow);
+        flows.delete(body.flow);
+        if (!checked || checked.device !== device.id || checked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was checked for this decision; look again.");
+        }
+        const outcome = await api.decide(runId, checked.request);
+        const { decision, ref } = checked.request;
+        audit(
+          `device ${device.id} "${device.name}": ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
+        return json(200, { ok: true, outcome: redactAll(outcome, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/agent/stop": {
+        const stop = api.stopAgent;
+        if (!stop) return fail(403, "read_only", "Agents cannot be stopped here.");
+        const body = parse(stopBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        if (body.flow === undefined) {
+          const flow = nextFlow++;
+          remember(flow, { kind: "stop", device: device.id, runId, at: clock() });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (asked?.kind !== "stop" || asked.device !== device.id || asked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
+        }
+        const result = await stop(runId);
+        audit(
+          result.status === "stopped"
+            ? `device ${device.id} stopped the agent of ${runId}`
+            : `device ${device.id} tried to stop the agent of ${runId}: refused (${result.why})`,
+        );
+        return json(200, { ok: true, step: "done", result: redactStop(result) });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/agent": {
+        const agent = api.agentSession ? await api.agentSession(runId) : undefined;
+        return agent
+          ? json(200, { ok: true, agentSession: redactAll(agent, redact) })
+          : fail(404, "no_agent", "This run has no agent driven over its engine's protocol.");
+      }
+      case "POST /v1/projects/{id}/runs/{run}/agent/interrupt": {
+        const interrupt = api.agentInterrupt;
+        if (!interrupt) return fail(403, "read_only", "The agent cannot be interrupted here.");
+        const done = await interrupt(runId);
+        if (!done.ok) return fail(409, "not_running", redact(done.reason));
+        audit(`device ${device.id} interrupted the agent of ${runId}`);
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/agent/send": {
+        const send = api.agentSend;
+        if (!send) return fail(403, "read_only", "Messages cannot be sent to the agent here.");
+        const body = parse(agentSendBody, request.body);
+        if (!body) {
+          return fail(
+            400,
+            "bad_request",
+            `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
+          );
+        }
+        if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+        const done = await send(runId, body.text);
+        if (!done.ok) return fail(409, "not_running", redact(done.reason));
+        // The words stay out of the log: only who, to which run, and how long.
+        audit(
+          `device ${device.id} sent a message to the agent of ${runId} (${body.text.length} characters)`,
+        );
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/cancel/check": {
+        if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
+        const body = parse(cancelCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The cancel is not understood.");
+        const reason = cleanText(body.reason).trim();
+        const bad = checkReason(reason);
+        if (bad) {
+          const text = bad.message;
+          return fail(400, "bad_reason", `${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
+        }
+        const { sessions } = await api.sessions();
+        const run = sessions.find((s) => s.id === runId);
+        if (!run) return fail(404, "unknown_run", "There is no such run.");
+        if (run.status !== "running" && run.status !== "waiting") {
+          return fail(
+            409,
+            "run_finished",
+            run.status === "unreadable"
+              ? "This run cannot be read, so it cannot be canceled here."
+              : `This run has already ${run.status === "done" ? "completed" : run.status}; only a running or paused run can be canceled.`,
+          );
+        }
+        const now = clock();
+        for (const [k, f] of cancelFlows) if (now - f.at > CANCEL_FLOW_MS) cancelFlows.delete(k);
+        const flow = nextFlow++;
+        cancelFlows.set(flow, { device: device.id, runId, reason, at: now });
+        return json(200, { ok: true, flow, task: run.taskKey ?? null });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/cancel/decide": {
+        if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
+        const body = parse(decideBody, request.body);
+        if (!body) return fail(400, "bad_request", "The cancel is not understood.");
+        const checked = cancelFlows.get(body.flow);
+        cancelFlows.delete(body.flow);
+        if (
+          !checked ||
+          checked.device !== device.id ||
+          checked.runId !== runId ||
+          clock() - checked.at > CANCEL_FLOW_MS
+        ) {
+          return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
+        }
+        const outcome = await api.cancel(runId, checked.reason);
+        audit(
+          `device ${device.id} "${device.name}": cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
+        if (!outcome.ok) return fail(409, outcome.code, redact(outcome.message));
+        return json(200, {
+          ok: true,
+          answer: {
+            ...outcome,
+            agents_left: outcome.agents_left.map(redact),
+            notes: outcome.notes.map(redact),
+          },
+        });
+      }
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+}
+
+// ── the handler ─────────────────────────────────────────────────────────────
+
+/** The routes this handler answers itself; the streams and the MCP endpoints are the socket's (`server.ts`). */
+export const HANDLED: ReadonlySet<RouteKey> = new Set(
+  SCOPE.map(routeKey).filter((k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k)),
+);
+
+/** One project as a request is answered for it. */
+export interface ServedProject {
+  id: string;
+  api: WebApi;
+  redact: (text: string) => string;
+}
+
+export type Gate =
+  | {
+      ok: true;
+      key: RouteKey;
+      params: Record<string, string>;
+      device?: Device;
+      project?: ServedProject;
+    }
+  | { ok: false; response: WebResponse };
+
+export interface Handler {
+  handle(request: WebRequest): Promise<WebResponse>;
+  /**
+   * Who may make a request and for which project, before anything is read: the route, the Origin and the
+   * JSON of a write, the device, the project. The event streams pass through it too.
+   */
+  gate(request: WebRequest): Promise<Gate>;
+  /** The device a request comes from, or nothing: what the event stream checks too. */
+  authenticate(headers: WebRequest["headers"]): Promise<Device | undefined>;
+  /** Drops what a project's routes keep (checks asked for): its runtime was rebuilt or removed. */
+  forget(projectId: string): void;
+}
+
+const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
+const TOKEN_IS_NO_DEVICE =
+  "A token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
+
+export function createHandler(options: HandlerOptions): Handler {
+  const { source, devices, assets } = options;
+  const clock = options.clock ?? Date.now;
+  const failures = new Map<string, { count: number; until: number }>();
+  let failuresAll = { count: 0, until: 0 };
+  const routes = new Map<string, { api: WebApi; run: ProjectRoute }>();
+
   const authenticate = (headers: WebRequest["headers"]) =>
     devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
 
@@ -435,21 +873,21 @@ export function createHandler(options: HandlerOptions): Handler {
   const cookie = (value: string, maxAge: number) =>
     `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${options.secureCookie ? "; Secure" : ""}`;
 
-  const statics = (path: string): WebResponse | undefined => {
+  const statics = (key: RouteKey): WebResponse | undefined => {
     const cache = { "cache-control": "no-cache" };
-    switch (path) {
-      case "/":
-      case "/index.html":
+    switch (key) {
+      case "GET /":
+      case "GET /index.html":
         return respond(200, "text/html; charset=utf-8", assets.html, cache);
-      case "/app.js":
+      case "GET /app.js":
         return respond(200, "text/javascript; charset=utf-8", assets.js, cache);
-      case "/app.css":
+      case "GET /app.css":
         return respond(200, "text/css; charset=utf-8", assets.css, cache);
-      case "/manifest.webmanifest":
+      case "GET /manifest.webmanifest":
         return respond(200, "application/manifest+json", MANIFEST, cache);
-      case "/icon.svg":
+      case "GET /icon.svg":
         return respond(200, "image/svg+xml", ICON, cache);
-      case "/healthz":
+      case "GET /healthz":
         return respond(200, "text/plain; charset=utf-8", "ok\n", { "cache-control": "no-store" });
       default:
         return undefined;
@@ -479,407 +917,140 @@ export function createHandler(options: HandlerOptions): Handler {
     );
   };
 
-  const tasks_ = async (
-    request: WebRequest,
-    device: Device,
-    parts: string[],
-  ): Promise<WebResponse> => {
-    const { method } = request;
-    const key = parts[1];
-    if (!api.tasks || !api.task) return fail(404, "tasks_off", "This server reads no tasks.");
-    if (key === undefined && method === "GET") {
-      return json(200, { ok: true, tasks: redactTasks(await api.tasks(), redact) });
-    }
-    if (key === undefined && method === "POST") {
-      if (!api.createTask) return fail(403, "read_only", "Tasks cannot be created here.");
-      const body = parse(newTaskBody, request.body);
-      if (!body) return fail(400, "bad_request", "The task is not understood.");
-      const title = cleanLine(body.title);
-      const text = body.body === undefined ? "" : cleanText(body.body).trim();
-      const parent = body.parent === undefined ? "" : cleanLine(body.parent);
-      if (title === "") return fail(400, "bad_request", "A task needs a title.");
-      const made = await api.createTask({
-        title,
-        ...(text === "" ? {} : { body: text }),
-        ...(body.priority === undefined ? {} : { priority: body.priority }),
-        ...(parent === "" ? {} : { parent }),
-      });
-      options.audit(`device ${device.id} created task ${made.key}`);
-      return json(200, { ok: true, key: made.key });
-    }
-    if (key === undefined || !TASK_KEY.test(key)) return fail(400, "bad_request", "Which task?");
-    if (parts[2] === undefined && method === "GET") {
-      return json(200, { ok: true, task: redactCard(await api.task(key), redact) });
-    }
-    if (parts[2] === "comments" && method === "POST") {
-      if (!api.addTaskComment) return fail(403, "read_only", "Comments cannot be written here.");
-      const body = parse(taskCommentBody, request.body);
-      if (!body) return fail(400, "bad_request", "The comment is not understood.");
-      const text = cleanText(body.text).trim();
-      if (text === "") return fail(400, "bad_request", "The comment is empty.");
-      await api.addTaskComment(key, text);
-      options.audit(`device ${device.id} commented on task ${key}`);
-      return json(200, { ok: true });
-    }
-    if (parts[2] === "start" && method === "POST") {
-      const start = api.startTask;
-      if (!start) return fail(403, "read_only", "Tasks cannot be started here.");
-      const body = parse(startBody, request.body);
-      if (!body) return fail(400, "bad_request", "The request is not understood.");
-      try {
-        if (body.flow === undefined) {
-          const checked = await start.check(key);
-          if (!checked.ok) {
-            return json(200, { ok: true, step: "done", result: redactStart(checked.result) });
-          }
-          const flow = nextFlow++;
-          const warnings = checked.warnings.map((w) => w.why);
-          remember(flow, {
-            kind: "start",
-            device: device.id,
-            key,
-            warnings,
-            ...(checked.engines === undefined ? {} : { engines: checked.engines }),
-            at: clock(),
-          });
-          return json(200, {
-            ok: true,
-            step: "confirm",
-            flow,
-            pipelines: checked.pipelines,
-            ...(checked.engines === undefined ? {} : { engines: checked.engines }),
-            warnings: checked.warnings.map((w) => ({ ...w, reason: redact(w.reason) })),
-            ...(checked.note === undefined ? {} : { note: redact(checked.note) }),
-          });
-        }
-        const asked = actions.get(body.flow);
-        actions.delete(body.flow);
-        if (asked?.kind !== "start" || asked.device !== device.id || asked.key !== key) {
-          return fail(409, "not_checked", "Nothing was asked for this start; look again.");
-        }
-        if (body.engine !== undefined && !(asked.engines ?? []).includes(body.engine)) {
-          return fail(400, "bad_engine", `${body.engine} was not offered for this start.`);
-        }
-        const result = await start.start({
-          key,
-          ...(body.pipeline === undefined ? {} : { pipeline: body.pipeline }),
-          ...(body.engine === undefined ? {} : { engine: body.engine }),
-          force: asked.warnings,
-        });
-        options.audit(
-          result.status === "started"
-            ? `device ${device.id} started ${key} (run ${result.run_id})`
-            : `device ${device.id} tried to start ${key}: refused (${result.why})`,
-        );
-        return json(200, { ok: true, step: "done", result: redactStart(result) });
-      } catch (error) {
-        if (error instanceof KodelError && error.code === "TASK_NOT_FOUND") {
-          return fail(404, "not_found", "There is no such task.");
-        }
-        if (error instanceof KodelError && error.code === "INVALID_ARGUMENTS") {
-          return fail(400, "bad_pipeline", redact(error.message));
-        }
-        throw error;
-      }
-    }
-    return fail(404, "not_found", "No such thing.");
+  const routesOf = (project: ServedProject): ProjectRoute => {
+    const kept = routes.get(project.id);
+    if (kept && kept.api === project.api) return kept.run;
+    const run = projectRoutes(
+      project.api,
+      project.redact,
+      (line) => options.audit(line, project.id),
+      clock,
+      project.id,
+    );
+    routes.set(project.id, { api: project.api, run });
+    return run;
   };
 
-  const api_ = async (
-    request: WebRequest,
-    device: Device,
-    parts: string[],
-  ): Promise<WebResponse> => {
-    const { method } = request;
-    if (parts[0] === "me" && method === "GET") {
-      return json(200, {
-        ok: true,
-        device,
-        project: api.project,
-        source: api.source,
-        canDecide: api.decide !== undefined,
-        canComment: api.addComment !== undefined,
-        canAsk: api.ask !== undefined,
-        canTasks: api.tasks !== undefined,
-        canCommentTask: api.addTaskComment !== undefined,
-        canCreateTask: api.createTask !== undefined,
-        canCancel: api.cancel !== undefined,
-        canStartTask: api.startTask !== undefined,
-        canStopAgent: api.stopAgent !== undefined,
-        canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
-      });
-    }
-    if (parts[0] === "logout" && method === "POST") {
-      await devices.revoke(device.id);
-      options.audit(`device ${device.id} "${device.name}" forgot itself`);
-      return json(200, { ok: true }, { "set-cookie": cookie("", 0) });
-    }
-    if (parts[0] === "sessions" && method === "GET" && parts.length === 1) {
-      const loaded = await api.sessions();
-      return json(200, { ok: true, sessions: loaded.sessions, proposals: loaded.proposals });
-    }
-    if (parts[0] === "tasks") return await tasks_(request, device, parts);
-    if (parts[0] !== "runs" || parts[1] === undefined) {
-      return fail(404, "not_found", "No such thing.");
-    }
-    const runId = parts[1];
-    const what = parts[2];
-    if (what === "detail" && method === "GET") {
-      const kind = request.query.get("kind");
-      const node = request.query.get("node");
-      const pick: DecisionRef | undefined =
-        (kind === "gate" || kind === "pause") && node
-          ? { kind, node, prompt: "", command: "" }
-          : undefined;
-      const detail = await api.detail(runId, pick);
-      return detail
-        ? json(200, { ok: true, detail })
-        : fail(404, "not_found", "This run has nothing to show.");
-    }
-    if (what === "ask" && method === "GET") {
-      if (!api.askThread) return fail(403, "ask_off", "Questions are off for this project.");
-      return json(200, { ok: true, thread: await api.askThread(runId) });
-    }
-    if (what === "ask" && method === "POST") {
-      if (!api.ask) return fail(403, "ask_off", "Questions are off for this project.");
-      const body = parse(askBody, request.body);
-      if (!body) return fail(400, "bad_request", "The question is not understood.");
-      try {
-        const question = body.question ?? "";
-        const refs = (body.refs ?? []).map((r) => ({
-          place: r.place,
-          code: r.code,
-          note: r.note ?? "",
-        }));
-        const thread = await api.ask(runId, question, refs);
-        options.audit(
-          `device ${device.id} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
-        );
-        return json(200, { ok: true, thread });
-      } catch (error) {
-        if (error instanceof AskError) {
-          return fail(error.code === "bad_question" ? 400 : 409, error.code, error.message);
-        }
-        throw error;
+  const inbox = async (): Promise<WebResponse> => {
+    const entries: Record<string, unknown>[] = [];
+    for (const view of source.projects()) {
+      // AC-27: that the node starts and resumes agents in a project is in the list as long as it does.
+      if (view.serving_since !== undefined) {
+        entries.push({
+          project: view.id,
+          kind: "node_serving",
+          since: view.serving_since,
+          title: `the node starts and resumes agents here since ${new Date(view.serving_since).toISOString()}`,
+        });
+      }
+      const project = source.project(view.id);
+      if (!project) continue;
+      const found = await project.inbox().catch(() => []);
+      for (const entry of found) {
+        entries.push({ project: view.id, ...redactAll(entry, project.redact) });
       }
     }
-    if (what === "diff" && method === "GET") {
-      const path = request.query.get("path");
-      if (!path) return fail(400, "bad_request", "Which file?");
-      return json(200, { ok: true, diff: diffRows(path, await api.diff(runId, path), redact) });
+    return json(200, { ok: true, entries });
+  };
+
+  const gate = async (request: WebRequest): Promise<Gate> => {
+    const match = matchRoute(request.method, request.path);
+    if (!match.found) {
+      if (/^\/v\d+(\/|$)/.test(request.path) && !/^\/v1(\/|$)/.test(request.path)) {
+        return {
+          ok: false,
+          response: fail(404, "unknown_api_version", "This node serves API version 1 (/v1/...)."),
+        };
+      }
+      if (request.path.startsWith("/v1/")) {
+        return {
+          ok: false,
+          response:
+            match.status === 405
+              ? fail(405, "method_not_allowed", "This path does not take that method.")
+              : fail(404, "not_found", "No such thing."),
+        };
+      }
+      return { ok: false, response: respond(404, "text/plain; charset=utf-8", "not found\n") };
     }
-    if (what === "comments" && method === "POST") {
-      if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");
-      const body = parse(commentBody, request.body);
-      if (!body) return fail(400, "bad_request", "The comment is not understood.");
-      await api.addComment(runId, body.node, body.attempt, {
-        severity: body.severity,
-        location: body.location,
-        description: body.description,
-      });
-      options.audit(`device ${device.id} commented on ${runId} ${body.node}#${body.attempt}`);
-      return json(200, { ok: true });
+    const { route, key, params } = match;
+    if (route.auth === "token") return { ok: true, key, params };
+    const isStatic = route.auth === "none" && key !== "POST /v1/pair";
+    if (isStatic) return { ok: true, key, params };
+    // A token is for the MCP endpoint only: carried anywhere else it opens nothing.
+    if (/^Bearer\s/i.test(request.headers.authorization ?? "")) {
+      return { ok: false, response: fail(401, "not_paired", TOKEN_IS_NO_DEVICE) };
     }
-    if (what === "comments" && method === "DELETE") {
-      if (!api.deleteComment) return fail(403, "read_only", "Comments cannot be written here.");
-      const body = parse(deleteCommentBody, request.body);
-      if (!body) return fail(400, "bad_request", "Which comment?");
-      await api.deleteComment(runId, body.node, body.attempt, body.index);
-      options.audit(
-        `device ${device.id} removed a comment on ${runId} ${body.node}#${body.attempt}`,
-      );
-      return json(200, { ok: true });
+    if (route.method !== "GET") {
+      if (!sameOrigin(request)) {
+        return {
+          ok: false,
+          response: fail(403, "foreign_origin", "Requests from other sites are refused."),
+        };
+      }
+      if (!(request.headers["content-type"] ?? "").startsWith("application/json")) {
+        return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
+      }
     }
-    if (what === "check" && method === "POST") {
-      if (!api.check) return fail(403, "read_only", "Decisions cannot be made here.");
-      const body = parse(checkBody, request.body);
-      if (!body) return fail(400, "bad_request", "The decision is not understood.");
-      const flow = nextFlow++;
-      const decision: DecisionRequest = {
-        flow,
-        ref: body.ref as DecisionRef,
-        decision: body.decision,
-        ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
+    if (route.auth === "none") return { ok: true, key, params };
+    const device = await authenticate(request.headers);
+    if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
+    if (params.id === undefined) return { ok: true, key, params, device };
+    const found = source.project(params.id);
+    if (!found) {
+      return {
+        ok: false,
+        response: fail(404, "unknown_project", "No project is served under this id."),
       };
-      const result = await api.check(runId, decision);
-      if (result.ok) {
-        flows.set(flow, { device: device.id, runId, request: decision, at: clock() });
-        for (const [key, f] of flows) if (clock() - f.at > 30 * 60_000) flows.delete(key);
-      }
-      return json(200, { ok: true, flow, result });
     }
-    if (what === "stop-agent" && method === "POST") {
-      const stop = api.stopAgent;
-      if (!stop) return fail(403, "read_only", "Agents cannot be stopped here.");
-      const body = parse(stopBody, request.body);
-      if (!body) return fail(400, "bad_request", "The request is not understood.");
-      if (body.flow === undefined) {
-        const flow = nextFlow++;
-        remember(flow, { kind: "stop", device: device.id, runId, at: clock() });
-        return json(200, { ok: true, step: "confirm", flow });
-      }
-      const asked = actions.get(body.flow);
-      actions.delete(body.flow);
-      if (asked?.kind !== "stop" || asked.device !== device.id || asked.runId !== runId) {
-        return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
-      }
-      const result = await stop(runId);
-      options.audit(
-        result.status === "stopped"
-          ? `device ${device.id} stopped the agent of ${runId}`
-          : `device ${device.id} tried to stop the agent of ${runId}: refused (${result.why})`,
-      );
-      return json(200, { ok: true, step: "done", result: redactStop(result) });
-    }
-    if (what === "agent" && parts[3] === undefined && method === "GET") {
-      const agent = api.agentSession ? await api.agentSession(runId) : undefined;
-      return agent
-        ? json(200, { ok: true, agentSession: agent })
-        : fail(404, "no_agent", "This run has no agent driven over its engine's protocol.");
-    }
-    if (what === "agent" && parts[3] === "interrupt" && method === "POST") {
-      const interrupt = api.agentInterrupt;
-      if (!interrupt) return fail(403, "read_only", "The agent cannot be interrupted here.");
-      const done = await interrupt(runId);
-      if (!done.ok) return fail(409, "not_running", redact(done.reason));
-      options.audit(`device ${device.id} interrupted the agent of ${runId}`);
-      return json(200, { ok: true });
-    }
-    if (what === "agent" && parts[3] === "send" && method === "POST") {
-      const send = api.agentSend;
-      if (!send) return fail(403, "read_only", "Messages cannot be sent to the agent here.");
-      const body = parse(agentSendBody, request.body);
-      if (!body) {
-        return fail(
-          400,
-          "bad_request",
-          `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
-        );
-      }
-      if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
-      const done = await send(runId, body.text);
-      if (!done.ok) return fail(409, "not_running", redact(done.reason));
-      // The words stay out of the log: only who, to which run, and how long.
-      options.audit(
-        `device ${device.id} sent a message to the agent of ${runId} (${body.text.length} characters)`,
-      );
-      return json(200, { ok: true });
-    }
-    if (what === "decide" && method === "POST") {
-      if (!api.decide) return fail(403, "read_only", "Decisions cannot be made here.");
-      const body = parse(decideBody, request.body);
-      if (!body) return fail(400, "bad_request", "The decision is not understood.");
-      const checked = flows.get(body.flow);
-      flows.delete(body.flow);
-      if (!checked || checked.device !== device.id || checked.runId !== runId) {
-        return fail(409, "not_checked", "Nothing was checked for this decision; look again.");
-      }
-      const outcome = await api.decide(runId, checked.request);
-      const { decision, ref } = checked.request;
-      options.audit(
-        `device ${device.id} "${device.name}": ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
-      );
-      return json(200, { ok: true, outcome });
-    }
-    if (what === "cancel" && method === "POST" && parts[3] === "check") {
-      if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
-      const body = parse(cancelCheckBody, request.body);
-      if (!body) return fail(400, "bad_request", "The cancel is not understood.");
-      const reason = cleanText(body.reason).trim();
-      const bad = checkReason(reason);
-      if (bad) {
-        const text = bad.message;
-        return fail(400, "bad_reason", `${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
-      }
-      const { sessions } = await api.sessions();
-      const run = sessions.find((s) => s.id === runId);
-      if (!run) return fail(404, "unknown_run", "There is no such run.");
-      if (run.status !== "running" && run.status !== "waiting") {
-        return fail(
-          409,
-          "run_finished",
-          run.status === "unreadable"
-            ? "This run cannot be read, so it cannot be canceled here."
-            : `This run has already ${run.status === "done" ? "completed" : run.status}; only a running or paused run can be canceled.`,
-        );
-      }
-      const now = clock();
-      for (const [key, f] of cancelFlows) if (now - f.at > CANCEL_FLOW_MS) cancelFlows.delete(key);
-      const flow = nextFlow++;
-      cancelFlows.set(flow, { device: device.id, runId, reason, at: now });
-      return json(200, { ok: true, flow, task: run.taskKey ?? null });
-    }
-    if (what === "cancel" && method === "POST" && parts[3] === "decide") {
-      if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
-      const body = parse(decideBody, request.body);
-      if (!body) return fail(400, "bad_request", "The cancel is not understood.");
-      const checked = cancelFlows.get(body.flow);
-      cancelFlows.delete(body.flow);
-      if (
-        !checked ||
-        checked.device !== device.id ||
-        checked.runId !== runId ||
-        clock() - checked.at > CANCEL_FLOW_MS
-      ) {
-        return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
-      }
-      const outcome = await api.cancel(runId, checked.reason);
-      options.audit(
-        `device ${device.id} "${device.name}": cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
-      );
-      if (!outcome.ok) return fail(409, outcome.code, outcome.message);
-      return json(200, {
-        ok: true,
-        answer: {
-          ...outcome,
-          agents_left: outcome.agents_left.map(redact),
-          notes: outcome.notes.map(redact),
-        },
-      });
-    }
-    return fail(404, "not_found", "No such thing.");
+    return {
+      ok: true,
+      key,
+      params,
+      device,
+      project: { id: params.id, api: found.api, redact: found.redact },
+    };
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
+    // The project the request is for, once known: an error of its routes is redacted by its own rules too.
+    let own: ((text: string) => string) | undefined;
     try {
-      if (request.method === "GET" || request.method === "HEAD") {
-        const found = statics(request.path);
-        if (found) return found;
+      const passed = await gate(request);
+      if (!passed.ok) return passed.response;
+      const { key, params, device, project } = passed;
+      const found = statics(key);
+      if (found) return found;
+      if (key === "POST /v1/pair") return await pair(request);
+      if (!HANDLED.has(key)) {
+        return fail(400, "stream_only", "This path is served as a stream by the node.");
       }
-      if (!request.path.startsWith("/api/")) {
-        return respond(404, "text/plain; charset=utf-8", "not found\n");
+      if (!device) return fail(401, "not_paired", NOT_PAIRED);
+      switch (key) {
+        case "GET /v1/node":
+          return json(200, { ok: true, node: source.node() });
+        case "GET /v1/projects":
+          return json(200, { ok: true, projects: projectViews(source) });
+        case "GET /v1/inbox":
+          return await inbox();
       }
-      const parts = request.path
-        .slice("/api/".length)
-        .split("/")
-        .map((p) => {
-          try {
-            return decodeURIComponent(p);
-          } catch {
-            return "";
-          }
-        });
-      const writes = request.method !== "GET" && request.method !== "HEAD";
-      if (writes) {
-        if (!sameOrigin(request)) {
-          return fail(403, "foreign_origin", "Requests from other sites are refused.");
-        }
-        if (!(request.headers["content-type"] ?? "").startsWith("application/json")) {
-          return fail(415, "not_json", "Requests are sent as JSON.");
-        }
-      }
-      if (parts[0] === "pair" && request.method === "POST") return await pair(request);
-      const device = await authenticate(request.headers);
-      if (!device) {
-        return fail(401, "not_paired", "This device is not paired. Run `kodel web pair`.");
-      }
-      return await api_(request, device, parts);
+      if (!project) return fail(404, "unknown_project", "No project is served under this id.");
+      own = project.redact;
+      return await routesOf(project)(key, request, device, params);
     } catch (error) {
-      return fail(500, "failed", messageOf(error));
+      const text = messageOf(error);
+      return fail(500, "failed", redactText(own === undefined ? text : own(text)));
     }
   };
 
-  return { handle, authenticate };
+  return {
+    handle,
+    gate,
+    authenticate,
+    forget: (projectId) => {
+      routes.delete(projectId);
+    },
+  };
 }
 
 const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1d2433"/><path d="M20 16v32M20 32l16-16M26 27l14 21" stroke="#7dd3a8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;

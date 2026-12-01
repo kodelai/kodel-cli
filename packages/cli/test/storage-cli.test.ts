@@ -581,6 +581,9 @@ describe("the place is never built by hand", () => {
     const exceptions: { file: string; contains: string }[] = [
       { file: "packages/pipeline-core/src/mcp/tools.ts", contains: ".kodel/runs" },
       { file: "packages/cli/src/elicit.ts", contains: ".kodel/runs/" },
+      // Addresses of the node's API (TASK-JEGN), not folders: `/v1/projects/{id}/runs`.
+      { file: "packages/cli/src/web/scope.ts", contains: "${P}/runs" },
+      { file: "packages/cli/src/web/app/api.ts", contains: "${PROJECT_API()}/runs" },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

@@ -12,6 +12,7 @@ import type { CardSlot, NewTaskInput, TasksLoad } from "../../tui/tasks-load";
 import type { AgentView } from "../agent";
 import type { AskRef, AskThread } from "../ask";
 import type { WebCancelOutcome, WebDiff } from "../handler";
+import type { InboxView, ProjectView } from "./projects";
 
 export interface Me {
   device: { id: string; name: string };
@@ -84,19 +85,30 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
-/** The API of one run; a URL, not a place on disk. */
-const RUNS_API = "/api/runs";
-const TASKS_API = "/api/tasks";
-const run = (id: string) => `${RUNS_API}/${encodeURIComponent(id)}`;
+/** The project the page has open: every call below but the node's own is about it. */
+let current = "";
+export const setProject = (id: string) => {
+  current = id;
+};
+export const currentProject = () => current;
+
+/** The API of the open project, and of one of its runs; URLs, not places on disk. */
+const PROJECT_API = () => `/v1/projects/${encodeURIComponent(current)}`;
+const TASKS_API = () => `${PROJECT_API()}/tasks`;
+const run = (id: string) => `${PROJECT_API()}/runs/${encodeURIComponent(id)}`;
+
+/** The node's event stream: `runs` of every project, and `node` when the projects change. */
+export const EVENTS_URL = "/v1/events";
 
 export const api = {
-  me: () => call<Me & { ok: true }>("GET", "/api/me"),
-  pair: (code: string, name: string) => call<{ ok: true }>("POST", "/api/pair", { code, name }),
-  logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
-  sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", "/api/sessions"),
+  projects: () => call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
+  inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
+  me: () => call<Me & { ok: true }>("GET", `${PROJECT_API()}/me`),
+  pair: (code: string, name: string) => call<{ ok: true }>("POST", "/v1/pair", { code, name }),
+  sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${PROJECT_API()}/runs`),
   detail: (id: string, pick?: DecisionRef) => {
     const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
-    return call<{ detail: GateDetail }>("GET", `${run(id)}/detail${q}`).then((r) => r.detail);
+    return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
   },
   diff: (id: string, path: string) =>
     call<{ diff: WebDiff }>("GET", `${run(id)}/diff?path=${encodeURIComponent(path)}`).then(
@@ -112,18 +124,20 @@ export const api = {
     decision: "approve" | "reject" | "resume",
     reason?: string,
   ) =>
-    call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/check`, {
+    call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/decisions/check`, {
       ref,
       decision,
       ...(reason === undefined ? {} : { reason }),
     }),
-  tasks: () => call<{ tasks: TasksLoad }>("GET", TASKS_API).then((r) => r.tasks),
+  tasks: () => call<{ tasks: TasksLoad }>("GET", TASKS_API()).then((r) => r.tasks),
   task: (key: string) =>
-    call<{ task: CardSlot }>("GET", `${TASKS_API}/${encodeURIComponent(key)}`).then((r) => r.task),
+    call<{ task: CardSlot }>("GET", `${TASKS_API()}/${encodeURIComponent(key)}`).then(
+      (r) => r.task,
+    ),
   commentTask: (key: string, text: string) =>
-    call<{ ok: true }>("POST", `${TASKS_API}/${encodeURIComponent(key)}/comments`, { text }),
+    call<{ ok: true }>("POST", `${TASKS_API()}/${encodeURIComponent(key)}/comments`, { text }),
   createTask: (input: NewTaskInput) =>
-    call<{ key: string }>("POST", TASKS_API, input).then((r) => r.key),
+    call<{ key: string }>("POST", TASKS_API(), input).then((r) => r.key),
   askThread: (id: string) =>
     call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
   ask: (id: string, question: string, refs: AskRef[] = []) =>
@@ -137,13 +151,13 @@ export const api = {
   startTask: (key: string, body: { pipeline?: string; engine?: string; flow?: number }) =>
     call<ActionAnswer<StartResultView>>(
       "POST",
-      `${TASKS_API}/${encodeURIComponent(key)}/start`,
+      `${TASKS_API()}/${encodeURIComponent(key)}/start`,
       body,
     ),
   stopAgent: (id: string, flow?: number) =>
     call<ActionAnswer<StopResultView>>(
       "POST",
-      `${run(id)}/stop-agent`,
+      `${run(id)}/agent/stop`,
       flow === undefined ? {} : { flow },
     ),
   /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
@@ -155,7 +169,7 @@ export const api = {
   agentSend: (id: string, text: string) =>
     call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
   decide: (id: string, flow: number) =>
-    call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decide`, { flow }).then(
+    call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decisions`, { flow }).then(
       (r) => r.outcome,
     ),
 };

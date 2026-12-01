@@ -15,6 +15,7 @@ export * from "./host";
 export * from "./inbox-facts";
 export * from "./integrity";
 export * from "./manager";
+export * from "./node";
 export * from "./pipeline-host";
 export * from "./process-group";
 export * from "./process-table";

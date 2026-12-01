@@ -1,6 +1,7 @@
 /**
- * `kodel web --mcp`: the manager's tools over Streamable HTTP at `/mcp`, for an MCP client on another
- * machine (T-44). A call carries a token a person made at a terminal (`Authorization: Bearer ...`); a
+ * The node's `--mcp`: the manager's tools over Streamable HTTP, one endpoint per project
+ * (`/v1/projects/<id>/mcp`, and `/mcp` while one project is served), for an MCP client on another
+ * machine (T-44, TASK-JEGN). A call carries a token a person made at a terminal (`Authorization: Bearer ...`); a
  * session belongs to the token that opened it and no other; a session left alone is closed. The server
  * a session gets serves the manager role, read-only when the token is: a client that is not on this
  * machine works no run.
@@ -21,6 +22,58 @@ const IDLE_MS = 30 * 60_000;
 /** Wrong tokens tolerated from one address in a minute before it is told to wait. */
 const FAILURES_PER_MINUTE = 10;
 
+export interface McpGateOptions {
+  tokens: TokenStore;
+  /** Whether a browser page at `origin` may call; a client that sends no Origin is not a page. */
+  originAllowed(origin: string, host: string | undefined): boolean;
+  clock?: () => number;
+}
+
+/**
+ * Who may call an MCP endpoint at all: a page of this server or no page, an address that has not sent
+ * too many wrong tokens, and a token. It answers the refusal itself; the node asks it before it looks
+ * for the project, so an address learns nothing of the projects without a token.
+ */
+export interface McpGate {
+  check(req: IncomingMessage, res: ServerResponse): Promise<McpToken | undefined>;
+}
+
+export function createMcpGate(options: McpGateOptions): McpGate {
+  const clock = options.clock ?? Date.now;
+  const failures = new Map<string, number[]>();
+  return {
+    async check(req, res) {
+      const origin = header(req, "origin");
+      if (origin !== undefined && !options.originAllowed(origin, header(req, "host"))) {
+        refuse(res, 403, "Requests from other sites are refused.");
+        return undefined;
+      }
+      const ip = clientAddress(req);
+      const now = clock();
+      const failed = (failures.get(ip) ?? []).filter((t) => now - t < 60_000);
+      if (failed.length >= FAILURES_PER_MINUTE) {
+        refuse(res, 429, "Too many wrong tokens; wait a minute.", { "retry-after": "60" });
+        return undefined;
+      }
+      const bearer = /^Bearer\s+(\S+)$/i.exec(header(req, "authorization") ?? "")?.[1];
+      const token = await options.tokens.verify(bearer).catch(() => undefined);
+      if (!token) {
+        failures.set(ip, [...failed, now]);
+        if (failures.size > 1_000) {
+          for (const [k, times] of failures) {
+            if (times.every((t) => now - t >= 60_000)) failures.delete(k);
+          }
+        }
+        refuse(res, 401, "A token from `kodel web token add` is needed.", {
+          "www-authenticate": 'Bearer realm="kodel"',
+        });
+        return undefined;
+      }
+      return token;
+    },
+  };
+}
+
 export interface McpEndpointOptions {
   tokens: TokenStore;
   /** A new server for one session of a token. */
@@ -36,9 +89,15 @@ export interface McpEndpointOptions {
 }
 
 export interface McpEndpoint {
-  handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
+  /** A call; with `token`, the caller's gate has checked the Origin and the token already. */
+  handle(req: IncomingMessage, res: ServerResponse, token?: McpToken): Promise<void>;
   /** How many sessions are open. */
   size(): number;
+  /**
+   * Takes no new call; the calls in flight get their answers for at most `drainMs`, then every session
+   * closes (a client initializes again, at the endpoint that replaced this one).
+   */
+  retire(drainMs: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -125,7 +184,10 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
   const maxSessions = options.maxSessions ?? MAX_SESSIONS;
   const idleMs = options.idleMs ?? IDLE_MS;
   const sessions = new Map<string, Session>();
-  const failures = new Map<string, number[]>();
+  const gate = createMcpGate(options);
+  /** The calls being answered (a GET is a stream the client keeps open, not a call). */
+  let inflight = 0;
+  let retired = false;
 
   const end = async (id: string) => {
     const s = sessions.get(id);
@@ -148,36 +210,27 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
     for (const [id, s] of sessions) {
       if (now - s.lastAt > idleMs || (live !== undefined && !live.has(s.token.id))) await end(id);
     }
-    for (const [ip, times] of failures) {
-      const recent = times.filter((t) => now - t < 60_000);
-      if (recent.length === 0) failures.delete(ip);
-      else failures.set(ip, recent);
-    }
   };
   const timer = setInterval(() => void sweep(), options.sweepMs ?? 60_000);
   timer.unref?.();
 
-  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const origin = header(req, "origin");
-    if (origin !== undefined && !options.originAllowed(origin, header(req, "host"))) {
-      refuse(res, 403, "Requests from other sites are refused.");
+  const handle = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    checked?: McpToken,
+  ): Promise<void> => {
+    const token = checked ?? (await gate.check(req, res));
+    if (!token) return;
+    if (retired) {
+      refuse(res, 404, "No such session; connect again.");
       return;
     }
-    const ip = clientAddress(req);
     const now = clock();
-    const failed = (failures.get(ip) ?? []).filter((t) => now - t < 60_000);
-    if (failed.length >= FAILURES_PER_MINUTE) {
-      refuse(res, 429, "Too many wrong tokens; wait a minute.", { "retry-after": "60" });
-      return;
-    }
-    const bearer = /^Bearer\s+(\S+)$/i.exec(header(req, "authorization") ?? "")?.[1];
-    const token = await options.tokens.verify(bearer).catch(() => undefined);
-    if (!token) {
-      failures.set(ip, [...failed, now]);
-      refuse(res, 401, "A token from `kodel web token add` is needed.", {
-        "www-authenticate": 'Bearer realm="kodel"',
+    if (req.method !== "GET") {
+      inflight++;
+      res.once("close", () => {
+        inflight--;
       });
-      return;
     }
 
     let body: unknown;
@@ -242,12 +295,19 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
   };
 
   return {
-    handle: (req, res) =>
-      handle(req, res).catch(() => {
+    handle: (req, res, token) =>
+      handle(req, res, token).catch(() => {
         if (!res.headersSent) refuse(res, 500, "The request failed.");
         else res.end();
       }),
     size: () => sessions.size,
+    async retire(drainMs) {
+      retired = true;
+      const until = Date.now() + drainMs;
+      while (inflight > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
+      clearInterval(timer);
+      for (const id of [...sessions.keys()]) await end(id);
+    },
     async close() {
       clearInterval(timer);
       for (const id of [...sessions.keys()]) await end(id);

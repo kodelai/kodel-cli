@@ -3,9 +3,10 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Session } from "../../tui/session";
-import { ApiError, api, type Me } from "./api";
+import { ApiError, api, EVENTS_URL, type Me, setProject } from "./api";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
+import { groupRuns, type InboxView, type ProjectView, pickProject } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { TaskScreen, TasksTab } from "./tasks";
 import { Modal, Toast } from "./ui";
@@ -17,6 +18,16 @@ type Route =
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "task"; key: string }
   | { kind: "pair"; code: string };
+
+/** The project this device opened last; a page that cannot keep it opens the first one. */
+const PROJECT_KEY = "kodel.project";
+function rememberedProject(): string | undefined {
+  try {
+    return localStorage.getItem(PROJECT_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const TABS: { tab: TabName; label: string; icon: IconName }[] = [
   { tab: "runs", label: "Runs", icon: "inbox" },
@@ -118,7 +129,10 @@ function PairScreen(props: { code?: string; onPaired: () => void }) {
   return (
     <div class="pair">
       <h1>Pair this device</h1>
-      <p>It will open this project's runs and decide on them, until you revoke it.</p>
+      <p>
+        It will open the runs of every project this computer serves and decide on them, until you
+        revoke it.
+      </p>
       <label>
         Device name
         <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
@@ -148,13 +162,18 @@ function App() {
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
   const [me, setMe] = useState<Me | null | undefined>(undefined);
-  const [sessions, setSessions] = useState<Session[] | undefined>();
-  const [proposals, setProposals] = useState(0);
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [project, setCurrent] = useState<string | undefined>();
+  const [runs, setRuns] = useState<ReadonlyMap<string, { sessions: Session[]; proposals: number }>>(
+    new Map(),
+  );
+  const [inbox, setInbox] = useState<InboxView[]>([]);
   const [live, setLive] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<{ text: string; ok: boolean; at: number } | undefined>();
   const [more, setMore] = useState(false);
   const [unreachable, setUnreachable] = useState(false);
+  const [noProject, setNoProject] = useState(false);
 
   const notify = useCallback((text: string, ok: boolean) => {
     setToast({ text, ok, at: Date.now() });
@@ -181,10 +200,32 @@ function App() {
     };
   }, []);
 
+  /** Opens a project: the calls of the page go to it from now on, and the device remembers it. */
+  const choose = useCallback((id: string) => {
+    setProject(id);
+    setCurrent(id);
+    try {
+      localStorage.setItem(PROJECT_KEY, id);
+    } catch {
+      // Remembered for this page only.
+    }
+  }, []);
+
   const whoami = useCallback(() => {
     api
-      .me()
-      .then((m) => {
+      .projects()
+      .then(async (list) => {
+        setProjects(list);
+        const id = pickProject(list, project ?? rememberedProject());
+        if (id === undefined) {
+          setUnreachable(false);
+          setMe(undefined);
+          setNoProject(true);
+          return;
+        }
+        setNoProject(false);
+        choose(id);
+        const m = await api.me();
         setUnreachable(false);
         setMe(m);
       })
@@ -192,8 +233,30 @@ function App() {
         if (e instanceof ApiError && e.status === 401) setMe(null);
         else setUnreachable(true);
       });
-  }, []);
+  }, [project, choose]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once at the start; a switch asks itself
   useEffect(whoami, []);
+
+  const refreshInbox = useCallback(() => {
+    api
+      .inbox()
+      .then(setInbox)
+      .catch(() => undefined);
+  }, []);
+
+  // Another project opened: its flags (what this device may do there) and its runs.
+  useEffect(() => {
+    if (project === undefined || !me) return;
+    api
+      .me()
+      .then(setMe)
+      .catch(() => undefined);
+    api
+      .sessions()
+      .then((r) => setRuns((old) => new Map(old).set(project, r)))
+      .catch(() => undefined);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: only a switch of the project asks again
+  }, [project]);
 
   useLayoutEffect(() => {
     const key = routeKey(route);
@@ -208,33 +271,37 @@ function App() {
     return () => clearInterval(t);
   }, [unreachable, whoami]);
 
+  const signedIn = me !== null && me !== undefined;
   useEffect(() => {
-    if (!me) return;
-    api
-      .sessions()
-      .then((r) => {
-        setSessions(r.sessions);
-        setProposals(r.proposals);
-      })
-      .catch(() => undefined);
-    const events = new EventSource("/api/events");
+    if (!signedIn) return;
+    refreshInbox();
+    const events = new EventSource(EVENTS_URL);
     events.addEventListener("open", () => setLive(true));
     events.addEventListener("error", () => {
       setLive(false);
       // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
       whoami();
     });
-    events.addEventListener("sessions", (e) => {
+    events.addEventListener("runs", (e) => {
       const data = JSON.parse((e as MessageEvent<string>).data) as {
+        project: string;
         sessions: Session[];
         proposals: number;
       };
-      setSessions(data.sessions);
-      setProposals(data.proposals);
+      setRuns((old) =>
+        new Map(old).set(data.project, { sessions: data.sessions, proposals: data.proposals }),
+      );
       setNow(Date.now());
+      refreshInbox();
+    });
+    events.addEventListener("node", (e) => {
+      const data = JSON.parse((e as MessageEvent<string>).data) as { projects: ProjectView[] };
+      setProjects(data.projects);
+      refreshInbox();
     });
     return () => events.close();
-  }, [me, whoami]);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: one stream for as long as the device is in
+  }, [signedIn]);
 
   if (route.kind === "pair" && !me) {
     return <PairScreen code={route.code} onPaired={whoami} />;
@@ -244,7 +311,14 @@ function App() {
       <div class="pair">
         <h1>Can't reach Kodel</h1>
         <p class="muted">
-          Is <code>kodel web</code> running? Trying again…
+          Is <code>kodel daemon</code> running? Trying again…
+        </p>
+      </div>
+    ) : noProject ? (
+      <div class="pair">
+        <h1>No project yet</h1>
+        <p class="muted">
+          On the computer, run <code>kodel project add</code> in a project: the node serves it here.
         </p>
       </div>
     ) : (
@@ -253,7 +327,8 @@ function App() {
   }
   if (me === null) return <PairScreen onPaired={whoami} />;
 
-  const waiting = sessions?.filter((s) => s.status === "waiting").length ?? 0;
+  const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
+  const waiting = inbox.length;
   const tab: TabName = route.kind === "tab" ? route.tab : route.kind === "task" ? "tasks" : "runs";
   document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
 
@@ -286,11 +361,12 @@ function App() {
         <>
           {tab === "runs" ? (
             <RunsTab
-              sessions={sessions}
-              proposals={proposals}
+              groups={groupRuns(projects, runs)}
+              current={me.project}
+              inbox={inbox}
               now={now}
               live={live}
-              project={me.project}
+              onProject={choose}
               onMore={() => setMore(true)}
             />
           ) : tab === "tasks" && me.canTasks ? (
@@ -325,19 +401,12 @@ function App() {
               <span class="muted">sample runs</span>
             </div>
           ) : null}
-          <button
-            type="button"
-            class="sheet-row danger"
-            onClick={async () => {
-              if (!confirm(`Unpair "${me.device.name}"? You will need a new code to come back.`))
-                return;
-              await api.logout().catch(() => undefined);
-              setMore(false);
-              setMe(null);
-            }}
-          >
-            Unpair this device
-          </button>
+          <div class="sheet-row">
+            <span>Unpair</span>
+            <span class="muted">
+              <code>kodel web revoke {me.device.id}</code> on the computer
+            </span>
+          </div>
         </Modal>
       ) : null}
       {toast ? <Toast text={toast.text} ok={toast.ok} /> : null}

@@ -16,6 +16,7 @@ import { webAgent } from "../../packages/cli/src/web/agent";
 import { demoApi } from "../../packages/cli/src/web/command";
 import { DeviceStore } from "../../packages/cli/src/web/devices";
 import { createHandler, type WebApi } from "../../packages/cli/src/web/handler";
+import { fixedSource } from "../../packages/cli/src/web/node-web";
 import { serveLauncherOf, workerServedTools } from "../../packages/cli/src/worker-factory";
 import type { WorkerLauncher } from "../../packages/cli/src/worker-launcher";
 import {
@@ -325,7 +326,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         const devices = new DeviceStore(join(w.state, "web"));
         const audit: string[] = [];
         const web = createHandler({
-          api,
+          source: fixedSource([{ id: "demo", api, redact: (text) => text, inbox: async () => [] }]),
           devices,
           assets: { html: "", js: "", css: "" },
           secureCookie: false,
@@ -339,7 +340,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         const { code } = await devices.createPairing();
         const paired = await web.handle({
           method: "POST",
-          path: "/api/pair",
+          path: "/v1/pair",
           query: new URLSearchParams(),
           headers,
           body: JSON.stringify({ code, name: "phone" }),
@@ -349,7 +350,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         const post = (what: string, body: unknown) =>
           web.handle({
             method: "POST",
-            path: `/api/runs/${run.runId}/agent/${what}`,
+            path: `/v1/projects/demo/runs/${run.runId}/agent/${what}`,
             query: new URLSearchParams(),
             headers: { ...headers, cookie },
             body: JSON.stringify(body),

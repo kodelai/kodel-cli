@@ -18,6 +18,7 @@ import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi, type WebRequest, type WebResponse } from "../src/web/handler";
 import type { WorkerStatus } from "../src/worker-launcher";
 import { FakeLauncher } from "./fake-launcher";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 beforeEach(async () => {
@@ -35,7 +36,7 @@ async function paired(api: WebApi) {
   const devices = new DeviceStore(join(dir, "web"));
   const audit: string[] = [];
   const web = createHandler({
-    api,
+    source: sourceOf([{ api }]),
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
@@ -45,7 +46,7 @@ async function paired(api: WebApi) {
     const { code } = await devices.createPairing();
     const answer = await web.handle({
       method: "POST",
-      path: "/api/pair",
+      path: "/v1/pair",
       query: new URLSearchParams(),
       headers: { host: HOST, origin: `http://${HOST}`, "content-type": "application/json" },
       body: JSON.stringify({ code, name }),
@@ -63,7 +64,7 @@ async function paired(api: WebApi) {
     ): Promise<WebResponse> => {
       const request: WebRequest = {
         method,
-        path,
+        path: at(api.project, path),
         query: new URLSearchParams(),
         headers: {
           host: HOST,
@@ -139,8 +140,8 @@ describe("mstart the web UI's start and stop", () => {
     const f = await fakes();
     const { call, callAs } = await paired(f.api);
     const routes = [
-      ["/api/tasks/T-1/start", {}],
-      [`/api/runs/${RUN}/stop-agent`, {}],
+      ["/tasks/T-1/start", {}],
+      [`/runs/${RUN}/agent/stop`, {}],
     ] as const;
     for (const [path, body] of routes) {
       expect((await call("POST", path, body, { origin: "http://evil.example" })).status).toBe(403);
@@ -157,26 +158,26 @@ describe("mstart the web UI's start and stop", () => {
   test("mstart_web_confirm_and_audit", async () => {
     const f = await fakes();
     const { call, callAs, pair, audit } = await paired(f.api);
-    const first = await call("POST", "/api/tasks/T-1/start", {});
+    const first = await call("POST", "/tasks/T-1/start", {});
     expect(bodyOf(first)).toMatchObject({ step: "confirm", pipelines: ["dev", "docs"] });
     // The first call starts nothing.
     expect(f.starts).toEqual([]);
     const flow = bodyOf(first).flow as number;
     // Another device cannot use the flow; a flow of another task cannot be used either.
     const other = callAs(await pair("tablet"));
-    expect((await other("POST", "/api/tasks/T-1/start", { flow })).status).toBe(409);
-    const second = await call("POST", "/api/tasks/T-2/start", { flow });
+    expect((await other("POST", "/tasks/T-1/start", { flow })).status).toBe(409);
+    const second = await call("POST", "/tasks/T-2/start", { flow });
     expect(second.status).toBe(409);
     expect(f.starts).toEqual([]);
     // A flow is used once, so ask again.
-    const again = bodyOf(await call("POST", "/api/tasks/T-1/start", {})).flow as number;
-    const done = await call("POST", "/api/tasks/T-1/start", { flow: again, pipeline: "docs" });
+    const again = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow as number;
+    const done = await call("POST", "/tasks/T-1/start", { flow: again, pipeline: "docs" });
     expect(bodyOf(done)).toMatchObject({
       step: "done",
       result: { status: "started", run_id: RUN, pipeline: "docs" },
     });
     expect(f.starts).toEqual([{ key: "T-1", pipeline: "docs", force: [] }]);
-    expect((await call("POST", "/api/tasks/T-1/start", { flow: again })).status).toBe(409);
+    expect((await call("POST", "/tasks/T-1/start", { flow: again })).status).toBe(409);
     expect(audit.some((l) => /^device \S+ started T-1 \(run r_0mwwhh8jl_8hsz\)$/.test(l))).toBe(
       true,
     );
@@ -185,18 +186,16 @@ describe("mstart the web UI's start and stop", () => {
   test("mstart_web_stop_confirm_and_audit", async () => {
     const f = await fakes();
     const { call, callAs, pair, audit } = await paired(f.api);
-    const first = bodyOf(await call("POST", `/api/runs/${RUN}/stop-agent`, {}));
+    const first = bodyOf(await call("POST", `/runs/${RUN}/agent/stop`, {}));
     expect(first.step).toBe("confirm");
     expect(f.stops).toEqual([]);
     const other = callAs(await pair("tablet"));
-    expect((await other("POST", `/api/runs/${RUN}/stop-agent`, { flow: first.flow })).status).toBe(
-      409,
-    );
+    expect((await other("POST", `/runs/${RUN}/agent/stop`, { flow: first.flow })).status).toBe(409);
     expect(
-      (await call("POST", "/api/runs/r_0mwwhh8jl_aaaa/stop-agent", { flow: first.flow })).status,
+      (await call("POST", "/runs/r_0mwwhh8jl_aaaa/agent/stop", { flow: first.flow })).status,
     ).toBe(409);
-    const again = bodyOf(await call("POST", `/api/runs/${RUN}/stop-agent`, {})).flow;
-    const done = bodyOf(await call("POST", `/api/runs/${RUN}/stop-agent`, { flow: again }));
+    const again = bodyOf(await call("POST", `/runs/${RUN}/agent/stop`, {})).flow;
+    const done = bodyOf(await call("POST", `/runs/${RUN}/agent/stop`, { flow: again }));
     expect(done).toMatchObject({ step: "done", result: { status: "stopped" } });
     expect(f.stops).toEqual([RUN]);
     expect(audit.some((l) => /^device \S+ stopped the agent of r_0mwwhh8jl_8hsz$/.test(l))).toBe(
@@ -216,7 +215,7 @@ describe("mstart the web UI's start and stop", () => {
       },
     });
     const { call } = await paired(f.api);
-    const first = bodyOf(await call("POST", "/api/tasks/T-1/start", {}));
+    const first = bodyOf(await call("POST", "/tasks/T-1/start", {}));
     expect(first.step).toBe("confirm");
     expect((first.warnings as { why: string }[]).map((w) => w.why)).toEqual(["full", "conflict"]);
     expect(f.starts).toEqual([]);
@@ -231,8 +230,8 @@ describe("mstart the web UI's start and stop", () => {
       },
     });
     const { call } = await paired(f.api);
-    const flow = bodyOf(await call("POST", "/api/tasks/T-1/start", {})).flow;
-    await call("POST", "/api/tasks/T-1/start", { flow, force: ["blocked", "conflict"] });
+    const flow = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow;
+    await call("POST", "/tasks/T-1/start", { flow, force: ["blocked", "conflict"] });
     // Exactly what was shown, whatever the second body says.
     expect(f.starts).toEqual([{ key: "T-1", force: ["full"] }]);
   });
@@ -244,7 +243,7 @@ describe("mstart the web UI's start and stop", () => {
     };
     const f = await fakes({ check: refused });
     const { call } = await paired(f.api);
-    const answer = bodyOf(await call("POST", "/api/tasks/T-1/start", {}));
+    const answer = bodyOf(await call("POST", "/tasks/T-1/start", {}));
     expect(answer).toMatchObject({ step: "done", result: { status: "refused", why: "has_run" } });
     expect(answer.flow).toBeUndefined();
   });
@@ -254,8 +253,8 @@ describe("mstart the web UI's start and stop", () => {
       start: { status: "refused", why: "full", reason: "serve.max_runs is reached" },
     });
     const { call, audit } = await paired(f.api);
-    const flow = bodyOf(await call("POST", "/api/tasks/T-1/start", {})).flow;
-    const done = bodyOf(await call("POST", "/api/tasks/T-1/start", { flow }));
+    const flow = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow;
+    const done = bodyOf(await call("POST", "/tasks/T-1/start", { flow }));
     expect(done).toMatchObject({ step: "done", result: { status: "refused", why: "full" } });
     expect(audit.some((l) => l.includes("started"))).toBe(false);
   });
@@ -271,19 +270,19 @@ describe("mstart the web UI's start and stop", () => {
       },
     };
     const { call } = await paired(f.api);
-    expect((await call("POST", "/api/tasks/T-1/start", {})).status).toBe(404);
+    expect((await call("POST", "/tasks/T-1/start", {})).status).toBe(404);
   });
 
   test("mstart_web_flags_windows_demo", async () => {
     const f = await fakes();
-    const me = async (api: WebApi) => bodyOf(await (await paired(api)).call("GET", "/api/me"));
+    const me = async (api: WebApi) => bodyOf(await (await paired(api)).call("GET", "/me"));
     expect(await me(f.api)).toMatchObject({ canStartTask: true, canStopAgent: true });
     const demo = await me(await demoApi(Date.now()));
     expect(demo).toMatchObject({ canStartTask: false, canStopAgent: false });
     // Without an action wired, the route says so.
     const { call } = await paired(await demoApi(Date.now()));
-    expect((await call("POST", "/api/tasks/T-1/start", {})).status).toBe(403);
-    expect((await call("POST", `/api/runs/${RUN}/stop-agent`, {})).status).toBe(403);
+    expect((await call("POST", "/tasks/T-1/start", {})).status).toBe(403);
+    expect((await call("POST", `/runs/${RUN}/agent/stop`, {})).status).toBe(403);
     const acting = { launcher: async () => new FakeLauncher() } as unknown as ActingPorts;
     expect(webActing({ acting, platform: "win32" })).toEqual({});
     expect(webActing({ acting, platform: "darwin" }).stopAgent).toBeDefined();
@@ -296,14 +295,14 @@ describe("mstart the web UI's start and stop", () => {
     });
     const { call } = await paired(f.api);
     const ask = async () => {
-      const first = bodyOf(await call("POST", "/api/tasks/T-1/start", {}));
+      const first = bodyOf(await call("POST", "/tasks/T-1/start", {}));
       expect(first).toMatchObject({ step: "confirm", engines: ["claude", "codex"] });
       return first.flow as number;
     };
-    await call("POST", "/api/tasks/T-1/start", { flow: await ask(), engine: "codex" });
+    await call("POST", "/tasks/T-1/start", { flow: await ask(), engine: "codex" });
     // None chosen: no engine is sent, so the rule's engine (else the default) is taken by the start itself.
-    await call("POST", "/api/tasks/T-1/start", { flow: await ask() });
-    const notOffered = await call("POST", "/api/tasks/T-1/start", {
+    await call("POST", "/tasks/T-1/start", { flow: await ask() });
+    const notOffered = await call("POST", "/tasks/T-1/start", {
       flow: await ask(),
       engine: "opencode",
     });
@@ -316,9 +315,9 @@ describe("mstart the web UI's start and stop", () => {
     // Where only one engine can be the agent, nothing is offered and none can be named.
     const one = await fakes({ check: { ok: true, pipelines: ["dev"], warnings: [] } });
     const single = await paired(one.api);
-    const first = bodyOf(await single.call("POST", "/api/tasks/T-1/start", {}));
+    const first = bodyOf(await single.call("POST", "/tasks/T-1/start", {}));
     expect(first.engines).toBeUndefined();
-    const named = await single.call("POST", "/api/tasks/T-1/start", {
+    const named = await single.call("POST", "/tasks/T-1/start", {
       flow: first.flow,
       engine: "claude",
     });
@@ -379,12 +378,12 @@ describe("mstart the web UI's start and stop", () => {
       ...webActing({ acting, platform: "darwin" }),
     };
     const { call } = await paired(api);
-    expect(bodyOf(await call("GET", "/api/me"))).toMatchObject({
+    expect(bodyOf(await call("GET", "/me"))).toMatchObject({
       canStartTask: true,
       canStopAgent: true,
     });
-    const flow = bodyOf(await call("POST", `/api/runs/${RUN}/stop-agent`, {})).flow;
-    const done = bodyOf(await call("POST", `/api/runs/${RUN}/stop-agent`, { flow }));
+    const flow = bodyOf(await call("POST", `/runs/${RUN}/agent/stop`, {})).flow;
+    const done = bodyOf(await call("POST", `/runs/${RUN}/agent/stop`, { flow }));
     expect(done).toMatchObject({ step: "done", result: { status: "stopped" } });
     expect(launcher.stopped).toEqual([RUN]);
     // A person's click is the record: no event is written to the journal.

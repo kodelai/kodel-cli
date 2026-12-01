@@ -73,7 +73,7 @@ export interface AgentFacts {
 }
 
 const GONE_NOTE =
-  "the run is open and has no agent: any agent of the project continues it, or kodel serve resumes it after a decision";
+  "the run is open and has no agent: any agent of the project continues it, or kodel daemon resumes it after a decision";
 const GONE_REASONS = ["lost", "killed", "exited", "not_started"];
 
 const isOpen = (run: ServeRunView) => run.status === "running" || run.status === "paused";
@@ -225,7 +225,7 @@ export function agentFacts(views: readonly AgentRunView[], options: AgentFactsOp
       options.daemon.free &&
       now - verdict.decision.ts >= MONITOR_LIMITS.notResumedMs
     ) {
-      notMoving("not_resumed", verdict.seq, verdict.decision.ts, "kodel serve --status");
+      notMoving("not_resumed", verdict.seq, verdict.decision.ts, "kodel daemon status");
     }
   }
 

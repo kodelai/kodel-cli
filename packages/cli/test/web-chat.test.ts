@@ -38,6 +38,7 @@ import {
 } from "../src/web/handler";
 import { startWebServer } from "../src/web/server";
 import type { WorkerStatus } from "../src/worker-launcher";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 beforeEach(async () => {
@@ -160,7 +161,7 @@ async function paired(api: WebApi) {
   const devices = new DeviceStore(join(dir, "web"));
   const audit: string[] = [];
   const handler = createHandler({
-    api,
+    source: sourceOf([{ api }]),
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
@@ -169,7 +170,7 @@ async function paired(api: WebApi) {
   const { code } = await devices.createPairing();
   const answer = await handler.handle({
     method: "POST",
-    path: "/api/pair",
+    path: "/v1/pair",
     query: new URLSearchParams(),
     headers: { host: HOST, origin: `http://${HOST}`, "content-type": "application/json" },
     body: JSON.stringify({ code, name: "phone" }),
@@ -186,7 +187,7 @@ async function paired(api: WebApi) {
     ): Promise<WebResponse> => {
       const request: WebRequest = {
         method,
-        path,
+        path: at(api.project, path),
         query: new URLSearchParams(),
         headers: {
           host: HOST,
@@ -209,7 +210,7 @@ async function projectApi(link: AgentLink): Promise<WebApi> {
 
 /** The server on a loopback port; `read` takes the stream's text until `until` holds or the time is up. */
 async function served(handler: Handler, api: WebApi) {
-  const web = startWebServer({ handler, api, keepAliveMs: 60_000 });
+  const web = startWebServer({ handler, source: sourceOf([{ api }]), keepAliveMs: 60_000 });
   await new Promise<void>((resolve) => web.server.listen(0, "127.0.0.1", () => resolve()));
   const address = web.server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
@@ -273,13 +274,13 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     const f = fakeLink();
     const api = await projectApi(f.link);
     const { call, callAs, audit } = await paired(api);
-    expect(bodyOf(await call("GET", "/api/me")).canChat).toBe(true);
+    expect(bodyOf(await call("GET", "/me")).canChat).toBe(true);
 
-    const sent = await call("POST", `/api/runs/${RUN}/agent/send`, { text: "approve" });
+    const sent = await call("POST", `/runs/${RUN}/agent/send`, { text: "approve" });
     expect(sent.status).toBe(200);
     expect(String(sent.body)).toBe('{"ok":true}');
     expect(f.sends).toEqual([[SESSION, "approve"]]);
-    const interrupted = await call("POST", `/api/runs/${RUN}/agent/interrupt`, {});
+    const interrupted = await call("POST", `/runs/${RUN}/agent/interrupt`, {});
     expect(interrupted.status).toBe(200);
     expect(String(interrupted.body)).toBe('{"ok":true}');
     expect(f.interrupts).toEqual([SESSION]);
@@ -294,16 +295,16 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
 
     // The text goes as it was written, up to 16000 characters.
     const longest = "x".repeat(16_000);
-    expect((await call("POST", `/api/runs/${RUN}/agent/send`, { text: longest })).status).toBe(200);
+    expect((await call("POST", `/runs/${RUN}/agent/send`, { text: longest })).status).toBe(200);
     expect(f.sends.at(-1)).toEqual([SESSION, longest]);
-    expect(
-      (await call("POST", `/api/runs/${RUN}/agent/send`, { text: `${longest}x` })).status,
-    ).toBe(400);
-    expect((await call("POST", `/api/runs/${RUN}/agent/send`, { text: "  " })).status).toBe(400);
+    expect((await call("POST", `/runs/${RUN}/agent/send`, { text: `${longest}x` })).status).toBe(
+      400,
+    );
+    expect((await call("POST", `/runs/${RUN}/agent/send`, { text: "  " })).status).toBe(400);
 
     // A write of another site, or not as JSON, is refused before anything is sent.
     const before = f.sends.length;
-    for (const path of [`/api/runs/${RUN}/agent/send`, `/api/runs/${RUN}/agent/interrupt`]) {
+    for (const path of [`/runs/${RUN}/agent/send`, `/runs/${RUN}/agent/interrupt`]) {
       expect(
         (await call("POST", path, { text: "hi" }, { origin: "http://evil.example" })).status,
       ).toBe(403);
@@ -332,7 +333,7 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     ]) {
       const { call: c } = await paired(await projectApi(ended.link));
       for (const what of ["send", "interrupt"]) {
-        const r = await c("POST", `/api/runs/${RUN}/agent/${what}`, { text: "hi" });
+        const r = await c("POST", `/runs/${RUN}/agent/${what}`, { text: "hi" });
         expect(r.status).toBe(409);
         expect(bodyOf(r).code).toBe("not_running");
       }
@@ -341,25 +342,23 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     const gone = fakeLink();
     gone.refuseWith(new SessionError("NOT_RUNNING", "the holder is gone"));
     const { call: goneCall } = await paired(await projectApi(gone.link));
-    expect((await goneCall("POST", `/api/runs/${RUN}/agent/send`, { text: "hi" })).status).toBe(
-      409,
-    );
+    expect((await goneCall("POST", `/runs/${RUN}/agent/send`, { text: "hi" })).status).toBe(409);
 
     // The demo, and a server that cannot write: 403 `read_only`; the page offers no chat.
     const demo = await paired(await demoApi(Date.now()));
-    expect(bodyOf(await demo.call("GET", "/api/me")).canChat).toBe(false);
+    expect(bodyOf(await demo.call("GET", "/me")).canChat).toBe(false);
     for (const what of ["send", "interrupt"]) {
-      const r = await demo.call("POST", `/api/runs/${RUN}/agent/${what}`, { text: "hi" });
+      const r = await demo.call("POST", `/runs/${RUN}/agent/${what}`, { text: "hi" });
       expect(r.status).toBe(403);
       expect(bodyOf(r).code).toBe("read_only");
     }
     const { agentSend: _s, agentInterrupt: _i, ...readOnly } = api;
     const ro = await paired(readOnly);
-    expect((await ro.call("POST", `/api/runs/${RUN}/agent/send`, { text: "hi" })).status).toBe(403);
-    expect(bodyOf(await ro.call("GET", "/api/me")).canChat).toBe(false);
+    expect((await ro.call("POST", `/runs/${RUN}/agent/send`, { text: "hi" })).status).toBe(403);
+    expect(bodyOf(await ro.call("GET", "/me")).canChat).toBe(false);
 
     // The agent of the run, for the page: its mode, engine and capabilities; 404 `no_agent` without one.
-    const view = bodyOf(await call("GET", `/api/runs/${RUN}/agent`));
+    const view = bodyOf(await call("GET", `/runs/${RUN}/agent`));
     expect(view.agentSession).toEqual({
       id: SESSION,
       name: `kw-${RUN}`,
@@ -370,7 +369,7 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     });
     const none = await (await paired(await projectApi(fakeLink({ status: undefined }).link))).call(
       "GET",
-      `/api/runs/${RUN}/agent`,
+      `/runs/${RUN}/agent`,
     );
     expect(none.status).toBe(404);
     expect(bodyOf(none).code).toBe("no_agent");
@@ -398,7 +397,7 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     const { handler, cookie } = await paired(api);
     const { web, read } = await served(handler, api);
     try {
-      const path = `/api/runs/${RUN}/agent/events`;
+      const path = at("demo", `/runs/${RUN}/agent/events`);
       // Every event with `id: <session>:<seq>`; completed text redacted; no native channel unless asked.
       const plain = await read(path, { cookie }, (t) => t.includes(`id: ${SESSION}:3`));
       expect(plain.status).toBe(200);
@@ -600,7 +599,7 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
             if (Date.now() > until) throw new Error("the first turn did not end");
             await new Promise((r) => setTimeout(r, 50));
           }
-          const res = await fetch(`${url}/api/runs/${RUN}/agent/events?native=1`, {
+          const res = await fetch(`${url}${at("demo", `/runs/${RUN}/agent/events`)}?native=1`, {
             headers: { cookie },
           });
           const reader = res.body?.getReader();
@@ -614,7 +613,7 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
             text += decoder.decode(chunk.value, { stream: true });
           }
           expect(
-            (await call("POST", `/api/runs/${RUN}/agent/send`, { text: "and the key?" })).status,
+            (await call("POST", `/runs/${RUN}/agent/send`, { text: "and the key?" })).status,
           ).toBe(200);
           const end = Date.now() + 15_000;
           while (

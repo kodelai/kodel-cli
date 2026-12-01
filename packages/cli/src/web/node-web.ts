@@ -1,0 +1,264 @@
+/**
+ * The web server of the node (`kodel daemon`, TASK-JEGN): one address that serves every registered
+ * project to the paired devices, and with `--mcp` the manager's tools of each project to the tokens.
+ * The node owns the projects (their runtimes, their redaction, what waits in each); this file only
+ * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
+ */
+import { appendFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { type InboxItem, redactText } from "@kodel-ai/pipeline-core";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { plain } from "../plain";
+import { loadAssets } from "./assets";
+import {
+  addressesOf,
+  isLoopback,
+  printPairing,
+  rememberAddress,
+  type WebIo,
+  webDir,
+} from "./command";
+import { DeviceStore } from "./devices";
+import { type Assets, createHandler, sameSite, type WebApi } from "./handler";
+import { startWebServer } from "./server";
+import { type McpToken, TokenStore } from "./tokens";
+
+/** One thing that waits for a person in a project, as `manager_inbox` lists it (already redacted by the node). */
+export type NodeInboxEntry = InboxItem;
+
+export interface NodeWebProject {
+  id: string;
+  /** The project's page API (decisions, comments, tasks, starts and stops, the chat, the questions). */
+  api: WebApi;
+  /** The project's redaction, its own rules included. */
+  redact: (text: string) => string;
+  /** A manager server for one session of a token; present only when the node runs with `--mcp`. */
+  mcp?: (token: McpToken) => Promise<McpServer>;
+  /** What waits for a person in this project. */
+  inbox(): Promise<NodeInboxEntry[]>;
+}
+
+export interface NodeProjectView {
+  id: string;
+  path: string;
+  state: "active" | "idle" | "off" | "error" | "missing";
+  /** Why a project is `error` or `missing`, in the node's own fixed words. */
+  reason?: string;
+  /** Whether the node starts the project's tasks on its own. */
+  serve?: boolean;
+  serving_since?: number;
+  counts?: { runs?: number; waiting?: number; agents?: number };
+}
+
+export interface NodeInfo {
+  pid: number;
+  started: number;
+  build: string;
+  url: string;
+  mcp: boolean;
+  ask: boolean;
+  demo?: boolean;
+}
+
+export interface NodeWebSource {
+  /** The registered projects, in the registry's order. */
+  projects(): NodeProjectView[];
+  /** The runtime of a project; none for an id not registered, or one with no runtime (error, missing). */
+  project(id: string): NodeWebProject | undefined;
+  node(): NodeInfo;
+}
+
+export interface NodeWeb {
+  /** The main address. */
+  url: string;
+  /**
+   * The project was rebuilt or removed: its MCP sessions take no new call (a client initializes
+   * again), the calls in flight finish (for at most `drainMs`), its agent event streams close.
+   */
+  retireProject(id: string, drainMs: number): Promise<void>;
+  /** Tells the pages that a project's state changed (`event: node`). */
+  projectChanged(id: string): void;
+  /**
+   * Stops: no new requests, the calls in flight get their answers (for at most `drainMs`, then they are
+   * cut with an error), the event streams end, the MCP sessions close.
+   */
+  close(drainMs: number): Promise<void>;
+}
+
+export interface NodeWebOptions {
+  source: NodeWebSource;
+  /** The state base: the devices, the tokens and the audit log are in `<base>/web`. */
+  base: string;
+  host: string;
+  port: number;
+  /** The address the server is opened at from outside, behind a proxy or Tailscale. */
+  url?: string;
+  mcp: boolean;
+  /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
+  interactive?: boolean;
+  /** For tests: the event stream's reading interval and keep-alive, and the page's files. */
+  pollMs?: number;
+  keepAliveMs?: number;
+  assets?: Assets;
+}
+
+/** The port is taken by another program: the caller exits 78 with this message. */
+export class PortTaken extends Error {
+  readonly code = "PORT_TAKEN";
+  constructor(
+    readonly host: string,
+    readonly port: number,
+  ) {
+    super(
+      `port ${port} on ${host} is taken (another program, or another kodel node, listens there): stop it or pass --port <n>`,
+    );
+    this.name = "PortTaken";
+  }
+}
+
+/** A failed listen as the caller reports it: a taken port is `PortTaken`, anything else as it came. */
+export function listenError(error: unknown, host: string, port: number): Error {
+  if ((error as NodeJS.ErrnoException | undefined)?.code === "EADDRINUSE") {
+    return new PortTaken(host, port);
+  }
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/** A source of fixed projects, all `active`: `kodel web`'s one project, and the tests. */
+export function fixedSource(
+  projects: NodeWebProject[],
+  node: Partial<NodeInfo> = {},
+  views?: () => NodeProjectView[],
+): NodeWebSource {
+  const started = Date.now();
+  return {
+    projects: views ?? (() => projects.map((p) => ({ id: p.id, path: "", state: "active" }))),
+    project: (id) => projects.find((p) => p.id === id),
+    node: () => ({
+      pid: process.pid,
+      started,
+      build: "",
+      url: "",
+      mcp: projects.some((p) => p.mcp !== undefined),
+      ask: false,
+      ...node,
+    }),
+  };
+}
+
+/** What waits for a person in a project's runs, as the inbox lists it: its gates and its pauses. */
+export async function runsInbox(api: WebApi): Promise<NodeInboxEntry[]> {
+  const { sessions } = await api.sessions();
+  return sessions
+    .filter((s) => s.status === "waiting")
+    .map((s) => ({
+      kind: s.need === "paused" ? "paused" : s.need === "approve" ? "gate" : (s.need ?? "gate"),
+      run_id: s.id,
+      title: s.title,
+      ...(s.decisions?.[0]?.node === undefined ? {} : { node_slug: s.decisions[0].node }),
+      ...(s.decisions?.[0]?.command === undefined ? {} : { command: s.decisions[0].command }),
+    }));
+}
+
+/** `kodel daemon run --demo`: the sample runs as one project, nothing read or written. */
+export async function demoNodeSource(start: number): Promise<NodeWebSource> {
+  const { demoApi } = await import("./command");
+  const api = await demoApi(start);
+  return fixedSource(
+    [{ id: "demo", api, redact: (text) => redactText(text), inbox: () => runsInbox(api) }],
+    { demo: true, ask: api.ask !== undefined },
+  );
+}
+
+export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<NodeWeb> {
+  const dir = webDir(options.base);
+  const devices = new DeviceStore(dir);
+  const publicUrl = options.url === undefined ? undefined : new URL(options.url);
+  if (publicUrl && publicUrl.protocol !== "https:" && publicUrl.protocol !== "http:") {
+    throw new Error(`--url must be an http(s) address (got ${options.url})`);
+  }
+  const auditFile = join(dir, "audit.log");
+  const audit = (line: string, project?: string) => {
+    const stamped = `${new Date().toISOString()} ${project === undefined ? "" : `[${plain(project)}] `}${plain(line)}`;
+    io.out(`${stamped}\n`);
+    void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
+  };
+  const { source } = options;
+  const handler = createHandler({
+    source,
+    devices,
+    assets: options.assets ?? (await loadAssets()),
+    ...(publicUrl ? { publicUrl } : {}),
+    secureCookie: publicUrl?.protocol === "https:",
+    audit,
+  });
+  const tokens = new TokenStore(dir);
+  const web = startWebServer({
+    handler,
+    source,
+    ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
+    ...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
+    ...(options.mcp
+      ? {
+          mcp: {
+            tokens,
+            originAllowed: (origin: string, host: string | undefined) =>
+              sameSite(origin, host, publicUrl),
+            audit,
+          },
+        }
+      : {}),
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      web.server.once("error", reject);
+      web.server.listen(options.port, options.host, () => {
+        web.server.off("error", reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    await web.close(0).catch(() => undefined);
+    throw listenError(error, options.host, options.port);
+  }
+  const port = (() => {
+    const a = web.server.address();
+    return typeof a === "object" && a !== null ? a.port : options.port;
+  })();
+  const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
+  const main = addresses[0] ?? `http://127.0.0.1:${port}`;
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await rememberAddress(dir, main);
+
+  const ids = source.projects().map((p) => plain(p.id));
+  io.out(
+    `Kodel web UI for ${ids.length === 0 ? "no project yet" : ids.join(", ")}${source.node().demo ? " (sample data)" : ""}\n`,
+  );
+  for (const a of addresses) io.out(`  ${a}\n`);
+  if (!isLoopback(options.host) && publicUrl?.protocol !== "https:") {
+    io.err(
+      "kodel: this address is not encrypted. Over Tailscale that is fine; on the open internet put a TLS proxy in front and pass --url https://... (docs/web.md)\n",
+    );
+  }
+  if (options.mcp) {
+    const count = (await tokens.list().catch(() => [])).length;
+    io.out(
+      `MCP (manager tools): ${main}/v1/projects/<id>/mcp for every project · ${count === 0 ? "no token yet: kodel web token add --name <client>" : `${count} token(s)`}\n`,
+    );
+  }
+  const paired = await devices.list();
+  if (options.interactive ?? io.interactive) {
+    // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
+    if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
+    await printPairing(io, devices, main);
+  } else if (paired.length === 0) {
+    io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
+  }
+
+  return {
+    url: main,
+    retireProject: (id, drainMs) => web.retireProject(id, drainMs),
+    projectChanged: (id) => web.projectChanged(id),
+    close: (drainMs) => web.close(drainMs),
+  };
+}

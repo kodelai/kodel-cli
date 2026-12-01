@@ -24,6 +24,10 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "web revoke",
   "web token add",
   "web token revoke",
+  "daemon stop",
+  "project add",
+  "project rm",
+  "project serve",
   ...AGENT_HUMAN_COMMANDS,
 ];
 

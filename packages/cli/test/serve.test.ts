@@ -1,11 +1,13 @@
 /**
- * `kodel serve` at the command line (TASK-G8KM, T-44): the refusals and their exit code, a clean stop,
- * `--status` (which writes nothing), the one launcher factory, a dead worker in `status` and `report`,
- * the test names of the serve files, the tool surface, and the real session adapter through a gate
- * with a script standing for `claude` (skipped where the process table cannot be read).
+ * The serve work of a project at the command line (TASK-G8KM, T-44), now run by `kodel daemon`
+ * (TASK-JEGN, D-10): the refusals of `kodel daemon run` and their exit code, a clean stop of the node
+ * with the action in hand finished, `kodel daemon status --project` (which writes nothing), the one
+ * launcher factory, a dead worker in `status` and `report`, the test names of the serve files, the
+ * tool surface, and the real session adapter through a gate with a script standing for `claude`
+ * (skipped where the process table cannot be read).
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -20,14 +23,18 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
+  acquireNodeRecord,
   acquireServeRecord,
+  addProject,
   createServeDaemon,
   LocalPipelineHost,
   type LocalRun,
+  nodePlace,
   openTaskService,
   ownProcessGroup,
   PipesSessionAdapter,
-  SERVE_EXIT_REFUSED,
+  type ServeCycleResult,
+  type ServeDaemon,
   servePlace,
   serveTasksOf,
 } from "@kodel-ai/local";
@@ -42,10 +49,15 @@ import {
   TOOLS,
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
+import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { Exec } from "../src/claude-worker";
 import { runCli } from "../src/cli";
+import { runNode } from "../src/daemon-command";
+import { NODE_EXIT_REFUSED, type NodeDaemon, type ProjectRuntime } from "../src/node/daemon";
+import { openProjectRuntime } from "../src/node/runtime";
 import { printServeStatus } from "../src/serve-command";
 import { loadSessions } from "../src/tui/load";
+import type { WebApi } from "../src/web/handler";
 import { serveLauncherOf, serveWorkerOf } from "../src/worker-factory";
 import { createSessionWorkerLauncher, execChild } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
@@ -86,7 +98,8 @@ let stateDir: string;
 const made: string[] = [];
 
 function project(config: string) {
-  dir = mkdtempSync(join(tmpdir(), "kodel-serve-cli-"));
+  // The canonical path, as the registry keeps it: the serve record of a project is keyed by it.
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "kodel-serve-cli-")));
   made.push(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
   git("init", "-q");
@@ -101,7 +114,7 @@ function project(config: string) {
 }
 
 beforeEach(() => {
-  stateDir = mkdtempSync(join(tmpdir(), "kodel-serve-state-"));
+  stateDir = realpathSync(mkdtempSync(join(tmpdir(), "kodel-serve-state-")));
   made.push(stateDir);
   project(`worktree:\n  mode: off\n${TASKS}`);
 });
@@ -118,25 +131,29 @@ async function cli(
     environment?: Record<string, string | undefined>;
     platform?: string;
     signal?: AbortSignal;
+    cwd?: string;
+    interactive?: boolean;
+    insideSession?: () => "inside" | "outside" | "unknown";
   } = {},
 ) {
   let out = "";
   let err = "";
   const code = await runCli(["--root", dir, ...args], {
-    cwd: dir,
+    cwd: over.cwd ?? dir,
     out: (t) => {
       out += t;
     },
     err: (t) => {
       err += t;
     },
-    interactive: false,
+    interactive: over.interactive ?? false,
     environment: over.environment ?? { KODEL_STATE_DIR: stateDir, PATH: join(stateDir, "no-bin") },
     confirm: async () => true,
     select: async () => [],
     sessionLauncher: { exec: process.execPath, args: [join(import.meta.dir, "../src/main.ts")] },
     ...(over.platform === undefined ? {} : { platform: over.platform }),
     ...(over.signal === undefined ? {} : { serveSignal: over.signal }),
+    ...(over.insideSession === undefined ? {} : { insideSession: over.insideSession }),
   });
   return { code, out, err };
 }
@@ -170,66 +187,242 @@ function snapshot(root: string): string[] {
   return out.sort();
 }
 
+const nodeFile = () => nodePlace({ base: stateDir }).file;
 const recordFile = () => servePlace({ base: stateDir, root: dir }).file;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function until(what: string, done: () => boolean): Promise<void> {
+  for (let i = 0; i < 250 && !done(); i++) await wait(20);
+  if (!done()) throw new Error(`not in time: ${what}`);
+}
+
+/** This project in the registry of the state base, with its serve switch on. */
+const register = () => addProject(stateDir, { root: dir, id: "one", serve: true });
+
+/**
+ * `runNode` as `kodel daemon run` calls it, with a web server that binds no port (the sandbox of the
+ * tests forbids it): it records that it was started and closed.
+ */
+function startNode(input: {
+  open: (entry: RegistryEntry, log: (line: string) => void) => Promise<ProjectRuntime>;
+  platform?: NodeJS.Platform;
+  signal?: AbortSignal;
+}) {
+  let out = "";
+  let err = "";
+  let node: (() => NodeDaemon | undefined) | undefined;
+  const web = { started: 0, closed: 0 };
+  const exit = runNode({
+    base: stateDir,
+    build: "0.0.0-test",
+    platform: input.platform ?? (process.platform as NodeJS.Platform),
+    host: "127.0.0.1",
+    port: 4317,
+    mcp: false,
+    ask: false,
+    cycleMs: 20,
+    out: (t) => {
+      out += t;
+    },
+    err: (t) => {
+      err += t;
+    },
+    audit: () => undefined,
+    open: input.open,
+    startWeb: async (current) => {
+      node = current;
+      web.started++;
+      return {
+        url: "http://127.0.0.1:4317",
+        retireProject: async () => undefined,
+        projectChanged: () => undefined,
+        close: async () => {
+          web.closed++;
+        },
+      };
+    },
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  return {
+    exit,
+    web,
+    out: () => out,
+    err: () => err,
+    projects: () => node?.()?.projects() ?? [],
+  };
+}
+
+/** The project's set of objects as the node builds it, with a page that answers nothing. */
+function realRuntime(opened: string[]) {
+  return (entry: RegistryEntry, log: (line: string) => void) => {
+    opened.push(entry.id);
+    return openProjectRuntime({
+      entry,
+      scope: {
+        project: async () => ({ root: dir, dataDir: storeRoot(), via: "explicit" as const }),
+        host: async () => host(),
+        storagePlace: async () => {
+          throw new Error("no storage place in this test");
+        },
+        openWorkerLauncher: async () => new FakeLauncher(),
+      },
+      web: async () => ({
+        api: {} as WebApi,
+        work: { pending: () => false, wait: async () => undefined, stop: async () => undefined },
+        redact: (text) => text,
+      }),
+      platform: process.platform,
+      environment: {},
+      launcher: { exec: process.execPath, args: [] },
+      version: "0.0.0-test",
+      log,
+      webs: new Map(),
+    });
+  };
+}
+
+describe("jegn a stop keeps one limit", () => {
+  test("t44_node_stop_closes_the_web_when_it_begins (jegn)", async () => {
+    await register();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let draining = false;
+    const controller = new AbortController();
+    const node = startNode({
+      platform: "win32",
+      signal: controller.signal,
+      open: async () => ({
+        serveWith: () => {
+          throw new Error("no serve cycle on Windows");
+        },
+        // Engine work a page decision started, still going when the stop comes.
+        close: async () => {
+          draining = true;
+          await held;
+        },
+      }),
+    });
+    await until("the project is seen", () => node.projects()[0]?.state === "idle");
+    controller.abort();
+    // The node drains its project; the web has stopped taking calls already, not after that drain.
+    await until("the project drains", () => draining);
+    await until("the web is closed", () => node.web.closed === 1);
+    release();
+    expect(await node.exit).toBe(0);
+    expect(node.web.closed).toBe(1);
+  });
+});
+
 describe("t44 kodel serve refuses what a restart does not fix", () => {
   test("t44_serve_on_windows_starts_no_workers", async () => {
-    const result = await cli(["serve"], { platform: "win32" });
-    expect(result.code).toBe(SERVE_EXIT_REFUSED);
-    expect(result.code).toBe(78);
-    expect(result.err).toContain(
-      "PLATFORM_UNSUPPORTED: agents are not supported on Windows yet; kodel serve starts no workers",
-    );
-    expect(result.out).toBe("");
+    await register();
+    const built: string[] = [];
+    const controller = new AbortController();
+    const node = startNode({
+      platform: "win32",
+      signal: controller.signal,
+      open: async (entry) => {
+        built.push(entry.id);
+        return {
+          serveWith: () => {
+            throw new Error("no serve cycle on Windows");
+          },
+          close: async () => undefined,
+        };
+      },
+    });
+    try {
+      // The node starts and serves the web over the project, but runs no serve cycle there.
+      await until("the project is seen", () => node.projects()[0]?.state === "idle");
+      expect(node.projects()).toEqual([
+        { id: "one", path: dir, state: "idle", serve: true, reason: "no agents run on Windows" },
+      ]);
+      expect(built).toEqual(["one"]);
+      expect(node.web.started).toBe(1);
+      expect(node.out()).toContain(
+        "On Windows the node serves the web UI, the API and MCP; it starts no agents.",
+      );
+      expect(existsSync(join(stateDir, "serve"))).toBe(false);
+      // The status says why, from the node's record.
+      await until("the record names the project", () =>
+        readFileSync(nodeFile(), "utf8").includes("no agents run on Windows"),
+      );
+      const status = await cli(["daemon", "status", "--project", "one"], { platform: "win32" });
+      expect(status.code).toBe(0);
+      expect(status.out).toContain(`kodel daemon: running (pid ${process.pid}`);
+      expect(status.out).toMatch(/one\s+idle\s+/);
+      expect(status.out).toContain("no agents run on Windows");
+      expect(status.out).toContain("starts no workers");
+    } finally {
+      controller.abort();
+    }
+    expect(await node.exit).toBe(0);
+    expect(node.err()).toBe("");
     expect(existsSync(join(stateDir, "serve"))).toBe(false);
-    const status = await cli(["serve", "--status"], { platform: "win32" });
-    expect(status.code).toBe(0);
-    expect(status.out).toContain("kodel serve: off (kodel serve does not run on Windows)");
-    expect(status.out).toContain("starts no workers");
-  });
+    expect(existsSync(nodeFile())).toBe(false);
+  }, 30_000);
 
   test("t44_serve_outside_a_project_refuses", async () => {
+    // A folder that is no project cannot be registered: the node has nothing to serve there.
     const none = mkdtempSync(join(tmpdir(), "kodel-serve-none-"));
     made.push(none);
     let err = "";
-    const code = await runCli(["serve"], {
+    const code = await runCli(["project", "add"], {
       cwd: none,
       out: () => undefined,
       err: (t) => {
         err += t;
       },
-      interactive: false,
+      interactive: true,
       environment: { KODEL_STATE_DIR: stateDir, PATH: join(stateDir, "no-bin") },
       confirm: async () => true,
       select: async () => [],
     });
-    expect(code).toBe(78);
+    expect(code).not.toBe(0);
     expect(err).toContain("no Kodel project here");
+    expect(existsSync(join(stateDir, "projects.yaml"))).toBe(false);
+    // A registry the node cannot read: refused before anything is taken, and a restart does not fix it.
+    writeFileSync(join(stateDir, "projects.yaml"), "projects: [unclosed\n");
+    const refused = await cli(["daemon", "run"]);
+    expect(refused.code).toBe(NODE_EXIT_REFUSED);
+    expect(refused.code).toBe(78);
+    expect(refused.err).toContain(join(stateDir, "projects.yaml"));
+    expect(refused.out).toBe("");
+    expect(existsSync(join(stateDir, "daemon"))).toBe(false);
     expect(existsSync(join(stateDir, "serve"))).toBe(false);
   });
 
   test("t44_serve_refuses_from_an_engine_command", async () => {
-    const engine = await cli(["serve"], {
+    await register();
+    const engine = await cli(["daemon", "run"], {
       environment: { KODEL_STATE_DIR: stateDir, KODEL_ENGINE: "1" },
     });
     expect(engine.code).toBe(78);
     expect(engine.err).toContain(
       "it will not run from a command the engine runs (KODEL_ENGINE is set)",
     );
+    expect(existsSync(join(stateDir, "daemon"))).toBe(false);
     expect(existsSync(join(stateDir, "serve"))).toBe(false);
-    // Another daemon holds the record: its pid and start are named, and nothing is taken over.
-    const held = await acquireServeRecord(servePlace({ base: stateDir, root: dir }), {
+    // Inside an agent's session as well, whatever its environment says.
+    const inside = await cli(["daemon", "run"], { insideSession: () => "inside" });
+    expect(inside.code).toBe(78);
+    expect(existsSync(join(stateDir, "daemon"))).toBe(false);
+    // Another node holds the record: its pid and start are named, and nothing is taken over.
+    const held = await acquireNodeRecord(nodePlace({ base: stateDir }), {
       now: Date.now(),
       build: "test",
+      listen: { host: "127.0.0.1", port: 4317 },
+      mcp: false,
+      ask: false,
     });
     try {
-      const second = await cli(["serve"]);
+      const second = await cli(["daemon", "run"]);
       expect(second.code).toBe(78);
-      expect(second.err).toContain(
-        `kodel serve is already running for this project (pid ${process.pid}, since`,
-      );
-      expect(JSON.parse(readFileSync(recordFile(), "utf8")).build).toBe("test");
+      expect(second.err).toContain(`kodel daemon is already running (pid ${process.pid}, since`);
+      expect(JSON.parse(readFileSync(nodeFile(), "utf8")).build).toBe("test");
+      expect(existsSync(join(stateDir, "serve"))).toBe(false);
     } finally {
       await held.release();
     }
@@ -238,53 +431,102 @@ describe("t44 kodel serve refuses what a restart does not fix", () => {
 
 describe("t44 kodel serve refuses a record it cannot write", () => {
   test("t44_serve_unwritable_state_base_refuses", async () => {
-    // The state base is a file: the record cannot be made under it, and a restart would not change that.
+    // The folder of the node's record is a file: the record cannot be made, and a restart would not
+    // change that.
+    writeFileSync(join(stateDir, "daemon"), "");
+    const result = await cli(["daemon", "run"]);
+    expect(result.code).toBe(NODE_EXIT_REFUSED);
+    expect(result.err).toContain(
+      `kodel: the record of kodel daemon cannot be written at ${nodeFile()}`,
+    );
+    expect(result.err).toContain("check the state base (KODEL_STATE_DIR)");
+    // The state base itself is a file: its registry cannot be read.
     const file = join(stateDir, "a-file");
     writeFileSync(file, "");
-    const result = await cli(["serve"], {
+    const base = await cli(["daemon", "run"], {
       environment: { KODEL_STATE_DIR: file, PATH: join(stateDir, "no-bin") },
     });
-    expect(result.code).toBe(SERVE_EXIT_REFUSED);
-    expect(result.err).toContain("kodel: the record of kodel serve cannot be written at");
-    expect(result.err).toContain("check the state base (KODEL_STATE_DIR)");
-    const relative = await cli(["serve"], {
+    expect(base.code).toBe(NODE_EXIT_REFUSED);
+    expect(base.err).toContain("kodel: ");
+    const relative = await cli(["daemon", "run"], {
       environment: { KODEL_STATE_DIR: "not/absolute", PATH: join(stateDir, "no-bin") },
     });
-    expect(relative.code).toBe(SERVE_EXIT_REFUSED);
+    expect(relative.code).toBe(NODE_EXIT_REFUSED);
     expect(relative.err).toContain("KODEL_STATE_DIR must be an absolute path");
   });
 });
 
+/**
+ * A runtime whose serve cycle is in hand until it is asked to stop, and then takes a moment more to
+ * finish: what a stop must wait for.
+ */
+function slowRuntime(events: string[]) {
+  return async (_entry: RegistryEntry): Promise<ProjectRuntime> => ({
+    serveWith: () => {
+      const daemon: ServeDaemon = {
+        plan: async () => ({ config: "error", reason: "-" }),
+        cycle: async (signal?: AbortSignal): Promise<ServeCycleResult> => {
+          events.push("cycle");
+          await new Promise<void>((resolve) => {
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          await wait(50);
+          events.push("finished");
+          return { kind: "active" };
+        },
+        run: async () => ({ exit: 0 }),
+        memory: () => ({ attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] }),
+      };
+      return daemon;
+    },
+    close: async () => {
+      events.push("closed");
+    },
+  });
+}
+
 describe("t44 kodel serve stops cleanly", () => {
   test("t44_serve_stops_cleanly", async () => {
-    // In the process: an abort is a stop; the record is gone and the exit is 0.
+    await register();
+    // In the process: an abort is a stop; the records are gone and the exit is 0.
+    const opened: string[] = [];
     const controller = new AbortController();
-    const running = cli(["serve"], { signal: controller.signal });
-    for (let i = 0; i < 100 && !existsSync(recordFile()); i++) await wait(20);
+    const node = startNode({ signal: controller.signal, open: realRuntime(opened) });
+    await until("the project is idle", () => node.projects()[0]?.state === "idle");
+    expect(existsSync(nodeFile())).toBe(true);
     expect(existsSync(recordFile())).toBe(true);
-    controller.abort();
-    const result = await running;
-    expect(result.code).toBe(0);
-    expect(result.out).toContain(`root:       ${dir}`);
-    expect(result.out).toContain(`state base: ${stateDir}`);
-    expect(result.out).toContain("idle: serve.enabled is not true in the config");
-    expect(result.out).toContain("the workers go on");
-    expect(existsSync(recordFile())).toBe(false);
-    // The config outside the serve block changes: 75, so a service manager starts it again.
-    const again = new AbortController();
-    const restarting = cli(["serve"], { signal: again.signal });
-    for (let i = 0; i < 100 && !existsSync(recordFile()); i++) await wait(20);
+    expect(node.projects()[0]?.reason).toBe("serve.enabled is not true in the config");
+    // The config outside the serve block changes: the project is built again, and the node goes on.
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}`);
-    const timer = setTimeout(() => again.abort(), 15_000);
-    const restarted = await restarting;
-    clearTimeout(timer);
-    expect(restarted.code).toBe(75);
+    await until("the project is built again", () => opened.length === 2);
+    expect(node.out()).toContain("one: the config changed; the project is built again");
+    await until("the project is idle again", () => node.projects()[0]?.state === "idle");
+    controller.abort();
+    expect(await node.exit).toBe(0);
+    expect(node.out()).toContain(`state base: ${stateDir}`);
+    expect(node.out()).toContain("projects:   1 (one)");
+    expect(node.out()).toContain("the workers go on");
+    expect(node.err()).toBe("");
+    expect(node.web.closed).toBe(1);
+    expect(existsSync(nodeFile())).toBe(false);
+    expect(existsSync(recordFile())).toBe(false);
+    // An action in hand when the stop comes is finished before the node lets its records go.
+    const events: string[] = [];
+    const again = new AbortController();
+    const slow = startNode({ signal: again.signal, open: slowRuntime(events) });
+    await until("a cycle is in hand", () => events.includes("cycle"));
+    again.abort();
+    expect(await slow.exit).toBe(0);
+    expect(events).toEqual(["cycle", "finished", "closed"]);
+    expect(existsSync(nodeFile())).toBe(false);
     expect(existsSync(recordFile())).toBe(false);
   }, 30_000);
 
   posix(
     "t44_serve_stops_cleanly_on_a_signal",
     async () => {
+      await register();
       const entry = join(import.meta.dir, "../../local/src/session-holder-entry.ts");
       const adapter = new PipesSessionAdapter({
         base: stateDir,
@@ -293,7 +535,7 @@ describe("t44 kodel serve stops cleanly", () => {
         holder: { exec: process.execPath, args: [entry, "holder"] },
         intermediate: { exec: process.execPath, args: [entry] },
       });
-      // A worker that runs while the daemon stops: it is not the daemon's child and goes on.
+      // A worker that runs while the node stops: it is not the node's child and goes on.
       const worker = await adapter.start({
         argv: [process.execPath, "-e", "setTimeout(() => {}, 60000)"],
         cwd: dir,
@@ -304,15 +546,21 @@ describe("t44 kodel serve stops cleanly", () => {
       });
       try {
         for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
-          const child = spawnServe();
-          const out = await until(child, (text) => text.includes("state base:"));
-          expect(out).toContain(`root:       ${dir}`);
-          for (let i = 0; i < 100 && !existsSync(recordFile()); i++) await wait(20);
-          expect(existsSync(recordFile())).toBe(true);
-          child.kill(signal);
-          const code = await new Promise<number | null>((resolve) => child.on("exit", resolve));
-          expect(code, signal).toBe(0);
+          // No signal is given to the node: it listens to the process's own, as `kodel daemon run` does.
+          const events: string[] = [];
+          const node = startNode({ open: slowRuntime(events) });
+          await until(`a cycle is in hand (${signal})`, () => events.includes("cycle"));
+          expect(existsSync(nodeFile()), signal).toBe(true);
+          expect(existsSync(recordFile()), signal).toBe(true);
+          process.kill(process.pid, signal);
+          expect(await node.exit, signal).toBe(0);
+          expect(node.out(), signal).toContain(
+            `stopping (${signal}): the actions and calls in hand are finished; the workers go on`,
+          );
+          expect(events, signal).toEqual(["cycle", "finished", "closed"]);
+          expect(existsSync(nodeFile()), signal).toBe(false);
           expect(existsSync(recordFile()), signal).toBe(false);
+          expect(process.listenerCount(signal), signal).toBe(0);
           expect((await adapter.status(worker.id)).state, signal).toBe("running");
         }
       } finally {
@@ -322,33 +570,6 @@ describe("t44 kodel serve stops cleanly", () => {
     60_000,
   );
 });
-
-function spawnServe(): ChildProcess {
-  const main = join(import.meta.dir, "../src/main.ts");
-  return spawn(process.execPath, [main, "--root", dir, "serve"], {
-    cwd: dir,
-    env: { ...process.env, KODEL_STATE_DIR: stateDir, KODEL_ENGINE: undefined },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
-function until(child: ChildProcess, done: (text: string) => boolean): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let text = "";
-    const timer = setTimeout(() => reject(new Error(`no output in time: ${text}`)), 20_000);
-    child.stdout?.on("data", (chunk: Buffer) => {
-      text += chunk.toString("utf8");
-      if (done(text)) {
-        clearTimeout(timer);
-        resolve(text);
-      }
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`exited ${code}: ${text}`));
-    });
-  });
-}
 
 describe("t44 kodel serve --status", () => {
   test("t44_serve_status_acts_on_nothing", async () => {
@@ -363,6 +584,7 @@ describe("t44 kodel serve --status", () => {
       task_key: orphanKey,
       caller: { name: "kodel-tui", version: "0.0.0-test" },
     });
+    await register();
     const place = servePlace({ base: stateDir, root: dir });
     const record = await acquireServeRecord(place, { now: Date.now(), build: "test" });
     await record.writeCycle({ state: "active", cycle_at: Date.now() });
@@ -381,7 +603,7 @@ describe("t44 kodel serve --status", () => {
           out += t;
         },
       });
-      expect(out).toContain(`kodel serve: active (pid ${process.pid}, since`);
+      expect(out).toContain(`serve: active (pid ${process.pid}, since`);
       expect(out).toContain(`state base:  ${stateDir}`);
       expect(out).toContain("limits:      working 0 of 1, alive 0, runs with a worker 0 of 1");
       expect(out).toContain("rule 1:      pipeline one, approval required");
@@ -395,9 +617,11 @@ describe("t44 kodel serve --status", () => {
       expect(launcher.resumes).toEqual([]);
       expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);
       // Through the command, with no claude on PATH: it still says what runs and writes nothing.
-      const shown = await cli(["serve", "--status"]);
+      const shown = await cli(["daemon", "status", "--project", "one"]);
       expect(shown.code).toBe(0);
-      expect(shown.out).toContain(`kodel serve: active (pid ${process.pid}`);
+      expect(shown.out).toContain("kodel daemon: not running for this state base");
+      expect(shown.out).toMatch(/one\s+-\s+/);
+      expect(shown.out).toContain(`serve: active (pid ${process.pid}`);
       expect(shown.out).toContain(`no agent:    ${orphan.run.runId}`);
       expect(shown.out).toContain("starts:      blocked: claude was not found on PATH");
       expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);
@@ -416,7 +640,9 @@ describe("t44 kodel serve --status", () => {
         off += t;
       },
     });
-    expect(off).toContain("kodel serve: off (no kodel serve runs for this project)");
+    expect(off).toContain(
+      "serve: off (kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off))",
+    );
   }, 30_000);
 });
 
@@ -460,7 +686,10 @@ describe("t44 one launcher", () => {
       return cli_.slice(at, next < 0 ? undefined : next);
     };
     expect(action("tui")).toContain("await openWorkerLauncher()");
-    expect(action("serve")).toContain("openWorkerLauncher");
+    // The node builds each project's launcher through the project's scope, the same factory.
+    expect(action("run")).toContain("scopeOfEntry(entry)");
+    expect(src("node/runtime.ts")).toContain("await scope.openWorkerLauncher()");
+    expect(action("status")).toContain("await scope.openWorkerLauncher()");
     // The factory is the one place outside the session launcher itself that builds a launcher.
     const users = readdirSync(join(import.meta.dir, "../src"), { recursive: true })
       .map(String)
@@ -507,7 +736,7 @@ describe("t44 a dead worker in status and report", () => {
     );
     const report = await cli(["report", runId]);
     expect(report.code).toBe(0);
-    expect(report.out).toContain("background agents that kodel serve saw gone:");
+    expect(report.out).toContain("background agents that the daemon saw gone:");
     // local time, as status gives it
     expect(report.out).toContain(`2026-11-06 10:02  kw-${runId}  lost`);
     const json = await cli(["report", runId, "--json"]);

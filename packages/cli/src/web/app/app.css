@@ -1600,3 +1600,27 @@ input.field {
   font-size: 12px;
   color: var(--muted);
 }
+
+/* The node's projects: the switcher in the bar, and a heading over each project's runs. */
+.project-pick {
+  font: inherit;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  padding: 0;
+  max-width: 60vw;
+}
+.project-head {
+  margin: 0;
+  padding: 14px 16px 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.project-head .text-btn {
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+}
+.project.on .project-head .text-btn {
+  color: var(--text);
+}
