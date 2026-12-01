@@ -12,11 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PipesSessionAdapter } from "@kodel-ai/local";
 import {
+  eventText,
   type SdkCapabilities,
   type SdkSubscription,
   SessionError,
   type SessionEvent,
-  eventText,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
 import { shortDir, socketSkipReason } from "../../local/test/helpers/socket-env";
