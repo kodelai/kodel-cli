@@ -96,8 +96,8 @@ kodel/
   through `createRequire(import.meta.url)`, that is in `lib/node_modules`, as an npm install would.
 - Downloads are kept in `apps/desktop/.cache/downloads` (or `KODEL_DESKTOP_DOWNLOADS`) and checked again on every
   use; CI caches that folder.
-- **Size**: about 120 MB more unpacked (Node 117 MB, kodel.js 3.7 MB, node-pty 0.2 MB), about 45 MB in a
-  compressed AppImage or deb.
+- **Size**: about 120 MB more unpacked (Node 117 MB, kodel.js 3.7 MB, node-pty 0.2 MB). Measured on arm64: the
+  `.app` is 124 MB, the deb 46 MB, the AppImage 114 MB (it also carries the WebKitGTK libraries).
 
 To move Node up: change `node.version` and the four hashes in `kodel-bundle.json` and say so in the release
 notes. The smoke check runs the bundled kodel, so a Node that cannot run it fails there.
