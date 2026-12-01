@@ -276,7 +276,7 @@ bun test
 bun run build && node scripts/check-artifact.mjs
 ```
 
-The desktop app adds a Rust toolchain (pinned in `apps/desktop/src-tauri/rust-toolchain.toml`) and its own
+The desktop app adds a Rust toolchain (pinned in `apps/desktop/rust-toolchain.toml`) and its own
 steps, which only the `desktop` CI job runs (`docs/desktop.md`):
 
 ```bash

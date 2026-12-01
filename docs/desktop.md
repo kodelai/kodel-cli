@@ -20,9 +20,9 @@ apps/desktop/
   test/                     TypeScript unit tests (bun test)
   e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
   scripts/smoke.mjs         smoke check of a built bundle
+  rust-toolchain.toml       the Rust version everyone builds with (here, so the tauri CLI gets it too)
   src-tauri/
     Cargo.toml, Cargo.lock  one crate, `kodel-desktop`: a library (`kodel_desktop`) and a thin binary
-    rust-toolchain.toml     the Rust version everyone builds with
     build.rs                the commands a window can be granted (AppManifest)
     tauri.conf.json         window, CSP, bundle
     capabilities/main.json  what the main window may call
@@ -60,7 +60,7 @@ the bundle carries Node and `kodel.js`, a later step), the first `kodel` on the 
 
 ## Building
 
-Needs: Bun, Node >= 22.19, Rust (the version in `src-tauri/rust-toolchain.toml`; rustup installs it on the
+Needs: Bun, Node >= 22.19, Rust (the version in `apps/desktop/rust-toolchain.toml`; rustup installs it on the
 first build). On Linux also the WebKitGTK headers:
 
 ```bash
