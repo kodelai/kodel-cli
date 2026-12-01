@@ -10,6 +10,7 @@ import type { CardSlot, NewTaskInput } from "../src/tui/tasks-load";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi, type WebResponse } from "../src/web/handler";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 beforeEach(async () => {
@@ -24,7 +25,7 @@ const HOST = "127.0.0.1:4317";
 async function paired(api: WebApi) {
   const devices = new DeviceStore(join(dir, "web"));
   const web = createHandler({
-    api,
+    source: sourceOf([{ api }]),
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
@@ -33,7 +34,7 @@ async function paired(api: WebApi) {
   const { code } = await devices.createPairing();
   const answer = await web.handle({
     method: "POST",
-    path: "/api/pair",
+    path: "/v1/pair",
     query: new URLSearchParams(),
     headers: { host: HOST, origin: `http://${HOST}`, "content-type": "application/json" },
     body: JSON.stringify({ code, name: "phone" }),
@@ -43,7 +44,7 @@ async function paired(api: WebApi) {
   const call = (method: string, path: string, body?: unknown): Promise<WebResponse> =>
     web.handle({
       method,
-      path,
+      path: at(api.project, path),
       query: new URLSearchParams(),
       headers: {
         host: HOST,
@@ -62,12 +63,12 @@ const json = (r: WebResponse) => JSON.parse(String(r.body));
 describe("tasks", () => {
   test("t44_tasks_read_as_the_terminal_reads_them", async () => {
     const call = await paired(await demoApi(Date.now()));
-    const list = json(await call("GET", "/api/tasks"));
+    const list = json(await call("GET", "/tasks"));
     expect(list.tasks.status).toBe("ready");
     const key = list.tasks.rows[0].key as string;
-    const card = json(await call("GET", `/api/tasks/${key}`));
+    const card = json(await call("GET", `/tasks/${key}`));
     expect(card.task).toMatchObject({ status: "ready", card: { key } });
-    expect((await call("GET", "/api/tasks/..%2Fetc")).status).toBe(400);
+    expect((await call("GET", "/tasks/..%2Fetc")).status).toBe(400);
   });
 
   test("t44_what_a_task_says_is_redacted", async () => {
@@ -90,7 +91,7 @@ describe("tasks", () => {
       task: async () => card,
     };
     const call = await paired(api);
-    const answer = await call("GET", "/api/tasks/T-1");
+    const answer = await call("GET", "/tasks/T-1");
     expect(String(answer.body)).not.toContain(secret);
   });
 
@@ -108,17 +109,15 @@ describe("tasks", () => {
       },
     };
     const call = await paired(api);
-    expect((await call("POST", "/api/tasks/T-1/comments", { text: "a\u0007b\nc" })).status).toBe(
-      200,
-    );
+    expect((await call("POST", "/tasks/T-1/comments", { text: "a\u0007b\nc" })).status).toBe(200);
     expect(comments).toEqual(["ab\nc"]);
-    expect((await call("POST", "/api/tasks/T-1/comments", { text: "  \u0001 " })).status).toBe(400);
+    expect((await call("POST", "/tasks/T-1/comments", { text: "  \u0001 " })).status).toBe(400);
     const created = json(
-      await call("POST", "/api/tasks", { title: "Fix\nit", body: "  ", priority: "high" }),
+      await call("POST", "/tasks", { title: "Fix\nit", body: "  ", priority: "high" }),
     );
     expect(created.key).toBe("T-9");
     expect(made).toEqual([{ title: "Fix it", priority: "high" }]);
-    expect((await call("POST", "/api/tasks", { title: "x", priority: "urgent" })).status).toBe(400);
+    expect((await call("POST", "/tasks", { title: "x", priority: "urgent" })).status).toBe(400);
   });
 
   test("t44_a_server_without_tasks_says_so", async () => {
@@ -126,7 +125,7 @@ describe("tasks", () => {
     delete api.tasks;
     delete api.task;
     const call = await paired(api);
-    expect(json(await call("GET", "/api/me")).canTasks).toBe(false);
-    expect((await call("GET", "/api/tasks")).status).toBe(404);
+    expect(json(await call("GET", "/me")).canTasks).toBe(false);
+    expect((await call("GET", "/tasks")).status).toBe(404);
   });
 });

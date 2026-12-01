@@ -270,7 +270,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
           ? found.reason
           : found.state === "untracked"
             ? `git does not track ${CONFIG}; worker: ${mechanism}`
-            : "kodel serve and the TUI start no agent until it is committed or put back",
+            : "kodel daemon and the TUI start no agent until it is committed or put back",
     more: enginesQuestion(found).slice(1),
     fix:
       found.state === "differs"
@@ -315,7 +315,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     if (!daemon.ok) {
       say(
         {
-          check: "kodel serve cannot start one",
+          check: "kodel daemon cannot start one",
           answer: "no",
           value: daemon.reason,
           fix: "`kodel agent start` and `s` in the TUI still can; see the lines marked ✗ and ? above",

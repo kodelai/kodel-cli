@@ -1,0 +1,546 @@
+/**
+ * The loop of `kodel daemon` (TASK-JEGN): one process for every project of the registry. Each project
+ * has its own set of objects (`ProjectRuntime`: the host, the page's API, the MCP servers) and, when
+ * both switches are on (the registry's `serve` and the config's `serve.enabled`), its own serve cycle
+ * (`createServeDaemon`, as `kodel serve` ran it). A project that fails, hangs or cannot be read is
+ * marked and left; the others go on.
+ */
+
+import type {
+  NodeRecordHandle,
+  ServeCycleResult,
+  ServeDaemon,
+  ServeRecordHandle,
+} from "@kodel-ai/local";
+import { NodeRecordRefused, ServeRecordRefused } from "@kodel-ai/local";
+import { redactText } from "@kodel-ai/pipeline-core";
+import type { NODE_PROJECT_STATES, NodeRecord, RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
+
+type ProjectState = (typeof NODE_PROJECT_STATES)[number];
+
+/** How often the node looks at the registry and runs the cycle of each project. */
+export const NODE_CYCLE_MS = 5_000;
+/** A project's cycle that runs longer than this marks the project `error`; it is not run again while it hangs. */
+export const NODE_HANG_MS = 10 * 60_000;
+/** How long a stop waits for the actions and calls in hand before it cuts them (AC-11). */
+export const NODE_DRAIN_MS = 10 * 60_000;
+
+export const NODE_EXIT_RESTART = 75;
+export const NODE_EXIT_REFUSED = 78;
+
+/** What the node keeps of one project: built from its config, built again when the config changes. */
+export interface ProjectRuntime {
+  /** The serve cycle of the project, holding the given record; never on Windows. */
+  serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined): ServeDaemon;
+  /** Takes no new call; waits for the calls and the engine work in hand, at most `drainMs`. */
+  close(drainMs: number): Promise<void>;
+}
+
+export interface NodeProjectView {
+  id: string;
+  path: string;
+  state: ProjectState;
+  reason?: string;
+  /** The text of what went wrong, redacted; for `kodel daemon status`, never sent out. */
+  detail?: string;
+  /** The registry's switch. */
+  serve: boolean;
+  serving_since?: number;
+}
+
+export interface NodeDaemonDeps {
+  platform: NodeJS.Platform;
+  now: () => number;
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  cycleMs?: number;
+  hangMs?: number;
+  drainMs?: number;
+  /** Reads the registry; throws when it cannot be read or is refused. */
+  readRegistry(): Promise<RegistryEntry[]>;
+  /** Whether the project's folder is still there. */
+  exists(path: string): Promise<boolean>;
+  /** A fingerprint of the project's config without its `serve` block; `undefined` when it does not parse. */
+  stamp(entry: RegistryEntry): Promise<string | undefined>;
+  /** Builds the project's set of objects; throws when it cannot be built. */
+  open(entry: RegistryEntry): Promise<ProjectRuntime>;
+  /** Takes the project's serve record; throws `ServeRecordRefused` while another process holds it. */
+  acquireServe(entry: RegistryEntry): Promise<ServeRecordHandle>;
+  record: NodeRecordHandle;
+  /** A fingerprint of the kodel build on disk; a change stops the node with 75. */
+  buildStamp?: () => Promise<string | undefined>;
+  /** One line of the node's log (already free of secrets: it carries fixed words and ids). */
+  log(line: string): void;
+  /** One line of the audit, beside the log: what the person must be able to find later. */
+  audit(line: string): void;
+  /** The project was built anew or taken away: its MCP sessions and streams end. */
+  retired?(id: string): Promise<void>;
+  /** A project's state changed: the pages are told. */
+  changed?(id: string): void;
+  /**
+   * The stop begins: what takes calls from outside stops taking new ones now and drains alongside the
+   * node, so the whole stop keeps one limit (AC-11).
+   */
+  stopping?(): void;
+}
+
+export interface NodeDaemon {
+  /**
+   * Cycles until `signal` is aborted (0), the build on disk changed (75) or another node took the node
+   * record over (78); then drains and releases.
+   */
+  run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
+  /** One look at the registry and one cycle of each project that is free; for tests. */
+  tick(): Promise<void>;
+  /** The projects as the node sees them now, in registry order. */
+  projects(): NodeProjectView[];
+  /** The runtime of a project, when it has one. */
+  runtime(id: string): ProjectRuntime | undefined;
+  /** Waits for the cycles in hand (at most `drainMs`) and lets everything go; for tests and `run`. */
+  stop(): Promise<void>;
+}
+
+interface Slot {
+  entry: RegistryEntry;
+  runtime?: ProjectRuntime;
+  stamp?: string | undefined;
+  /** Built again at the next look (the serve cycle said the config changed). */
+  stale?: boolean;
+  /** The serve record the node holds for the project, and the cycle of the current build that writes it. */
+  serve?: { record: ServeRecordHandle; daemon?: ServeDaemon };
+  /** The serve memory carried to the next build of the project. */
+  memory?: ServeMemory;
+  cycle?: { since: number; controller: AbortController; done: Promise<void> };
+  state: ProjectState;
+  reason?: string;
+  detail?: string;
+  /** The `serve_on_at` of the registry entry last seen: a new one is a turn-off and on again. */
+  serveOnAt?: number;
+  /** Since when the node acts in the project (both switches on): a turn-on is announced once (AC-27). */
+  servingSince?: number;
+  /** A refused or failed serve record: taken again at the next look. */
+  heldBy?: string;
+}
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** A reason that goes out of the process: fixed words, never the text of an exception. */
+const REASONS = {
+  missing: "the project folder is not there",
+  open: "the project cannot be opened; see kodel daemon status",
+  hung: "its cycle has run for more than 10 minutes",
+  windows: "no agents run on Windows",
+  cycle: "its serve cycle failed; see the node's log",
+} as const;
+
+export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
+  const cycleMs = deps.cycleMs ?? NODE_CYCLE_MS;
+  const hangMs = deps.hangMs ?? NODE_HANG_MS;
+  const drainMs = deps.drainMs ?? NODE_DRAIN_MS;
+  const slots = new Map<string, Slot>();
+  let order: string[] = [];
+  let registryProblem: string | undefined;
+  let baseBuild: string | undefined;
+  let stopping = false;
+  /** Another node took the node record over: this one stops (one node per user and state base). */
+  let takenOver: string | undefined;
+  let recordProblem: string | undefined;
+  /** Old builds and removed projects being let go: they never hold up the cycles of the others (AC-7). */
+  const pending = new Set<Promise<void>>();
+  const later = (work: Promise<void>) => {
+    pending.add(work);
+    void work.finally(() => pending.delete(work));
+  };
+  /** At most `ms`, then go on: what hangs is left to itself. */
+  const within = (work: Promise<unknown>, ms: number) =>
+    Promise.race([
+      work.then(
+        () => undefined,
+        () => undefined,
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.()),
+    ]);
+
+  const setState = (slot: Slot, state: ProjectState, reason?: string, detail?: string) => {
+    if (detail === undefined) delete slot.detail;
+    else slot.detail = redactText(detail);
+    if (slot.state === state && slot.reason === reason) return;
+    slot.state = state;
+    if (reason === undefined) delete slot.reason;
+    else slot.reason = reason;
+    deps.changed?.(slot.entry.id);
+  };
+
+  /** One of the switches is off (or the project is gone): the next turn-on is announced again. */
+  const notActing = (slot: Slot) => {
+    if (slot.servingSince === undefined) return;
+    delete slot.servingSince;
+    deps.changed?.(slot.entry.id);
+  };
+
+  /** AC-27: every turn-on of the node's work in a project is said where the person sees it. */
+  const announce = (slot: Slot) => {
+    slot.servingSince = deps.now();
+    const line = `${slot.entry.id}: the node now starts and resumes agents here (registry serve on, serve.enabled true)`;
+    deps.log(line);
+    deps.audit(line);
+    deps.changed?.(slot.entry.id);
+  };
+
+  /**
+   * Lets the project's runtime go: its sessions take no new call and the calls in hand finish, in the
+   * background, so the next build of the project and the other projects go on at once (AC-7, AC-22).
+   * The serve record stays.
+   */
+  const retire = (slot: Slot) => {
+    const runtime = slot.runtime;
+    if (runtime === undefined) return;
+    delete slot.runtime;
+    if (slot.serve !== undefined) {
+      if (slot.serve.daemon !== undefined) slot.memory = slot.serve.daemon.memory();
+      // The record goes to the next build of the project without being freed: no other process
+      // can take the project in between (AC-22).
+      slot.serve = { record: slot.serve.record };
+    }
+    const id = slot.entry.id;
+    later(
+      (async () => {
+        await deps.retired?.(id).catch(() => undefined);
+        await runtime.close(drainMs).catch((error) => {
+          deps.log(`${id}: closing the old build failed: ${messageOf(error)}`);
+        });
+      })(),
+    );
+  };
+
+  const releaseServe = async (slot: Slot) => {
+    const held = slot.serve;
+    if (held === undefined) return;
+    delete slot.serve;
+    await held.record.release().catch(() => undefined);
+  };
+
+  /**
+   * Takes a project away: nothing more is done in it; its agents live on. A cycle in hand is asked to
+   * stop and waited for in the background, at most `drainMs` (one that hangs never holds the node up);
+   * the serve record is let go after it.
+   */
+  const drop = (slot: Slot) => {
+    slot.cycle?.controller.abort();
+    const cycle = slot.cycle?.done ?? Promise.resolve();
+    retire(slot);
+    delete slot.memory;
+    notActing(slot);
+    later(
+      (async () => {
+        await within(cycle, drainMs);
+        await releaseServe(slot);
+      })(),
+    );
+  };
+
+  const handle = (slot: Slot, result: ServeCycleResult) => {
+    switch (result.kind) {
+      case "active": {
+        // Only a turn-on of a switch is announced, not a return from a hung or failed cycle.
+        const turnedOn = slot.servingSince === undefined;
+        // A project whose agents cannot start in the node's environment says why (AC-25).
+        setState(
+          slot,
+          "active",
+          result.blocked === undefined ? undefined : `starts are blocked: ${result.blocked}`,
+        );
+        if (turnedOn) announce(slot);
+        return;
+      }
+      case "idle":
+        // The config's switch is off (or does not load): the next turn-on is announced again.
+        notActing(slot);
+        setState(slot, "idle", result.reason);
+        return;
+      case "stopped":
+        // The runs or the records could not be read in this cycle: said, and tried again.
+        setState(slot, "idle", "the runs or the agent records could not be read in its last cycle");
+        return;
+      case "restart":
+        slot.stale = true;
+        return;
+      case "refused":
+        // The record is no longer the node's: nothing more is done here until it is taken again (TC-3).
+        deps.log(`${slot.entry.id}: ${result.reason}`);
+        if (slot.serve !== undefined) {
+          slot.memory = slot.serve.daemon?.memory();
+          delete slot.serve;
+        }
+        setState(slot, "error", "another process holds the serve record of this project");
+        return;
+    }
+  };
+
+  const cycleOf = (slot: Slot) => {
+    const daemon = slot.serve?.daemon;
+    if (daemon === undefined) return;
+    const controller = new AbortController();
+    const done = daemon
+      .cycle(controller.signal)
+      .then(
+        (result) => {
+          // A cycle of an older build of the project says nothing about the current one.
+          if (slot.serve?.daemon === daemon) handle(slot, result);
+        },
+        (error: unknown) => {
+          deps.log(`${slot.entry.id}: the serve cycle failed: ${messageOf(error)}`);
+          setState(slot, "error", REASONS.cycle, messageOf(error));
+        },
+      )
+      .finally(() => {
+        if (slot.cycle?.controller === controller) delete slot.cycle;
+      });
+    slot.cycle = { since: deps.now(), controller, done };
+  };
+
+  const look = async (slot: Slot) => {
+    const { entry } = slot;
+    if (slot.cycle !== undefined) {
+      // A cycle in hand is never run a second time beside itself; one that ran too long marks the project.
+      if (deps.now() - slot.cycle.since > hangMs) setState(slot, "error", REASONS.hung);
+      return;
+    }
+    if (!(await deps.exists(entry.path))) {
+      retire(slot);
+      notActing(slot);
+      await releaseServe(slot);
+      setState(slot, "missing", REASONS.missing);
+      return;
+    }
+    const stamp = await deps.stamp(entry).catch(() => undefined);
+    if (slot.runtime !== undefined && (slot.stale === true || stamp !== slot.stamp)) {
+      deps.log(`${entry.id}: the config changed; the project is built again`);
+      retire(slot);
+    }
+    if (slot.runtime === undefined) {
+      try {
+        slot.runtime = await deps.open(entry);
+        slot.stamp = stamp;
+        delete slot.stale;
+      } catch (error) {
+        deps.log(`${entry.id}: the project cannot be opened: ${messageOf(error)}`);
+        setState(slot, "error", REASONS.open, messageOf(error));
+        return;
+      }
+    }
+    if (deps.platform === "win32") {
+      setState(slot, "idle", REASONS.windows);
+      return;
+    }
+    if (!entry.serve) {
+      await releaseServe(slot);
+      // Turning it off and on again starts with an empty memory: the way to lift a pause of one project.
+      delete slot.memory;
+      notActing(slot);
+      setState(slot, "off");
+      return;
+    }
+    if (entry.serve_on_at !== slot.serveOnAt) {
+      // Turned off and on again (maybe between two looks): the paused starts and give-ups are lifted.
+      if (slot.serveOnAt !== undefined) {
+        delete slot.memory;
+        if (slot.serve !== undefined) slot.serve = { record: slot.serve.record };
+        notActing(slot);
+      }
+      if (entry.serve_on_at === undefined) delete slot.serveOnAt;
+      else slot.serveOnAt = entry.serve_on_at;
+    }
+    if (slot.serve === undefined) {
+      try {
+        const record = await deps.acquireServe(entry);
+        slot.serve = { record };
+        delete slot.heldBy;
+      } catch (error) {
+        const why = error instanceof ServeRecordRefused ? error.message : messageOf(error);
+        if (slot.heldBy !== why) deps.log(`${entry.id}: ${why}`);
+        slot.heldBy = why;
+        setState(
+          slot,
+          "error",
+          error instanceof ServeRecordRefused
+            ? "another process holds the serve record of this project"
+            : "the serve record of this project cannot be written",
+        );
+        return;
+      }
+    }
+    if (slot.serve.daemon === undefined) {
+      slot.serve = {
+        record: slot.serve.record,
+        daemon: slot.runtime.serveWith(slot.serve.record, slot.memory),
+      };
+      delete slot.memory;
+    }
+    cycleOf(slot);
+  };
+
+  const writeRecord = async () => {
+    const projects: NodeRecord["projects"] = order.flatMap((id) => {
+      const slot = slots.get(id);
+      if (slot === undefined) return [];
+      return [
+        {
+          id,
+          path: slot.entry.path,
+          state: slot.state,
+          ...(slot.reason === undefined ? {} : { reason: slot.reason }),
+          ...(slot.detail === undefined ? {} : { detail: slot.detail }),
+          // Shown only while it acts: a project in error does nothing, whatever its switches say.
+          ...(slot.servingSince === undefined || slot.state !== "active"
+            ? {}
+            : { serving_since: slot.servingSince }),
+        },
+      ];
+    });
+    const written = await deps.record
+      .write({ cycle_at: deps.now(), projects })
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    if (written.ok) {
+      recordProblem = undefined;
+      return;
+    }
+    if (written.error instanceof NodeRecordRefused && written.error.why === "taken_over") {
+      takenOver = written.error.message;
+      return;
+    }
+    const why = messageOf(written.error);
+    if (recordProblem !== why) deps.log(`the node record was not written: ${why}`);
+    recordProblem = why;
+  };
+
+  const tick = async () => {
+    let entries: RegistryEntry[] | undefined;
+    try {
+      entries = await deps.readRegistry();
+      if (registryProblem !== undefined) deps.log("the registry is read again");
+      registryProblem = undefined;
+    } catch (error) {
+      // A registry that cannot be read leaves the node on the last one it read.
+      const why = messageOf(error);
+      if (registryProblem !== why)
+        deps.log(`the registry is refused (${why}); the last one read stays`);
+      registryProblem = why;
+    }
+    if (entries !== undefined) {
+      const ids = new Set(entries.map((e) => e.id));
+      for (const [id, slot] of slots) {
+        if (ids.has(id)) continue;
+        slots.delete(id);
+        deps.log(`${id}: removed from the registry; nothing more is done there, its agents go on`);
+        drop(slot);
+        deps.changed?.(id);
+      }
+      for (const entry of entries) {
+        const slot = slots.get(entry.id);
+        if (slot === undefined) {
+          slots.set(entry.id, { entry, state: "off" });
+          deps.changed?.(entry.id);
+        } else if (slot.entry.path !== entry.path) {
+          drop(slot);
+          slots.set(entry.id, { entry, state: "off" });
+        } else {
+          slot.entry = entry;
+        }
+      }
+      order = entries.map((e) => e.id);
+    }
+    await Promise.all(
+      order.map(async (id) => {
+        const slot = slots.get(id);
+        if (slot === undefined) return;
+        try {
+          await look(slot);
+        } catch (error) {
+          deps.log(`${id}: ${messageOf(error)}`);
+          setState(slot, "error", REASONS.cycle);
+        }
+      }),
+    );
+    await writeRecord();
+  };
+
+  const buildChanged = async (): Promise<string | undefined> => {
+    if (deps.buildStamp === undefined) return undefined;
+    const build = await deps.buildStamp().catch(() => undefined);
+    if (build === undefined) return undefined;
+    baseBuild ??= build;
+    return build === baseBuild ? undefined : "the kodel build on disk changed";
+  };
+
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    deps.stopping?.();
+    // One limit for the whole drain (AC-11), however many parts it waits for.
+    const until = Date.now() + drainMs;
+    const left = () => Math.max(0, until - Date.now());
+    for (const slot of slots.values()) slot.cycle?.controller.abort();
+    const cycles = [...slots.values()].flatMap((s) =>
+      s.cycle === undefined ? [] : [s.cycle.done],
+    );
+    await within(Promise.all(cycles), left());
+    await Promise.all(
+      [...slots.values()].map(async (slot) => {
+        const runtime = slot.runtime;
+        delete slot.runtime;
+        await within(runtime?.close(left()) ?? Promise.resolve(), left());
+        await releaseServe(slot);
+      }),
+    );
+    // What was being let go before the stop: at most `drainMs` more.
+    await within(Promise.all([...pending]), left());
+  };
+
+  return {
+    tick,
+    stop,
+    projects: () =>
+      order.flatMap((id) => {
+        const slot = slots.get(id);
+        if (slot === undefined) return [];
+        return [
+          {
+            id,
+            path: slot.entry.path,
+            state: slot.state,
+            serve: slot.entry.serve,
+            ...(slot.reason === undefined ? {} : { reason: slot.reason }),
+            // Shown only while it acts: a project in error does nothing, whatever its switches say.
+            ...(slot.servingSince === undefined || slot.state !== "active"
+              ? {}
+              : { serving_since: slot.servingSince }),
+          },
+        ];
+      }),
+    runtime: (id) => slots.get(id)?.runtime,
+    async run(signal) {
+      await buildChanged();
+      try {
+        for (;;) {
+          if (signal.aborted) return { exit: 0 };
+          await tick();
+          if (takenOver !== undefined) {
+            deps.log(`${takenOver}; this kodel daemon stops`);
+            return { exit: NODE_EXIT_REFUSED, reason: takenOver };
+          }
+          const changed = await buildChanged();
+          if (changed !== undefined) {
+            deps.log(`${changed}; kodel daemon stops to be started again`);
+            return { exit: NODE_EXIT_RESTART, reason: changed };
+          }
+          if (signal.aborted) return { exit: 0 };
+          await deps.sleep(cycleMs, signal);
+        }
+      } finally {
+        await stop();
+      }
+    },
+  };
+}

@@ -112,7 +112,8 @@ Run before a release, on the built file (`node packages/cli/dist/kodel.js`), by 
 - `kodel agent doctor`; `s` on a task; open another run's card, scroll, `o`, type, `Ctrl+\`, and see the same
   card at the same scroll, with no glimpse of the shell on the way in (a line `opening kw-…` first) or on
   the way back; detach while a dialog of the agent is open; let the agent end while attached.
-- `kodel serve` with `max_workers: 1`, `max_runs: 2`: a second task starts while the first waits.
+- `kodel daemon run` over a project added with `kodel project add --serve`, with `max_workers: 1`, `max_runs: 2`: a
+  second task starts while the first waits.
 - Stop a session of `kodel agent start`, then `kodel agent start --resume <name>`; `kodel agent prune`.
 - Ask a worker to run `kodel gate` for you and see it refused; the same with `KODEL_STATE_DIR` set in the
   shell that started the TUI.

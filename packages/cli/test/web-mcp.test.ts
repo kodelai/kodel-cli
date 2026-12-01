@@ -15,6 +15,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { runCli } from "../src/cli";
 import { createMcpEndpoint, type McpEndpoint } from "../src/web/mcp-http";
 import { type McpToken, TokenStore } from "../src/web/tokens";
+import { daemonRunRefused } from "./web-source";
+
+const daemonTest = test.skipIf(daemonRunRefused !== undefined);
 
 let dir: string;
 beforeEach(async () => {
@@ -268,85 +271,33 @@ describe("revoking a token", () => {
 const withoutEngine = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith("KODEL_")));
 
-describe("kodel web --mcp", () => {
+describe("kodel daemon run --mcp", () => {
   let child: ChildProcess | undefined;
   afterEach(() => {
     child?.kill("SIGKILL");
     child = undefined;
   });
 
-  test("t44_mcp_over_http_serves_the_manager_and_no_worker_tool", async () => {
-    const root = join(dir, "project");
-    await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
-    execFileSync("git", ["init", "-q"], { cwd: root });
-    await writeFile(join(root, ".kodel", "config.yaml"), "version: 1\n");
-    const state = join(dir, "state");
-    const tokens = new TokenStore(join(state, "web"));
-    const full = await tokens.add({ name: "laptop", readOnly: false });
-    const reader = await tokens.add({ name: "phone", readOnly: true });
-    const main = join(import.meta.dir, "..", "src", "main.ts");
-    child = spawn(
-      "bun",
-      [main, "--root", root, "web", "--mcp", "--port", "0", "--host", "127.0.0.1"],
-      { env: { ...withoutEngine(process.env), KODEL_STATE_DIR: state }, stdio: "pipe" },
-    );
-    const url = await new Promise<URL>((resolve, reject) => {
-      let out = "";
-      const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
-      child?.stdout?.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /MCP \(manager tools\): (\S+)/.exec(out);
-        if (m?.[1]) {
-          clearTimeout(timer);
-          resolve(new URL(m[1]));
-        }
-      });
-      child?.stderr?.on("data", (d: Buffer) => {
-        out += d.toString();
-      });
+  /**
+   * The node over the one project at `root`, registered first as a person does; the address of `/mcp`,
+   * which serves that one project, and what the node printed so far.
+   */
+  const startNode = async (root: string, state: string) => {
+    const registered = await runCli(["--root", root, "project", "add"], {
+      cwd: root,
+      out: () => undefined,
+      err: () => undefined,
+      interactive: true,
+      environment: { KODEL_STATE_DIR: state },
+      select: async () => [],
+      confirm: async () => true,
     });
-    const names = async (token: string) => {
-      const client = await connect(url, token);
-      const { tools } = await client.listTools();
-      await client.close();
-      return tools.map((t) => t.name);
-    };
-    const manager = await names(full.token);
-    // TASK-VAKC: a manager on another machine is not told to start `kodel monitor` here.
-    const remote = await connect(url, full.token);
-    expect(remote.getInstructions() ?? "").toContain("manager_inbox lists");
-    expect(remote.getInstructions() ?? "").not.toMatch(/\bmonitor\b/);
-    await remote.close();
-    expect(manager).toContain("manager_inbox");
-    expect(manager).toContain("pipeline_propose_change");
-    for (const worker of ["pipeline_start", "pipeline_next_step", "pipeline_complete_step"]) {
-      expect(manager).not.toContain(worker);
-    }
-    const readOnly = await names(reader.token);
-    expect(readOnly).toContain("manager_inbox");
-    expect(readOnly).not.toContain("pipeline_propose_change");
-    // without decisions.agent.cancel_run no token gets the cancel
-    expect(manager).not.toContain("manager_cancel_run");
-  }, 60_000);
-
-  test("tne3n_web_mcp_cancel_only_for_a_full_token_with_the_key", async () => {
-    const root = join(dir, "project");
-    await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
-    execFileSync("git", ["init", "-q"], { cwd: root });
-    await writeFile(
-      join(root, ".kodel", "config.yaml"),
-      "version: 1\ndecisions:\n  agent:\n    cancel_run: true\n",
-    );
-    const state = join(dir, "state");
-    const tokens = new TokenStore(join(state, "web"));
-    const full = await tokens.add({ name: "laptop", readOnly: false });
-    const reader = await tokens.add({ name: "phone", readOnly: true });
+    expect(registered).toBe(0);
     const main = join(import.meta.dir, "..", "src", "main.ts");
-    child = spawn(
-      "bun",
-      [main, "--root", root, "web", "--mcp", "--port", "0", "--host", "127.0.0.1"],
-      { env: { ...withoutEngine(process.env), KODEL_STATE_DIR: state }, stdio: "pipe" },
-    );
+    child = spawn("bun", [main, "daemon", "run", "--mcp", "--port", "0", "--host", "127.0.0.1"], {
+      env: { ...withoutEngine(process.env), KODEL_STATE_DIR: state },
+      stdio: "pipe",
+    });
     let out = "";
     child.stdout?.on("data", (d: Buffer) => {
       out += d.toString();
@@ -357,102 +308,145 @@ describe("kodel web --mcp", () => {
     const url = await new Promise<URL>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
       const look = setInterval(() => {
-        const m = /MCP \(manager tools\): (\S+)/.exec(out);
+        const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
         if (m?.[1]) {
           clearTimeout(timer);
           clearInterval(look);
-          resolve(new URL(m[1]));
+          resolve(new URL(`${m[1]}/mcp`));
         }
       }, 50);
     });
-    const readerClient = await connect(url, reader.token);
-    const readOnly = (await readerClient.listTools()).tools.map((t) => t.name);
-    await readerClient.close();
-    expect(readOnly).toContain("manager_inbox");
-    expect(readOnly).not.toContain("manager_cancel_run");
+    return { url, out: () => out };
+  };
 
-    const client = await connect(url, full.token);
-    const served = (await client.listTools()).tools.map((t) => t.name);
-    expect(served).toContain("manager_cancel_run");
-    // a run that does not exist is refused; the call is audited with the token and the run
-    const answer = await client.callTool({
-      name: "manager_cancel_run",
-      arguments: { run_id: "r_0mwaaaaaa_aaaa", reason: "a duplicate", instruction: "cancel it" },
-    });
-    expect(JSON.stringify(answer.content)).toContain("UNKNOWN_RUN");
-    await client.close();
-    expect(out).toContain(
-      `token ${full.info.id} "laptop" called manager_cancel_run (run r_0mwaaaaaa_aaaa)`,
-    );
-    expect(out).not.toContain("a duplicate");
-  }, 60_000);
+  daemonTest(
+    "t44_mcp_over_http_serves_the_manager_and_no_worker_tool",
+    async () => {
+      const root = join(dir, "project");
+      await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      await writeFile(join(root, ".kodel", "config.yaml"), "version: 1\n");
+      const state = join(dir, "state");
+      const tokens = new TokenStore(join(state, "web"));
+      const full = await tokens.add({ name: "laptop", readOnly: false });
+      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const { url } = await startNode(root, state);
+      const names = async (token: string) => {
+        const client = await connect(url, token);
+        const { tools } = await client.listTools();
+        await client.close();
+        return tools.map((t) => t.name);
+      };
+      const manager = await names(full.token);
+      // TASK-VAKC: a manager on another machine is not told to start `kodel monitor` here.
+      const remote = await connect(url, full.token);
+      expect(remote.getInstructions() ?? "").toContain("manager_inbox lists");
+      expect(remote.getInstructions() ?? "").not.toMatch(/\bmonitor\b/);
+      await remote.close();
+      expect(manager).toContain("manager_inbox");
+      expect(manager).toContain("pipeline_propose_change");
+      for (const worker of ["pipeline_start", "pipeline_next_step", "pipeline_complete_step"]) {
+        expect(manager).not.toContain(worker);
+      }
+      const readOnly = await names(reader.token);
+      expect(readOnly).toContain("manager_inbox");
+      expect(readOnly).not.toContain("pipeline_propose_change");
+      // without decisions.agent.cancel_run no token gets the cancel
+      expect(manager).not.toContain("manager_cancel_run");
+    },
+    60_000,
+  );
 
-  test("mstart_web_mcp_token_tools", async () => {
-    const root = join(dir, "project");
-    await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
-    execFileSync("git", ["init", "-q"], { cwd: root });
-    // Tasks are on, so a call can name a task; the keys are what serves the two acting tools.
-    await writeFile(
-      join(root, ".kodel", "config.yaml"),
-      [
-        "version: 1",
-        "tasks:",
-        "  enabled: true",
-        "  adapters:",
-        "    local:",
-        "      prefix: KDL",
-        "decisions:",
-        "  agent:",
-        "    start_task: true",
-        "    stop_agent: true",
-        "",
-      ].join("\n"),
-    );
-    const state = join(dir, "state");
-    const tokens = new TokenStore(join(state, "web"));
-    const full = await tokens.add({ name: "laptop", readOnly: false });
-    const reader = await tokens.add({ name: "phone", readOnly: true });
-    const main = join(import.meta.dir, "..", "src", "main.ts");
-    child = spawn(
-      "bun",
-      [main, "--root", root, "web", "--mcp", "--port", "0", "--host", "127.0.0.1"],
-      { env: { ...withoutEngine(process.env), KODEL_STATE_DIR: state }, stdio: "pipe" },
-    );
-    const url = await new Promise<URL>((resolve, reject) => {
-      let out = "";
-      const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
-      child?.stdout?.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /MCP \(manager tools\): (\S+)/.exec(out);
-        if (m?.[1]) {
-          clearTimeout(timer);
-          resolve(new URL(m[1]));
-        }
+  daemonTest(
+    "tne3n_web_mcp_cancel_only_for_a_full_token_with_the_key",
+    async () => {
+      const root = join(dir, "project");
+      await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      await writeFile(
+        join(root, ".kodel", "config.yaml"),
+        "version: 1\ndecisions:\n  agent:\n    cancel_run: true\n",
+      );
+      const state = join(dir, "state");
+      const tokens = new TokenStore(join(state, "web"));
+      const full = await tokens.add({ name: "laptop", readOnly: false });
+      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const node = await startNode(root, state);
+      const { url } = node;
+      const readerClient = await connect(url, reader.token);
+      const readOnly = (await readerClient.listTools()).tools.map((t) => t.name);
+      await readerClient.close();
+      expect(readOnly).toContain("manager_inbox");
+      expect(readOnly).not.toContain("manager_cancel_run");
+
+      const client = await connect(url, full.token);
+      const served = (await client.listTools()).tools.map((t) => t.name);
+      expect(served).toContain("manager_cancel_run");
+      // a run that does not exist is refused; the call is audited with the token and the run
+      const answer = await client.callTool({
+        name: "manager_cancel_run",
+        arguments: { run_id: "r_0mwaaaaaa_aaaa", reason: "a duplicate", instruction: "cancel it" },
       });
-      child?.stderr?.on("data", (d: Buffer) => {
-        out += d.toString();
-      });
-    });
-    const names = async (token: string) => {
-      const client = await connect(url, token);
-      const { tools } = await client.listTools();
+      expect(JSON.stringify(answer.content)).toContain("UNKNOWN_RUN");
       await client.close();
-      return tools;
-    };
-    const manager = await names(full.token);
-    const start = manager.find((t) => t.name === "manager_start_task");
-    expect(start?.annotations?.readOnlyHint).toBe(false);
-    expect(manager.map((t) => t.name)).toContain("manager_stop_agent");
-    // A token that only reads is given neither; a client that asks for one is told there is none.
-    expect((await names(reader.token)).map((t) => t.name)).not.toContain("manager_start_task");
-    expect((await names(reader.token)).map((t) => t.name)).not.toContain("manager_stop_agent");
-    const client = await connect(url, full.token);
-    const missing = await client.callTool({
-      name: "manager_start_task",
-      arguments: { key: "KDL-999" },
-    });
-    await client.close();
-    const text = (missing.content as { text: string }[])[0]?.text ?? "";
-    expect(JSON.parse(text)).toMatchObject({ ok: false, code: "TASK_NOT_FOUND" });
-  }, 60_000);
+      expect(node.out()).toContain(
+        `token ${full.info.id} "laptop" called manager_cancel_run (run r_0mwaaaaaa_aaaa)`,
+      );
+      expect(node.out()).not.toContain("a duplicate");
+    },
+    60_000,
+  );
+
+  daemonTest(
+    "mstart_web_mcp_token_tools",
+    async () => {
+      const root = join(dir, "project");
+      await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: root });
+      // Tasks are on, so a call can name a task; the keys are what serves the two acting tools.
+      await writeFile(
+        join(root, ".kodel", "config.yaml"),
+        [
+          "version: 1",
+          "tasks:",
+          "  enabled: true",
+          "  adapters:",
+          "    local:",
+          "      prefix: KDL",
+          "decisions:",
+          "  agent:",
+          "    start_task: true",
+          "    stop_agent: true",
+          "",
+        ].join("\n"),
+      );
+      const state = join(dir, "state");
+      const tokens = new TokenStore(join(state, "web"));
+      const full = await tokens.add({ name: "laptop", readOnly: false });
+      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const { url } = await startNode(root, state);
+      const names = async (token: string) => {
+        const client = await connect(url, token);
+        const { tools } = await client.listTools();
+        await client.close();
+        return tools;
+      };
+      const manager = await names(full.token);
+      const start = manager.find((t) => t.name === "manager_start_task");
+      expect(start?.annotations?.readOnlyHint).toBe(false);
+      expect(manager.map((t) => t.name)).toContain("manager_stop_agent");
+      // A token that only reads is given neither; a client that asks for one is told there is none.
+      expect((await names(reader.token)).map((t) => t.name)).not.toContain("manager_start_task");
+      expect((await names(reader.token)).map((t) => t.name)).not.toContain("manager_stop_agent");
+      const client = await connect(url, full.token);
+      const missing = await client.callTool({
+        name: "manager_start_task",
+        arguments: { key: "KDL-999" },
+      });
+      await client.close();
+      const text = (missing.content as { text: string }[])[0]?.text ?? "";
+      expect(JSON.parse(text)).toMatchObject({ ok: false, code: "TASK_NOT_FOUND" });
+    },
+    60_000,
+  );
 });

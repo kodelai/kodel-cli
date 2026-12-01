@@ -1,0 +1,526 @@
+import { describe, expect, test } from "bun:test";
+import {
+  type NodeRecordHandle,
+  NodeRecordRefused,
+  type ServeCycleResult,
+  type ServeDaemon,
+  type ServeRecordHandle,
+  ServeRecordRefused,
+} from "@kodel-ai/local";
+import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
+import { createNodeDaemon, type NodeDaemonDeps } from "../src/node/daemon";
+
+const EMPTY: ServeMemory = { attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] };
+
+/** A project as the node sees it: a scripted serve cycle and a config stamp the test changes. */
+function world(entries: RegistryEntry[]) {
+  let clock = 1_000;
+  const registry = { entries };
+  const stamps = new Map<string, string>();
+  const exists = new Set(entries.map((e) => e.path));
+  const cycles: string[] = [];
+  const results = new Map<string, () => Promise<ServeCycleResult>>();
+  const built: { id: string; memory: ServeMemory | undefined }[] = [];
+  const closed: string[] = [];
+  const retired: string[] = [];
+  const released: string[] = [];
+  const held = new Map<string, string>();
+  const unreadable = new Set<string>();
+  const log: string[] = [];
+  const audit: string[] = [];
+  const records: unknown[] = [];
+  const memories = new Map<string, ServeMemory>();
+  const writeAnswer: { next: { ok: true } | { ok: false; error: unknown } } = {
+    next: { ok: true },
+  };
+  const deps: NodeDaemonDeps = {
+    platform: "darwin",
+    now: () => clock,
+    sleep: async () => undefined,
+    readRegistry: async () => registry.entries,
+    exists: async (path) => exists.has(path),
+    stamp: async (entry) => stamps.get(entry.id) ?? "a",
+    open: async (entry) => {
+      if (unreadable.has(entry.id)) throw new Error("unknown key: serv (secret=hunter2)");
+      return {
+        serveWith: (_record, memory) => {
+          built.push({ id: entry.id, memory });
+          const daemon: ServeDaemon = {
+            plan: async () => ({ config: "error", reason: "-" }),
+            cycle: async () => {
+              cycles.push(entry.id);
+              const next = results.get(entry.id);
+              const result = next === undefined ? { kind: "active" as const } : await next();
+              memories.set(entry.id, {
+                ...(memories.get(entry.id) ?? memory ?? EMPTY),
+                dead_in_a_row: (memories.get(entry.id) ?? memory ?? EMPTY).dead_in_a_row + 1,
+              });
+              return result;
+            },
+            run: async () => ({ exit: 0 }),
+            memory: () => structuredClone(memories.get(entry.id) ?? memory ?? EMPTY),
+          };
+          return daemon;
+        },
+        close: async () => {
+          closed.push(entry.id);
+        },
+      };
+    },
+    acquireServe: async (entry) => {
+      const other = held.get(entry.id);
+      if (other !== undefined) throw new ServeRecordRefused("running", other);
+      return {
+        release: async () => {
+          released.push(entry.id);
+        },
+      } as unknown as ServeRecordHandle;
+    },
+    record: {
+      write: async (update: unknown) => {
+        records.push(update);
+        return writeAnswer.next;
+      },
+    } as unknown as NodeRecordHandle,
+    log: (line) => log.push(line),
+    audit: (line) => audit.push(line),
+    retired: async (id) => {
+      retired.push(id);
+    },
+  };
+  return {
+    deps,
+    registry,
+    stamps,
+    exists,
+    cycles,
+    results,
+    built,
+    closed,
+    retired,
+    released,
+    held,
+    unreadable,
+    log,
+    audit,
+    records,
+    memories,
+    writeAnswer,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+const entry = (id: string, serve = true): RegistryEntry => ({ id, path: `/code/${id}`, serve });
+
+/** Lets the cycles started by a tick settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("the node's loop", () => {
+  test("jegn_node_cycles_two_projects", async () => {
+    const w = world([entry("etude"), entry("my-app")]);
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.cycles.sort()).toEqual(["etude", "my-app"]);
+    expect(node.projects().map((p) => [p.id, p.state])).toEqual([
+      ["etude", "active"],
+      ["my-app", "active"],
+    ]);
+  });
+
+  test("jegn_node_acts_only_when_both_switches_are_on", async () => {
+    const w = world([entry("off", false), entry("idle"), entry("on")]);
+    w.results.set("idle", async () => ({
+      kind: "idle",
+      reason: "serve.enabled is not true in the config",
+    }));
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    // Registry off: no cycle and no serve record.
+    expect(w.cycles).not.toContain("off");
+    expect(w.built.map((b) => b.id)).not.toContain("off");
+    const states = Object.fromEntries(node.projects().map((p) => [p.id, p]));
+    expect(states.off?.state).toBe("off");
+    expect(states.idle?.state).toBe("idle");
+    expect(states.idle?.reason).toBe("serve.enabled is not true in the config");
+    expect(states.on?.state).toBe("active");
+    // Turned off in the registry on a running node: no further cycle, the record is let go.
+    w.registry.entries = [entry("off", false), entry("idle"), entry("on", false)];
+    const before = w.cycles.filter((c) => c === "on").length;
+    await node.tick();
+    await settle();
+    expect(w.cycles.filter((c) => c === "on").length).toBe(before);
+    expect(w.released).toContain("on");
+    expect(node.projects().find((p) => p.id === "on")?.state).toBe("off");
+  });
+
+  test("jegn_every_turn_on_is_announced", async () => {
+    const w = world([entry("etude")]);
+    let enabled = false;
+    w.results.set("etude", async () =>
+      enabled
+        ? { kind: "active" }
+        : { kind: "idle", reason: "serve.enabled is not true in the config" },
+    );
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.audit).toEqual([]);
+    enabled = true;
+    await node.tick();
+    await settle();
+    expect(w.audit).toEqual([
+      "etude: the node now starts and resumes agents here (registry serve on, serve.enabled true)",
+    ]);
+    expect(node.projects()[0]?.serving_since).toBeNumber();
+    // Staying on says nothing more.
+    await node.tick();
+    await settle();
+    expect(w.audit.length).toBe(1);
+    // A new entry written into the file by hand is announced as well.
+    w.registry.entries = [entry("etude"), entry("added")];
+    w.exists.add("/code/added");
+    await node.tick();
+    await settle();
+    expect(w.audit.at(-1)).toStartWith("added: the node now starts");
+    const last = w.records.at(-1) as { projects: { id: string; serving_since?: number }[] };
+    expect(last.projects.every((p) => p.serving_since !== undefined)).toBe(true);
+  });
+
+  test("jegn_project_with_another_serve_is_left_alone", async () => {
+    const w = world([entry("etude"), entry("my-app")]);
+    w.held.set("etude", "kodel serve is already running for this project (pid 4242, since x)");
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.cycles).toEqual(["my-app"]);
+    const etude = node.projects().find((p) => p.id === "etude");
+    expect(etude?.state).toBe("error");
+    expect(w.log.join("\n")).toContain("pid 4242");
+    // Taken over in the middle: nothing more is done there until the record is taken again.
+    w.held.delete("etude");
+    await node.tick();
+    await settle();
+    expect(node.projects().find((p) => p.id === "etude")?.state).toBe("active");
+    w.results.set("etude", async () => ({
+      kind: "refused",
+      reason: "another kodel serve took over",
+    }));
+    w.held.set("etude", "kodel serve is already running for this project (pid 5151, since y)");
+    await node.tick();
+    await settle();
+    const count = w.cycles.filter((c) => c === "etude").length;
+    await node.tick();
+    await settle();
+    expect(w.cycles.filter((c) => c === "etude").length).toBe(count);
+    expect(node.projects().find((p) => p.id === "etude")?.state).toBe("error");
+    expect(node.projects().find((p) => p.id === "my-app")?.state).toBe("active");
+  });
+
+  test("jegn_one_project_failing_or_hanging_leaves_the_others", async () => {
+    const w = world([entry("bad"), entry("hung"), entry("good")]);
+    w.unreadable.add("bad");
+    let wake: (() => void) | undefined;
+    w.results.set(
+      "hung",
+      () =>
+        new Promise<ServeCycleResult>((resolve) => {
+          wake = () => resolve({ kind: "active" });
+        }),
+    );
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    const bad = node.projects().find((p) => p.id === "bad");
+    expect(bad?.state).toBe("error");
+    // The reason that goes out has no text of the exception.
+    expect(bad?.reason).not.toContain("hunter2");
+    expect(w.log.join("\n")).toContain("unknown key: serv");
+    w.advance(11 * 60_000);
+    w.stamps.set("hung", "b");
+    await node.tick();
+    await settle();
+    expect(node.projects().find((p) => p.id === "hung")?.state).toBe("error");
+    // No second cycle and no new build while it hangs.
+    expect(w.cycles.filter((c) => c === "hung").length).toBe(1);
+    expect(w.closed).not.toContain("hung");
+    expect(w.cycles.filter((c) => c === "good").length).toBe(2);
+    wake?.();
+    await settle();
+  });
+
+  test("jegn_one_project_failing_or_hanging_leaves_the_others: removing or rebuilding one holds up none", async () => {
+    const w = world([entry("hung"), entry("slow"), entry("good")]);
+    w.results.set("hung", () => new Promise<ServeCycleResult>(() => undefined));
+    // The old build of `slow` takes long to close (calls in hand).
+    const open = w.deps.open;
+    w.deps.open = async (e) => {
+      const runtime = await open(e);
+      return e.id === "slow"
+        ? { ...runtime, close: () => new Promise<void>(() => undefined) }
+        : runtime;
+    };
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    // `hung` leaves the registry while its cycle hangs; `slow` is rebuilt while its old build drains.
+    w.registry.entries = [entry("slow"), entry("good")];
+    w.stamps.set("slow", "changed");
+    const before = w.cycles.filter((c) => c === "good").length;
+    const done = await Promise.race([
+      node.tick().then(() => "done"),
+      new Promise((resolve) => setTimeout(() => resolve("held up"), 500)),
+    ]);
+    expect(done).toBe("done");
+    await settle();
+    expect(w.cycles.filter((c) => c === "good").length).toBe(before + 1);
+    // The new build of `slow` is there at once.
+    expect(node.runtime("slow")).toBeDefined();
+    expect(w.built.filter((b) => b.id === "slow").length).toBe(2);
+    expect(node.projects().map((p) => p.id)).toEqual(["slow", "good"]);
+  });
+
+  test("jegn_every_turn_on_is_announced: a return from a hung or failed cycle is no turn-on", async () => {
+    const w = world([entry("etude")]);
+    let next: () => Promise<ServeCycleResult> = async () => ({ kind: "active" });
+    w.results.set("etude", () => next());
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.audit.length).toBe(1);
+    next = async () => ({ kind: "stopped", reason: "the runs could not be read" });
+    await node.tick();
+    await settle();
+    next = async () => {
+      throw new Error("boom");
+    };
+    await node.tick();
+    await settle();
+    expect(node.projects()[0]?.state).toBe("error");
+    next = async () => ({ kind: "active" });
+    await node.tick();
+    await settle();
+    expect(node.projects()[0]?.state).toBe("active");
+    expect(w.audit.length).toBe(1);
+    // The config's switch off and on again is a turn-on.
+    next = async () => ({ kind: "idle", reason: "serve.enabled is not true in the config" });
+    await node.tick();
+    await settle();
+    next = async () => ({ kind: "active" });
+    await node.tick();
+    await settle();
+    expect(w.audit.length).toBe(2);
+  });
+
+  test("jegn_hung_cycle_waking_after_a_tui_resume_starts_nothing", async () => {
+    const w = world([entry("etude")]);
+    let wake: ((r: ServeCycleResult) => void) | undefined;
+    w.results.set(
+      "etude",
+      () =>
+        new Promise<ServeCycleResult>((resolve) => {
+          wake = resolve;
+        }),
+    );
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    w.advance(11 * 60_000);
+    await node.tick();
+    expect(node.projects()[0]?.state).toBe("error");
+    // The cycle wakes (the serve cycle itself re-reads the records under the start lock); the node
+    // starts no second cycle beside it and only takes the project up again after it.
+    wake?.({ kind: "active" });
+    await settle();
+    expect(w.cycles.length).toBe(1);
+    w.results.delete("etude");
+    await node.tick();
+    await settle();
+    expect(w.cycles.length).toBe(2);
+    expect(node.projects()[0]?.state).toBe("active");
+  });
+
+  test("jegn_config_change_rebuilds_one_project", async () => {
+    const w = world([entry("a"), entry("b")]);
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    const firstA = node.runtime("a");
+    const firstB = node.runtime("b");
+    w.stamps.set("a", "changed");
+    await node.tick();
+    await settle();
+    expect(w.retired).toEqual(["a"]);
+    expect(w.closed).toEqual(["a"]);
+    expect(node.runtime("a")).not.toBe(firstA);
+    expect(node.runtime("b")).toBe(firstB);
+    // The serve record goes over without being freed, and the memory goes with it.
+    expect(w.released).toEqual([]);
+    const rebuilt = w.built.filter((b) => b.id === "a");
+    expect(rebuilt.length).toBe(2);
+    expect(rebuilt[1]?.memory?.dead_in_a_row).toBe(1);
+    // The serve cycle saying the config changed builds it again at the next look too.
+    w.results.set("a", async () => ({ kind: "restart", reason: "the config changed" }));
+    await node.tick();
+    await settle();
+    w.results.delete("a");
+    await node.tick();
+    await settle();
+    expect(w.closed).toEqual(["a", "a"]);
+    // `project serve off`, then `on`: the memory starts empty.
+    w.registry.entries = [entry("a", false), entry("b")];
+    await node.tick();
+    await settle();
+    w.registry.entries = [entry("a"), entry("b")];
+    await node.tick();
+    await settle();
+    expect(w.built.filter((b) => b.id === "a").at(-1)?.memory).toBeUndefined();
+  });
+
+  test("jegn_unregistered_project_is_not_served", async () => {
+    const w = world([entry("a"), entry("b")]);
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    w.registry.entries = [entry("b")];
+    const before = w.cycles.length;
+    await node.tick();
+    await settle();
+    expect(node.runtime("a")).toBeUndefined();
+    expect(w.retired).toContain("a");
+    expect(w.released).toContain("a");
+    expect(w.cycles.length - before).toBe(1);
+    expect(node.projects().map((p) => p.id)).toEqual(["b"]);
+  });
+
+  test("jegn_status_is_read_from_the_nodes_record: a project whose starts are blocked says why", async () => {
+    const w = world([entry("etude")]);
+    w.results.set("etude", async () => ({
+      kind: "active",
+      blocked: "claude is not on PATH; nothing is started",
+    }));
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(node.projects()[0]).toMatchObject({
+      state: "active",
+      reason: "starts are blocked: claude is not on PATH; nothing is started",
+    });
+    const last = w.records.at(-1) as { projects: { reason?: string }[] };
+    expect(last.projects[0]?.reason).toStartWith("starts are blocked: ");
+  });
+
+  test("jegn_second_node_refuses_with_78: a node whose record another node took over stops", async () => {
+    const w = world([entry("etude")]);
+    w.deps.sleep = async () => {
+      w.writeAnswer.next = {
+        ok: false,
+        error: new NodeRecordRefused("taken_over", "another kodel daemon took over the record"),
+      };
+    };
+    const node = createNodeDaemon(w.deps);
+    const result = await node.run(new AbortController().signal);
+    expect(result.exit).toBe(78);
+    expect(w.log.join("\n")).toContain(
+      "another kodel daemon took over the record; this kodel daemon stops",
+    );
+    // It lets the project go as at any stop.
+    expect(w.released).toEqual(["etude"]);
+  });
+
+  test("a node record that cannot be written is said once and the node goes on", async () => {
+    const w = world([entry("etude")]);
+    w.writeAnswer.next = { ok: false, error: new Error("disk full") };
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await node.tick();
+    expect(
+      w.log.filter((l) => l.includes("the node record was not written: disk full")).length,
+    ).toBe(1);
+  });
+
+  test("jegn_config_change_rebuilds_one_project: serve off and on between two looks lifts the pause", async () => {
+    const w = world([{ ...entry("a"), serve_on_at: 1 }]);
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    await node.tick();
+    await settle();
+    expect(w.built.filter((b) => b.id === "a").length).toBe(1);
+    // `kodel project serve off`, then `on`, both before the next look: only `serve_on_at` changed.
+    w.registry.entries = [{ ...entry("a"), serve_on_at: 2 }];
+    await node.tick();
+    await settle();
+    const builds = w.built.filter((b) => b.id === "a");
+    expect(builds.length).toBe(2);
+    expect(builds[1]?.memory).toBeUndefined();
+    // The serve record was kept, not let go and taken again.
+    expect(w.released).toEqual([]);
+  });
+
+  test("jegn_status_is_read_from_the_nodes_record: an error keeps its detail for the status only", async () => {
+    const w = world([entry("bad")]);
+    w.unreadable.add("bad");
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    const last = w.records.at(-1) as { projects: { reason?: string; detail?: string }[] };
+    expect(last.projects[0]?.reason).toBe("the project cannot be opened; see kodel daemon status");
+    expect(last.projects[0]?.detail).toContain("unknown key: serv");
+    // The built-in redaction runs on it.
+    expect(last.projects[0]?.detail).not.toContain("hunter2");
+  });
+
+  test("jegn_windows_node_serves_web_without_agents", async () => {
+    const w = world([entry("etude")]);
+    w.deps.platform = "win32";
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(w.cycles).toEqual([]);
+    expect(w.built).toEqual([]);
+    expect(node.runtime("etude")).toBeDefined();
+    expect(node.projects()[0]).toMatchObject({ state: "idle", reason: "no agents run on Windows" });
+  });
+
+  test("a registry that cannot be read leaves the last one read", async () => {
+    const w = world([entry("etude")]);
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    w.deps.readRegistry = async () => {
+      throw new Error("version 2: written by a newer kodel, upgrade kodel");
+    };
+    await node.tick();
+    await settle();
+    expect(node.projects().map((p) => p.id)).toEqual(["etude"]);
+    expect(w.log.join("\n")).toContain("the last one read stays");
+  });
+
+  test("jegn_stop_and_build_change_drain_the_same_way", async () => {
+    for (const how of ["signal", "build"] as const) {
+      const w = world([entry("etude")]);
+      let build = "1";
+      w.deps.buildStamp = async () => build;
+      let finished = false;
+      w.results.set("etude", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        finished = true;
+        return { kind: "active" };
+      });
+      const controller = new AbortController();
+      w.deps.sleep = async () => {
+        if (how === "signal") controller.abort();
+        else build = "2";
+      };
+      const node = createNodeDaemon(w.deps);
+      const result = await node.run(controller.signal);
+      expect(result.exit).toBe(how === "signal" ? 0 : 75);
+      // The action in hand was finished, the project let go, the record released.
+      expect(finished).toBe(true);
+      expect(w.closed).toEqual(["etude"]);
+      expect(w.released).toEqual(["etude"]);
+    }
+  });
+});

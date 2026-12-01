@@ -107,7 +107,11 @@ describe("5m9d the manager's reads of the CLI", () => {
     // No daemon was started for this checkout, and no agent: the reads say so and write nothing.
     expect(await call(here, "manager_serve_status")).toMatchObject({
       ok: true,
-      serve: { state: "off", reason: "no kodel serve runs for this project" },
+      serve: {
+        state: "off",
+        reason:
+          "kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off)",
+      },
     });
     const agents = await call(here, "manager_agents");
     expect(agents).toMatchObject({ ok: true, agents: [] });

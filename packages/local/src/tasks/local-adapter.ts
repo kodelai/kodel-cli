@@ -510,7 +510,7 @@ export class LocalTaskAdapter implements TaskAdapter {
         if (loaded.records.has(dependency)) continue;
         problems.push({
           key,
-          message: `${key} depends on ${quoted(dependency)}, which is not here (is its branch merged?); kodel serve does not start ${key} until the link is removed`,
+          message: `${key} depends on ${quoted(dependency)}, which is not here (is its branch merged?); kodel daemon does not start ${key} until the link is removed`,
         });
       }
       for (const other of unique(record.conflicts_with)) {
@@ -530,7 +530,7 @@ export class LocalTaskAdapter implements TaskAdapter {
       const cycle = findCycle(first, inGroup(first), inGroup) ?? [first, first];
       problems.push({
         key: first,
-        message: `a cycle of depends_on: ${spellCycle(cycle)} (two branches may have been merged); kodel serve starts none of them until one link is removed`,
+        message: `a cycle of depends_on: ${spellCycle(cycle)} (two branches may have been merged); kodel daemon starts none of them until one link is removed`,
       });
     }
     return problems;

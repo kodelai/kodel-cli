@@ -120,7 +120,7 @@ describe("agent facts", () => {
         worker: `kw-${R}`,
         reason: "killed",
         command: "kodel agent ls",
-        note: "the run is open and has no agent: any agent of the project continues it, or kodel serve resumes it after a decision",
+        note: "the run is open and has no agent: any agent of the project continues it, or kodel daemon resumes it after a decision",
         at: new Date(9_000_000).toISOString(),
         part: "agents",
       },

@@ -271,9 +271,9 @@ describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
     // The web UI's chat: routes, the audit lines, sending always on, the open debt.
     const web = flat(read("docs/web.md"));
     for (const word of [
-      "GET /api/runs/<id>/agent/events",
-      "POST /api/runs/<id>/agent/interrupt",
-      "POST /api/runs/<id>/agent/send",
+      "GET /v1/projects/<project>/runs/<id>/agent/events",
+      "POST /v1/projects/<project>/runs/<id>/agent/interrupt",
+      "POST /v1/projects/<project>/runs/<id>/agent/send",
       "device <id> sent a message to the agent of <run> (<n> characters)",
       "device <id> interrupted the agent of <run>",
       "**Sending is always on** (D-9)",

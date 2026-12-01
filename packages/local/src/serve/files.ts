@@ -4,7 +4,7 @@
  * refuses while the recorded process is alive; the daemon rewrites it after each cycle and removes it
  * when it stops. The TUI and `kodel serve --status` read it with `readServeStatus`.
  */
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   decodeServeRecord,
@@ -12,14 +12,13 @@ import {
   SERVE_RECORD_VERSION,
   type ServeRecord,
 } from "@kodel-ai/pipeline-core/serve";
+import { isBusy, readText, takeOver, writeAtomic } from "../exclusive-record";
 import { type ProcessIdentity, processIdentity, sameProcess } from "../process-table";
 import { sessionCheckoutKey } from "../session-paths";
 
 /** A daemon that finished no cycle for this long is `silent`: the TUI offers its resumes again. */
 export const SERVE_SILENT_MS = 120_000;
 
-/** A takeover guard file older than this was left by a process that died while taking over. */
-const GUARD_STALE_MS = 5_000;
 /** A record that stays empty or half-written this long was left by a process that died while making it. */
 const UNFINISHED_RECORD_MS = 5_000;
 
@@ -85,28 +84,10 @@ export interface ServeRecordHandle {
   release(): Promise<void>;
 }
 
-const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
-const isBusy = (error: unknown) => {
-  const code = (error as NodeJS.ErrnoException).code;
-  return (
-    code === "EEXIST" ||
-    (process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY"))
-  );
-};
-
 const since = (ms: number) => new Date(ms).toISOString();
 
 function runningMessage(record: ServeRecord): string {
   return `kodel serve is already running for this project (pid ${record.pid}, since ${since(record.started)})`;
-}
-
-async function readText(file: string): Promise<string | undefined> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
 }
 
 const NOT_JSON = "not JSON";
@@ -116,30 +97,6 @@ function decodeText(text: string) {
     return decodeServeRecord(JSON.parse(text));
   } catch {
     return { ok: false as const, code: "CANNOT_READ" as const, why: NOT_JSON };
-  }
-}
-
-/** Write so that a reader sees the old text or the new; Windows may refuse a rename over an open file for a moment. */
-async function writeAtomic(file: string, text: string, pid: number): Promise<void> {
-  const tmp = `${file}.tmp-${pid}`;
-  await rm(tmp, { force: true });
-  const handle = await open(tmp, "wx", 0o600);
-  try {
-    await handle.writeFile(text);
-  } finally {
-    await handle.close();
-  }
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(tmp, file);
-      return;
-    } catch (error) {
-      if (!isBusy(error) || attempt >= 5) {
-        await rm(tmp, { force: true });
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
-    }
   }
 }
 
@@ -199,7 +156,7 @@ export async function acquireServeRecord(
     if (!decoded.ok) {
       throw new ServeRecordRefused(
         "unreadable",
-        `the record of kodel serve cannot be read (${decoded.why}): ${place.file}; remove it if no kodel serve runs for this project`,
+        `the serve record cannot be read (${decoded.why}): ${place.file}; remove it if no kodel daemon serves this project`,
       );
     }
     if (isSame(decoded.record.pid, decoded.record.identity)) {
@@ -211,9 +168,9 @@ export async function acquireServeRecord(
     throw unfinished
       ? new ServeRecordRefused(
           "unreadable",
-          `the record of kodel serve is not written yet (another kodel serve may be starting): ${place.file}; try again in a few seconds, or remove it if no kodel serve runs for this project`,
+          `the serve record is not written yet (another process may be taking it): ${place.file}; try again in a few seconds, or remove it if no kodel daemon serves this project`,
         )
-      : new ServeRecordRefused("running", "kodel serve is being started by another process");
+      : new ServeRecordRefused("running", "the serve record is being taken by another process");
   }
   /** Whether the file is still this daemon's (its pid and start); an error when it cannot be read. */
   const stillOwn = async (): Promise<boolean | Error> => {
@@ -267,30 +224,6 @@ export async function acquireServeRecord(
   return handle;
 }
 
-/** Remove a record whose process is gone; one taker at a time, and only the text that was judged. */
-async function takeOver(file: string, judged: string): Promise<void> {
-  const guard = `${file}.takeover`;
-  let held: Awaited<ReturnType<typeof open>>;
-  try {
-    held = await open(guard, "wx");
-  } catch (error) {
-    if (!isBusy(error)) throw error;
-    const modified = await stat(guard).then(
-      (s) => s.mtimeMs,
-      () => Date.now(),
-    );
-    if (Date.now() - modified > GUARD_STALE_MS) await rm(guard, { force: true });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    return;
-  }
-  try {
-    await held.close();
-    if ((await readText(file)) === judged) await rm(file, { force: true });
-  } finally {
-    await rm(guard, { force: true });
-  }
-}
-
 export type ServeStatus =
   | { kind: "off"; why: string }
   | { kind: "active" | "idle" | "silent"; record: ServeRecord }
@@ -307,7 +240,7 @@ export async function readServeStatus(
   options: ServeProcessCheck & { platform?: NodeJS.Platform } = {},
 ): Promise<ServeStatus> {
   if ((options.platform ?? process.platform) === "win32") {
-    return { kind: "off", why: "kodel serve does not run on Windows" };
+    return { kind: "off", why: "kodel daemon starts no agents on Windows" };
   }
   let text: string | undefined;
   try {
@@ -315,13 +248,17 @@ export async function readServeStatus(
   } catch (error) {
     return { kind: "unknown", why: error instanceof Error ? error.message : String(error) };
   }
-  if (text === undefined) return { kind: "off", why: "no kodel serve runs for this project" };
+  if (text === undefined)
+    return {
+      kind: "off",
+      why: "kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off)",
+    };
   const decoded = decodeText(text);
   if (!decoded.ok) return { kind: "unknown", why: `${decoded.why}: ${place.file}` };
   const record = decoded.record;
   const isSame = options.isSame ?? sameProcess;
   if (!isSame(record.pid, record.identity)) {
-    return { kind: "off", why: `kodel serve (pid ${record.pid}) is gone` };
+    return { kind: "off", why: `kodel daemon (pid ${record.pid}) is gone` };
   }
   if (now - (record.cycle_at ?? record.started) > SERVE_SILENT_MS)
     return { kind: "silent", record };

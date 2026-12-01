@@ -469,3 +469,27 @@ export type StartResultView =
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };
+
+// ── the node (TASK-JEGN) ────────────────────────────────────────────────────────
+
+/** A registered project as the node shows it (`/v1/projects`). */
+export interface ProjectView {
+  id: string;
+  state: "active" | "idle" | "off" | "error" | "missing";
+  reason?: string;
+  serve?: boolean;
+  serving_since?: number;
+  counts?: { runs?: number; waiting?: number; agents?: number };
+}
+
+/** One thing that waits for a person, with the project it is in (`/v1/inbox`). */
+export interface InboxView {
+  project: string;
+  kind: string;
+  run_id?: string;
+  task?: string;
+  key?: string;
+  title?: string;
+  node_slug?: string;
+  command?: string;
+}

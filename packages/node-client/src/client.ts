@@ -2,7 +2,9 @@
  * The calls of a screen to one node: JSON in and out, and the node's event streams. A client is made with the
  * node's address and the way in: the cookie of a paired device that the page's own origin carries (the web UI a
  * node serves), or a device token sent as `Authorization: Bearer` (a client the node does not serve, such as the
- * desktop app). The client keeps no state of its own besides the open streams it was asked for.
+ * desktop app). The client keeps no state of its own besides the open streams it was asked for and the
+ * project the screen has open (`setProject`): a node serves every registered project (TASK-JEGN), and every call
+ * but the node's own is about that one.
  */
 
 import type {
@@ -17,8 +19,10 @@ import type {
   DecisionOutcome,
   DecisionRef,
   GateDetail,
+  InboxView,
   Me,
   NewTaskInput,
+  ProjectView,
   Session,
   StartResultView,
   StopResultView,
@@ -67,12 +71,6 @@ export class ApiError extends Error {
 
 export type { EventHandlers, EventStream };
 
-/** The API of one run; a URL, not a place on disk. */
-const RUNS_API = "/api/runs";
-const TASKS_API = "/api/tasks";
-const run = (id: string) => `${RUNS_API}/${encodeURIComponent(id)}`;
-const task = (key: string) => `${TASKS_API}/${encodeURIComponent(key)}`;
-
 /** The address without its trailing slashes; a loop, not a regular expression, so a long run of them is cheap. */
 function trimSlashes(address: string): string {
   let end = address.length;
@@ -85,6 +83,13 @@ export function createNodeClient(options: NodeClientOptions) {
   const { auth } = options;
   const doFetch: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const url = (path: string) => `${base}${path}`;
+  /** The project the screen has open; set before the first call about one. */
+  let current = "";
+  /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
+  const projectApi = () => `/v1/projects/${encodeURIComponent(current)}`;
+  const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
+  const tasksApi = () => `${projectApi()}/tasks`;
+  const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -137,15 +142,24 @@ export function createNodeClient(options: NodeClientOptions) {
     canStream:
       auth.kind === "bearer" || (options.EventSource ?? globalThis.EventSource) !== undefined,
     events,
-    me: () => call<Me & { ok: true }>("GET", "/api/me"),
-    pair: (code: string, name: string) => call<{ ok: true }>("POST", "/api/pair", { code, name }),
-    logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
-    sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", "/api/sessions"),
-    /** The list of runs as it changes: one `sessions` event with the whole list each time. */
-    sessionEvents: (handlers: EventHandlers) => events("/api/events", handlers),
+    /** Opens a project: the calls below but the node's own are about it from now on. */
+    setProject: (id: string) => {
+      current = id;
+    },
+    project: () => current,
+    /** The node's registered projects, with what each is doing. */
+    projects: () =>
+      call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
+    /** What waits for the person across every project. */
+    inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
+    /** The node's event stream: `runs` of every project, and `node` when the projects change. */
+    nodeEvents: (handlers: EventHandlers) => events("/v1/events", handlers),
+    me: () => call<Me & { ok: true }>("GET", `${projectApi()}/me`),
+    pair: (code: string, name: string) => call<{ ok: true }>("POST", "/v1/pair", { code, name }),
+    sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${projectApi()}/runs`),
     detail: (id: string, pick?: DecisionRef) => {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
-      return call<{ detail: GateDetail }>("GET", `${run(id)}/detail${q}`).then((r) => r.detail);
+      return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
     },
     diff: (id: string, path: string) =>
       call<{ diff: WebDiff }>("GET", `${run(id)}/diff?path=${encodeURIComponent(path)}`).then(
@@ -161,17 +175,17 @@ export function createNodeClient(options: NodeClientOptions) {
       decision: "approve" | "reject" | "resume",
       reason?: string,
     ) =>
-      call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/check`, {
+      call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/decisions/check`, {
         ref,
         decision,
         ...(reason === undefined ? {} : { reason }),
       }),
-    tasks: () => call<{ tasks: TasksLoad }>("GET", TASKS_API).then((r) => r.tasks),
+    tasks: () => call<{ tasks: TasksLoad }>("GET", tasksApi()).then((r) => r.tasks),
     task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
     commentTask: (key: string, text: string) =>
       call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
     createTask: (input: NewTaskInput) =>
-      call<{ key: string }>("POST", TASKS_API, input).then((r) => r.key),
+      call<{ key: string }>("POST", tasksApi(), input).then((r) => r.key),
     askThread: (id: string) =>
       call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
     ask: (id: string, question: string, refs: AskRef[] = []) =>
@@ -189,7 +203,7 @@ export function createNodeClient(options: NodeClientOptions) {
     stopAgent: (id: string, flow?: number) =>
       call<ActionAnswer<StopResultView>>(
         "POST",
-        `${run(id)}/stop-agent`,
+        `${run(id)}/agent/stop`,
         flow === undefined ? {} : { flow },
       ),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
@@ -205,7 +219,7 @@ export function createNodeClient(options: NodeClientOptions) {
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
     decide: (id: string, flow: number) =>
-      call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decide`, { flow }).then(
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decisions`, { flow }).then(
         (r) => r.outcome,
       ),
   };

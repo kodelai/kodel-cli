@@ -12,7 +12,7 @@ import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
 import { runCli } from "../src/cli";
 import { createDecisionTools } from "../src/tui/decide";
 import { clientAddress } from "../src/web/address";
-import { demoApi, PAIRING_SCOPE, projectApi, serveWeb } from "../src/web/command";
+import { demoApi, PAIRING_SCOPE, projectApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {
   COOKIE,
@@ -23,7 +23,9 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
+import { startNodeWeb } from "../src/web/node-web";
 import { startWebServer } from "../src/web/server";
+import { at, sourceOf } from "./web-source";
 
 let dir: string;
 
@@ -72,7 +74,7 @@ async function setup(api: WebApi, clock?: () => number) {
   const devices = new DeviceStore(join(dir, "web"), clock ? { clock } : {});
   const audit: string[] = [];
   const handler = createHandler({
-    api,
+    source: sourceOf([{ api }]),
     devices,
     assets: ASSETS,
     secureCookie: false,
@@ -81,7 +83,7 @@ async function setup(api: WebApi, clock?: () => number) {
   });
   const pair = async (name = "phone") => {
     const { code } = await devices.createPairing();
-    const answer = await handler.handle(request("POST", "/api/pair", { body: { code, name } }));
+    const answer = await handler.handle(request("POST", "/v1/pair", { body: { code, name } }));
     expect(answer.status).toBe(200);
     return credentialOf(answer);
   };
@@ -154,12 +156,12 @@ describe("devices", () => {
 describe("handler", () => {
   test("t44_api_refuses_a_request_without_a_paired_device", async () => {
     const { handler } = await setup(await demoApi(Date.now()));
-    for (const path of ["/api/sessions", "/api/me", "/api/runs/r_x/detail"]) {
+    for (const path of [at("demo", "/runs"), at("demo", "/me"), at("demo", "/runs/r_x")]) {
       const answer = await handler.handle(request("GET", path));
       expect(answer.status).toBe(401);
       expect(bodyOf(answer).code).toBe("not_paired");
     }
-    const forged = await handler.handle(request("GET", "/api/sessions", { cookie: "abc.def" }));
+    const forged = await handler.handle(request("GET", at("demo", "/runs"), { cookie: "abc.def" }));
     expect(forged.status).toBe(401);
     // The page itself carries no data and loads for anyone, so it can show the pairing screen.
     expect((await handler.handle(request("GET", "/"))).status).toBe(200);
@@ -168,26 +170,24 @@ describe("handler", () => {
   test("t44_paired_device_reads_the_runs", async () => {
     const { handler, pair } = await setup(await demoApi(Date.now()));
     const cookie = await pair();
-    const answer = await handler.handle(request("GET", "/api/sessions", { cookie }));
+    const answer = await handler.handle(request("GET", at("demo", "/runs"), { cookie }));
     expect(answer.status).toBe(200);
     expect((bodyOf(answer).sessions as unknown[]).length).toBeGreaterThan(0);
-    const me = bodyOf(await handler.handle(request("GET", "/api/me", { cookie })));
+    const me = bodyOf(await handler.handle(request("GET", at("demo", "/me"), { cookie })));
     expect(me).toMatchObject({ source: "demo", canDecide: false });
   });
 
   test("t44_cookie_is_http_only_and_strict", async () => {
     const devices = new DeviceStore(join(dir, "web"));
     const handler = createHandler({
-      api: await demoApi(Date.now()),
+      source: sourceOf([{ api: await demoApi(Date.now()) }]),
       devices,
       assets: ASSETS,
       secureCookie: true,
       audit: () => undefined,
     });
     const { code } = await devices.createPairing();
-    const answer = await handler.handle(
-      request("POST", "/api/pair", { body: { code, name: "p" } }),
-    );
+    const answer = await handler.handle(request("POST", "/v1/pair", { body: { code, name: "p" } }));
     const set = answer.headers["set-cookie"] ?? "";
     expect(set).toContain("HttpOnly");
     expect(set).toContain("SameSite=Strict");
@@ -200,12 +200,12 @@ describe("handler", () => {
     const body = { node: "n", attempt: 1, severity: "major", location: "n", description: "x" };
     for (const origin of ["https://evil.example", null]) {
       const answer = await handler.handle(
-        request("POST", "/api/runs/r_x/comments", { cookie, body, origin }),
+        request("POST", at("demo", "/runs/r_x/comments"), { cookie, body, origin }),
       );
       expect(answer.status).toBe(403);
       expect(bodyOf(answer).code).toBe("foreign_origin");
     }
-    const form = request("POST", "/api/runs/r_x/comments", { cookie, body });
+    const form = request("POST", at("demo", "/runs/r_x/comments"), { cookie, body });
     form.headers["content-type"] = "application/x-www-form-urlencoded";
     expect((await handler.handle(form)).status).toBe(415);
   });
@@ -213,7 +213,7 @@ describe("handler", () => {
   test("t44_public_address_is_an_allowed_origin", async () => {
     const devices = new DeviceStore(join(dir, "web"));
     const handler = createHandler({
-      api: await demoApi(Date.now()),
+      source: sourceOf([{ api: await demoApi(Date.now()) }]),
       devices,
       assets: ASSETS,
       publicUrl: new URL("https://kodel.example.com"),
@@ -222,7 +222,7 @@ describe("handler", () => {
     });
     const { code } = await devices.createPairing();
     const answer = await handler.handle(
-      request("POST", "/api/pair", {
+      request("POST", "/v1/pair", {
         body: { code, name: "p" },
         origin: "https://kodel.example.com",
       }),
@@ -234,25 +234,23 @@ describe("handler", () => {
     const { handler, devices } = await setup(await demoApi(Date.now()));
     for (let i = 0; i < 10; i++) {
       const wrong = await handler.handle(
-        request("POST", "/api/pair", { body: { code: `wrong${i}`, name: "x" } }),
+        request("POST", "/v1/pair", { body: { code: `wrong${i}`, name: "x" } }),
       );
       expect(wrong.status).toBe(403);
     }
     // Even the right code is refused from that address until the window passes.
     const { code } = await devices.createPairing();
-    const answer = await handler.handle(
-      request("POST", "/api/pair", { body: { code, name: "x" } }),
-    );
+    const answer = await handler.handle(request("POST", "/v1/pair", { body: { code, name: "x" } }));
     expect(answer.status).toBe(429);
     const elsewhere = await handler.handle(
-      request("POST", "/api/pair", { body: { code, name: "x" }, ip: "10.0.0.2" }),
+      request("POST", "/v1/pair", { body: { code, name: "x" }, ip: "10.0.0.2" }),
     );
     expect(elsewhere.status).toBe(200);
   });
 
   test("t44_every_answer_carries_the_security_headers", async () => {
     const { handler } = await setup(await demoApi(Date.now()));
-    for (const path of ["/", "/app.js", "/api/sessions", "/nothing"]) {
+    for (const path of ["/", "/app.js", at("demo", "/runs"), "/nothing"]) {
       const answer = await handler.handle(request("GET", path));
       expect(answer.headers["content-security-policy"]).toContain("script-src 'self'");
       expect(answer.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
@@ -264,7 +262,7 @@ describe("handler", () => {
     const { handler, pair } = await setup(await demoApi(Date.now()));
     const cookie = await pair();
     const answer = await handler.handle(
-      request("POST", "/api/runs/r_x/check", {
+      request("POST", at("demo", "/runs/r_x/decisions/check"), {
         cookie,
         body: { ref: { kind: "gate", node: "n" }, decision: "approve" },
       }),
@@ -298,12 +296,16 @@ describe("hardening", () => {
   test("t44_revoked_device_loses_its_open_event_stream", async () => {
     const { devices, handler, pair } = await setup(await demoApi(Date.now()));
     const cookie = await pair();
-    const web = startWebServer({ handler, api: await demoApi(Date.now()), pollMs: 20 });
+    const web = startWebServer({
+      handler,
+      source: sourceOf([{ api: await demoApi(Date.now()) }]),
+      pollMs: 20,
+    });
     await new Promise<void>((resolve) => web.server.listen(0, "127.0.0.1", () => resolve()));
     try {
       const address = web.server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
-      const res = await fetch(`http://127.0.0.1:${port}/api/events`, {
+      const res = await fetch(`http://127.0.0.1:${port}/v1/events`, {
         headers: { cookie: `${COOKIE}=${cookie}` },
       });
       expect(res.status).toBe(200);
@@ -404,12 +406,12 @@ describe("decisions on real runs", () => {
   test("t44_web_approve_goes_through_the_gate_checks_and_moves_the_run", async () => {
     const { run, web, pair, audit } = await atGate();
     const cookie = await pair();
-    const runs = bodyOf(await web.handle(request("GET", "/api/sessions", { cookie })));
+    const runs = bodyOf(await web.handle(request("GET", at("project", "/runs"), { cookie })));
     expect(JSON.stringify(runs.sessions)).toContain(run.runId);
 
     const checked = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/check`, {
+        request("POST", at("project", `/runs/${run.runId}/decisions/check`), {
           cookie,
           body: { ref: REF, decision: "approve" },
         }),
@@ -418,7 +420,10 @@ describe("decisions on real runs", () => {
     expect(checked.result).toMatchObject({ ok: true });
     const decided = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/decide`, { cookie, body: { flow: checked.flow } }),
+        request("POST", at("project", `/runs/${run.runId}/decisions`), {
+          cookie,
+          body: { flow: checked.flow },
+        }),
       ),
     );
     expect(decided.outcome).toMatchObject({ ok: true });
@@ -428,7 +433,10 @@ describe("decisions on real runs", () => {
 
     // The same check cannot be used twice.
     const again = await web.handle(
-      request("POST", `/api/runs/${run.runId}/decide`, { cookie, body: { flow: checked.flow } }),
+      request("POST", at("project", `/runs/${run.runId}/decisions`), {
+        cookie,
+        body: { flow: checked.flow },
+      }),
     );
     expect(again.status).toBe(409);
   });
@@ -438,18 +446,21 @@ describe("decisions on real runs", () => {
     const cookie = await pair();
     const checked = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/check`, {
+        request("POST", at("project", `/runs/${run.runId}/decisions/check`), {
           cookie,
           body: { ref: REF, decision: "approve" },
         }),
       ),
     );
     await web.handle(
-      request("POST", `/api/runs/${run.runId}/decide`, { cookie, body: { flow: checked.flow } }),
+      request("POST", at("project", `/runs/${run.runId}/decisions`), {
+        cookie,
+        body: { flow: checked.flow },
+      }),
     );
     await run.waitForRest(5_000);
     expect((await run.state()).status).toBe("completed");
-    const card = await web.handle(request("GET", `/api/runs/${run.runId}/detail`, { cookie }));
+    const card = await web.handle(request("GET", at("project", `/runs/${run.runId}`), { cookie }));
     expect(card.status).toBe(200);
     const detail = bodyOf(card).detail as { visits: { slug: string }[] };
     expect(detail.visits.map((v) => v.slug)).toEqual(["write", "approve"]);
@@ -460,7 +471,7 @@ describe("decisions on real runs", () => {
     const cookie = await pair();
     const bare = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/check`, {
+        request("POST", at("project", `/runs/${run.runId}/decisions/check`), {
           cookie,
           body: { ref: REF, decision: "reject" },
         }),
@@ -469,7 +480,7 @@ describe("decisions on real runs", () => {
     expect(bare.result).toMatchObject({ ok: false, needsReason: true });
     const checked = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/check`, {
+        request("POST", at("project", `/runs/${run.runId}/decisions/check`), {
           cookie,
           body: { ref: REF, decision: "reject", reason: "the tests are missing" },
         }),
@@ -478,7 +489,10 @@ describe("decisions on real runs", () => {
     expect(checked.result).toMatchObject({ ok: true });
     const decided = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/decide`, { cookie, body: { flow: checked.flow } }),
+        request("POST", at("project", `/runs/${run.runId}/decisions`), {
+          cookie,
+          body: { flow: checked.flow },
+        }),
       ),
     );
     expect(decided.outcome).toMatchObject({ ok: true });
@@ -494,14 +508,14 @@ describe("decisions on real runs", () => {
     const other = await pair("other");
     const checked = bodyOf(
       await web.handle(
-        request("POST", `/api/runs/${run.runId}/check`, {
+        request("POST", at("project", `/runs/${run.runId}/decisions/check`), {
           cookie: mine,
           body: { ref: REF, decision: "approve" },
         }),
       ),
     );
     const answer = await web.handle(
-      request("POST", `/api/runs/${run.runId}/decide`, {
+      request("POST", at("project", `/runs/${run.runId}/decisions`), {
         cookie: other,
         body: { flow: checked.flow },
       }),
@@ -514,7 +528,7 @@ describe("decisions on real runs", () => {
     const { run, web, pair } = await atGate();
     const cookie = await pair();
     const answer = await web.handle(
-      request("POST", `/api/runs/${run.runId}/comments`, {
+      request("POST", at("project", `/runs/${run.runId}/comments`), {
         cookie,
         body: {
           node: "approve",
@@ -527,7 +541,7 @@ describe("decisions on real runs", () => {
     );
     expect(answer.status).toBe(200);
     const detail = bodyOf(
-      await web.handle(request("GET", `/api/runs/${run.runId}/detail`, { cookie })),
+      await web.handle(request("GET", at("project", `/runs/${run.runId}`), { cookie })),
     ).detail as { comments: unknown[] };
     expect(detail.comments).toEqual([
       { severity: "major", location: "src/a.ts:3", description: "name it" },
@@ -569,11 +583,7 @@ describe("commands", () => {
     const store = new DeviceStore(join(base, "web"));
     const serve = async (interactive: boolean) => {
       let out = "";
-      let stop = () => {};
-      const first = new Promise<void>((resolve) => {
-        stop = resolve;
-      });
-      const serving = serveWeb(
+      const web = await startNodeWeb(
         {
           out: (t) => {
             out += t;
@@ -582,17 +592,16 @@ describe("commands", () => {
           interactive,
         },
         {
-          api: await demoApi(Date.now()),
+          source: sourceOf([{ api: await demoApi(Date.now()) }]),
           base,
           host: "127.0.0.1",
           port: 0,
-          signals: { first, second: new Promise<void>(() => {}) },
+          mcp: false,
+          assets: ASSETS,
         },
       );
-      // The server has printed what it prints at its start once it says how to stop it.
-      while (!out.includes("Ctrl-C stops the server.")) await new Promise((r) => setTimeout(r, 10));
-      stop();
-      await serving;
+      // The node has printed what it prints at its start once it has started.
+      await web.close(1_000);
       return out;
     };
     const none = await serve(true);

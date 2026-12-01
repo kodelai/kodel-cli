@@ -1,0 +1,1037 @@
+/**
+ * The node's web server (TASK-JEGN): every registered project at one address under `/v1`, each answered
+ * with its own API and its own redaction; a person is a paired device, a token opens the MCP endpoint
+ * and nothing else; the table of routes is the whole surface. The rules are tested on the handler, with
+ * no port; what needs a socket (the streams, MCP, a stop) is skipped with its reason where none can be
+ * bound.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
+import { groupRuns, inboxLink, inboxText, isWaiting, pickProject } from "@kodel-ai/ui/projects";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { runCli } from "../src/cli";
+import type { GateDetail, Session } from "../src/tui/session";
+import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
+import type { AgentStream } from "../src/web/agent";
+import { demoApi } from "../src/web/command";
+import { DeviceStore } from "../src/web/devices";
+import {
+  COOKIE,
+  createHandler,
+  HANDLED,
+  type WebApi,
+  type WebRequest,
+  type WebResponse,
+} from "../src/web/handler";
+import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
+import { isMcpRoute, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
+import { type McpToken, TokenStore } from "../src/web/tokens";
+import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "kodel-node-web-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const loopback = await new Promise<string | undefined>((resolve) => {
+  const probe = createNetServer();
+  probe.once("error", (error) =>
+    resolve(`a loopback port cannot be bound here (${error.message})`),
+  );
+  probe.listen(0, "127.0.0.1", () => probe.close(() => resolve(undefined)));
+});
+if (loopback !== undefined) console.log(`skipped: the node's socket tests: ${loopback}`);
+const portTest = test.skipIf(loopback !== undefined);
+const daemonTest = test.skipIf(loopback !== undefined || daemonRunRefused !== undefined);
+
+const HOST = "127.0.0.1:4317";
+const ASSETS = { html: "<html></html>", js: "app()", css: "body{}" };
+const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, unknown>;
+
+function request(
+  method: string,
+  path: string,
+  options: {
+    cookie?: string;
+    body?: unknown;
+    origin?: string;
+    headers?: Record<string, string>;
+  } = {},
+): WebRequest {
+  const url = new URL(path, `http://${HOST}`);
+  const headers: WebRequest["headers"] = { host: HOST, ...options.headers };
+  if (options.cookie !== undefined) headers.cookie = `${COOKIE}=${options.cookie}`;
+  if (method !== "GET") {
+    headers.origin = options.origin ?? `http://${HOST}`;
+    headers["content-type"] = "application/json";
+  }
+  return {
+    method,
+    path: url.pathname,
+    query: url.searchParams,
+    headers,
+    body: JSON.stringify(options.body ?? {}),
+    ip: "10.0.0.1",
+  };
+}
+
+const session = (id: string, title: string, status: Session["status"] = "running"): Session => ({
+  id,
+  title,
+  pipeline: "dev",
+  status,
+  step: "build",
+  since: 0,
+  steps: [],
+  log: [],
+});
+
+/** A project whose every text says `text`, and which records what it was made to write. */
+async function wordyApi(project: string, text: string, done: string[] = []): Promise<WebApi> {
+  const base = await demoApi(Date.now());
+  const tasks: TasksLoad = {
+    status: "ready",
+    rows: [{ key: "T-1", title: `task ${text}`, state: "todo", status: "todo", runCount: 0 }],
+    more: false,
+    problems: 0,
+    todo: [],
+    todoCut: false,
+  };
+  const card: CardSlot = {
+    status: "ready",
+    card: {
+      key: "T-1",
+      title: `task ${text}`,
+      state: "todo",
+      status: "todo",
+      runs: [],
+      body: `body ${text}`,
+      comments: [],
+      subtasks: [],
+    },
+  };
+  const detail = {
+    kind: "running",
+    node: "build",
+    attempt: 1,
+    position: "step 1 of 1",
+    prompt: `do ${text}`,
+    visits: [],
+    checks: [],
+    changes: { files: [] },
+    changedAfterChecks: [],
+    comments: [],
+    metrics: {},
+    agentLog: [{ ts: 1, kind: "text", text: `tail ${text}` }],
+    journal: [],
+  } as unknown as GateDetail;
+  return {
+    ...base,
+    source: "project",
+    project,
+    sessions: async () => ({ sessions: [session("r_1", `run ${text}`)], proposals: 0 }),
+    detail: async () => detail,
+    diff: async () => ({ kind: "text", text: `@@ -1,1 +1,1 @@\n-a\n+${text}\n`, truncated: false }),
+    tasks: async () => tasks,
+    task: async () => card,
+    addTaskComment: async (key) => {
+      done.push(`comment ${key}`);
+    },
+    createTask: async () => {
+      done.push("create");
+      return { key: "T-2" };
+    },
+    addComment: async (runId) => {
+      done.push(`run comment ${runId}`);
+    },
+    deleteComment: async (runId) => {
+      done.push(`run uncomment ${runId}`);
+    },
+    check: async () => {
+      done.push("check");
+      return { ok: true } as never;
+    },
+    decide: async () => {
+      done.push("decide");
+      return { ok: true } as never;
+    },
+    ask: async () => {
+      done.push("ask");
+      return { turns: [] };
+    },
+    cancel: async (runId) => {
+      done.push(`cancel ${runId}`);
+      return { ok: false, code: "REFUSED", message: `no: ${text}` };
+    },
+    startTask: {
+      check: async (key) => {
+        done.push(`start check ${key}`);
+        return { ok: false, result: { status: "refused", why: "x", reason: text } } as never;
+      },
+      start: async (input) => {
+        done.push(`start ${input.key}`);
+        return { status: "refused", why: "x", reason: text } as never;
+      },
+    },
+    stopAgent: async (runId) => {
+      done.push(`stop ${runId}`);
+      return { status: "refused", why: "x", reason: text } as never;
+    },
+    agentSession: async () => ({
+      id: "s-1",
+      name: `kw-r_1 ${text}`,
+      mode: "sdk",
+      state: "running",
+      capabilities: {} as never,
+    }),
+    agentInterrupt: async (runId) => {
+      done.push(`interrupt ${runId}`);
+      return { ok: true };
+    },
+    agentSend: async (runId) => {
+      done.push(`send ${runId}`);
+      return { ok: true };
+    },
+  };
+}
+
+async function paired(projects: FakeProject[], views?: () => NodeProjectView[]) {
+  const devices = new DeviceStore(join(dir, "web"));
+  const audit: { line: string; project?: string }[] = [];
+  const handler = createHandler({
+    source: sourceOf(projects, views),
+    devices,
+    assets: ASSETS,
+    secureCookie: false,
+    audit: (line, project) => audit.push({ line, ...(project === undefined ? {} : { project }) }),
+  });
+  const credential =
+    (await devices.redeemPairing((await devices.createPairing()).code, "phone"))?.credential ?? "";
+  return { handler, cookie: credential, audit, devices };
+}
+
+const A_SECRET = "ALPHA-SECRET-1";
+const B_SECRET = "BRAVO-SECRET-2";
+const ruleA = (text: string) => text.replaceAll(A_SECRET, "[A]");
+const ruleB = (text: string) => text.replaceAll(B_SECRET, "[B]");
+const KEY = `sk-ant-${"q".repeat(10)}${"Z9".repeat(8)}`;
+
+describe("jegn the node's /v1 API", () => {
+  test("jegn_api_v1_redacts_with_each_projects_rules", async () => {
+    const both = `${A_SECRET} ${B_SECRET}`;
+    const { handler, cookie, audit } = await paired(
+      [
+        { id: "a", api: await wordyApi("a", both), redact: ruleA },
+        { id: "b", api: await wordyApi("b", both), redact: ruleB },
+      ],
+      () => [
+        { id: "a", path: "/a", state: "active" },
+        { id: "b", path: "/b", state: "active" },
+        // The node's words, with the text of an exception that slipped in: the key never leaves.
+        { id: "c", path: "/c", state: "error", reason: `cannot be opened: ${KEY}` },
+      ],
+    );
+    const get = async (project: string, rest: string) =>
+      String((await handler.handle(request("GET", at(project, rest), { cookie }))).body);
+    for (const [project, own, other] of [
+      ["a", A_SECRET, B_SECRET],
+      ["b", B_SECRET, A_SECRET],
+    ] as const) {
+      for (const rest of [
+        "/runs",
+        "/runs/r_1",
+        "/runs/r_1/diff?path=a.ts",
+        "/tasks",
+        "/tasks/T-1",
+        "/runs/r_1/agent",
+      ]) {
+        const raw = await get(project, rest);
+        // A diff comes in coloured pieces: its lines are read whole.
+        const text = rest.includes("/diff")
+          ? (JSON.parse(raw) as { diff: { rows: { segs: { text: string }[] }[] } }).diff.rows
+              .map((r) => r.segs.map((g) => g.text).join(""))
+              .join("\n")
+          : raw;
+        expect(text).toContain(project === "a" ? "[A]" : "[B]");
+        expect(text).not.toContain(own);
+        // Another project's rule is not this one's.
+        expect(text).toContain(other);
+      }
+      // The audit line of a cancel names the reason through the project's own rule.
+      const checked = bodyOf(
+        await handler.handle(
+          request("POST", at(project, "/runs/r_1/cancel/check"), {
+            cookie,
+            body: { reason: `a duplicate of ${own}` },
+          }),
+        ),
+      );
+      const refused = await handler.handle(
+        request("POST", at(project, "/runs/r_1/cancel/decide"), {
+          cookie,
+          body: { flow: checked.flow },
+        }),
+      );
+      expect(String(refused.body)).not.toContain(own);
+      const line = audit.at(-1);
+      expect(line?.project).toBe(project);
+      expect(line?.line).toContain("cancel r_1");
+      expect(line?.line).not.toContain(own);
+    }
+    const projects = String(
+      (await handler.handle(request("GET", "/v1/projects", { cookie }))).body,
+    );
+    expect(projects).toContain('"state":"error"');
+    expect(projects).not.toContain(KEY);
+    // A project with no runtime serves nothing.
+    expect((await handler.handle(request("GET", at("c", "/runs"), { cookie }))).status).toBe(404);
+  });
+
+  test("jegn_inbox_lists_every_project", async () => {
+    const { handler, cookie } = await paired([
+      {
+        id: "a",
+        api: await wordyApi("a", "x"),
+        inbox: [{ kind: "gate", run_id: "r_a", node_slug: "approve", command: "kodel gate r_a" }],
+      },
+      {
+        id: "b",
+        api: await wordyApi("b", "y"),
+        inbox: [{ kind: "task_approval", key: "T-7", title: "a task an agent made" }],
+      },
+    ]);
+    const answer = bodyOf(await handler.handle(request("GET", "/v1/inbox", { cookie })));
+    expect(answer.entries).toEqual([
+      {
+        project: "a",
+        kind: "gate",
+        run_id: "r_a",
+        node_slug: "approve",
+        command: "kodel gate r_a",
+      },
+      { project: "b", kind: "task_approval", key: "T-7", title: "a task an agent made" },
+    ]);
+    expect((await handler.handle(request("GET", "/v1/inbox"))).status).toBe(401);
+  });
+
+  test("jegn_api_v1_redacts_with_each_projects_rules: an error of a project's route is redacted by its rules", async () => {
+    const api = await wordyApi("a", "x");
+    const { handler, cookie } = await paired([
+      {
+        id: "a",
+        api: {
+          ...api,
+          sessions: async () => {
+            throw new Error(`the runs cannot be read: ${A_SECRET}`);
+          },
+        },
+        redact: ruleA,
+        inbox: [],
+      },
+    ]);
+    const answer = await handler.handle(request("GET", at("a", "/runs"), { cookie }));
+    expect(answer.status).toBe(500);
+    expect(String(answer.body)).not.toContain(A_SECRET);
+    expect(String(answer.body)).toContain("[A]");
+  });
+
+  test("jegn_every_turn_on_is_announced: the shared list names a project the node acts in", async () => {
+    const { handler, cookie } = await paired(
+      [{ id: "a", api: await wordyApi("a", "x"), inbox: [] }],
+      () => [{ id: "a", path: "/code/a", state: "active", serving_since: 1_000 }],
+    );
+    const answer = bodyOf(await handler.handle(request("GET", "/v1/inbox", { cookie })));
+    expect(answer.entries).toEqual([
+      {
+        project: "a",
+        kind: "node_serving",
+        since: 1_000,
+        title: "the node starts and resumes agents here since 1970-01-01T00:00:01.000Z",
+      },
+    ]);
+  });
+
+  test("jegn_api_refuses_person_acts_without_a_paired_device", async () => {
+    const done: string[] = [];
+    const { handler, cookie } = await paired([{ id: "a", api: await wordyApi("a", "x", done) }]);
+    const tokens = new TokenStore(join(dir, "web"));
+    const full = (await tokens.add({ name: "laptop", readOnly: false })).token;
+    const reader = (await tokens.add({ name: "phone", readOnly: true })).token;
+    const pathOf = (pattern: string) =>
+      pattern.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
+    const writes = SCOPE.filter((r) => r.method !== "GET" && r.auth === "device");
+    expect(writes.length).toBeGreaterThan(10);
+    for (const route of writes) {
+      const path = pathOf(route.path);
+      const body = { text: "hi", reason: "a long enough reason", flow: 1, title: "t" };
+      for (const token of [full, reader]) {
+        const answer = await handler.handle(
+          request(route.method, path, { body, headers: { authorization: `Bearer ${token}` } }),
+        );
+        expect([route.path, answer.status]).toEqual([route.path, 401]);
+      }
+      expect((await handler.handle(request(route.method, path, { body }))).status).toBe(401);
+      const foreign = await handler.handle(
+        request(route.method, path, { body, cookie, origin: "https://evil.example" }),
+      );
+      expect([route.path, foreign.status]).toEqual([route.path, 403]);
+    }
+    // A token reads nothing either.
+    for (const route of SCOPE.filter((r) => r.method === "GET" && r.auth === "device")) {
+      if (STREAM_ROUTES.has(routeKey(route))) continue;
+      const answer = await handler.handle(
+        request("GET", pathOf(route.path), { headers: { authorization: `Bearer ${full}` } }),
+      );
+      expect([route.path, answer.status]).toEqual([route.path, 401]);
+    }
+    expect(done).toEqual([]);
+  });
+
+  test("jegn_api_scope_table_is_pinned", async () => {
+    const PINNED = [
+      "GET / none",
+      "GET /index.html none",
+      "GET /app.js none",
+      "GET /app.css none",
+      "GET /manifest.webmanifest none",
+      "GET /icon.svg none",
+      "GET /healthz none",
+      "POST /v1/pair none",
+      "GET /v1/node device",
+      "GET /v1/projects device",
+      "GET /v1/inbox device",
+      "GET /v1/events device",
+      "GET /v1/projects/{id}/me device",
+      "GET /v1/projects/{id}/runs device",
+      "GET /v1/projects/{id}/runs/{run} device",
+      "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/ask device",
+      "POST /v1/projects/{id}/runs/{run}/ask device",
+      "POST /v1/projects/{id}/runs/{run}/comments device",
+      "DELETE /v1/projects/{id}/runs/{run}/comments device",
+      "POST /v1/projects/{id}/runs/{run}/decisions/check device",
+      "POST /v1/projects/{id}/runs/{run}/decisions device",
+      "POST /v1/projects/{id}/runs/{run}/cancel/check device",
+      "POST /v1/projects/{id}/runs/{run}/cancel/decide device",
+      "GET /v1/projects/{id}/runs/{run}/agent device",
+      "GET /v1/projects/{id}/runs/{run}/agent/events device",
+      "POST /v1/projects/{id}/runs/{run}/agent/stop device",
+      "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
+      "POST /v1/projects/{id}/runs/{run}/agent/send device",
+      "GET /v1/projects/{id}/tasks device",
+      "POST /v1/projects/{id}/tasks device",
+      "GET /v1/projects/{id}/tasks/{key} device",
+      "POST /v1/projects/{id}/tasks/{key}/comments device",
+      "POST /v1/projects/{id}/tasks/{key}/start device",
+      "POST /v1/projects/{id}/mcp token",
+      "GET /v1/projects/{id}/mcp token",
+      "DELETE /v1/projects/{id}/mcp token",
+      "POST /mcp token",
+      "GET /mcp token",
+      "DELETE /mcp token",
+    ];
+    expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
+    // Every route is served by the handler, a stream or an MCP endpoint, and nothing else is.
+    for (const route of SCOPE) {
+      const key = routeKey(route);
+      const served = [HANDLED.has(key), STREAM_ROUTES.has(key), isMcpRoute(key)];
+      expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
+    }
+    // Each route the handler serves has its own answer, not the one of a path it does not know.
+    const { handler, cookie } = await paired([{ id: "a", api: await wordyApi("a", "x") }]);
+    for (const route of SCOPE) {
+      const key = routeKey(route);
+      if (!HANDLED.has(key) || route.auth !== "device") continue;
+      const path = route.path.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
+      const answer = await handler.handle(request(route.method, path, { cookie }));
+      expect([key, String(answer.body).includes("No such thing.")]).toEqual([key, false]);
+    }
+    // What no table names is not found: the old paths, and any way to the registry, devices or tokens.
+    for (const [method, path] of [
+      ["GET", "/api/me"],
+      ["GET", "/api/sessions"],
+      ["POST", "/api/pair"],
+      ["GET", at("a", "/sessions")],
+      ["GET", at("a", "/runs/r_1/detail")],
+      ["POST", at("a", "/logout")],
+      ["POST", "/v1/logout"],
+      ["POST", "/v1/projects"],
+      ["DELETE", "/v1/projects/a"],
+      ["GET", "/v1/devices"],
+      ["POST", "/v1/devices"],
+      ["GET", "/v1/tokens"],
+      ["POST", "/v1/tokens"],
+      ["GET", "/v1/pair"],
+      ["POST", "/v1/pairing"],
+      ["POST", "/v1/registry"],
+    ] as const) {
+      const answer = await handler.handle(request(method, path, { cookie }));
+      expect([method, path, answer.status === 404 || answer.status === 405]).toEqual([
+        method,
+        path,
+        true,
+      ]);
+    }
+    for (const route of SCOPE) {
+      const path: string = route.path;
+      expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
+      if (path.includes("pair")) expect(`${route.method} ${path}`).toBe("POST /v1/pair");
+      if (path === "/v1/projects" || path === "/v1/projects/{id}") expect(route.method).toBe("GET");
+    }
+    // Another version of the API is named as such; every answer says which one this is.
+    const v2 = await handler.handle(request("GET", "/v2/projects", { cookie }));
+    expect([v2.status, bodyOf(v2).code]).toEqual([404, "unknown_api_version"]);
+    expect(v2.headers["kodel-api"]).toBe("1");
+  });
+
+  test("jegn_unregistered_project_is_not_served", async () => {
+    const { handler, cookie } = await paired([{ id: "a", api: await wordyApi("a", "x") }], () => [
+      { id: "a", path: "/a", state: "active" },
+      { id: "gone", path: "/gone", state: "missing", reason: "the folder is gone" },
+    ]);
+    for (const id of ["nope", "gone"]) {
+      for (const rest of ["/me", "/runs", "/tasks", "/runs/r_1"]) {
+        const answer = await handler.handle(request("GET", at(id, rest), { cookie }));
+        expect([id, rest, answer.status, bodyOf(answer).code]).toEqual([
+          id,
+          rest,
+          404,
+          "unknown_project",
+        ]);
+      }
+    }
+    // Without a device, an unknown project is not told apart from a known one.
+    expect((await handler.handle(request("GET", at("nope", "/runs")))).status).toBe(401);
+  });
+
+  test("jegn_events_and_inbox_are_redacted", async () => {
+    const { handler, cookie } = await paired([
+      {
+        id: "a",
+        api: await wordyApi("a", A_SECRET),
+        redact: ruleA,
+        inbox: [{ kind: "gate", run_id: "r_1", title: `fix ${A_SECRET}` }],
+      },
+    ]);
+    const inbox = String((await handler.handle(request("GET", "/v1/inbox", { cookie }))).body);
+    expect(inbox).toContain("fix [A]");
+    expect(inbox).not.toContain(A_SECRET);
+  });
+
+  test("jegn_page_groups_runs_by_project", () => {
+    const projects = [
+      { id: "web", state: "active" as const },
+      { id: "api", state: "idle" as const },
+      { id: "old", state: "missing" as const, reason: "the folder is gone" },
+    ];
+    const runs = new Map([
+      ["api", { sessions: [session("r_2", "two")], proposals: 1 }],
+      ["web", { sessions: [session("r_1", "one")], proposals: 0 }],
+      ["elsewhere", { sessions: [session("r_9", "nine")], proposals: 0 }],
+    ]);
+    const groups = groupRuns(projects, runs);
+    // The registry's order, not the order the runs came in; a project the node no longer lists is out.
+    expect(groups.map((g) => g.project)).toEqual(["web", "api", "old"]);
+    expect(groups.map((g) => g.sessions?.map((s) => s.id))).toEqual([["r_1"], ["r_2"], undefined]);
+    expect(groups[1]?.proposals).toBe(1);
+    expect(groups[2]).toMatchObject({ state: "missing", reason: "the folder is gone" });
+    // The project remembered is opened while the node serves it; else the first one served.
+    expect(pickProject(projects, "api")).toBe("api");
+    expect(pickProject(projects, "old")).toBe("web");
+    expect(pickProject(projects, undefined)).toBe("web");
+    expect(pickProject([], "x")).toBeUndefined();
+    expect(inboxLink({ project: "api", kind: "gate", run_id: "r_2" })).toBe("#/run/r_2");
+    expect(inboxLink({ project: "api", kind: "task_approval", key: "T-1" })).toBe("#/task/T-1");
+  });
+
+  test("jegn_turn_on_is_announced: the page shows node_serving apart, not as waiting", () => {
+    const serving = {
+      project: "web",
+      kind: "node_serving",
+      title: "the node starts and resumes agents here",
+    };
+    const gate = { project: "api", kind: "gate", run_id: "r_2" };
+    // Only what waits for the person is counted (the tab's badge, the page's title); the turn-on is shown apart.
+    expect([serving, gate].filter(isWaiting)).toEqual([gate]);
+    expect(inboxText(serving)).toBe("Agents start here · the node starts and resumes agents here");
+    expect(inboxText(gate)).toBe("Approve · r_2");
+  });
+
+  test("jegn_node_refuses_a_taken_port", async () => {
+    const taken = listenError(
+      Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" }),
+      "127.0.0.1",
+      4317,
+    );
+    expect(taken).toBeInstanceOf(PortTaken);
+    expect(taken.message).toContain("--port");
+    expect(taken.message).toContain("4317");
+    expect((taken as PortTaken).code).toBe("PORT_TAKEN");
+    const other = listenError(new Error("EACCES"), "127.0.0.1", 80);
+    expect(other).not.toBeInstanceOf(PortTaken);
+    if (loopback !== undefined) return;
+    const holder = createNetServer();
+    await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const address = holder.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      await expect(
+        startNodeWeb(
+          { out: () => undefined, err: () => undefined, interactive: false },
+          {
+            source: sourceOf([{ api: await demoApi(Date.now()) }]),
+            base: dir,
+            host: "127.0.0.1",
+            port,
+            mcp: false,
+            assets: ASSETS,
+          },
+        ),
+      ).rejects.toBeInstanceOf(PortTaken);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => resolve()));
+    }
+  });
+});
+
+// ── on a socket ─────────────────────────────────────────────────────────────
+
+const silent = { out: () => undefined, err: () => undefined, interactive: false };
+
+async function node(projects: FakeProject[], mcp: boolean, views?: () => NodeProjectView[]) {
+  const web = await startNodeWeb(silent, {
+    source: sourceOf(projects, views),
+    base: dir,
+    host: "127.0.0.1",
+    port: 0,
+    mcp,
+    pollMs: 30,
+    keepAliveMs: 60_000,
+    assets: ASSETS,
+  });
+  const devices = new DeviceStore(join(dir, "web"));
+  const credential =
+    (await devices.redeemPairing((await devices.createPairing()).code, "phone"))?.credential ?? "";
+  return { web, cookie: `${COOKIE}=${credential}`, tokens: new TokenStore(join(dir, "web")) };
+}
+
+/** A fake manager server of a project: who it serves, and the runs of that project only. */
+const fakeMcp =
+  (project: string, runs: string[], slow?: Promise<void>) =>
+  async (token: McpToken): Promise<McpServer> => {
+    const server = new McpServer({ name: "kodel", version: "test" });
+    server.registerTool("whoami", { description: "who" }, async () => ({
+      content: [{ type: "text", text: `${project} ${token.readOnly ? "read-only" : "manager"}` }],
+    }));
+    server.registerTool(
+      "run",
+      { description: "a run", inputSchema: { run_id: z.string() } },
+      async ({ run_id }) => ({
+        content: [{ type: "text", text: runs.includes(run_id) ? `found ${run_id}` : "not found" }],
+      }),
+    );
+    if (!token.readOnly) {
+      server.registerTool("act", { description: "acts" }, async () => ({
+        content: [{ type: "text", text: "acted" }],
+      }));
+    }
+    if (slow) {
+      server.registerTool("slow", { description: "slow" }, async () => {
+        await slow;
+        return { content: [{ type: "text", text: "slow done" }] };
+      });
+    }
+    return server;
+  };
+
+const connect = async (url: string, token: string) => {
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
+};
+
+const INIT = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "t", version: "1" },
+  },
+};
+const post = (url: string, headers: Record<string, string>, body: unknown = INIT) =>
+  fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  });
+
+const textOf = (answer: unknown) =>
+  ((answer as { content: { text: string }[] }).content[0]?.text ?? "") as string;
+
+/** One reader for each stream: a stream read a second time goes on from where the first read stopped. */
+type Reader = { read(): Promise<{ done: boolean; value?: Uint8Array }> };
+const readers = new WeakMap<Response, Reader>();
+
+/** Reads a stream until `until` holds, the stream ends or the time is up: the text read in this call. */
+async function readUntil(
+  res: Response,
+  until: (text: string) => boolean,
+  ms = 5_000,
+): Promise<{ text: string; ended: boolean }> {
+  let reader = readers.get(res);
+  if (reader === undefined) {
+    const opened: Reader | undefined = res.body?.getReader();
+    if (!opened) throw new Error("no stream");
+    readers.set(res, opened);
+    reader = opened;
+  }
+  const decoder = new TextDecoder();
+  let text = "";
+  const end = Date.now() + ms;
+  while (!until(text) && Date.now() < end) {
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.max(1, end - Date.now()))),
+    ]);
+    if (chunk === undefined) break;
+    if (chunk.done) return { text, ended: true };
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+  return { text, ended: false };
+}
+
+describe("jegn the node's web server on a socket", () => {
+  portTest(
+    "jegn_mcp_http_is_opt_in_and_the_nodes",
+    async () => {
+      // Without --mcp there is no endpoint, a token or not.
+      const off = await node([{ id: "a", api: await wordyApi("a", "x") }], false);
+      try {
+        const { token } = await off.tokens.add({ name: "laptop", readOnly: false });
+        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
+          expect(
+            (await post(`${off.web.url}${path}`, { authorization: `Bearer ${token}` })).status,
+          ).toBe(404);
+        }
+      } finally {
+        await off.web.close(100);
+      }
+      const two = await node(
+        [
+          { id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) },
+          { id: "b", api: await wordyApi("b", "y"), mcp: fakeMcp("b", ["r_b"]) },
+        ],
+        true,
+      );
+      try {
+        const full = (await two.tokens.add({ name: "laptop", readOnly: false })).token;
+        const reader = (await two.tokens.add({ name: "phone", readOnly: true })).token;
+        const base = two.web.url;
+        // The token is checked before the project is looked for.
+        expect((await post(`${base}/v1/projects/nope/mcp`, {})).status).toBe(401);
+        expect(
+          (await post(`${base}/v1/projects/nope/mcp`, { authorization: `Bearer ${full}` })).status,
+        ).toBe(404);
+        // Two projects: `/mcp` names none of them.
+        expect((await post(`${base}/mcp`, { authorization: `Bearer ${full}` })).status).toBe(404);
+        const a = await connect(`${base}/v1/projects/a/mcp`, full);
+        expect((await a.listTools()).tools.map((t) => t.name).sort()).toEqual([
+          "act",
+          "run",
+          "whoami",
+        ]);
+        expect(textOf(await a.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
+        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_a" } }))).toBe(
+          "found r_a",
+        );
+        // A session at A knows no run of B.
+        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_b" } }))).toBe(
+          "not found",
+        );
+        await a.close();
+        const ro = await connect(`${base}/v1/projects/b/mcp`, reader);
+        expect((await ro.listTools()).tools.map((t) => t.name).sort()).toEqual(["run", "whoami"]);
+        expect(textOf(await ro.callTool({ name: "whoami", arguments: {} }))).toBe("b read-only");
+        await ro.close();
+        // A page of another site is refused before anything.
+        expect(
+          (
+            await post(`${base}/v1/projects/a/mcp`, {
+              authorization: `Bearer ${full}`,
+              origin: "https://evil.example",
+            })
+          ).status,
+        ).toBe(403);
+        // The node's paths for a person do not take a token.
+        expect(
+          (await fetch(`${base}/v1/projects`, { headers: { authorization: `Bearer ${full}` } }))
+            .status,
+        ).toBe(401);
+      } finally {
+        await two.web.close(100);
+      }
+      const one = await node(
+        [{ id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) }],
+        true,
+      );
+      try {
+        const full = (await one.tokens.add({ name: "laptop", readOnly: false })).token;
+        const client = await connect(`${one.web.url}/mcp`, full);
+        expect(textOf(await client.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
+        await client.close();
+      } finally {
+        await one.web.close(100);
+      }
+    },
+    30_000,
+  );
+
+  portTest("jegn_unregistered_project_is_not_served (retire)", async () => {
+    let closed = 0;
+    let ended: (() => void) | undefined;
+    const api: WebApi = {
+      ...(await wordyApi("a", "x")),
+      agentEvents: async () =>
+        ({
+          agent: { id: "s-1", name: "kw-r_1", mode: "sdk", state: "running", capabilities: {} },
+          onEvent: () => undefined,
+          onEnd: (l: () => void) => {
+            ended = l;
+          },
+          close: () => {
+            closed++;
+            ended?.();
+          },
+        }) as unknown as AgentStream,
+    };
+    const n = await node([{ id: "a", api, mcp: fakeMcp("a", ["r_1"]) }], true);
+    try {
+      const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
+      const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
+      const stream = await fetch(`${n.web.url}${at("a", "/runs/r_1/agent/events")}`, {
+        headers: { cookie: n.cookie },
+      });
+      expect((await readUntil(stream, (t) => t.includes("event: agent"))).text).toContain(
+        "event: agent",
+      );
+      await n.web.retireProject("a", 200);
+      // The project's stream ends, and its session takes no call: the client connects again.
+      expect((await readUntil(stream, () => false, 3_000)).ended).toBe(true);
+      expect(closed).toBe(1);
+      await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
+      const again = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
+      expect(textOf(await again.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
+      await again.close();
+    } finally {
+      await n.web.close(100);
+    }
+  });
+
+  portTest("jegn_events_and_inbox_are_redacted (the stream)", async () => {
+    const n = await node(
+      [{ id: "a", api: await wordyApi("a", A_SECRET), redact: ruleA }],
+      false,
+      () => [
+        { id: "a", path: "/a", state: "active" },
+        { id: "c", path: "/c", state: "error", reason: `config: ${KEY}` },
+      ],
+    );
+    try {
+      const res = await fetch(`${n.web.url}/v1/events`, { headers: { cookie: n.cookie } });
+      expect(res.status).toBe(200);
+      const first = await readUntil(
+        res,
+        (t) => t.includes("event: runs") && t.includes("event: node"),
+      );
+      expect(first.text).toContain('"project":"a"');
+      expect(first.text).toContain("run [A]");
+      n.web.projectChanged("a");
+      const more = await readUntil(res, (t) => t.includes("event: node"));
+      for (const text of [first.text, more.text]) {
+        expect(text).not.toContain(A_SECRET);
+        expect(text).not.toContain(KEY);
+      }
+      expect(more.text).toContain("event: node");
+    } finally {
+      await n.web.close(100);
+    }
+  });
+
+  portTest("jegn_stop_and_build_change_drain_the_same_way", async () => {
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api: WebApi = {
+      ...(await wordyApi("a", "x")),
+      // One call that is answered a little later, and one that never is.
+      detail: (runId) =>
+        runId === "r_slow"
+          ? new Promise((r) => setTimeout(() => r({ kind: "running" } as GateDetail), 150))
+          : new Promise(() => undefined),
+    };
+    const n = await node([{ id: "a", api, mcp: fakeMcp("a", [], slow) }], true);
+    const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
+    // A rebuilt project: the call in flight is answered, then its sessions end.
+    const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
+    const call = client.callTool({ name: "slow", arguments: {} });
+    await new Promise((r) => setTimeout(r, 50));
+    const retired = n.web.retireProject("a", 2_000);
+    setTimeout(release, 100);
+    expect(textOf(await call)).toBe("slow done");
+    await retired;
+    await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
+
+    // A stop: the same, for the page's calls and its streams.
+    const events = await fetch(`${n.web.url}/v1/events`, { headers: { cookie: n.cookie } });
+    await readUntil(events, (t) => t.includes("event: node"));
+    const answered = fetch(`${n.web.url}${at("a", "/runs/r_slow")}`, {
+      headers: { cookie: n.cookie },
+    });
+    const hung = fetch(`${n.web.url}${at("a", "/runs/r_hang")}`, { headers: { cookie: n.cookie } });
+    await new Promise((r) => setTimeout(r, 50));
+    const started = Date.now();
+    await n.web.close(400);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect((await answered).status).toBe(200);
+    const cut = await hung;
+    expect(cut.status).toBe(503);
+    expect(((await cut.json()) as { code: string }).code).toBe("stopping");
+    expect((await readUntil(events, () => false, 2_000)).ended).toBe(true);
+  });
+
+  describe("kodel daemon run --mcp", () => {
+    let child: ChildProcess | undefined;
+    afterEach(() => {
+      child?.kill("SIGKILL");
+      child = undefined;
+    });
+
+    daemonTest(
+      "jegn_mcp_http_never_shows_a_dialog",
+      async () => {
+        // A project that turns the dialog on, with a run at a gate.
+        const root = join(dir, "project");
+        await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
+        const git = (...args: string[]) =>
+          execFileSync("git", args, { cwd: root, stdio: "ignore" });
+        git("init", "-q");
+        git("config", "user.email", "t@example.com");
+        git("config", "user.name", "T");
+        await writeFile(
+          join(root, ".kodel", "pipelines", "one.yaml"),
+          [
+            "name: one",
+            "nodes:",
+            "  - { slug: write, kind: agent, prompt: write }",
+            "  - { slug: approve, kind: human, prompt: fine? }",
+            "edges:",
+            "  - { from: write, to: approve }",
+            "  - { from: approve, to: write, when: rejected }",
+            "",
+          ].join("\n"),
+        );
+        await writeFile(
+          join(root, ".kodel", "config.yaml"),
+          "version: 1\nworktree:\n  mode: off\ndecisions:\n  dialog: true\n",
+        );
+        await writeFile(join(root, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
+        git("add", "-A");
+        git("commit", "-q", "-m", "initial");
+        const h = new LocalPipelineHost({ root, heartbeatMs: 0 });
+        const run = (await h.start({ pipeline: "one", task: "t", restart: false })).run as LocalRun;
+        await run.completeStep("write", 1);
+        await run.waitForRest(5_000);
+        const state = join(dir, "state");
+        const full = (
+          await new TokenStore(join(state, "web")).add({ name: "laptop", readOnly: false })
+        ).token;
+        expect(
+          await runCli(["--root", root, "project", "add"], {
+            cwd: root,
+            out: () => undefined,
+            err: () => undefined,
+            interactive: true,
+            environment: { KODEL_STATE_DIR: state },
+            select: async () => [],
+            confirm: async () => true,
+          }),
+        ).toBe(0);
+        const main = join(import.meta.dir, "..", "src", "main.ts");
+        const env = Object.fromEntries(
+          Object.entries(process.env).filter(([k]) => !k.startsWith("KODEL_")),
+        );
+        child = spawn(
+          "bun",
+          [main, "daemon", "run", "--mcp", "--port", "0", "--host", "127.0.0.1"],
+          {
+            env: { ...env, KODEL_STATE_DIR: state },
+            stdio: "pipe",
+          },
+        );
+        let out = "";
+        child.stdout?.on("data", (d: Buffer) => {
+          out += d.toString();
+        });
+        child.stderr?.on("data", (d: Buffer) => {
+          out += d.toString();
+        });
+        const base = await new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
+          const look = setInterval(() => {
+            const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
+            if (m?.[1]) {
+              clearTimeout(timer);
+              clearInterval(look);
+              resolve(m[1]);
+            }
+          }, 50);
+        });
+        // A client that could show a form: it is never asked to.
+        const asked: unknown[] = [];
+        const client = new Client(
+          { name: "test", version: "1" },
+          { capabilities: { elicitation: {} } },
+        );
+        client.setRequestHandler(ElicitRequestSchema, async (request) => {
+          asked.push(request);
+          return { action: "decline" };
+        });
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(`${base}/v1/projects/project/mcp`), {
+            requestInit: { headers: { authorization: `Bearer ${full}` } },
+          }),
+        );
+        const tools = (await client.listTools()).tools.map((t) => t.name);
+        expect(tools).toContain("manager_inbox");
+        const inbox = await client.callTool({ name: "manager_inbox", arguments: {} });
+        expect(JSON.stringify(inbox.content)).toContain(run.runId);
+        await client.close();
+        expect(asked).toEqual([]);
+      },
+      60_000,
+    );
+  });
+});
