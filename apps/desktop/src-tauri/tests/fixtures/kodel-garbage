@@ -1,0 +1,3 @@
+#!/bin/sh
+# Prints something that is not a version.
+echo "kodel version zero point one"

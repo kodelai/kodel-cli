@@ -1,0 +1,5 @@
+# The toolchain CI and every developer build the shell with. Raise it on purpose, in its own change.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

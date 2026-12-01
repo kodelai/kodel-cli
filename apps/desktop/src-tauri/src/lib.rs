@@ -1,0 +1,49 @@
+//! The Kodel desktop shell. It owns the window and the bridge to the `kodel` CLI; everything else (the node,
+//! its daemon, SSH, the pipelines) lives in `kodel` itself and is reached through it.
+
+pub mod commands;
+pub mod error;
+pub mod kodel;
+
+use std::time::Duration;
+
+use tauri::webview::PageLoadEvent;
+use tauri::{Manager, Runtime};
+
+use crate::kodel::Kodel;
+
+/// How long `--smoke` waits for the main window to load before it fails.
+const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Adds every command, state and plugin of the app to `builder`: `run` passes the real builder, the tests
+/// `tauri::test::mock_builder()`.
+pub fn configure<R: Runtime>(builder: tauri::Builder<R>, kodel: Kodel) -> tauri::Builder<R> {
+    let builder = builder.manage(kodel).invoke_handler(commands::handler());
+    #[cfg(feature = "e2e")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    builder
+}
+
+/// Starts the app. With `--smoke` it exits 0 once the main window has loaded its page, and 1 if it has not
+/// within [`SMOKE_TIMEOUT`]: the check that a built bundle starts and finds its frontend.
+pub fn run() {
+    let smoke = std::env::args().any(|arg| arg == "--smoke");
+    let mut builder = configure(tauri::Builder::default(), Kodel::from_env());
+    if smoke {
+        // Started before the app, so it also ends a start that hangs before the event loop runs.
+        std::thread::spawn(|| {
+            std::thread::sleep(SMOKE_TIMEOUT);
+            eprintln!("smoke: the main window did not load within {SMOKE_TIMEOUT:?}");
+            std::process::exit(1);
+        });
+        builder = builder.on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == PageLoadEvent::Finished {
+                println!("smoke: main window loaded {}", payload.url());
+                webview.app_handle().exit(0);
+            }
+        });
+    }
+    builder
+        .run(tauri::generate_context!())
+        .expect("error while running the Kodel desktop app");
+}

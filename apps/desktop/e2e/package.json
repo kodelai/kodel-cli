@@ -1,0 +1,20 @@
+{
+  "name": "@kodel-ai/desktop-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "End-to-end tests of the desktop app: WebdriverIO drives the real window through the embedded WebDriver server. Kept out of the workspace so `bun install` at the root does not fetch WebdriverIO.",
+  "scripts": {
+    "test": "wdio run wdio.conf.ts"
+  },
+  "devDependencies": {
+    "@wdio/cli": "9.33.1",
+    "@wdio/globals": "9.33.1",
+    "@wdio/local-runner": "9.33.1",
+    "@wdio/mocha-framework": "9.33.1",
+    "@wdio/spec-reporter": "9.33.1",
+    "@wdio/tauri-service": "1.5.1",
+    "webdriverio": "9.33.1"
+  }
+}
