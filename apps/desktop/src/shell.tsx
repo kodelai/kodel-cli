@@ -14,8 +14,14 @@ import {
 import { App, ClientContext, PlatformContext } from "@kodel-ai/ui";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
-import { type CommandError, isCommandError, nodeConfig } from "./bridge.ts";
-import { loadStatus, type Status, statusText } from "./kodel-status.ts";
+import {
+  type CommandError,
+  cliCommandStatus,
+  installCliCommand,
+  isCommandError,
+  nodeConfig,
+} from "./bridge.ts";
+import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import {
   API_VERSION,
   authHeaders,
@@ -60,6 +66,43 @@ function KodelStatus() {
   );
 }
 
+async function settle<T>(p: Promise<T>): Promise<T | CommandError> {
+  try {
+    return await p;
+  } catch (e) {
+    return isCommandError(e) ? e : { code: "BRIDGE_ERROR", message: String(e) };
+  }
+}
+
+/** The `kodel` command in the PATH, and the button that installs it (or replaces another kodel). */
+function CliCommand() {
+  const [view, setView] = useState<CliView | undefined>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void settle(cliCommandStatus()).then((s) => setView(cliView(s)));
+  }, []);
+  const install = async () => {
+    setBusy(true);
+    setView(cliView(await settle(installCliCommand(view?.action === "replace"))));
+    setBusy(false);
+  };
+  return (
+    <p class="hint cli-command">
+      <span id="cli-status">{view?.text ?? ""}</span>{" "}
+      <button
+        type="button"
+        id="cli-install"
+        class="btn"
+        hidden={!view?.action}
+        disabled={busy}
+        onClick={() => void install()}
+      >
+        {view?.action === "replace" ? "Replace it" : "Install the kodel command"}
+      </button>
+    </p>
+  );
+}
+
 function Notice(props: {
   state: string;
   title: string;
@@ -76,6 +119,7 @@ function Notice(props: {
         </button>
       ) : null}
       <KodelStatus />
+      <CliCommand />
     </div>
   );
 }
@@ -200,6 +244,7 @@ function ProjectList(props: {
       )}
       <footer class="node-foot">
         <KodelStatus />
+        <CliCommand />
       </footer>
     </div>
   );

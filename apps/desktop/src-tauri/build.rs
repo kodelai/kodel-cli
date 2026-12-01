@@ -1,10 +1,13 @@
 fn main() {
     // Only the commands named here can be granted to a window; every one of them must also be allowed by a
     // capability (`capabilities/`). A command missing here is refused even if it is registered.
-    tauri_build::try_build(
-        tauri_build::Attributes::new().app_manifest(
-            tauri_build::AppManifest::new().commands(&["kodel_version", "node_config"]),
-        ),
-    )
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "kodel_version",
+            "node_config",
+            "cli_command_status",
+            "install_cli_command",
+        ]),
+    ))
     .expect("failed to run the tauri build script");
 }

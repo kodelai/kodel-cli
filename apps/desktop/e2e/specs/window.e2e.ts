@@ -12,6 +12,11 @@ describe("the main window", () => {
     await expect(status).toHaveText("kodel 0.1.0");
   });
 
+  it("asks the Rust side about the kodel command; an e2e build carries no kodel to install", async () => {
+    await expect($("#cli-status")).toHaveText("This build carries no kodel to install.");
+    await expect($("#cli-install")).not.toBeDisplayed();
+  });
+
   it("refuses a command the window was not granted", async () => {
     const error = await browser.executeAsync((done: (e: string) => void) => {
       const internals = (

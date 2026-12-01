@@ -1,7 +1,14 @@
 import "./setup-window.ts";
 import { afterEach, expect, test } from "bun:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { isCommandError, kodelVersion, nodeConfig } from "../src/bridge.ts";
+import {
+  type CliCommandStatus,
+  cliCommandStatus,
+  installCliCommand,
+  isCommandError,
+  kodelVersion,
+  nodeConfig,
+} from "../src/bridge.ts";
 
 afterEach(() => clearMocks());
 
@@ -40,4 +47,35 @@ test("nodeConfig calls the node_config command and returns its answer", async ()
     if (cmd === "node_config") return { address: "http://127.0.0.1:4317", token: null };
   });
   expect(await nodeConfig()).toEqual({ address: "http://127.0.0.1:4317", token: null });
+});
+
+test("installCliCommand passes replace and returns the new status", async () => {
+  const calls: { cmd: string; args: unknown }[] = [];
+  const status = {
+    path: "/usr/local/bin/kodel",
+    state: "ours",
+    current: true,
+    in_path: true,
+    available: true,
+  };
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    return status;
+  });
+  expect(await installCliCommand()).toEqual(status as CliCommandStatus);
+  expect(await installCliCommand(true)).toEqual(status as CliCommandStatus);
+  expect(await cliCommandStatus()).toEqual(status as CliCommandStatus);
+  expect(calls).toEqual([
+    { cmd: "install_cli_command", args: { replace: false } },
+    { cmd: "install_cli_command", args: { replace: true } },
+    { cmd: "cli_command_status", args: {} },
+  ]);
+});
+
+test("a conflict comes through as CLI_CONFLICT", async () => {
+  mockIPC(() => {
+    throw { code: "CLI_CONFLICT", message: "/usr/local/bin/kodel is another kodel" };
+  });
+  const error = await installCliCommand().catch((e: unknown) => e);
+  expect(error).toEqual({ code: "CLI_CONFLICT", message: "/usr/local/bin/kodel is another kodel" });
 });

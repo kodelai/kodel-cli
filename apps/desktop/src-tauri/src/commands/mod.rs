@@ -1,6 +1,7 @@
 //! Every command the frontend can call. One command per file; adding one takes, besides the file, its name
 //! in [`handler`], in `build.rs` and in a capability (`docs/desktop.md`, "Adding a command").
 
+pub mod cli_command;
 pub mod kodel_version;
 pub mod node_config;
 
@@ -8,5 +9,10 @@ use tauri::Runtime;
 use tauri::ipc::Invoke;
 
 pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![kodel_version::kodel_version, node_config::node_config]
+    tauri::generate_handler![
+        kodel_version::kodel_version,
+        node_config::node_config,
+        cli_command::cli_command_status,
+        cli_command::install_cli_command,
+    ]
 }

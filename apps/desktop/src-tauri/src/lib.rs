@@ -1,6 +1,7 @@
 //! The Kodel desktop shell. It owns the window and the bridge to the `kodel` CLI; everything else (the node,
 //! its daemon, SSH, the pipelines) lives in `kodel` itself and is reached through it.
 
+pub mod cli_link;
 pub mod commands;
 pub mod error;
 pub mod kodel;
@@ -27,8 +28,23 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>, kodel: Kodel) -> tauri:
 /// Starts the app. With `--smoke` it exits 0 once the main window has loaded its page, and 1 if it has not
 /// within [`SMOKE_TIMEOUT`]: the check that a built bundle starts and finds its frontend.
 pub fn run() {
+    let context = tauri::generate_context!();
+    let resources =
+        tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
+    // `--kodel ...`: run the bundled kodel instead of the app (the `kodel` command of an AppImage).
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(cli_link::KODEL_ARG)) {
+        let err = kodel::exec_bundled(resources.as_deref(), std::env::args_os().skip(2));
+        eprintln!("kodel: {err}");
+        std::process::exit(127);
+    }
     let smoke = std::env::args().any(|arg| arg == "--smoke");
-    let mut builder = configure(tauri::Builder::default(), Kodel::from_env());
+    let kodel = Kodel::from_env(resources.as_deref());
+    if smoke {
+        let found = kodel.program().map(|p| p.display().to_string());
+        println!("smoke: kodel {}", found.as_deref().unwrap_or("not found"));
+    }
+    let mut builder = configure(tauri::Builder::default(), kodel);
     if smoke {
         // Started before the app, so it also ends a start that hangs before the event loop runs.
         std::thread::spawn(|| {
@@ -44,6 +60,6 @@ pub fn run() {
         });
     }
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running the Kodel desktop app");
 }

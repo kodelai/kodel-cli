@@ -9,6 +9,11 @@
   margin-top: 24px;
 }
 
+.node-notice .hint.cli-command,
+.node-foot .hint.cli-command {
+  margin-top: 4px;
+}
+
 .node-foot {
   padding: 8px 16px;
 }

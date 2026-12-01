@@ -122,6 +122,12 @@ jobs:
       - run: cargo test --locked
         working-directory: apps/desktop/src-tauri
       - run: bun run test
+      # What the bundle's kodel is made of (Node, node-pty): checked against kodel-bundle.json and bun.lock on
+      # every use, so the cache only saves the download.
+      - uses: actions/cache@v4
+        with:
+          path: apps/desktop/.cache/downloads
+          key: kodel-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/kodel-bundle.json', 'bun.lock') }}
       - run: bun run build -- --ci
         env:
           # The AppImage tools are AppImages themselves, and runners have no FUSE: they unpack themselves instead.
