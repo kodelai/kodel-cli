@@ -6,6 +6,7 @@ import {
   type EventSourceLike,
   type Fetch,
   fetchEvents,
+  MIN_RETRY_MS,
 } from "../src/index";
 
 interface Seen {
@@ -254,6 +255,95 @@ describe("fetchEvents", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
     expect(calls).toBe(1);
+  });
+
+  test("a listener that throws ends neither the stream nor the events after it", async () => {
+    const got: string[] = [];
+    let errors = 0;
+    const logged = console.error;
+    console.error = () => undefined;
+    try {
+      await new Promise<void>((resolve) => {
+        const s = fetchEvents(
+          async () => stream("event: bad\ndata: 1\n\nevent: __proto__\ndata: 2\n\ndata: after\n\n"),
+          "https://node.test/api/events",
+          {},
+          {
+            error: () => {
+              errors++;
+              s.close();
+              resolve();
+            },
+            events: {
+              bad: () => {
+                throw new Error("listener fault");
+              },
+              message: (d) => got.push(d),
+            },
+          },
+          async () => undefined,
+        );
+      });
+    } finally {
+      console.error = logged;
+    }
+    // The one `error` is the end of the stream, not the listener's fault.
+    expect(got).toEqual(["after"]);
+    expect(errors).toBe(1);
+  });
+
+  test("a `retry:` shorter than the floor waits the floor", async () => {
+    const waits: number[] = [];
+    let calls = 0;
+    await new Promise<void>((resolve) => {
+      const s = fetchEvents(
+        async () => {
+          calls++;
+          if (calls > 1) {
+            s.close();
+            resolve();
+          }
+          return stream("retry: 0\n\n");
+        },
+        "https://node.test/api/events",
+        {},
+        { events: {} },
+        async (ms) => {
+          waits.push(ms);
+        },
+      );
+    });
+    expect(waits).toEqual([MIN_RETRY_MS]);
+  });
+
+  test("a stream's last bytes are decoded when it ends, and a leading BOM is dropped", async () => {
+    const bytes = new TextEncoder().encode("\uFEFFevent: sessions\ndata: é\n\n");
+    // The split falls inside the two bytes of `é`.
+    const cut = bytes.length - 3;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(bytes.slice(0, cut));
+        c.enqueue(bytes.slice(cut));
+        c.close();
+      },
+    });
+    const got: string[] = [];
+    await new Promise<void>((resolve) => {
+      const s = fetchEvents(
+        async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+        "https://node.test/api/events",
+        {},
+        {
+          error: () => {
+            s.close();
+            resolve();
+          },
+          events: { sessions: (d) => got.push(d) },
+        },
+        async () => undefined,
+      );
+    });
+    expect(got).toEqual(["é"]);
   });
 
   test("the parser takes events split anywhere, CRLF, comments and multi-line data", () => {

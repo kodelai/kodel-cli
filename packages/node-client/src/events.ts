@@ -19,6 +19,8 @@ export interface EventStream {
 
 /** What an `EventSource` waits before it reconnects, unless the stream says otherwise (`retry:`). */
 export const DEFAULT_RETRY_MS = 3_000;
+/** The shortest wait before a reconnect, whatever `retry:` says: a stream that ends at once is not asked again in a loop. */
+export const MIN_RETRY_MS = 500;
 
 export interface ParsedEvent {
   event: string;
@@ -32,6 +34,7 @@ export interface ParsedEvent {
  */
 export class EventParser {
   private buffer = "";
+  private started = false;
   private data: string[] = [];
   private event = "";
   private id: string | undefined;
@@ -42,6 +45,11 @@ export class EventParser {
 
   push(chunk: string): ParsedEvent[] {
     this.buffer += chunk;
+    // One byte-order mark at the very start of a stream is not part of it.
+    if (!this.started && this.buffer.length > 0) {
+      this.started = true;
+      if (this.buffer.startsWith("\uFEFF")) this.buffer = this.buffer.slice(1);
+    }
     const out: ParsedEvent[] = [];
     for (;;) {
       const nl = this.buffer.search(/\r\n|\r|\n/);
@@ -98,6 +106,17 @@ export function fetchEvents(
   let lastId: string | undefined;
   let retry = DEFAULT_RETRY_MS;
 
+  // A listener's fault is the listener's: as with an `EventSource`, it does not end the stream. Only a name the
+  // caller gave is looked up, never one of the object's inherited members.
+  const dispatch = (e: ParsedEvent) => {
+    const listener = Object.hasOwn(handlers.events, e.event) ? handlers.events[e.event] : undefined;
+    try {
+      listener?.(e.data);
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
   const once = async (): Promise<"again" | "stop"> => {
     abort = new AbortController();
     const res = await doFetch(url, {
@@ -121,15 +140,15 @@ export function fetchEvents(
     const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      for (const e of parser.push(decoder.decode(value, { stream: true }))) {
+      const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+      for (const e of parser.push(text)) {
         if (closed) return "stop";
-        handlers.events[e.event]?.(e.data);
+        dispatch(e);
       }
       if (parser.lastId !== undefined) lastId = parser.lastId;
-      if (parser.retry !== undefined) retry = parser.retry;
+      if (parser.retry !== undefined) retry = Math.max(parser.retry, MIN_RETRY_MS);
+      if (done) return "again";
     }
-    return "again";
   };
 
   void (async () => {
