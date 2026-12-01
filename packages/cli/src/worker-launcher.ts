@@ -4,7 +4,13 @@
  * worker, and the interface the loop sees. `claude-worker.ts` is the claude profile behind it, and
  * `worker-launcher-session.ts` the one that starts real sessions; tests give the TUI a fake.
  */
-import type { JournalRecord, SessionState, Started, StopVia } from "@kodel-ai/pipeline-core";
+import type {
+  JournalRecord,
+  SessionMode,
+  SessionState,
+  Started,
+  StopVia,
+} from "@kodel-ai/pipeline-core";
 import type { RunDecision } from "@kodel-ai/pipeline-core/serve";
 
 /** A session lives this long at most; the person's `kodel agent stop` ends it sooner. */
@@ -73,8 +79,17 @@ export interface WorkerStatus {
    * worker is alive for every rule, and only the person's `kodel agent stop` ends it.
    */
   childAlive?: true;
-  /** The latest record is a session in a terminal of its own (`mode: pty`): it stays alive at a wait. */
+  /** The latest record is a session in a terminal of its own (`mode: pty`): a person's terminal can be connected to it. */
   terminal?: true;
+  /**
+   * The latest record stays alive at a wait: a session in a terminal of its own, or one kodel drives over the
+   * agent's own protocol (`mode: sdk`, whose holder tells it of the person's decision). The serve rule reads this.
+   */
+  staysAtWait?: true;
+  /** The latest record's mode, as it says; absent for a record that cannot be read. */
+  mode?: SessionMode;
+  /** The engine of the latest record's agent (its profile name), when the record names one. */
+  engine?: string;
   /**
    * How the latest record ended: its reason (`stopped`, `timeout`, `holder_error`, `holder_gone`, …), or
    * `signal` for one that names only a signal (a holder told to end by a shutdown, a program that was killed).
@@ -92,7 +107,9 @@ export interface WorkerProgress {
 }
 
 /** `note`: something the starter is told once though the start may go on. */
-export type PreflightResult = { ok: true; note?: string } | { ok: false; reason: string };
+export type PreflightResult =
+  /** `engines`: every engine a new agent can be started with here, the default first. */
+  { ok: true; note?: string; engines?: string[] } | { ok: false; reason: string };
 
 export interface PreflightInput {
   /** `decisions.dialog` of the project config: a background agent cannot answer a dialog. */
@@ -107,6 +124,10 @@ export interface PreflightInput {
   unattended?: boolean;
   /** The run has no task (`kodel agent start --pipeline`): the tracker is not asked. */
   noTask?: boolean;
+  /** The engine of the agent asked about; the default (claude) without it. */
+  engine?: string;
+  /** The places in `serve.start` of the rules this engine is taken from: each must name it as committed. */
+  rules?: readonly number[];
 }
 
 export interface StartInput {
@@ -115,6 +136,13 @@ export interface StartInput {
   title: string;
   /** Who started the run, as a kind; kept in the session record (`startedBy`), never with any text. */
   startedBy?: Started;
+  /**
+   * The engine of the run's agent; the default (claude) without it. It is the run's from then on: a resume takes the
+   * one its record names.
+   */
+  engine?: string;
+  /** The place in `serve.start` of the rule the engine is taken from: the engine is then used only as committed. */
+  rule?: number;
 }
 
 export interface ResumeInput {

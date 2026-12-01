@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { clientAddress } from "./address";
+import { type AgentStream, parseCursor } from "./agent";
 import { type Handler, MAX_BODY, type WebApi, type WebRequest } from "./handler";
 import { MCP_PATH, type McpEndpoint } from "./mcp-http";
 
@@ -60,6 +61,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const keepAliveMs = options.keepAliveMs ?? 25_000;
   /** Each open stream, with the headers that opened it: the device is checked again at every tick. */
   const streams = new Map<ServerResponse, WebRequest["headers"]>();
+  /** Each open stream of a run's agent, with the headers that opened it. */
+  const agentStreams = new Map<
+    ServerResponse,
+    { headers: WebRequest["headers"]; stream: AgentStream }
+  >();
   let last: { hash: string; text: string } | undefined;
   let polling = false;
 
@@ -93,8 +99,22 @@ export function startWebServer(options: WebServerOptions): WebServer {
     }
   };
   const timer = setInterval(() => void poll(), pollMs);
+  const endAgent = (res: ServerResponse) => {
+    const open = agentStreams.get(res);
+    if (open === undefined) return;
+    agentStreams.delete(res);
+    open.stream.close();
+    res.end();
+  };
   const ping = setInterval(() => {
     for (const res of streams.keys()) res.write(": ping\n\n");
+    for (const [res, open] of [...agentStreams]) {
+      // A device revoked while its page reads the agent is cut off here, as on the list's stream.
+      void handler
+        .authenticate(open.headers)
+        .catch(() => undefined)
+        .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
+    }
   }, keepAliveMs);
   timer.unref?.();
   ping.unref?.();
@@ -119,6 +139,61 @@ export function startWebServer(options: WebServerOptions): WebServer {
     else void poll();
   };
 
+  const refuse = (res: ServerResponse, status: number, code: string, message: string) =>
+    res
+      .writeHead(status, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      })
+      .end(JSON.stringify({ ok: false, code, message }));
+
+  /**
+   * The stream of a run's agent (`worker: sdk`): its latest session from the cursor on (`Last-Event-ID`, else
+   * `from=<session>:<seq>`), every event with `id: <session>:<seq>`; the engine's native channel only with
+   * `native=1`. A paired device only: a token of `/mcp` is no device.
+   */
+  const agentEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    runId: string,
+    query: URLSearchParams,
+  ) => {
+    const headers = headersOf(req);
+    if (!(await handler.authenticate(headers))) {
+      refuse(res, 401, "not_paired", "This device is not paired. Run `kodel web pair`.");
+      return;
+    }
+    const native = query.get("native") === "1";
+    const from = parseCursor(headers["last-event-id"]) ?? parseCursor(query.get("from"));
+    const stream = api.agentEvents
+      ? await api.agentEvents(runId, { ...(from === undefined ? {} : { from }), native })
+      : undefined;
+    if (stream === undefined) {
+      refuse(res, 404, "no_agent", "This run has no agent driven over its engine's protocol.");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-store",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.write("retry: 3000\n\n");
+    res.write(`event: agent\ndata: ${JSON.stringify(stream.agent)}\n\n`);
+    agentStreams.set(res, { headers, stream });
+    req.on("close", () => endAgent(res));
+    const session = stream.agent.id;
+    stream.onEvent((event) => {
+      if (event.type === "native" && !native) return;
+      res.write(`id: ${session}:${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+    stream.onEnd(() => {
+      if (!agentStreams.has(res)) return;
+      res.write("event: end\ndata: {}\n\n");
+      endAgent(res);
+    });
+  };
+
   const server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://local");
@@ -128,6 +203,18 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       if (req.method === "GET" && url.pathname === "/api/events") {
         await events(req, res);
+        return;
+      }
+      const agent = /^\/api\/runs\/([^/]+)\/agent\/events$/.exec(url.pathname);
+      if (req.method === "GET" && agent?.[1] !== undefined) {
+        let runId: string;
+        try {
+          runId = decodeURIComponent(agent[1]);
+        } catch {
+          refuse(res, 400, "bad_request", "Which run?");
+          return;
+        }
+        await agentEvents(req, res, runId, url.searchParams);
         return;
       }
       let body: string | undefined;
@@ -162,6 +249,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       clearInterval(ping);
       for (const res of streams.keys()) res.end();
       streams.clear();
+      for (const res of [...agentStreams.keys()]) endAgent(res);
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
       await closed;

@@ -295,6 +295,8 @@ describe("pipes adapter, terminal sessions without a terminal", () => {
       attach: false,
       lastOutputAt: true,
       streams: true,
+      // an sdk session needs no terminal module (TASK-FHXB)
+      sdk: process.platform !== "win32",
     });
     expect(make({ ptyProbe: () => ({ ok: true }) }).capabilities()).toMatchObject({
       pty: true,

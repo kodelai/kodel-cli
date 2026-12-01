@@ -14,26 +14,37 @@ import { join } from "node:path";
 import {
   type Attachable,
   type AttachStream,
+  type ByeMessage,
   createFrameDecoder,
   DEFAULT_START_GRACE_MS,
+  decodeEvents,
   deriveStatus,
   encodeHello,
+  encodeInterrupt,
+  encodeNativeAsk,
   encodeRecord,
+  encodeSdkHello,
   encodeSend,
   FRAME,
+  type Frame,
   foldSessionName,
   isLocalSessionId,
   isTerminalState,
   leftoverInstruction,
   parseBye,
+  parseEventFrame,
+  parseNative,
+  parseSdkWelcome,
   parseSent,
   planSend,
   type RedactRule,
   redactText,
+  type SdkSubscription,
   SESSION_FORMAT_VERSION,
   type SessionAdapter,
   type SessionCapabilities,
   SessionError,
+  type SessionEvent,
   type SessionListEntry,
   type SessionSpec,
   type SessionStatus,
@@ -84,13 +95,13 @@ import {
   readSession,
   readStatus,
   removeDir,
-  replaceRecord,
   type SessionRecord,
   STATUS_FILE,
   type StatusRecord,
   snapshotOf,
   writeStop,
 } from "./session-records";
+import { FEED_FILE } from "./session-sdk";
 import {
   connectSocket,
   type SocketConnect,
@@ -184,7 +195,9 @@ export class PipesSessionAdapter implements SessionAdapter {
   /** `streams` is about the adapter: its pipes sessions have two; a terminal session has one (`tail` says so). */
   capabilities(): SessionCapabilities {
     const pty = this.ptyUsable().ok;
-    return { pty, send: true, attach: pty, lastOutputAt: true, streams: true };
+    // An sdk session needs no terminal module: the holder drives the engine over pipes or its network protocol.
+    const sdk = process.platform !== "win32";
+    return { pty, send: true, attach: pty, lastOutputAt: true, streams: true, sdk };
   }
 
   private ptyUsable(): { ok: true } | { ok: false; reason: string } {
@@ -418,12 +431,13 @@ export class PipesSessionAdapter implements SessionAdapter {
       removeDir(`${dir}.tmp-${process.pid}`);
       if (marker) removeDir(marker);
       // A holder that was killed, or lost the race, after it bound may have left its socket: no record names it.
-      if (spec.mode === "pty") await this.sweep(id);
+      if (spec.mode === "pty" || spec.mode === "sdk") await this.sweep(id);
     };
 
     // `env` holds secrets, and the size is the attached terminal's from the first resize on: neither is stored.
-    // The agent goes into a record of its own, written before `session.json`.
-    const { env: _env, size, command, agent, startedBy, ...safeSpec } = spec;
+    // The agent goes into a record of its own, written before `session.json`. What drives an sdk session (its
+    // prompt, its watcher and the watcher's environment) goes to the holder only.
+    const { env: _env, size, command, agent, startedBy, sdk, ...safeSpec } = spec;
     const agentRecord: AgentRecord | undefined =
       agent === undefined
         ? undefined
@@ -487,10 +501,11 @@ export class PipesSessionAdapter implements SessionAdapter {
       env: sessionEnv(spec.env, spec.inheritEnv ?? true, this.opts.baseEnv),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.input ? { input: true } : {}),
-      ...(spec.mode === "pty"
+      ...(spec.mode === "pty" || spec.mode === "sdk"
         ? {
-            mode: "pty" as const,
+            mode: spec.mode,
             ...(size !== undefined ? { size } : {}),
+            ...(sdk !== undefined ? { sdk } : {}),
             socket: {
               runDir: this.place.runDir,
               uid: this.place.uid,
@@ -676,6 +691,12 @@ export class PipesSessionAdapter implements SessionAdapter {
         throw new SessionError(
           "UNSUPPORTED",
           `session ${id} runs in a terminal: it has one stream`,
+        );
+      }
+      if (typeof record !== "string" && record.mode === "sdk") {
+        throw new SessionError(
+          "UNSUPPORTED",
+          `session ${id} is driven over a protocol: it has one stream`,
         );
       }
     }
@@ -872,6 +893,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (typeof record !== "string" && record.mode === "pty") {
       return this.sendToTerminal(id, text, opts.submit !== false);
     }
+    if (typeof record !== "string" && record.mode === "sdk") return this.sendToSdk(id, text);
     if (typeof record === "string" || !record.spec.input) {
       throw new SessionError("UNSUPPORTED", `session ${id} was not started with input`);
     }
@@ -923,46 +945,243 @@ export class PipesSessionAdapter implements SessionAdapter {
     } catch {
       throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
     }
-    const reached = await this.reach(id);
+    return this.exchange(id, "pty", encodeHello(undefined), [frame], (answer) =>
+      answer.type === FRAME.SENT ? parseSent(answer.payload) : undefined,
+    );
+  }
+
+  /** A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). */
+  private async sendToSdk(id: string, text: string): Promise<{ bytes: number }> {
+    let frame: Uint8Array;
+    try {
+      frame = encodeSend({ text });
+    } catch {
+      throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
+    }
+    // `from` past every event: the client wants no replay, only the answer.
+    return this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [frame],
+      (answer) => (answer.type === FRAME.SENT ? parseSent(answer.payload) : undefined),
+    );
+  }
+
+  /** Ends the turn an sdk session runs; the stream shows `turn.completed` with `interrupted`. */
+  async interrupt(id: string): Promise<void> {
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        // After the welcome: the holder has taken the hello, and frames are handled in order.
+        if (answer.type !== FRAME.WELCOME) return undefined;
+        write(encodeInterrupt());
+        return true;
+      },
+    );
+  }
+
+  /**
+   * How a person's own program of the engine joins an sdk session that runs (an engine whose `nativeAttach` is live):
+   * asked of its holder after the welcome. A refusal is `NOT_ATTACHABLE` with the holder's words.
+   */
+  async nativeLaunch(id: string): Promise<{ argv: string[]; env: Record<string, string> }> {
+    this.sdkRecord(id);
+    const launch = await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeNativeAsk());
+          return undefined;
+        }
+        if (answer.type !== FRAME.NATIVE) return undefined;
+        return parseNative(answer.payload) ?? { refused: "the holder's answer cannot be read" };
+      },
+    );
+    if ("refused" in launch) {
+      throw new SessionError("NOT_ATTACHABLE", `session ${id}: ${launch.refused}`);
+    }
+    return launch;
+  }
+
+  /** The live stream of an sdk session that runs. */
+  async subscribe(
+    id: string,
+    opts: { from?: number; native?: boolean } = {},
+  ): Promise<SdkSubscription> {
+    this.sdkRecord(id);
+    const reached = await this.reach(id, "sdk");
+    if (!reached.ok) throw new SessionError("NOT_RUNNING", reached.reason);
+    const stream = reached.stream;
+    return new Promise((resolve, reject) => {
+      const decoder = createFrameDecoder();
+      const listeners: ((event: SessionEvent) => void)[] = [];
+      const enders: ((bye?: ByeMessage) => void)[] = [];
+      const early: SessionEvent[] = [];
+      let welcomed = false;
+      let ended = false;
+      const end = (bye?: ByeMessage) => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        if (!welcomed) {
+          reject(
+            new SessionError(
+              "NOT_RUNNING",
+              `session ${id}: ${bye?.text ?? "the holder closed the connection"}`,
+            ),
+          );
+          return;
+        }
+        for (const listener of enders) listener(bye);
+      };
+      const timer = setTimeout(() => {
+        stream.close();
+        end({ reason: "hello_timeout", text: "the holder did not answer" });
+      }, 10_000);
+      stream.onClose(() => end());
+      stream.onData((data) => {
+        const { frames, problem } = decoder.push(data);
+        for (const frame of frames) {
+          if (frame.type === FRAME.WELCOME && !welcomed) {
+            const welcome = parseSdkWelcome(frame.payload);
+            if (!welcome) continue;
+            welcomed = true;
+            clearTimeout(timer);
+            resolve({
+              welcome,
+              onEvent(listener) {
+                listeners.push(listener);
+                for (const event of early.splice(0)) listener(event);
+              },
+              onEnd(listener) {
+                enders.push(listener);
+              },
+              close: () => stream.close(),
+            });
+          } else if (frame.type === FRAME.EVENT) {
+            const read = parseEventFrame(frame.payload);
+            if (!read.ok) continue;
+            if (listeners.length === 0) early.push(read.event);
+            for (const listener of listeners) listener(read.event);
+          } else if (frame.type === FRAME.BYE) {
+            end(parseBye(frame.payload));
+            stream.close();
+          }
+        }
+        if (problem) {
+          stream.close();
+          end({ reason: "protocol", text: "the holder sent a frame that cannot be read" });
+        }
+      });
+      stream.write(
+        encodeSdkHello({
+          ...(opts.from !== undefined ? { from: opts.from } : {}),
+          ...(opts.native ? { native: true } : {}),
+        }),
+      );
+    });
+  }
+
+  /**
+   * The feed of an sdk session (`events.jsonl`) after `from`, read from its file: a session that ended has it too.
+   * A line of a newer kodel stops the reading with `NEWER_FORMAT`.
+   */
+  async feed(id: string, from = 0): Promise<SessionEvent[]> {
+    const dir = this.sdkRecord(id);
+    let text: string;
+    try {
+      text = readFileSync(join(dir, FEED_FILE), "utf8");
+    } catch {
+      return [];
+    }
+    const read = decodeEvents(text);
+    if (!read.ok) throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
+    return read.events.filter((event) => event.seq > from);
+  }
+
+  /** The folder of an sdk session; refuses any other. */
+  private sdkRecord(id: string): string {
+    const dir = sessionDirOf(this.place, id);
+    if (!isLocalSessionId(id) || !existsSync(dir))
+      throw new SessionError("NOT_FOUND", `no session ${id}`);
+    const record = readSession(dir);
+    if (record === "newer") {
+      throw new SessionError(
+        "NEWER_FORMAT",
+        `session ${id} was written by a newer kodel; upgrade kodel`,
+      );
+    }
+    if (typeof record === "string")
+      throw new SessionError("CANNOT_READ", `session ${id} cannot be read`);
+    if (record.mode !== "sdk") {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} is not driven over a protocol (mode ${record.mode})`,
+      );
+    }
+    return dir;
+  }
+
+  /**
+   * One request to a holder: the hello, the frames, and the first answer `take` accepts (it may write more on
+   * its way, as `interrupt` does after the welcome). A `BYE`, a close or ten seconds without an answer refuse it.
+   */
+  private async exchange<T>(
+    id: string,
+    mode: "pty" | "sdk",
+    hello: Uint8Array,
+    frames: Uint8Array[],
+    take: (answer: Frame, write: (frame: Uint8Array) => void) => T | undefined,
+  ): Promise<T> {
+    const reached = await this.reach(id, mode);
     if (!reached.ok) throw new SessionError("NOT_RUNNING", reached.reason);
     const stream = reached.stream;
     return new Promise((resolve, reject) => {
       const decoder = createFrameDecoder();
       let over = false;
-      const finish = (result: { bytes: number } | string) => {
+      const finish = (result: { value: T } | string) => {
         if (over) return;
         over = true;
         clearTimeout(timer);
         stream.close();
         if (typeof result === "string") reject(new SessionError("NOT_RUNNING", result));
-        else resolve(result);
+        else resolve(result.value);
       };
       const timer = setTimeout(() => finish(`session ${id} did not answer the send`), 10_000);
       stream.onClose(() => finish(`session ${id} closed the connection`));
       stream.onData((data) => {
-        const { frames, problem } = decoder.push(data);
-        for (const answer of frames) {
-          if (answer.type === FRAME.SENT) {
-            const sent = parseSent(answer.payload);
-            if (sent) finish(sent);
-          } else if (answer.type === FRAME.BYE) {
+        const { frames: answers, problem } = decoder.push(data);
+        for (const answer of answers) {
+          if (answer.type === FRAME.BYE) {
             finish(`session ${id}: ${parseBye(answer.payload)?.text ?? "the holder said bye"}`);
+            continue;
           }
+          const value = take(answer, (frame) => stream.write(frame));
+          if (value !== undefined) finish({ value });
         }
         if (problem) finish(`session ${id} answered with a frame that cannot be read`);
       });
-      stream.write(encodeHello(undefined));
-      stream.write(frame);
+      stream.write(hello);
+      for (const frame of frames) stream.write(frame);
     });
   }
 
   /**
-   * Connects to the holder of a terminal session. The status decides first (a `sock` in a record alone never
-   * means somebody listens), then the path must be this session's in a folder that is trusted, and a connect
-   * that fails is a reason too, never a raw error.
+   * Connects to the holder of a session that has a socket (`pty`, `sdk`). The status decides first (a `sock` in a
+   * record alone never means somebody listens), then the path must be this session's in a folder that is
+   * trusted, and a connect that fails is a reason too, never a raw error.
    */
   private async reach(
     id: string,
+    mode: "pty" | "sdk" = "pty",
   ): Promise<{ ok: true; stream: AttachStream } | { ok: false; reason: string }> {
     const dir = sessionDirOf(this.place, id);
     const no = (reason: string) => ({ ok: false as const, reason });
@@ -970,8 +1189,14 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (this.isForeign(dir)) return no(`session ${id} belongs to another machine`);
     const record = readSession(dir);
     if (typeof record === "string") return no(`session ${id} cannot be read`);
-    if (record.mode !== "pty") {
-      return no(`session ${id} runs on pipes: it has no terminal to attach to`);
+    if (record.mode !== mode) {
+      return no(
+        record.mode === "sdk"
+          ? `session ${id} is driven over a protocol (mode sdk): it has no terminal to attach to`
+          : mode === "sdk"
+            ? `session ${id} is not driven over a protocol (mode ${record.mode})`
+            : `session ${id} runs on pipes: it has no terminal to attach to`,
+      );
     }
     if (status.state !== "running") return no(`session ${id} is ${status.state}`);
     const recorded = readStatus(dir);
@@ -1135,6 +1360,7 @@ export class PipesSessionAdapter implements SessionAdapter {
           ...(record.name !== undefined ? { name: record.name } : {}),
           command: commandOf(record),
           mode: record.mode,
+          ...(record.mode === "sdk" ? { cwd: record.spec.cwd } : {}),
           ...this.agentOf(join(this.place.dir, entry)),
           status: this.read(entry, view),
         });

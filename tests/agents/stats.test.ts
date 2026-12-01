@@ -1,12 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   aggregate,
+  columnOf,
   crashed,
   dedupe,
+  engineModelOf,
   formatTable,
+  INCOMPLETE_MARK,
+  incompleteOf,
+  incompleteRuns,
   neverRun,
   parseBunOutput,
   type RunRecord,
+  testCommandEnv,
   unreliable,
 } from "./stats";
 
@@ -142,5 +152,87 @@ describe("what makes a nightly run honest", () => {
     ]);
     expect(neverRun(rows).map((r) => r.name)).toEqual(["a"]);
     expect(unreliable(rows)).toEqual([]); // so "nothing was unreliable" alone would pass a skipped night
+  });
+});
+
+describe("the sdk scenarios by engine and version (TASK-FHXB, TC-63)", () => {
+  const on = (engine: string, version: string, n: number, verdict: "pass" | "fail") =>
+    ({
+      model: "sonnet",
+      engine,
+      version,
+      run: n,
+      results: [{ name: "fhxb_eval_sdk_run_through_a_gate", verdict }],
+    }) satisfies RunRecord;
+
+  test("fhxb_stats_row_is_scenario_by_engine_and_version", () => {
+    const rows = aggregate([
+      on("claude", "2.1.332", 1, "pass"),
+      on("claude", "2.1.332", 2, "fail"),
+      on("claude", "2.1.400", 1, "pass"),
+      on("codex", "0.165.0", 1, "pass"),
+    ]);
+    expect(rows.map((r) => [columnOf(r), r.passes, r.runs])).toEqual([
+      ["claude 2.1.332 sonnet", 1, 2],
+      ["claude 2.1.400 sonnet", 1, 1],
+      ["codex 0.165.0 sonnet", 1, 1],
+    ]);
+    expect(formatTable(rows)).toContain("claude 2.1.332 sonnet  1/2 (50%)");
+    // A record without an engine keeps the old column: the model alone.
+    expect(columnOf({ model: "opus" })).toBe("opus");
+    expect(crashed("sonnet", 1, "x", { engine: "codex", version: "0.165.0" })).toMatchObject({
+      engine: "codex",
+      version: "0.165.0",
+    });
+  });
+
+  test("fhxb_stats_used_up_subscription_makes_the_run_incomplete", () => {
+    const output = `(pass) a [1.00ms]\n${INCOMPLETE_MARK} claude: the five_hour limit is used up\n`;
+    expect(incompleteOf(output)).toBe("claude: the five_hour limit is used up");
+    expect(incompleteOf("(pass) a [1.00ms]\n")).toBeUndefined();
+    const records: RunRecord[] = [
+      { ...on("claude", "2.1.332", 1, "pass"), incomplete: "claude: the limit is used up" },
+      on("claude", "2.1.332", 2, "pass"),
+    ];
+    expect(incompleteRuns(records)).toHaveLength(1);
+  });
+});
+
+describe("the test command's environment", () => {
+  test("fhxb_stats_test_command_runs_without_bun_agent_markers", () => {
+    const env = testCommandEnv(
+      { CLAUDECODE: "1", AGENT: "1", REPL_ID: "x", PATH: "/bin", CLAUDE_CODE_ENTRYPOINT: "cli" },
+      { KODEL_AGENT_TESTS: "1", AGENT: "again" },
+    );
+    expect(env).toEqual({ PATH: "/bin", CLAUDE_CODE_ENTRYPOINT: "cli", KODEL_AGENT_TESTS: "1" });
+  });
+
+  test("fhxb_stats_bun_prints_passes_in_that_environment", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kodel-stats-"));
+    try {
+      writeFileSync(
+        join(dir, "one.test.ts"),
+        'import { expect, test } from "bun:test";\ntest("it_passes", () => expect(1).toBe(1));\n',
+      );
+      const child = spawnSync("bun", ["test", "one.test.ts"], {
+        cwd: dir,
+        env: testCommandEnv({ ...process.env, CLAUDECODE: "1", AGENT: "1", REPL_ID: "1" }, {}),
+        encoding: "utf8",
+      });
+      const results = parseBunOutput(`${child.stdout}\n${child.stderr}`);
+      expect(results.map((r) => [r.name, r.verdict])).toEqual([["it_passes", "pass"]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fhxb the label of an engine's runs", () => {
+  test("fhxb_stats_label_names_the_model_the_engine_ran_on", () => {
+    expect(engineModelOf("claude", "sonnet", {})).toBe("sonnet");
+    expect(engineModelOf(undefined, "opus", {})).toBe("opus");
+    expect(engineModelOf("opencode", "sonnet", {})).toBe("openai/gpt-5.4-mini");
+    expect(engineModelOf("opencode", "sonnet", { KODEL_AGENT_OPENCODE_MODEL: "x/y" })).toBe("x/y");
+    expect(engineModelOf("codex", "sonnet", {})).not.toContain("sonnet");
   });
 });

@@ -2,15 +2,15 @@
  * The `engines:` block as committed (T-47). A worker's shell can write `.kodel/config.yaml`, and that
  * block names the program of the next unattended start, so a start by the daemon or the TUI uses the
  * block only when the working copy's equals the one in `HEAD` of the checkout. Only this block is
- * compared (an edit of `serve` beside it changes nothing), parsed, so a comment or the order of keys is
- * no difference. A commit on the checkout's own branch does change it: that is the stated limit.
+ * compared (an edit of `serve` beside it changes nothing, but for the engine a rule names, which is held
+ * to the commit on its own), parsed, so a comment or the order of keys is no difference. A commit on the checkout's own branch does change it: that is the stated limit.
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig } from "./config";
-import { type EngineProfile, enginesSchema } from "./engines";
+import { DEFAULT_WORKER_ENGINE, type EngineProfile, enginesSchema } from "./engines";
 import { SAFE_CONFIG } from "./git";
 
 /** What `HEAD` of the checkout holds at the config's path. */
@@ -203,8 +203,9 @@ export type UnattendedEngines =
 
 /**
  * The block for a start nobody watches (the daemon, the TUI's `s`): only as committed. With no committed
- * version `worker:` is honoured and `note` says so once, and a `terminal.command` is refused: a worker's
- * shell can write that file, and it must not choose the program of the next start. git failing refuses,
+ * version `worker:` is honoured and `note` says so once, and a `terminal.command` and `permissions: auto` are
+ * refused: a worker's shell can write that file, and it must not choose the program of the next start or widen
+ * what the next agent may do. The whole block, the sdk keys with it, is compared with the committed one. git failing refuses,
  * with git's reason.
  */
 export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines {
@@ -224,6 +225,14 @@ export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines 
       reason: `engines.${withCommand}.terminal.command is used only as committed, and git does not track ${CONFIG_NAME}: ${COMMIT_TO_USE_TERMINAL_COMMAND}`,
     };
   }
+  // More than the default lets the agent do is the person's committed choice, like the program of a start.
+  const widened = profiles.find(([, p]) => p.permissions === "auto")?.[0];
+  if (widened !== undefined) {
+    return {
+      ok: false,
+      reason: `engines.${widened}.permissions: auto is used only as committed, and git does not track ${CONFIG_NAME}: commit ${CONFIG_NAME} to use permissions: auto`,
+    };
+  }
   const withWorker = profiles.find(([, p]) => p.worker !== undefined);
   return {
     ok: true,
@@ -236,8 +245,95 @@ export function unattendedEngines(found: EnginesAgainstHead): UnattendedEngines 
   };
 }
 
+/** The engines the `serve.start` rules of the committed config name: `undefined` for a rule that names none. */
+export type CommittedRuleEngines =
+  | { ok: true; engines: (string | undefined)[] }
+  /** git failed, or the committed file cannot be read: no rule's engine is known. */
+  | { ok: false; reason: string };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * The engine of each `serve.start` rule of a config text, read loosely (a committed file may be of another build);
+ * nothing when the text cannot be read.
+ */
+export function ruleEnginesOfText(text: string): (string | undefined)[] | undefined {
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch {
+    return undefined;
+  }
+  if (raw === null || raw === undefined) return [];
+  if (!isRecord(raw)) return undefined;
+  const serve = raw.serve;
+  if (serve === undefined || serve === null) return [];
+  if (!isRecord(serve)) return undefined;
+  const start = serve.start;
+  if (start === undefined || start === null) return [];
+  if (!Array.isArray(start)) return undefined;
+  return start.map((rule) =>
+    isRecord(rule) && typeof rule.engine === "string" ? rule.engine : undefined,
+  );
+}
+
+/**
+ * The engines of the `serve.start` rules as `HEAD` of the checkout holds them (R-4: only the engine is held to the
+ * commit; the rest of the block is read from the working file). A config git does not track, or one not committed
+ * yet, has no rule that names an engine.
+ */
+export async function committedRuleEngines(
+  input: EnginesAgainstHeadInput,
+): Promise<CommittedRuleEngines> {
+  const read = input.read ?? gitHeadConfigReader();
+  let head: HeadConfig;
+  try {
+    head = await read(input.root, join(input.storeRoot, CONFIG_FILE));
+  } catch (error) {
+    head = { kind: "failed", reason: error instanceof Error ? error.message : String(error) };
+  }
+  if (head.kind === "failed") return { ok: false, reason: head.reason };
+  if (head.kind !== "held") return { ok: true, engines: [] };
+  const engines = ruleEnginesOfText(head.text);
+  return engines === undefined
+    ? { ok: false, reason: `the committed ${CONFIG_NAME} cannot be read` }
+    : { ok: true, engines };
+}
+
+/** What a start nobody watches is told when a rule's engine is not the committed one. */
+export const ruleEngineOnlyAsCommitted = (n: number): string =>
+  `serve.start[${n}].engine is used only as committed: commit ${CONFIG_NAME} or put the rule back as it was`;
+
+/**
+ * Why the agent of a start by rule `n` must not be `engine`, or nothing: the engine must be the one the committed rule
+ * names (claude for a rule that names none). Where no committed rule is known only the default goes.
+ */
+export function ruleEngineProblem(
+  committed: CommittedRuleEngines,
+  n: number,
+  engine: string,
+): string | undefined {
+  if (!committed.ok) {
+    return engine === DEFAULT_WORKER_ENGINE
+      ? undefined
+      : `serve.start[${n}].engine is used only as committed, and ${committed.reason}`;
+  }
+  const held = committed.engines[n] ?? DEFAULT_WORKER_ENGINE;
+  return held === engine ? undefined : ruleEngineOnlyAsCommitted(n);
+}
+
 /** The keys of a profile whose values are shown to the person; `env` may hold a secret and is only named. */
-const SHOWN_KEYS = ["command", "worker", "terminal", "model_flag", "pass_env", "timeout"];
+const SHOWN_KEYS = [
+  "command",
+  "worker",
+  "terminal",
+  "permissions",
+  "model",
+  "model_flag",
+  "pass_env",
+  "timeout",
+];
 
 function profileLines(
   now: Record<string, EngineProfile>,

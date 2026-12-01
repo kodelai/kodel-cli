@@ -11,7 +11,14 @@
 import { execFile } from "node:child_process";
 import { access, constants, readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
-import type { UnattendedEngines, WorkerMechanism, WorkerSettings } from "@kodel-ai/local";
+import {
+  type CommittedRuleEngines,
+  DEFAULT_WORKER_ENGINE,
+  ruleEngineProblem,
+  type UnattendedEngines,
+  type WorkerMechanism,
+  type WorkerSettings,
+} from "@kodel-ai/local";
 import type {
   SessionAdapter,
   SessionListEntry,
@@ -30,14 +37,17 @@ import {
 import { ENDED_BY_SIGNAL } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
 import {
+  AGENT_PROFILES,
   type AgentProfile,
   agentProfile,
+  settingsFor,
   terminalRefusal,
+  workerEngines,
   workerMechanismOf,
   workerProgramOf,
 } from "./agent-profiles";
 import { DIGEST_LINES, DIGEST_TAIL_BYTES } from "./claude-stream";
-import type { Exec, WorkerRecord } from "./claude-worker";
+import { type Exec, type WorkerRecord, workerWatchArgv, workerWatchEnv } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
 import {
@@ -108,8 +118,12 @@ export async function findOnPath(
 /** The first size of a worker's terminal when the starter has none of its own (the daemon). */
 export const WORKER_TERMINAL_SIZE = { cols: 120, rows: 40 } as const;
 
-/** The name of the one profile a worker is started from in this version. */
-export const WORKER_PROFILE = "claude";
+/**
+ * The profile a new worker is started from when the start names no engine (`--engine`, the TUI's question, a
+ * `serve.start` rule). A resume takes the engine its record names (`agent.engine`), so a run keeps the engine it
+ * started with while that record is there.
+ */
+export const WORKER_PROFILE = DEFAULT_WORKER_ENGINE;
 
 export interface SessionLauncherDeps {
   adapter: SessionAdapter;
@@ -137,8 +151,15 @@ export interface SessionLauncherDeps {
   uuid: () => string;
   probeTimeoutMs?: number;
   readTimeoutMs?: number;
-  /** The agent's profile; the `claude` entry of the table unless a test gives another. */
+  /** The default engine's profile; the `claude` entry of the table unless a test gives another. */
   profile?: AgentProfile;
+  /** The table of profiles an engine is looked up in; `AGENT_PROFILES` unless a test gives another. */
+  profiles?: Readonly<Record<string, AgentProfile>>;
+  /**
+   * The engines the `serve.start` rules name as committed, for a start whose engine a rule chose. Without it only the
+   * default engine is started by a rule.
+   */
+  ruleEngines?: () => Promise<CommittedRuleEngines>;
   /**
    * The `engines` block as a start nobody watches may use it (only as committed). Read once for each
    * start and each resume, by a caller that holds the start lock. Without it no profile is configured.
@@ -201,7 +222,7 @@ export function parseEntry(raw: unknown): SessionListEntry | undefined {
   const entry: SessionListEntry = { id: raw.id, status };
   if (typeof raw.name === "string") entry.name = raw.name;
   if (typeof raw.command === "string") entry.command = raw.command;
-  if (raw.mode === "pipes" || raw.mode === "pty") entry.mode = raw.mode;
+  if (raw.mode === "pipes" || raw.mode === "pty" || raw.mode === "sdk") entry.mode = raw.mode;
   const agent = parseAgent(raw.agent);
   if (agent !== undefined) entry.agent = agent;
   if (
@@ -271,6 +292,7 @@ const endedByOf = (status: SessionListEntry["status"]): string | undefined =>
 export function workerStatusOf(
   entries: readonly SessionListEntry[],
   profile: AgentProfile = defaultProfile(),
+  profiles: Readonly<Record<string, AgentProfile>> = AGENT_PROFILES,
 ): WorkerStatus | undefined {
   const records = entries
     .map((entry) => ({
@@ -286,10 +308,18 @@ export function workerStatusOf(
   const latest = records.reduce((best, r) =>
     (r.name.decisionSeq ?? -1) > (best.name.decisionSeq ?? -1) ? r : best,
   );
-  const sessionId = conversationOf(records, profile);
   const { entry } = latest;
+  // The conversation is the one of the engine the latest record names: a run keeps its engine.
+  const engine = entry.agent?.engine;
+  const own =
+    engine === undefined || engine === profile.name
+      ? profile
+      : ((Object.hasOwn(profiles, engine) ? profiles[engine] : undefined) ?? profile);
+  const sessionId = conversationOf(records, own);
   const unknown = entry.problem !== undefined;
   const terminal = !unknown && entry.mode === "pty";
+  // Alive at a wait: a terminal of its own, or an sdk session whose holder tells it of the decision.
+  const staysAtWait = terminal || (!unknown && entry.mode === "sdk");
   return {
     id: entry.id,
     name: entry.name ?? "",
@@ -311,10 +341,14 @@ export function workerStatusOf(
       : {}),
     ...(!unknown && entry.status.childAlive === true ? { childAlive: true as const } : {}),
     ...(terminal ? { terminal: true as const } : {}),
+    ...(staysAtWait ? { staysAtWait: true as const } : {}),
+    ...(unknown || entry.mode === undefined ? {} : { mode: entry.mode }),
+    ...(engine === undefined ? {} : { engine }),
     ...(unknown || endedByOf(entry.status) === undefined
       ? {}
       : { endedBy: endedByOf(entry.status) }),
-    ...(terminal && profile.idleWrites ? { idleWrites: true as const } : {}),
+    // Only a terminal is written to while idle; an sdk session's output is the events of its turns.
+    ...(terminal && own.idleWrites ? { idleWrites: true as const } : {}),
     ...(!unknown && entry.status.group === "unread" ? { groupUnread: true as const } : {}),
   };
 }
@@ -335,6 +369,9 @@ const isLive = (status: WorkerStatus): boolean =>
 export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLauncher {
   const readTimeoutMs = deps.readTimeoutMs ?? WORKER_READ_TIMEOUT_MS;
   const profile = deps.profile ?? defaultProfile();
+  const profiles = deps.profiles ?? AGENT_PROFILES;
+  const defaultName = profile.name;
+  const defaultOwn = profile;
   const ptyProbe = deps.ptyProbe ?? probePty;
   const stateDir = deps.environment.KODEL_STATE_DIR;
   const server = {
@@ -345,17 +382,32 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
   const served = async (): Promise<readonly string[]> =>
     typeof deps.servedTools === "function" ? deps.servedTools() : deps.servedTools;
-  /** What is one mechanism's: the server's arguments and the deny list (a terminal worker may watch its run). */
-  const partsOf = (mechanism: WorkerMechanism) =>
+  /**
+   * What is one mechanism's: the server's arguments and the deny list. Only a terminal worker watches its run
+   * itself; a print worker ends at a wait, and an sdk worker's holder watches the run for it (`kodel wait` stays
+   * denied to both, and their server offers no wait command).
+   */
+  const partsOf = (p: AgentProfile, mechanism: WorkerMechanism) =>
     mechanism === "terminal"
       ? {
-          mcpConfig: profile.mcpConfig({ ...server, waitCommand: profile.waitCommand(server) }),
-          denied: profile.denylist(deps.root, deps.stateBase, { terminal: true }),
+          mcpConfig: p.mcpConfig({ ...server, waitCommand: p.waitCommand(server) }),
+          denied: p.denylist(deps.root, deps.stateBase, { terminal: true }),
         }
       : {
-          mcpConfig: profile.mcpConfig(server),
-          denied: profile.denylist(deps.root, deps.stateBase),
+          mcpConfig: p.mcpConfig(server),
+          denied: p.denylist(deps.root, deps.stateBase),
         };
+  /** The profile of an engine a record names: the launcher's own, or the table's entry; never another one. */
+  const profileFor = (engine: string | undefined): AgentProfile => {
+    if (engine === undefined || engine === profile.name) return profile;
+    const found = Object.hasOwn(profiles, engine) ? profiles[engine] : undefined;
+    if (found === undefined) {
+      throw new Error(
+        `the run's agent is ${engine}, and this build of kodel has no profile for it`,
+      );
+    }
+    return found;
+  };
   /** The latest read of the records, so `progress`, `logs` and `stop` know the latest record of a run. */
   let known = new Map<string, WorkerStatus>();
 
@@ -392,7 +444,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     }
     const out = new Map<string, WorkerStatus>();
     for (const [run, entries] of byRun) {
-      const status = workerStatusOf(entries, profile);
+      const status = workerStatusOf(entries, profile, profiles);
       if (status) out.set(run, status);
     }
     known = out;
@@ -406,11 +458,18 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
 
   /** The profile's settings as a start nobody watches may use them, or why it may not. */
-  const settingsNow = async (): Promise<
-    | { ok: true; settings: WorkerSettings | undefined; note?: string }
+  const settingsNow = async (
+    p: AgentProfile = profile,
+  ): Promise<
+    | {
+        ok: true;
+        settings: WorkerSettings | undefined;
+        engines: Record<string, WorkerSettings>;
+        note?: string;
+      }
     | { ok: false; reason: string }
   > => {
-    if (deps.engines === undefined) return { ok: true, settings: undefined };
+    if (deps.engines === undefined) return { ok: true, settings: undefined, engines: {} };
     let found: UnattendedEngines;
     try {
       found = await deps.engines();
@@ -421,69 +480,143 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       };
     }
     if (!found.ok) return found;
-    const settings = Object.hasOwn(found.engines, profile.name)
-      ? found.engines[profile.name]
-      : undefined;
-    return { ok: true, settings, ...(found.note === undefined ? {} : { note: found.note }) };
+    return {
+      ok: true,
+      settings: settingsFor(found.engines, p.name),
+      engines: found.engines,
+      ...(found.note === undefined ? {} : { note: found.note }),
+    };
+  };
+
+  /** The profile a new agent is started from: the engine asked for, else the default. Throws for one with no profile. */
+  const chosenProfile = (engine: string | undefined): AgentProfile => {
+    if (engine === undefined || engine === profile.name) return profile;
+    const found = Object.hasOwn(profiles, engine) ? profiles[engine] : undefined;
+    if (found === undefined) {
+      throw new Error(
+        `${engine} cannot be the agent of a run: this build of kodel has no profile for it`,
+      );
+    }
+    return found;
+  };
+
+  /** Why a start by the rules named must not start `engine` (a rule's engine is used only as committed), or nothing. */
+  const ruleProblem = async (
+    rules: readonly number[],
+    engine: string,
+  ): Promise<string | undefined> => {
+    if (rules.length === 0) return undefined;
+    let committed: CommittedRuleEngines;
+    try {
+      committed =
+        deps.ruleEngines === undefined
+          ? { ok: false, reason: "the committed rules are not read here" }
+          : await deps.ruleEngines();
+    } catch (error) {
+      committed = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+    for (const n of rules) {
+      const problem = ruleEngineProblem(committed, n, engine);
+      if (problem !== undefined) return problem;
+    }
+    return undefined;
   };
 
   /** Why a worker of this mechanism cannot be started here, or nothing. Nothing is tried in the other one. */
-  const cannotRun = (mechanism: WorkerMechanism): string | undefined => {
+  const cannotRun = (p: AgentProfile, mechanism: WorkerMechanism): string | undefined => {
+    if (!p.mechanisms.includes(mechanism)) {
+      return `${p.name} cannot be a worker with worker: ${mechanism}`;
+    }
+    // An sdk session needs no terminal module and watches nothing itself: its holder runs the watcher.
     if (mechanism !== "terminal") return undefined;
     const probe = ptyProbe();
     if (!probe.ok) return terminalRefusal(probe.reason);
-    return profile.waitCommandProblem(server, partsOf("terminal").denied);
+    return p.waitCommandProblem(server, partsOf(p, "terminal").denied);
   };
 
   const launch = async (input: {
+    profile: AgentProfile;
+    runId: string;
     name: string;
     workdir: string;
     prompt: string;
     mechanism: WorkerMechanism;
     settings: WorkerSettings | undefined;
     allowed: readonly string[];
-    conversation: { sessionId: string } | { resume: string; resumes: string };
+    /** A new conversation (with the id the launcher chose, or none for an engine that names its own), or one to continue. */
+    conversation: { sessionId?: string } | { resume: string; resumes: string };
     startedBy?: Started;
   }) => {
-    const { mechanism, settings, allowed, conversation } = input;
-    const refused = cannotRun(mechanism);
+    const { profile: p, mechanism, settings, allowed, conversation } = input;
+    const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const terminal = mechanism === "terminal";
+    const sdk = mechanism === "sdk";
     const command = terminal ? settings?.terminal?.command : undefined;
-    const { mcpConfig, denied } = partsOf(mechanism);
-    const id = "resume" in conversation ? conversation.resume : conversation.sessionId;
-    const argv = profile.workerArgv({
+    const { mcpConfig, denied } = partsOf(p, mechanism);
+    const id: string | undefined =
+      "resume" in conversation ? conversation.resume : conversation.sessionId;
+    const permissions = settings?.permissions ?? "dontAsk";
+    const model = sdk ? settings?.model : undefined;
+    const argv = p.workerArgv({
       mechanism,
       prompt: input.prompt,
       mcpConfig,
       allowed,
       denied,
-      ...("resume" in conversation ? { resume: id } : { sessionId: id }),
+      ...(id === undefined ? {} : "resume" in conversation ? { resume: id } : { sessionId: id }),
       ...(command === undefined ? {} : { command }),
+      ...(sdk ? { permissions } : {}),
+      ...(model === undefined ? {} : { model }),
     });
     // The argv is read back before anything is started: the person's flags are beside kodel's own.
-    const problem = profile.workerArgvProblem(argv, {
+    const problem = p.workerArgvProblem(argv, {
       mechanism,
-      program: workerProgramOf(profile, settings, mechanism),
+      program: workerProgramOf(p, settings, mechanism),
     });
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
+    // The environment of the moment: a PATH or an auth changed since the start is the resume's.
+    const env = p.env(deps.environment);
     await deps.adapter.start({
       argv,
       cwd: input.workdir,
       name: input.name,
       origin: "cli",
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
-      timeoutMs: terminal ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
+      // A worker that stays alive at a wait lives as long as its wait may last.
+      timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
       inheritEnv: false,
-      // The environment of the moment: a PATH or an auth changed since the start is the resume's.
-      env: profile.env(deps.environment),
+      env,
       ...(terminal
         ? { mode: "pty" as const, size: deps.terminalSize?.() ?? { ...WORKER_TERMINAL_SIZE } }
         : {}),
-      // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it.
+      // An sdk worker gets its prompt over its input, from the holder, and the holder watches the run for it:
+      // neither the prompt nor the watcher is in the argv or in any file.
+      ...(sdk
+        ? {
+            mode: "sdk" as const,
+            sdk: {
+              engine: p.name,
+              permissions,
+              ...(model === undefined ? {} : { model }),
+              prompt: input.prompt,
+              ...(id === undefined
+                ? {}
+                : "resume" in conversation
+                  ? { resume: id }
+                  : { session: id }),
+              wake: {
+                argv: workerWatchArgv(server, input.runId),
+                env: workerWatchEnv(env, stateDir),
+              },
+            },
+          }
+        : {}),
+      // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
+      // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
       agent: {
-        engine: profile.name,
-        session: id,
+        engine: p.name,
+        ...(id === undefined ? {} : { session: id }),
         ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
       },
     });
@@ -491,31 +624,44 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
   };
 
   const start = async (input: StartInput) => {
+    // The run's engine is chosen here, once: every resume takes the one its record names.
+    const p = chosenProfile(input.engine);
     // Before anything is spawned, and not from the preflight's answer: that one may be a minute old.
-    const allowed = profile.allowlist(await served());
-    const found = await settingsNow();
+    const allowed = p.allowlist(await served());
+    const found = await settingsNow(p);
     if (!found.ok) throw new Error(found.reason);
+    const refused = await ruleProblem(input.rule === undefined ? [] : [input.rule], p.name);
+    if (refused !== undefined) throw new Error(refused);
     return launch({
+      profile: p,
+      runId: input.runId,
       name: workerNameOf(input.runId),
       workdir: input.workdir,
-      prompt: profile.startPrompt(input.runId, input.title, input.workdir),
+      prompt: p.startPrompt(input.runId, input.title, input.workdir),
       mechanism: workerMechanismOf(found.settings),
       settings: found.settings,
       allowed,
-      conversation: { sessionId: deps.uuid() },
+      conversation:
+        p.namesConversation === true
+          ? {}
+          : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
     });
   };
 
   const resume = async (input: ResumeInput) => {
-    const allowed = profile.allowlist(await served());
-    const found = await settingsNow();
-    if (!found.ok) throw new Error(found.reason);
+    // First: a worker whose server would not start has no kodel tool, and nothing is read or spawned for it.
+    const names = await served();
     // The records are read again here, by a caller that holds the start lock: one live agent a run,
     // whatever mechanism started it, and the conversation the records name and no other.
     const latest = (await statuses([input.runId])).get(input.runId);
     if (latest === undefined) throw new Error("the record of the run's agent is gone");
     if (latest.state === "unknown") throw new Error("the record of the run's agent cannot be read");
+    // The run keeps the engine its agent started with, whatever the config says now.
+    const own = profileFor(latest.engine);
+    const allowed = own.allowlist(names);
+    const found = await settingsNow(own);
+    if (!found.ok) throw new Error(found.reason);
     if (latest.childAlive === true) {
       throw new Error(
         `${latest.name}: its process still runs without a holder; stop it: kodel agent stop ${latest.id}`,
@@ -527,16 +673,25 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (latest.sessionId === undefined || latest.sessionId !== input.sessionId) {
       throw new Error("the id of the agent's conversation is not known");
     }
-    // A conversation is continued by the mechanism that wrote it, unless the profile says it crosses.
-    const mechanism = profile.resumeAcrossModes
-      ? workerMechanismOf(found.settings)
-      : latest.terminal === true
-        ? "terminal"
-        : "print";
+    // A profile with one mechanism continues by it; else a conversation is continued by the mechanism that
+    // wrote it, unless the profile says it crosses (then by the config of this moment).
+    const [only, ...more] = own.mechanisms;
+    const mechanism: WorkerMechanism =
+      only !== undefined && more.length === 0
+        ? only
+        : own.resumeAcrossModes
+          ? workerMechanismOf(found.settings)
+          : latest.mode === "sdk"
+            ? "sdk"
+            : latest.terminal === true
+              ? "terminal"
+              : "print";
     return launch({
+      profile: own,
+      runId: input.runId,
       name: workerNameOf(input.runId, input.decision.seq),
       workdir: input.workdir,
-      prompt: profile.resumePrompt(input.runId, input.decision, deps.rules),
+      prompt: own.resumePrompt(input.runId, input.decision, deps.rules),
       mechanism,
       settings: found.settings,
       allowed,
@@ -560,10 +715,19 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         "the project asks decisions in a dialog (decisions.dialog); a background agent cannot answer one. Turn it off, or wait for TASK-8EP9",
       );
     }
-    const found = await settingsNow();
+    let chosen: AgentProfile;
+    try {
+      chosen = chosenProfile(input.engine);
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : String(error));
+    }
+    const profile = chosen;
+    const found = await settingsNow(profile);
     if (!found.ok) return refuse(found.reason);
+    const ruled = await ruleProblem(input.rules ?? [], profile.name);
+    if (ruled !== undefined) return refuse(ruled);
     const mechanism = workerMechanismOf(found.settings);
-    const refused = cannotRun(mechanism);
+    const refused = cannotRun(profile, mechanism);
     if (refused !== undefined) return refuse(refused);
     const program = workerProgramOf(profile, found.settings, mechanism);
     // A program given by its path is the person's committed choice; a bare name is looked up.
@@ -572,7 +736,9 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     }
     const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
-      return refuse("claude is not signed in (claude auth status): run claude auth login");
+      return refuse(
+        `${profile.name} is not signed in (${profile.auth.status}): run ${profile.auth.login}`,
+      );
     }
     if (!input.taskLink && input.noTask !== true) {
       return refuse("tasks.on_run.mode is disabled, or the tracker cannot attach runs");
@@ -604,13 +770,20 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         );
       }
     }
-    return notes.length === 0 ? { ok: true } : { ok: true, note: notes.join("; ") };
+    // The engines a person may choose among; the default one first, whatever this preflight asked about.
+    const engines = workerEngines(found.engines, { ...profiles, [defaultName]: defaultOwn });
+    return {
+      ok: true,
+      ...(notes.length === 0 ? {} : { note: notes.join("; ") }),
+      ...(engines.length > 1 ? { engines } : {}),
+    };
   };
 
   const progress = async (runId: string): Promise<WorkerProgress> => {
     const latest = await latestOf(runId);
-    if (latest.terminal === true) {
-      // A terminal has no event stream: its last lines, redacted and stripped again for the card.
+    if (latest.terminal === true || latest.mode === "sdk") {
+      // A terminal has no event stream: its last lines, redacted and stripped again for the card. An sdk
+      // session's tail is the readable lines of its feed (D-13), redacted by its holder and again here.
       const tail = await deps.adapter.tail(latest.id, DIGEST_TAIL_BYTES, "both");
       const lines = tail.text
         .split("\n")
@@ -708,6 +881,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     async attachable(runId) {
       const latest = (await statuses([runId])).get(runId);
       if (latest === undefined) return { ok: false, reason: `run ${runId} has no agent of kodel` };
+      if (latest.mode === "sdk") {
+        return {
+          ok: false,
+          reason: `${latest.name} has no terminal (worker: sdk): kodel agent logs ${latest.name}`,
+        };
+      }
       if (latest.terminal !== true) {
         return {
           ok: false,

@@ -6,9 +6,26 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  ONLY_WORKER_ENGINES,
+  ruleEngineOnlyAsCommitted,
+  UNKNOWN_CONVERSATION_TEXT,
+  WATCH_FAILED_TEXT,
+  wakeText,
+} from "@kodel-ai/local";
+import {
+  NEWER_EVENTS_TEXT,
+  SDK_TERMINAL_HELLO_BYE,
+  type SdkCapabilities,
+} from "@kodel-ai/pipeline-core";
 import { AGENT_READ_COMMANDS } from "../src/agent-commands";
 import { terminalRefusal, WORKER_PRINT_MIGRATION_LINE } from "../src/agent-profiles";
+import { CLAUDE_CAPABILITIES } from "../src/claude-sdk";
+import { sdkAttachHint } from "../src/claude-worker";
+import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
+import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
+import { AGENT_TEXT_LIMIT } from "../src/web/agent";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -148,6 +165,137 @@ describe("the docs name the keys of the manager's acting tools", () => {
       expect(text, doc).toContain("manager_start_task");
       expect(text, doc).toContain("manager_stop_agent");
     }
+  });
+});
+
+describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
+  test("fhxb_docs_spell_the_texts_of_the_sdk_worker", () => {
+    const engines = flat(read("docs/engines.md"));
+    const serve = flat(read("docs/serve.md"));
+    const formats = flat(read("docs/session-formats.md"));
+    // What `kodel agent attach` prints on a claude sdk session, as the docs quote it.
+    expect(engines).toContain(
+      sdkAttachHint({ name: "kw-<run>", session: "<id>", workdir: "<workdir>" }),
+    );
+    expect(engines).toContain("KODEL_AGENT_CLAUDE_BIN");
+    expect(engines).toContain("fixtures/engine-streams/");
+    expect(engines).toContain("scripts/take-engine-stream.mjs");
+    expect(engines).toContain("--engines claude,codex,opencode --repeat 3 --min-rate 0.66");
+    // The holder's message and the end of a watcher that fails.
+    expect(serve).toContain(wakeText("<run>", "<what>"));
+    expect(serve).toContain(WATCH_FAILED_TEXT);
+    // The format note: the feed, the one replacement of agent.json, what an older build does.
+    expect(formats).toContain(NEWER_EVENTS_TEXT);
+    expect(formats).toContain(UNKNOWN_CONVERSATION_TEXT);
+    expect(formats).toContain(String(SDK_TERMINAL_HELLO_BYE.text));
+    expect(formats).not.toContain("no build writes that yet");
+    for (const file of [
+      "session-sdk.json",
+      "status-running-sdk.json",
+      "status-exited-sdk.json",
+      "status-stopped-sdk.json",
+      "events-sdk.jsonl",
+      "agent-observed.json",
+    ]) {
+      expect(formats, file).toContain(file);
+    }
+    // AGENTS.md: the sdk background agent does not start kodel wait; its holder tells it.
+    expect(flat(agentsMd)).toContain("A background agent of `worker: sdk`");
+    expect(flat(read("docs/changes.md"))).toContain("`worker: sdk`");
+  });
+
+  test("fhxb_docs_name_the_engines_the_holes_and_the_chat", () => {
+    // TC-32: the table of engines says what the adapters declare, for the versions that were recorded.
+    const enginesText = read("docs/engines.md");
+    const row = (name: string): string[] => {
+      const line = enginesText.split("\n").find((l) => l.startsWith(`| ${name} |`));
+      expect(line, name).toBeDefined();
+      return (line ?? "")
+        .split("|")
+        .slice(2, 5)
+        .map((cell) => cell.trim());
+    };
+    const declared: [string, SdkCapabilities][] = [
+      ["claude", CLAUDE_CAPABILITIES],
+      ["codex", CODEX_CAPABILITIES],
+      ["opencode", OPENCODE_CAPABILITIES],
+    ];
+    const yesNo = (on: boolean) => (on ? /^yes\b/ : /^no\b/);
+    for (const [i, [engine, caps]] of declared.entries()) {
+      expect(row("`interrupt`")[i], engine).toMatch(yesNo(caps.interrupt));
+      expect(row("`steer` (a message enters a running turn)")[i], engine).toMatch(
+        yesNo(caps.steer),
+      );
+      expect(row("`usageLimits`")[i], engine).toMatch(yesNo(caps.usageLimits));
+      expect(row("`nativeAttach`")[i], engine).toMatch(new RegExp(`^\`${caps.nativeAttach}\``));
+      for (const off of ["setModel", "rewind", "fork", "compact", "turnDiff", "todo"] as const) {
+        expect(caps[off], `${engine} ${off}`).toBe(false);
+      }
+      const versions = readdirSync(join(REPO, "fixtures/engine-streams", engine));
+      expect(versions.length, engine).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(row("Checked version")[i], engine).toBe(version.replace(/^v/, ""));
+      }
+    }
+    const engines = flat(enginesText);
+    for (const word of [
+      "KODEL_AGENT_ENGINES",
+      "KODEL_AGENT_CODEX_BIN",
+      "KODEL_AGENT_OPENCODE_BIN",
+      "KODEL_AGENT_OPENCODE_MODEL",
+      ONLY_WORKER_ENGINES,
+    ]) {
+      expect(engines, word).toContain(word);
+    }
+    // The holes are named, each by what opens it.
+    const decisions = flat(read("docs/decisions.md"));
+    for (const word of [
+      "What holds a background agent of `worker: sdk`",
+      "TASK-3BXC",
+      "`session.permissions`",
+      "`mcp.status.changed`",
+      "`PATCH /api/session/<id>`",
+      "`POST /api/shell`",
+      "`GET /api/credential`",
+      "TASK-TMCH",
+      "ChatGPT login",
+      "`.git/objects`",
+      "`requirements.toml`",
+      "`permissions: auto` is not checked against a dangerous command (X-8)",
+      "`curl … | bash`",
+      "`NATIVE`",
+    ]) {
+      expect(decisions, word).toContain(word);
+    }
+    expect(decisions).toContain(opencodeTampered("…").split(":")[0] ?? "");
+    // The web UI's chat: routes, the audit lines, sending always on, the open debt.
+    const web = flat(read("docs/web.md"));
+    for (const word of [
+      "GET /api/runs/<id>/agent/events",
+      "POST /api/runs/<id>/agent/interrupt",
+      "POST /api/runs/<id>/agent/send",
+      "device <id> sent a message to the agent of <run> (<n> characters)",
+      "device <id> interrupted the agent of <run>",
+      "**Sending is always on** (D-9)",
+      "TASK-TMCH",
+      "`401 not_paired`",
+      "`409 not_running`",
+      "`403 read_only`",
+      `over ${AGENT_TEXT_LIMIT} characters`,
+    ]) {
+      expect(web, word).toContain(word);
+    }
+    // The new keys and what an older build says; the levels of the tests and the eval.
+    const changes = flat(read("docs/changes.md"));
+    expect(changes).toContain("`serve.start[].engine`");
+    expect(changes).toContain(ruleEngineOnlyAsCommitted(0).replace("[0]", "[<n>]"));
+    expect(changes).toContain("What an older kodel says");
+    const tests = flat(read("tests/README.md"));
+    expect(tests).toContain("--engines claude,codex,opencode --repeat 3 --min-rate 0.66");
+    expect(tests).toContain("KODEL_AGENT_OPENCODE_MODEL");
+    expect(tests).toContain("scripts/take-engine-stream.mjs");
+    expect(flat(read("adapters/README.md"))).toContain("`SDK_ENGINES`");
+    expect(flat(agentsMd)).toContain("Its engine is claude, codex or opencode");
   });
 });
 

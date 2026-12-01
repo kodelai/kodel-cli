@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -29,6 +30,7 @@ import {
   type TerminalSize,
 } from "@kodel-ai/pipeline-core";
 import { type Command, Option } from "commander";
+import type { AgentProfile } from "./agent-profiles";
 import {
   type AttachResult,
   type AttachTerminal,
@@ -140,6 +142,31 @@ export interface AgentContext {
   outIsTerminal?: boolean;
   /** Whether this process runs under Bun (`doctor` says so); the real answer by default. */
   bun?: boolean;
+  /** Runs an engine's own program in this terminal (`agent attach` on an sdk session it can join); `runNative` by default. */
+  runNative?: (
+    native: NativeJoin,
+    environment: Record<string, string | undefined>,
+  ) => Promise<number>;
+}
+
+/** Runs the engine's own program in this terminal, with the person's environment and the session's variables. */
+export function runNative(
+  native: NativeJoin,
+  environment: Record<string, string | undefined>,
+): Promise<number> {
+  return new Promise((resolve) => {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(environment)) {
+      if (value !== undefined && !key.startsWith("KODEL_")) env[key] = value;
+    }
+    const child = spawn(native.program, native.argv, {
+      env: { ...env, ...native.env },
+      stdio: "inherit",
+      ...(native.cwd === undefined ? {} : { cwd: native.cwd }),
+    });
+    child.once("error", () => resolve(127));
+    child.once("close", (code, signal) => resolve(code ?? (signal === null ? 1 : 128)));
+  });
 }
 
 /** How a reason the adapter records reads to a person; a reason this build does not know is shown as it is, spaced. */
@@ -268,6 +295,8 @@ export const stopLabel = (status: SessionListEntry["status"]): string =>
 /** The flags of `kodel agent start`. */
 export interface StartFlags {
   pipeline?: string;
+  /** The engine of the agent; the default (claude) without it. */
+  engine?: string;
   name?: string;
   resume?: string;
   bg?: boolean;
@@ -294,6 +323,8 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
   const head = `${ref} is the agent of a run`;
   const { state, reason, childAlive, stoppedBy } = entry.status;
   const terminal = entry.mode === "pty";
+  // An sdk session stays alive at a wait like one in a terminal, and has no terminal to attach to.
+  const staysAtWait = terminal || entry.mode === "sdk";
   if (state === "starting" || state === "running") {
     return terminal
       ? `${head} and still runs: kodel agent attach ${ref}`
@@ -306,14 +337,14 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
   if (stoppedBy === "finish") {
     return `${head} that kodel ended when the run was over: nothing resumes it`;
   }
-  const mayHaveWaited = terminal
+  const mayHaveWaited = staysAtWait
     ? !(state === "killed" && reason !== undefined && NEVER_AT_A_WAIT.includes(reason))
     : state === "exited";
   // A print worker never waits alive: a stop of one found it at work, like any other kill.
   if (mayHaveWaited && entry.status.stoppedVia === "manager" && stoppedByPerson(entry.status)) {
     return `${head} that a manager stopped: kodel serve leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision. kodel agent start --resume does not continue it`;
   }
-  if (mayHaveWaited && terminal && stoppedByPerson(entry.status)) {
+  if (mayHaveWaited && staysAtWait && stoppedByPerson(entry.status)) {
     return `${head} that you stopped: kodel serve leaves it to you; if it was at a wait and the run still goes, s in kodel tui resumes it after your decision`;
   }
   return mayHaveWaited
@@ -459,6 +490,83 @@ export async function resolveTarget(
 /** How a question or an answer names the session found: its name with its id, or the id alone. */
 export const targetLabel = (target: { id: string; name?: string }): string =>
   target.name === undefined ? target.id : `${target.name} (${target.id})`;
+
+/**
+ * What `kodel agent attach` says of a session kodel drives over its agent's own protocol (`worker: sdk`): it has
+ * no terminal, and how a person takes the conversation over, in the words of the agent's profile. Nothing for a
+ * session of another mode.
+ */
+export async function sdkHandover(
+  sessions: SessionAdapter,
+  ref: string,
+): Promise<string | undefined> {
+  const said = await sdkAttach(sessions, ref, { native: false });
+  return said === undefined || "text" in said ? said?.text : undefined;
+}
+
+/** How a person's own program of an engine joins its sdk session beside the holder. */
+export interface NativeJoin {
+  program: string;
+  argv: string[];
+  env: Record<string, string>;
+  cwd?: string;
+}
+
+/**
+ * What `kodel agent attach` does with an sdk session: nothing for a session of another mode; the engine's own program
+ * joined beside the holder, where the engine's `nativeAttach` is live and its holder says how (opencode: its TUI on
+ * the session's server); else the words of the handover.
+ */
+export async function sdkAttach(
+  sessions: SessionAdapter,
+  ref: string,
+  options: { native?: boolean } = {},
+): Promise<{ text: string } | { native: NativeJoin } | undefined> {
+  const found = await resolveSession(sessions, ref);
+  const entry = (await sessions.list()).find((row) => row.id === found.id);
+  if (entry?.mode !== "sdk") return undefined;
+  const name = plain(found.name ?? found.id);
+  // Loaded here: the profiles import this module's lists.
+  const { agentProfile } = await import("./agent-profiles");
+  const profile = entry.agent === undefined ? undefined : agentProfile(entry.agent.engine);
+  if (
+    options.native !== false &&
+    profile !== undefined &&
+    entry.status.state === "running" &&
+    sessions.nativeLaunch !== undefined
+  ) {
+    // The holder says whether its engine's own program can join, and how; a refusal falls back to the words.
+    const launch = await sessions.nativeLaunch(found.id).catch(() => undefined);
+    if (launch !== undefined) {
+      return {
+        native: {
+          program: profile.program,
+          argv: launch.argv,
+          env: launch.env,
+          ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+        },
+      };
+    }
+  }
+  const text = handoverText(profile, entry, name);
+  return { text };
+}
+
+function handoverText(
+  profile: AgentProfile | undefined,
+  entry: SessionListEntry,
+  name: string,
+): string {
+  if (profile === undefined) {
+    return `${name} is driven by kodel over its agent's own protocol (worker: sdk): it has no terminal to connect. kodel agent logs ${name} shows what it does`;
+  }
+  const session = entry.agent?.session;
+  return profile.attachHint({
+    name,
+    ...(session === undefined ? {} : { session: plain(session) }),
+    ...(entry.cwd === undefined ? {} : { workdir: plain(entry.cwd) }),
+  });
+}
 
 /**
  * Connects a terminal to the session a person named and stays until they detach or it ends. The one way a
@@ -706,6 +814,15 @@ export function registerAgentCommands(
       platform();
       ctx.requireHuman();
       const all = await sessions();
+      const sdk = await guard(() => sdkAttach(all, ref));
+      if (sdk !== undefined && "text" in sdk) ctx.fail(sdk.text);
+      if (sdk !== undefined) {
+        // The engine's own program, in this terminal, beside the holder: it ends when the person leaves it, and the
+        // agent goes on. Its variables (opencode's password) are given to that process only.
+        const code = await (ctx.runNative ?? runNative)(sdk.native, ctx.environment);
+        if (code !== 0) ctx.fail(`${sdk.native.program} ended with exit code ${code}`);
+        return;
+      }
       const result = await guard(() =>
         attachSession(ctx, all, ref, opts.keepScreen ? { keepScreen: true } : {}),
       );
@@ -718,6 +835,7 @@ export function registerAgentCommands(
       "Start the coding agent in a terminal of its own and connect to it (Ctrl+\\ detaches); with --pipeline, as the agent of a new run",
     )
     .option("--pipeline <name>", "make a run of this pipeline with the prompt as its task")
+    .option("--engine <name>", "the engine of the agent (claude unless given)")
     .option("--name <name>", "a name to find the agent again by")
     .option("--resume <agent>", "continue the conversation of a finished agent, under its name")
     .option("--bg", "do not connect this terminal to it")

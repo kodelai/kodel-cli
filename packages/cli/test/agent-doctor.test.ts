@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EnginesAgainstHead } from "@kodel-ai/local";
+import { ScriptedSessionAdapter } from "../../testkit/src/engine-fakes";
 import type {
   AgentContext,
   AgentHost,
@@ -27,7 +28,8 @@ import { DOCTOR_MARKS, doctorColour, runAgentDoctor } from "../src/agent-doctor"
 import type { Exec } from "../src/claude-worker";
 import { runCli } from "../src/cli";
 import { HUMAN_ONLY_COMMANDS } from "../src/human-only";
-import type { PreflightInput, PreflightResult } from "../src/worker-launcher";
+import type { PreflightInput, PreflightResult, WorkerLauncher } from "../src/worker-launcher";
+import { createSessionWorkerLauncher } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
 
 const WORKTREES = "/proj/.kodel/worktrees";
@@ -52,6 +54,8 @@ interface Setup {
   /** Whether the output is a terminal, and the environment besides `HOME` and `PATH`. */
   terminal?: boolean;
   env?: Record<string, string>;
+  /** The launcher whose preflight is the verdict, in place of the fake. */
+  launcher?: WorkerLauncher;
 }
 
 const MARKS: Record<string, "yes" | "no" | "unknown"> = { "✓": "yes", "✗": "no", "?": "unknown" };
@@ -122,7 +126,7 @@ async function doctor(setup: Setup = {}) {
       if (setup.engines instanceof Error) throw setup.engines;
       return setup.engines ?? { state: "committed", engines: {} };
     },
-    launcher: async () => launcher,
+    launcher: async () => setup.launcher ?? launcher,
     host: async () =>
       ({
         list: async () => ({
@@ -201,7 +205,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(missing.answer("claude version")).toBeUndefined();
     const out = await doctor({ auth: `${JSON.stringify({ loggedIn: false })}\n` });
     expect(out.answer("claude signed in")).toBe("no");
-    expect(out.fix("claude signed in")).toBe("run claude auth login");
+    expect(out.fix("claude signed in")).toBe("run `claude auth login`");
     for (const auth of ["not json", new Error("spawn failed"), "{}"]) {
       const r = await doctor({ auth });
       expect(r.answer("claude signed in"), String(auth)).toBe("unknown");
@@ -274,7 +278,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(asks.answer("worktrees folder trusted")).toBe(`no (${WORKTREES})`);
     // Accepting trust is the person's act: the line under it says how, and nothing does it for them.
     expect(asks.fix("worktrees folder trusted")).toBe(
-      "start claude in the project root once and accept; kodel never accepts it for you",
+      "start `claude` in the project root once and accept; kodel never accepts it for you",
     );
     const unknown = await doctor({ claudeJson: undefined });
     expect(unknown.answer("worktrees folder trusted")).toBe(`unknown (${WORKTREES})`);
@@ -482,7 +486,7 @@ describe("t47 kodel agent doctor: how the report reads", () => {
     expect(daemonOnly.lines.slice(-3)).toEqual([
       "✓ a worker can start",
       "✗ kodel serve cannot start one  nobody is there to answer",
-      "    → kodel agent start and s in the TUI still can; see the lines marked ✗ and ? above",
+      "    → `kodel agent start` and `s` in the TUI still can; see the lines marked ✗ and ? above",
     ]);
   });
 
@@ -696,5 +700,144 @@ describe("t47 kodel agent doctor through the command", () => {
     expect(source).not.toContain("requireHuman");
     expect(source).not.toContain("mustConfirm");
     expect(source).not.toMatch(/writeFile|mkdir|rename|appendFile|rmSync|unlink/);
+  });
+});
+
+describe("fhxb kodel agent doctor and worker: sdk", () => {
+  test("fhxb_doctor_rows_per_engine_and_no_version_verdict", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { claude: { worker: "sdk", permissions: "dontAsk" } },
+    };
+    const reason = "a terminal session cannot run under Bun: use the built kodel on Node";
+    // The launcher's own preflight is the verdict: an sdk worker needs no terminal module.
+    const real = (version: string) => {
+      const exec: Exec = async (_file, args) => ({
+        stdout:
+          args[0] === "--version"
+            ? `${version} (Claude Code)\n`
+            : `${JSON.stringify({ loggedIn: true })}\n`,
+        stderr: "",
+        code: 0,
+      });
+      return createSessionWorkerLauncher({
+        adapter: new ScriptedSessionAdapter(),
+        self: { exec: "/usr/local/bin/node", args: ["/opt/kodel/dist/kodel.js"] },
+        root: "/proj",
+        stateBase: "/home/u/.kodel",
+        environment: { HOME: "/home/u", PATH: "/usr/bin" },
+        rules: [],
+        servedTools: ["pipeline_next_step"],
+        which: async () => "/usr/bin/claude",
+        exec,
+        platform: "darwin",
+        clock: () => 1_000,
+        uuid: () => "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c",
+        engines: async () => ({ ok: true, engines: engines.engines }),
+        ptyProbe: () => ({ ok: false, reason }),
+      });
+    };
+    for (const version of ["0.0.1", "99.0.0"]) {
+      const out = await doctor({
+        engines,
+        pty: { ok: false, reason },
+        version: `${version} (Claude Code)`,
+        launcher: real(version),
+      });
+      // One row of each for the engine; the version is printed and judges nothing.
+      expect(out.answer("claude found")).toBe("yes (/usr/bin/claude)");
+      expect(out.answer("claude version")).toBe(`yes (${version})`);
+      expect(out.answer("claude signed in")).toBe("yes");
+      expect(out.checks.filter((c) => c.check === "claude version")).toHaveLength(1);
+      // No terminal: said, and not held against a worker that needs none.
+      expect(out.answer("a terminal session can run")).toBe(
+        `unknown (not needed by worker: sdk (${reason}))`,
+      );
+      expect(out.answer("engines block as committed")).toBe("yes (worker: sdk)");
+      expect(out.answer("a worker can start")).toBe("yes");
+      expect(out.ok, version).toBe(true);
+      expect(out.out).not.toContain("version is");
+    }
+    // The same machine with a terminal worker: the missing terminal is the verdict's.
+    const terminal = await doctor({
+      engines: { state: "committed", engines: { claude: { worker: "terminal" } } },
+      pty: { ok: false, reason },
+      preflight: () => ({ ok: false, reason }),
+    });
+    expect(terminal.answer("a terminal session can run")).toBe(`no (${reason})`);
+    expect(terminal.ok).toBe(false);
+  });
+
+  test("fhxb_doctor_rows_of_codex_by_its_login_status", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { claude: { worker: "sdk" }, codex: { worker: "sdk" } },
+    };
+    const signedIn = await doctor({
+      engines,
+      version: "codex-cli 0.165.0",
+      auth: "Logged in using ChatGPT\n",
+    });
+    // A row of each for codex, after claude's: found, its version (printed only), signed in by `codex login status`.
+    expect(signedIn.answer("codex found")).toBe("yes (/usr/bin/claude)");
+    expect(signedIn.answer("codex version")).toBe("yes (0.165.0)");
+    expect(signedIn.answer("codex signed in")).toBe("yes");
+    expect(signedIn.execs).toContainEqual(["codex", "login", "status"]);
+    expect(signedIn.execs).toContainEqual(["codex", "--version"]);
+    const out = await doctor({ engines, version: "codex-cli 0.165.0", auth: "Not logged in\n" });
+    expect(out.answer("codex signed in")).toBe("no");
+    expect(out.fix("codex signed in")).toBe("run `codex login`");
+    const silent = await doctor({ engines, version: "codex-cli 0.165.0", auth: "\n" });
+    expect(silent.fix("codex signed in")).toBe(
+      "codex did not answer: run `codex login status`; if it says signed out, run `codex login`",
+    );
+    // claude's own words are as they were.
+    expect(silent.fix("claude signed in")).toBe(
+      "claude did not answer: run `claude auth status`; if it says signed out, run `claude auth login`",
+    );
+    // Without worker: sdk, codex is no worker: no row of it.
+    const none = await doctor({ engines: { state: "committed", engines: {} } });
+    expect(none.answer("codex found")).toBeUndefined();
+  });
+
+  test("fhxb_doctor_names_the_opencode_gap", async () => {
+    const engines: EnginesAgainstHead = {
+      state: "committed",
+      engines: { opencode: { worker: "sdk", model: "openai/gpt-5.4-mini" } },
+    };
+    const out = await doctor({
+      engines,
+      version: "opencode v2.0.32",
+      pty: { ok: false, reason: "no terminal module" },
+    });
+    // Found and its version (printed only); the sign-in it cannot say, and the gap it leaves open, in the contract's words.
+    expect(out.answer("opencode found")).toBe("yes (/usr/bin/claude)");
+    expect(out.answer("opencode version")).toBe("yes (2.0.32)");
+    expect(out.answer("opencode signed in")).toBe(
+      "unknown (opencode does not say: the provider of the model decides)",
+    );
+    expect(out.fix("opencode signed in")).toBe(
+      "run `opencode` once with this model and see that it answers",
+    );
+    expect(out.answer("opencode isolated")).toBe(
+      "unknown (no: the agent can read the password of its own server and lift its rules (TASK-3BXC))",
+    );
+    expect(out.fix("opencode isolated")).toBe(
+      "nothing closes it in this version; see docs/engines.md",
+    );
+    expect(out.out).toMatch(
+      /\? opencode isolated +no: the agent can read the password of its own server and lift its rules \(TASK-3BXC\)\n +→ nothing closes it in this version; see docs\/engines\.md\n/,
+    );
+    // Nothing is run to ask opencode of a sign-in; the gap does not decide the verdict.
+    expect(out.execs).toEqual([
+      ["claude", "--version"],
+      ["claude", "auth", "status", "--json"],
+      ["opencode", "--version"],
+    ]);
+    expect(out.answer("a worker can start")).toBe("yes");
+    expect(out.ok).toBe(true);
+    // Without worker: sdk, opencode is no worker: no row of it.
+    const none = await doctor({ engines: { state: "committed", engines: {} } });
+    expect(none.answer("opencode isolated")).toBeUndefined();
   });
 });

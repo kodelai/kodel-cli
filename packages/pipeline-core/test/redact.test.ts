@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { compileRules, entropy, redactDeep, redactText } from "../src";
+import {
+  COMPLETED_TEXT_LIMIT,
+  compileRules,
+  entropy,
+  redactCompleted,
+  redactDeep,
+  redactText,
+  STREAM_HOLD_LIMIT,
+  STREAM_MIN_MARGIN,
+  streamMargin,
+  streamRedactor,
+} from "../src";
 
 // Reference secrets, assembled at run time so this file does not trip secret scanners.
 const join = (...parts: string[]) => parts.join("");
@@ -67,6 +78,18 @@ describe("redactText: assignments, URLs and headers", () => {
     expect(redactText("my-api-key=Zx81-ab")).toContain("[REDACTED:assignment]");
     expect(redactText("max_tokens=100000")).toBe("max_tokens=100000");
     expect(redactText("Authorization: Basic")).toBe("Authorization: Basic");
+  });
+
+  test("fhxb_json_numbers_and_literals_are_not_assignments", () => {
+    // what an engine's usage says in JSON text: a number or a literal ends at a brace or a bracket too
+    const usage = '{"usage":{"ephemeral_1h_input_tokens":15602},"estimated_tokens":null}}';
+    expect(redactText(usage)).toBe(usage);
+    expect(redactText('[{"auth":true},{"auth":false}]')).toBe('[{"auth":true},{"auth":false}]');
+    expect(redactText('{"token":"abcdef123456"}')).toBe('{"token":"[REDACTED:assignment]"}');
+    expect(redactText("token=nullable9")).toBe("token=[REDACTED:assignment]");
+    // a number before an escaped newline of JSON text
+    const escaped = JSON.stringify({ text: "<usage>subagent_tokens: 5227\ntool_uses: 1" });
+    expect(redactText(escaped)).toBe(escaped);
   });
 
   test("short values and ordinary words are left alone", () => {
@@ -227,5 +250,119 @@ describe("redactDeep", () => {
   test("is idempotent", () => {
     const once = redactText(`${SECRETS["jwt"]} password = hunter22 ${SECRETS["aws-key"]}`);
     expect(redactText(once)).toBe(once);
+  });
+});
+
+/** What a sink gets of a stream: each piece the redactor releases, then what the end of the stream releases. */
+const released = (chunks: string[], margin = STREAM_MIN_MARGIN): string[] => {
+  const stream = streamRedactor([], margin);
+  const pieces = chunks.map((chunk) => stream.push(chunk)).filter((piece) => piece !== "");
+  const rest = stream.flush();
+  return rest === "" ? pieces : [...pieces, rest];
+};
+/** Words of ordinary text, so a stream has whitespace to cut at. */
+const prose = (chars: number): string =>
+  "lorem ipsum dolor sit amet ".repeat(Math.ceil(chars / 27)).slice(0, chars);
+/** Text cut into deltas of `size` characters, as an engine streams it. */
+const deltas = (text: string, size: number): string[] => {
+  const out: string[] = [];
+  for (let at = 0; at < text.length; at += size) out.push(text.slice(at, at + size));
+  return out;
+};
+const leaks = (pieces: string[], secret: string): boolean =>
+  pieces.some((piece) => piece.includes(secret.slice(0, 8)) || piece.includes(secret.slice(-8)));
+
+describe("streamed text: one rule for every sink (TASK-FHXB)", () => {
+  test("fhxb_sdk_secret_split_across_deltas_never_reaches_a_sink: the redactor part", () => {
+    const secret = SECRETS["github-token"] as string;
+    // whole, in one delta among others
+    const whole = `${prose(3000)} token ${secret} ${prose(3000)}`;
+    const one = released(deltas(whole, 700));
+    expect(leaks(one, secret)).toBe(false);
+    expect(one.join("")).toBe(redactText(whole));
+    expect(one.length).toBeGreaterThan(1); // it streams: not all of it waits for the end
+    // split across two deltas, at every place inside the secret
+    for (let cut = 1; cut < secret.length; cut += 5) {
+      const text = `${prose(2000)} ${secret} ${prose(2000)}`;
+      const at = text.indexOf(secret) + cut;
+      const pieces = released([text.slice(0, at), text.slice(at)]);
+      expect(leaks(pieces, secret), `cut at ${cut}`).toBe(false);
+      expect(pieces.join("")).toBe(redactText(text));
+    }
+    // a margin shorter than a match: the boundary is moved back so that it cuts no match
+    const assignment = `${prose(100)} DB_PASSWORD= hunter2hunter2 ${prose(100)}`;
+    for (let size = 1; size < 40; size += 3) {
+      const pieces = released(deltas(assignment, size), 8);
+      expect(pieces.join(""), `deltas of ${size}`).toBe(redactText(assignment));
+      expect(pieces.some((p) => p.includes("hunter2"))).toBe(false);
+    }
+    // the margin covers the longest secret of the environment
+    expect(streamMargin([])).toBe(1024);
+    expect(streamMargin([10, 4000, 20])).toBe(4001);
+    expect(STREAM_MIN_MARGIN).toBe(1024);
+  });
+
+  test("fhxb_sdk_secret_split_across_deltas_never_reaches_a_sink: at the 32 KiB boundary", () => {
+    const secret = SECRETS["api-key"] as string;
+    // the completed text is redacted whole, then cut: a secret across the cut is gone from both sides
+    // the tag is shorter than the secret: a secret that ends past the limit fits once it is redacted
+    const text = `${"a ".repeat((COMPLETED_TEXT_LIMIT - 20) / 2)}${secret}`;
+    expect(text.indexOf(secret)).toBeLessThan(COMPLETED_TEXT_LIMIT);
+    expect(text.indexOf(secret) + secret.length).toBeGreaterThan(COMPLETED_TEXT_LIMIT);
+    const completed = redactCompleted(text);
+    expect(completed.text).not.toContain(secret.slice(0, 8));
+    expect(completed.truncated).toBeUndefined(); // redacted, it fits
+    const long = `${prose(COMPLETED_TEXT_LIMIT - 10)} ${secret} ${prose(COMPLETED_TEXT_LIMIT)}`;
+    const cut = redactCompleted(long);
+    expect(cut.truncated).toBe(true);
+    expect(new TextEncoder().encode(cut.text).length).toBeLessThanOrEqual(COMPLETED_TEXT_LIMIT);
+    expect(cut.text).not.toContain(secret.slice(0, 8));
+    expect(redactText(long).startsWith(cut.text)).toBe(true);
+    // the cut never splits a character
+    const wide = redactCompleted("é".repeat(COMPLETED_TEXT_LIMIT));
+    expect(wide).toMatchObject({ truncated: true });
+    expect(new TextEncoder().encode(wide.text).length).toBe(COMPLETED_TEXT_LIMIT);
+    expect(redactCompleted("short")).toEqual({ text: "short" });
+    // a stream with the secret across the 32 KiB mark
+    const streamed = `${prose(32 * 1024 - 20)} ${secret} ${prose(5000)}`;
+    const pieces = released(deltas(streamed, 997));
+    expect(leaks(pieces, secret)).toBe(false);
+    expect(pieces.join("")).toBe(redactText(streamed));
+  });
+
+  test("fhxb_sdk_secret_split_across_deltas_never_reaches_a_sink: no whitespace, and an open private key, past 64 KiB", () => {
+    // no place to cut: nothing is released, and at the limit the stream gives up and stops growing
+    const word = "x".repeat(STREAM_HOLD_LIMIT + 8192);
+    const flat = streamRedactor();
+    const out: string[] = [];
+    for (const chunk of deltas(word, 1000)) out.push(flat.push(chunk));
+    expect(out.join("")).toBe("");
+    expect(flat.stopped()).toBe(true);
+    expect(flat.held()).toBe(0);
+    expect(flat.push("more text ".repeat(500))).toBe("");
+    expect(flat.held()).toBe(0);
+    // what was held is not released at the end either: the completed event carries the text
+    expect(flat.flush()).toBe("");
+
+    // a private key header without its footer holds the stream, whitespace or not
+    const key = SECRETS["private-key"] as string;
+    const header = key.slice(0, key.indexOf("\n") + 1);
+    const opened = `${prose(4000)} ${header}${"MIIEowIBAAKCAQEA abc123\n".repeat(4000)}`;
+    const held = streamRedactor();
+    const pieces: string[] = [];
+    for (const chunk of deltas(opened, 512)) pieces.push(held.push(chunk));
+    const before = pieces.join("");
+    expect(before).not.toContain("MIIEow");
+    expect(before).not.toContain("BEGIN RSA");
+    expect(opened.startsWith(before)).toBe(true); // what went is the prose before the header
+    expect(held.stopped()).toBe(true);
+    expect(held.held()).toBe(0);
+    expect(held.flush()).toBe("");
+
+    // a key that closes is released redacted, as one piece with what follows it
+    const closed = `${prose(3000)} ${key} ${prose(3000)}`;
+    const done = released(deltas(closed, 100));
+    expect(done.join("")).toBe(redactText(closed));
+    expect(done.join("")).not.toContain("MIIEow");
   });
 });

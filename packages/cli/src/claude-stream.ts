@@ -1,9 +1,10 @@
 /**
  * Claude-specific: reads the `stream-json` lines `claude -p --output-format stream-json --verbose`
- * writes and turns them into one plain line per event for the card of a run (the digest), and finds
- * the session id in them (`system/init` and `result` carry it). Pure: the tail is a string, the rules
- * are given. Everything the agent wrote goes through the redaction rules and `plain` before it is a
- * line, and the screen neutralizes it once more when it draws.
+ * writes. One parse (`parseClaudeEvent`) turns a line into what it says; from it come one plain line per
+ * event for the card of a run (the digest), the session id (`system/init` and `result` carry it), and the
+ * events of an sdk session (`claude-sdk.ts`). Pure: the tail is a string, the rules are given. Everything
+ * the agent wrote goes through the redaction rules and `plain` before it is a line, and the screen
+ * neutralizes it once more when it draws.
  */
 import { type RedactRule, redactText } from "@kodel-ai/pipeline-core";
 import { plain } from "./plain";
@@ -29,23 +30,298 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 export const sessionIdField = (value: unknown): string | undefined =>
   typeof value === "string" && UUID.test(value) ? value : undefined;
 
+// ── one event of claude's stream-json, by what it says ─────────────────────
+
+/** A block of an `assistant` or `user` message. */
+export type ClaudeBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; id: string; text: string; isError: boolean };
+
+/** One window of a `rate_limit_event`, when it says how much of it is used. */
+export interface ClaudeLimit {
+  name: string;
+  /** 0..1. */
+  used: number;
+  /** Milliseconds since the epoch. */
+  resetsAt?: number;
+}
+
+/** A refusal claude itself made, as `result.permission_denials` lists it. */
+export interface ClaudeDenial {
+  name: string;
+  input?: unknown;
+}
+
+export interface ClaudeTokens {
+  input: number;
+  output: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
+/**
+ * What one event of claude's stream says. The print worker's digest and the sdk adapter read the same
+ * parse. `parent` is the `parent_tool_use_id` of an event a subagent made. `quiet` is an event this
+ * parser knows and nobody needs to see (a status, a partial event that is not text, a keep-alive).
+ */
+export type ClaudeItem =
+  | { kind: "init"; sessionId?: string; tools: string[]; version?: string }
+  | {
+      kind: "message";
+      role: "assistant" | "user";
+      parent?: string;
+      blocks: ClaudeBlock[];
+      /** How many blocks the message had, those this parser does not read (thinking) among them. */
+      count: number;
+    }
+  | { kind: "partial"; parent?: string; text: string }
+  | {
+      kind: "result";
+      isError: boolean;
+      subtype?: string;
+      sessionId?: string;
+      numTurns?: number;
+      durationMs?: number;
+      costUsd?: number;
+      tokens?: ClaudeTokens;
+      denials: ClaudeDenial[];
+    }
+  | { kind: "limits"; limits: ClaudeLimit[] }
+  /** claude asks the host something (`can_use_tool`, a dialog, a hook) and waits for a `control_response`. */
+  | { kind: "request"; requestId: string; subtype: string; toolName?: string; input?: unknown }
+  /** The answer to a control request of the host (`initialize`, `interrupt`). */
+  | { kind: "response"; requestId?: string; ok: boolean; version?: string }
+  | { kind: "quiet" }
+  | { kind: "unknown"; why: string };
+
+const parentOf = (event: Record<string, unknown>): string | undefined =>
+  typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id !== ""
+    ? event.parent_tool_use_id
+    : undefined;
+
+const amount = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/** The text of a `tool_result` block: a string, or the text parts of a list. */
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+function blocksOf(content: unknown): ClaudeBlock[] {
+  if (!Array.isArray(content)) return [];
+  const out: ClaudeBlock[] = [];
+  for (const block of content) {
+    if (!isObject(block)) continue;
+    if (block.type === "text" && typeof block.text === "string") {
+      out.push({ type: "text", text: block.text });
+    } else if (block.type === "tool_use" && typeof block.name === "string") {
+      out.push({
+        type: "tool_use",
+        id: typeof block.id === "string" ? block.id : "",
+        name: block.name,
+        input: block.input,
+      });
+    } else if (block.type === "tool_result") {
+      out.push({
+        type: "tool_result",
+        id: typeof block.tool_use_id === "string" ? block.tool_use_id : "",
+        text: resultText(block.content),
+        isError: block.is_error === true,
+      });
+    }
+  }
+  return out;
+}
+
+function tokensOf(usage: unknown): ClaudeTokens | undefined {
+  if (!isObject(usage)) return undefined;
+  const input = amount(usage.input_tokens);
+  const output = amount(usage.output_tokens);
+  if (input === undefined || output === undefined) return undefined;
+  const read = amount(usage.cache_read_input_tokens);
+  const write = amount(usage.cache_creation_input_tokens);
+  return {
+    input,
+    output,
+    ...(read === undefined ? {} : { cache_read: read }),
+    ...(write === undefined ? {} : { cache_write: write }),
+  };
+}
+
+/** One window: said only when its use is known (a refusal is all of it). */
+function limitOf(name: string, window: Record<string, unknown>): ClaudeLimit[] {
+  const utilization = amount(window.utilization);
+  const used =
+    utilization !== undefined
+      ? Math.min(1, utilization)
+      : window.status === "rejected"
+        ? 1
+        : undefined;
+  if (used === undefined) return [];
+  const resets = amount(window.resetsAt);
+  // claude says seconds; a value that is milliseconds already is left as it is.
+  const resetsAt =
+    resets === undefined ? undefined : Math.round(resets < 1e12 ? resets * 1000 : resets);
+  return [{ name, used, ...(resetsAt === undefined ? {} : { resetsAt }) }];
+}
+
+/**
+ * A `rate_limit_event`. claude 2.1.332 names every window in `unifiedWindows` (`{seven_day: {utilization,
+ * resetsAt, status}}`), and at the top only the one the event is about, without its use; an event without
+ * `unifiedWindows` is read at the top.
+ */
+function limitsOf(info: unknown): ClaudeLimit[] {
+  if (!isObject(info)) return [];
+  if (isObject(info.unifiedWindows)) {
+    const windows = Object.entries(info.unifiedWindows).flatMap(([name, window]) =>
+      isObject(window) ? limitOf(name, window) : [],
+    );
+    if (windows.length > 0) return windows;
+  }
+  return limitOf(typeof info.rateLimitType === "string" ? info.rateLimitType : "limit", info);
+}
+
+function denialsOf(list: unknown): ClaudeDenial[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((d) =>
+    isObject(d) && typeof d.tool_name === "string"
+      ? [{ name: d.tool_name, ...(d.tool_input === undefined ? {} : { input: d.tool_input }) }]
+      : [],
+  );
+}
+
+/** One parsed event of claude's stream-json, as what it says. Never throws. */
+export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
+  const type = event.type;
+  switch (type) {
+    case "system": {
+      if (event.subtype !== "init") return { kind: "quiet" };
+      const tools = Array.isArray(event.tools)
+        ? event.tools.filter((t): t is string => typeof t === "string")
+        : [];
+      const sessionId = sessionIdField(event.session_id);
+      const version =
+        typeof event.claude_code_version === "string" ? event.claude_code_version : undefined;
+      return {
+        kind: "init",
+        tools,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(version === undefined ? {} : { version }),
+      };
+    }
+    case "assistant":
+    case "user": {
+      const message = isObject(event.message) ? event.message : undefined;
+      const content = message?.content;
+      const parent = parentOf(event);
+      return {
+        kind: "message",
+        role: type,
+        ...(parent === undefined ? {} : { parent }),
+        blocks: blocksOf(content),
+        count: Array.isArray(content) ? content.length : 0,
+      };
+    }
+    case "stream_event": {
+      const inner = isObject(event.event) ? event.event : undefined;
+      const delta = isObject(inner?.delta) ? inner.delta : undefined;
+      if (inner?.type !== "content_block_delta" || delta?.type !== "text_delta") {
+        return { kind: "quiet" };
+      }
+      const parent = parentOf(event);
+      return {
+        kind: "partial",
+        ...(parent === undefined ? {} : { parent }),
+        text: typeof delta.text === "string" ? delta.text : "",
+      };
+    }
+    case "result": {
+      const sessionId = sessionIdField(event.session_id);
+      const numTurns = amount(event.num_turns);
+      const durationMs = amount(event.duration_ms);
+      const costUsd = amount(event.total_cost_usd);
+      const tokens = tokensOf(event.usage);
+      return {
+        kind: "result",
+        isError: event.is_error === true,
+        ...(typeof event.subtype === "string" ? { subtype: event.subtype } : {}),
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(numTurns === undefined ? {} : { numTurns }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(costUsd === undefined ? {} : { costUsd }),
+        ...(tokens === undefined ? {} : { tokens }),
+        denials: denialsOf(event.permission_denials),
+      };
+    }
+    case "rate_limit_event":
+      return { kind: "limits", limits: limitsOf(event.rate_limit_info) };
+    case "control_request": {
+      const request = isObject(event.request) ? event.request : undefined;
+      if (typeof event.request_id !== "string" || typeof request?.subtype !== "string") {
+        return { kind: "unknown", why: "a control request with no id or no subtype" };
+      }
+      return {
+        kind: "request",
+        requestId: event.request_id,
+        subtype: request.subtype,
+        ...(typeof request.tool_name === "string" ? { toolName: request.tool_name } : {}),
+        ...(request.input === undefined ? {} : { input: request.input }),
+      };
+    }
+    case "control_response": {
+      const response = isObject(event.response) ? event.response : undefined;
+      const inner = isObject(response?.response) ? response.response : undefined;
+      return {
+        kind: "response",
+        ...(typeof response?.request_id === "string" ? { requestId: response.request_id } : {}),
+        ok: response?.subtype === "success",
+        ...(typeof inner?.claude_code_version === "string"
+          ? { version: inner.claude_code_version }
+          : {}),
+      };
+    }
+    case "keep_alive":
+    case "control_cancel_request":
+      return { kind: "quiet" };
+    default:
+      return {
+        kind: "unknown",
+        why: `an event of type ${typeof type === "string" ? type.slice(0, 64) : "?"}`,
+      };
+  }
+}
+
+/** One line of the stream: its JSON object, when it is one, and what it says. */
+export function parseClaudeLine(line: string): {
+  raw?: Record<string, unknown>;
+  item: ClaudeItem;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return { item: { kind: "unknown", why: "a line that is not JSON" } };
+  }
+  if (!isObject(parsed)) return { item: { kind: "unknown", why: "a line that is not an object" } };
+  return { raw: parsed, item: parseClaudeEvent(parsed) };
+}
+
 /** The lines of a tail: a tail starts mid-event, so the first line is only taken when it parses. */
-function* events(
-  tail: string,
-): Generator<{ event: Record<string, unknown> | undefined; first: boolean }> {
+function* items(tail: string): Generator<{ item: ClaudeItem | undefined; first: boolean }> {
   // A tail cut inside a UTF-8 character starts with replacement characters: they are no event.
   const text = tail.replace(/^�+/, "");
   let first = true;
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (trimmed === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      parsed = undefined;
-    }
-    yield { event: isObject(parsed) ? parsed : undefined, first };
+    const { raw, item } = parseClaudeLine(trimmed);
+    yield { item: raw === undefined ? undefined : item, first };
     first = false;
   }
 }
@@ -54,12 +330,9 @@ function* events(
 export function sessionIdOf(tail: string): string | undefined {
   let fromInit: string | undefined;
   let fromResult: string | undefined;
-  for (const { event } of events(tail)) {
-    if (event === undefined) continue;
-    if (event.type === "result") fromResult = sessionIdField(event.session_id) ?? fromResult;
-    if (event.type === "system" && event.subtype === "init") {
-      fromInit = sessionIdField(event.session_id) ?? fromInit;
-    }
+  for (const { item } of items(tail)) {
+    if (item?.kind === "result") fromResult = item.sessionId ?? fromResult;
+    if (item?.kind === "init") fromInit = item.sessionId ?? fromInit;
   }
   return fromResult ?? fromInit;
 }
@@ -81,23 +354,14 @@ function oneLine(text: string, rules: RedactRule[], chars: number): string {
   return all.length > chars ? `${all.slice(0, chars).join("")}…` : flat;
 }
 
-const toolArgument = (name: string, input: unknown): string | undefined => {
+/** The one argument of a tool call worth a line: a command or a path. */
+export const toolArgument = (name: string, input: unknown): string | undefined => {
   if (!isObject(input)) return undefined;
   if (name === "Bash" && typeof input.command === "string") return input.command;
   if (typeof input.file_path === "string") return input.file_path;
   if (typeof input.path === "string") return input.path;
   return undefined;
 };
-
-/** The text of a `tool_result` block: a string, or the text parts of a list. */
-function resultText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
-    .filter((part) => part !== "")
-    .join(" ");
-}
 
 function duration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -109,7 +373,7 @@ function duration(ms: number): string {
 
 /**
  * The lines of a tail, oldest first; the caller shows the last `DIGEST_LINES`. Never a cost: the
- * person's account is theirs. An event the parser does not know, or a line that does not parse (apart
+ * person's account is theirs. An event the parser does not show, or a line that does not parse (apart
  * from the first, which a tail cuts), is one `UNSHOWN_EVENT` line for the whole digest.
  */
 export function digest(tail: string, options: DigestOptions = {}): string[] {
@@ -122,36 +386,31 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
     out.push(UNSHOWN_EVENT);
   };
   if (options.resumed !== undefined) out.push(`· resumed (session ${options.resumed.session})`);
-  for (const { event, first } of events(tail)) {
-    if (event === undefined) {
+  for (const { item, first } of items(tail)) {
+    if (item === undefined) {
       if (!first) cannotShow();
       continue;
     }
-    const type = event.type;
-    if (type === "system" && event.subtype === "init") {
-      const tools = Array.isArray(event.tools)
-        ? event.tools.filter((t) => typeof t === "string")
-        : [];
-      const kodel = tools.filter((t) => String(t).startsWith("mcp__kodel__")).length;
-      out.push(`init · ${tools.length} tools (kodel ${kodel})`);
+    if (item.kind === "init") {
+      const kodel = item.tools.filter((t) => t.startsWith("mcp__kodel__")).length;
+      out.push(`init · ${item.tools.length} tools (kodel ${kodel})`);
       const resumed = options.resumed;
-      const id = sessionIdField(event.session_id);
-      if (resumed?.sessionId !== undefined && id !== undefined && id !== resumed.sessionId) {
+      if (
+        resumed?.sessionId !== undefined &&
+        item.sessionId !== undefined &&
+        item.sessionId !== resumed.sessionId
+      ) {
         out.push("· session id changed");
       }
       continue;
     }
-    if (type === "assistant" || type === "user") {
-      const message = isObject(event.message) ? event.message : undefined;
-      const blocks = Array.isArray(message?.content) ? message.content : [];
+    if (item.kind === "message") {
       let shown = false;
-      for (const block of blocks) {
-        if (!isObject(block)) continue;
-        if (block.type === "text" && typeof block.text === "string") {
+      for (const block of item.blocks) {
+        if (block.type === "text") {
           if (block.text.trim() === "") continue;
           out.push(`> ${oneLine(block.text, rules, TEXT_CHARS)}`);
-          shown = true;
-        } else if (block.type === "tool_use" && typeof block.name === "string") {
+        } else if (block.type === "tool_use") {
           const name = oneLine(block.name.replace(/^mcp__kodel__/, ""), rules, COMMAND_CHARS);
           const argument = toolArgument(block.name, block.input);
           out.push(
@@ -159,28 +418,26 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
               ? `→ ${name}`
               : `→ ${name}: ${oneLine(argument, rules, COMMAND_CHARS)}`,
           );
-          shown = true;
-        } else if (block.type === "tool_result") {
-          const text = oneLine(resultText(block.content), rules, RESULT_CHARS);
-          out.push(
-            `${block.is_error === true ? "← error" : "← ok"}${text === "" ? "" : `: ${text}`}`,
-          );
-          shown = true;
+        } else {
+          const text = oneLine(block.text, rules, RESULT_CHARS);
+          out.push(`${block.isError ? "← error" : "← ok"}${text === "" ? "" : `: ${text}`}`);
         }
+        shown = true;
       }
       // A message with nothing to show (a thinking block, say) is not an event the person misses.
-      if (!shown && blocks.length === 0) cannotShow();
+      if (!shown && item.count === 0) cannotShow();
       continue;
     }
-    if (type === "result") {
-      const parts = [event.is_error === true ? "result: error" : "result: ok"];
-      if (typeof event.num_turns === "number") {
-        parts.push(`${event.num_turns} turn${event.num_turns === 1 ? "" : "s"}`);
+    if (item.kind === "result") {
+      const parts = [item.isError ? "result: error" : "result: ok"];
+      if (item.numTurns !== undefined) {
+        parts.push(`${item.numTurns} turn${item.numTurns === 1 ? "" : "s"}`);
       }
-      if (typeof event.duration_ms === "number") parts.push(duration(event.duration_ms));
+      if (item.durationMs !== undefined) parts.push(duration(item.durationMs));
       out.push(parts.join(" · "));
       continue;
     }
+    // Everything else a print worker writes is nothing the card shows.
     cannotShow();
   }
   return out;

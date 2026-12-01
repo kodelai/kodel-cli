@@ -23,6 +23,7 @@ import type {
   Session,
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
+import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
   type AskRef,
@@ -107,11 +108,22 @@ export interface WebApi {
     start(input: {
       key: string;
       pipeline?: string;
+      /** The engine the person chose among those the check offered; absent: the rule's, else the default. */
+      engine?: string;
       force: ForcedWarning[];
     }): Promise<ManualStartResult>;
   };
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
   stopAgent?(runId: string): Promise<ManualStopResult>;
+  /**
+   * The agent of a run driven over its engine's protocol (`worker: sdk`): its session, and its stream (served by
+   * `server.ts`, not here). Absent where the server reads no agent (the demo, Windows).
+   */
+  agentSession?: WebAgent["agentSession"];
+  agentEvents?: WebAgent["agentEvents"];
+  /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
+  agentInterrupt?: WebAgent["agentInterrupt"];
+  agentSend?: WebAgent["agentSend"];
 }
 
 /** What a cancel answers: the command's answer, or why it was refused, with its error code. */
@@ -235,9 +247,12 @@ const CANCEL_FLOW_MS = 10 * 60_000;
 /** Without `flow` it asks; with the `flow` of that answer it does it. */
 const startBody = z.object({
   pipeline: z.string().min(1).max(200).optional(),
+  engine: z.string().min(1).max(100).optional(),
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+/** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
+const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -357,7 +372,15 @@ export function createHandler(options: HandlerOptions): Handler {
   >();
   /** What a device was asked to confirm for a start or a stop: only that is done at its second call. */
   type Action =
-    | { kind: "start"; device: string; key: string; warnings: ForcedWarning[]; at: number }
+    | {
+        kind: "start";
+        device: string;
+        key: string;
+        warnings: ForcedWarning[];
+        /** The engines the person was offered; a start names one of them or none. */
+        engines?: string[];
+        at: number;
+      }
     | { kind: "stop"; device: string; runId: string; at: number };
   const actions = new Map<number, Action>();
   let nextFlow = 1;
@@ -511,12 +534,20 @@ export function createHandler(options: HandlerOptions): Handler {
           }
           const flow = nextFlow++;
           const warnings = checked.warnings.map((w) => w.why);
-          remember(flow, { kind: "start", device: device.id, key, warnings, at: clock() });
+          remember(flow, {
+            kind: "start",
+            device: device.id,
+            key,
+            warnings,
+            ...(checked.engines === undefined ? {} : { engines: checked.engines }),
+            at: clock(),
+          });
           return json(200, {
             ok: true,
             step: "confirm",
             flow,
             pipelines: checked.pipelines,
+            ...(checked.engines === undefined ? {} : { engines: checked.engines }),
             warnings: checked.warnings.map((w) => ({ ...w, reason: redact(w.reason) })),
             ...(checked.note === undefined ? {} : { note: redact(checked.note) }),
           });
@@ -526,9 +557,13 @@ export function createHandler(options: HandlerOptions): Handler {
         if (asked?.kind !== "start" || asked.device !== device.id || asked.key !== key) {
           return fail(409, "not_checked", "Nothing was asked for this start; look again.");
         }
+        if (body.engine !== undefined && !(asked.engines ?? []).includes(body.engine)) {
+          return fail(400, "bad_engine", `${body.engine} was not offered for this start.`);
+        }
         const result = await start.start({
           key,
           ...(body.pipeline === undefined ? {} : { pipeline: body.pipeline }),
+          ...(body.engine === undefined ? {} : { engine: body.engine }),
           force: asked.warnings,
         });
         options.audit(
@@ -571,6 +606,7 @@ export function createHandler(options: HandlerOptions): Handler {
         canCancel: api.cancel !== undefined,
         canStartTask: api.startTask !== undefined,
         canStopAgent: api.stopAgent !== undefined,
+        canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
       });
     }
     if (parts[0] === "logout" && method === "POST") {
@@ -694,6 +730,40 @@ export function createHandler(options: HandlerOptions): Handler {
           : `device ${device.id} tried to stop the agent of ${runId}: refused (${result.why})`,
       );
       return json(200, { ok: true, step: "done", result: redactStop(result) });
+    }
+    if (what === "agent" && parts[3] === undefined && method === "GET") {
+      const agent = api.agentSession ? await api.agentSession(runId) : undefined;
+      return agent
+        ? json(200, { ok: true, agentSession: agent })
+        : fail(404, "no_agent", "This run has no agent driven over its engine's protocol.");
+    }
+    if (what === "agent" && parts[3] === "interrupt" && method === "POST") {
+      const interrupt = api.agentInterrupt;
+      if (!interrupt) return fail(403, "read_only", "The agent cannot be interrupted here.");
+      const done = await interrupt(runId);
+      if (!done.ok) return fail(409, "not_running", redact(done.reason));
+      options.audit(`device ${device.id} interrupted the agent of ${runId}`);
+      return json(200, { ok: true });
+    }
+    if (what === "agent" && parts[3] === "send" && method === "POST") {
+      const send = api.agentSend;
+      if (!send) return fail(403, "read_only", "Messages cannot be sent to the agent here.");
+      const body = parse(agentSendBody, request.body);
+      if (!body) {
+        return fail(
+          400,
+          "bad_request",
+          `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
+        );
+      }
+      if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+      const done = await send(runId, body.text);
+      if (!done.ok) return fail(409, "not_running", redact(done.reason));
+      // The words stay out of the log: only who, to which run, and how long.
+      options.audit(
+        `device ${device.id} sent a message to the agent of ${runId} (${body.text.length} characters)`,
+      );
+      return json(200, { ok: true });
     }
     if (what === "decide" && method === "POST") {
       if (!api.decide) return fail(403, "read_only", "Decisions cannot be made here.");

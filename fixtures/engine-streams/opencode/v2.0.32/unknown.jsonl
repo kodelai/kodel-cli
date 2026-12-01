@@ -1,0 +1,9 @@
+{"id":"evt_0001","type":"server.connected","data":{}}
+{"kodel_sent":{"method":"POST","path":"/api/session","body":{"id":"ses_0001","title":"kodel take-stream","permissions":[{"action":"*","resource":"*","effect":"deny"}]}}}
+{"kodel_sent":{"method":"POST","path":"/api/session/ses_0001/prompt","body":{"text":"Say ok."}}}
+{"id":"evt_0002","created":1796066000000,"type":"session.execution.started","data":{"sessionID":"ses_0001"}}
+{"id":"evt_0003","created":1796066000001,"type":"session.future.feature","data":{"sessionID":"ses_0001","value":1}}
+{"id":"evt_0004","created":1796066000002,"type":"session.text.delta",
+{"id":"evt_0005","created":1796066000003,"type":"session.text.ended","data":{"sessionID":"ses_0001","assistantMessageID":"msg_01","ordinal":0,"text":"ok"}}
+{"id":"evt_0006","created":1796066000004,"type":"session.future.feature","data":{"sessionID":"ses_9999","value":2}}
+{"id":"evt_0007","created":1796066000005,"type":"session.execution.succeeded","data":{"sessionID":"ses_0001"}}

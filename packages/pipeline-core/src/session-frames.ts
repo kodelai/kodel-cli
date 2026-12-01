@@ -1,8 +1,16 @@
 /**
- * The attach protocol of a terminal session: length-prefixed frames over a byte stream. Pure: bytes in, bytes
- * out. A frame is one type byte, a 32-bit big-endian length and that many bytes. Everything a peer sends is
- * untrusted: an unknown type or an oversize length ends the decoding for good (fail closed).
+ * The attach protocol of a terminal session, and of an sdk session (TASK-FHXB): length-prefixed frames over a
+ * byte stream. Pure: bytes in, bytes out. A frame is one type byte, a 32-bit big-endian length and that many
+ * bytes. Everything a peer sends is untrusted: an unknown type or an oversize length ends the decoding for good
+ * (fail closed).
  */
+import {
+  type DecodeEventResult,
+  decodeEvent,
+  encodeEvent,
+  type SdkCapabilities,
+  type SessionEvent,
+} from "./sessions/events";
 
 export const ATTACH_PROTOCOL_VERSION = 1;
 /** The most one frame may carry. The holder cuts its output into frames of at most this size. */
@@ -14,9 +22,17 @@ export const FRAME = {
   INPUT: 0x02,
   RESIZE: 0x03,
   SEND: 0x04,
+  /** sdk: end the turn that runs. */
+  INTERRUPT: 0x05,
+  /** sdk: how a person's own program of the engine joins the session (an engine whose `nativeAttach` is live). */
+  NATIVE_ASK: 0x06,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
+  /** sdk: one event of the session's stream. */
+  EVENT: 0x14,
+  /** sdk: the answer to `NATIVE_ASK`. */
+  NATIVE: 0x15,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -28,11 +44,15 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.INPUT,
   FRAME.RESIZE,
   FRAME.SEND,
+  FRAME.INTERRUPT,
+  FRAME.NATIVE_ASK,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
   FRAME.OUTPUT,
   FRAME.SENT,
+  FRAME.EVENT,
+  FRAME.NATIVE,
   FRAME.BYE,
 ]);
 
@@ -188,6 +208,12 @@ export interface HelloMessage {
   v: number;
   /** Absent for a client that does not show the terminal (`send`): it gets no output and resizes nothing. */
   size?: TerminalSize;
+  /** A client of an sdk session; it never has a size. A terminal holder that is sent one does not serve it. */
+  mode?: "sdk";
+  /** sdk: the events after this `seq` of the feed come first. */
+  from?: number;
+  /** sdk: the client also wants the raw events of the engine (the native channel). */
+  native?: true;
 }
 
 export type ByeReason =
@@ -241,8 +267,20 @@ export const encodeSent = (bytes: number): Uint8Array => encodeFrame(FRAME.SENT,
 export const parseHello = (payload: Uint8Array): HelloMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { v, cols, rows } = value as Record<string, unknown>;
+  const { v, cols, rows, mode, from, native } = value as Record<string, unknown>;
   if (typeof v !== "number" || !Number.isInteger(v)) return undefined;
+  if (mode !== undefined) {
+    if (mode !== "sdk" || cols !== undefined || rows !== undefined) return undefined;
+    if (from !== undefined && !(typeof from === "number" && Number.isInteger(from) && from >= 0))
+      return undefined;
+    if (native !== undefined && native !== true) return undefined;
+    return {
+      v,
+      mode,
+      ...(from !== undefined ? { from } : {}),
+      ...(native === true ? { native } : {}),
+    };
+  }
   if (cols === undefined && rows === undefined) return { v };
   return isTerminalSize(value) ? { v, size: sizeOf(value) } : undefined;
 };
@@ -278,4 +316,105 @@ export const parseSent = (payload: Uint8Array): { bytes: number } | undefined =>
   const value = parse(payload);
   const bytes = (value as { bytes?: unknown } | null | undefined)?.bytes;
   return typeof bytes === "number" ? { bytes } : undefined;
+};
+
+/** The hello of an sdk client: the feed after `from`, and the native channel when asked for. */
+export const encodeSdkHello = (opts: { from?: number; native?: boolean }): Uint8Array =>
+  encodeFrame(
+    FRAME.HELLO,
+    json({
+      v: ATTACH_PROTOCOL_VERSION,
+      mode: "sdk",
+      ...(opts.from !== undefined ? { from: opts.from } : {}),
+      ...(opts.native === true ? { native: true } : {}),
+    }),
+  );
+
+export interface SdkWelcome {
+  v: number;
+  mode: "sdk";
+  /** The last `seq` of the session so far. */
+  seq: number;
+  capabilities: SdkCapabilities;
+}
+
+export const encodeSdkWelcome = (opts: {
+  seq: number;
+  capabilities: SdkCapabilities;
+}): Uint8Array =>
+  encodeFrame(
+    FRAME.WELCOME,
+    json({
+      v: ATTACH_PROTOCOL_VERSION,
+      mode: "sdk",
+      seq: opts.seq,
+      capabilities: opts.capabilities,
+    }),
+  );
+
+/** `undefined` for a welcome that is not an sdk holder's. Capabilities are read as a `session.started` reads them. */
+export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => {
+  const value = parse(payload);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { v, mode, seq, capabilities } = value as Record<string, unknown>;
+  if (typeof v !== "number" || !Number.isInteger(v) || mode !== "sdk") return undefined;
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return undefined;
+  const started = decodeEvent({
+    v: 1,
+    seq: 1,
+    ts: 0,
+    type: "session.started",
+    engine: "x",
+    nativeId: "x",
+    permissions: "dontAsk",
+    capabilities,
+  });
+  if (!started.ok || started.event.type !== "session.started") return undefined;
+  return { v, mode, seq, capabilities: started.event.capabilities };
+};
+
+export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
+
+/**
+ * How a person's own program of the engine joins a live session beside the holder (`kodel agent attach` on an engine
+ * whose `nativeAttach` is live): the arguments after the program's name, and the variables it needs (opencode: the
+ * password of its server, which this frame is the one way to carry: the argv of a process is public). Or why not.
+ * Asked only after the welcome, by a person's command; a process of the same user can ask it too, as it can read the
+ * engine's environment (TASK-3BXC).
+ */
+export type NativeLaunch = { argv: string[]; env: Record<string, string> } | { refused: string };
+
+export const encodeNativeAsk = (): Uint8Array => encodeFrame(FRAME.NATIVE_ASK, json({}));
+export const encodeNative = (launch: NativeLaunch): Uint8Array =>
+  encodeFrame(FRAME.NATIVE, json(launch));
+
+export const parseNative = (payload: Uint8Array): NativeLaunch | undefined => {
+  const value = parse(payload);
+  if (typeof value !== "object" || value === null) return undefined;
+  const { argv, env, refused } = value as Record<string, unknown>;
+  if (typeof refused === "string") return { refused };
+  if (!Array.isArray(argv) || !argv.every((a): a is string => typeof a === "string")) {
+    return undefined;
+  }
+  if (typeof env !== "object" || env === null || Array.isArray(env)) return undefined;
+  const vars = Object.entries(env as Record<string, unknown>);
+  if (!vars.every(([name, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && typeof v === "string")) {
+    return undefined;
+  }
+  return { argv, env: Object.fromEntries(vars) as Record<string, string> };
+};
+
+/** One event as a frame. Throws for an event that does not fit a frame (the holder cuts texts long before that). */
+export const encodeEventFrame = (event: SessionEvent): Uint8Array =>
+  encodeFrame(FRAME.EVENT, encoder.encode(encodeEvent(event)));
+
+export const parseEventFrame = (payload: Uint8Array): DecodeEventResult => {
+  const value = parse(payload);
+  return value === undefined ? { ok: false, code: "SKIP", why: "not JSON" } : decodeEvent(value);
+};
+
+/** What an sdk holder answers a terminal's hello with. */
+export const SDK_TERMINAL_HELLO_BYE: ByeMessage = {
+  reason: "protocol",
+  text: "this session has no terminal (mode sdk)",
 };

@@ -619,6 +619,158 @@ try {
   fail(error instanceof Error ? error.message : String(error));
 }
 
+// fhxb_ws_client_runs_on_plain_node (TASK-FHXB, TC-50): the WebSocket client codex's adapter uses is the runtime's
+// own; the built file, under plain Node (and under Bun where it is on PATH), reaches a server that wants a token
+// (the fake codex app-server of the testkit) with the token, and is refused without it.
+try {
+  await checkWsClient();
+} catch (error) {
+  fail(
+    `fhxb_ws_client_runs_on_plain_node: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+async function checkWsClient() {
+  const { spawn } = await import("node:child_process");
+  const { createHash, randomBytes } = await import("node:crypto");
+  const dir = tempDir("kodel-artifact-ws-");
+  const config = join(dir, "fake-codex.json");
+  writeFileSync(config, JSON.stringify({ log: join(dir, "fake-codex.log"), version: "0.165.0" }));
+  const token = randomBytes(32).toString("base64url");
+  const server = spawn(
+    process.execPath,
+    [
+      join(root, "packages/testkit/src/fake-codex-app-server.mjs"),
+      "app-server",
+      "--listen",
+      "ws://127.0.0.1:0",
+      "--ws-auth",
+      "capability-token",
+      "--ws-token-sha256",
+      createHash("sha256").update(token).digest("hex"),
+    ],
+    { env: { ...process.env, FAKE_CODEX_CONFIG: config }, stdio: ["ignore", "ignore", "pipe"] },
+  );
+  try {
+    let said = "";
+    server.stderr.setEncoding("utf8");
+    server.stderr.on("data", (chunk) => {
+      said += chunk;
+    });
+    const end = Date.now() + 10_000;
+    while (!/ws:\/\/127\.0\.0\.1:\d+/.test(said)) {
+      if (server.exitCode !== null) throw new Error(`the fake server ended: ${said.trim()}`);
+      if (Date.now() > end) throw new Error("the fake server did not listen");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const url = /ws:\/\/127\.0\.0\.1:\d+/.exec(said)[0];
+    const check = (runtime, given) =>
+      spawnSync(runtime, [artifact, "ws-check", url], {
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, KODEL_WS_CHECK_TOKEN: given },
+      });
+    const runtimes = [process.execPath];
+    if (spawnSync("bun", ["--version"]).status === 0) runtimes.push("bun");
+    for (const runtime of runtimes) {
+      const ok = check(runtime, token);
+      if (ok.status !== 0 || !ok.stdout.startsWith("ok kodel/0.165.0")) {
+        throw new Error(`${runtime}: the token was not taken: ${ok.stdout}${ok.stderr}`);
+      }
+      const refused = check(runtime, "a-wrong-token");
+      if (refused.status !== 1 || !refused.stdout.startsWith("refused:")) {
+        throw new Error(
+          `${runtime}: a wrong token was not refused: ${refused.stdout}${refused.stderr}`,
+        );
+      }
+      if (`${ok.stdout}${refused.stdout}`.includes(token))
+        throw new Error(`${runtime}: the token was printed`);
+    }
+    console.log(
+      `ws client ok under ${runtimes.map((r) => (r === process.execPath ? "node" : r)).join(" and ")}`,
+    );
+  } finally {
+    server.kill("SIGKILL");
+  }
+}
+
+// fhxb_sse_client_runs_on_plain_node (TASK-FHXB, TC-54): the client of server-sent events opencode's adapter uses is
+// the runtime's own `fetch`; the built file, under plain Node (and under Bun where it is on PATH), reads the event
+// stream of a server that wants a password (the fake `opencode serve` of the testkit) with it, and is refused without.
+try {
+  await checkSseClient();
+} catch (error) {
+  fail(
+    `fhxb_sse_client_runs_on_plain_node: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
+async function checkSseClient() {
+  const { spawn } = await import("node:child_process");
+  const { randomBytes } = await import("node:crypto");
+  const dir = tempDir("kodel-artifact-sse-");
+  const config = join(dir, "fake-opencode.json");
+  writeFileSync(config, JSON.stringify({ log: join(dir, "fake-opencode.log"), version: "2.0.32" }));
+  const password = randomBytes(32).toString("base64url");
+  const server = spawn(
+    process.execPath,
+    [
+      join(root, "packages/testkit/src/fake-opencode-serve.mjs"),
+      "serve",
+      "--stdio",
+      "--port",
+      "0",
+      "--hostname",
+      "127.0.0.1",
+    ],
+    {
+      env: { ...process.env, FAKE_OPENCODE_CONFIG: config, OPENCODE_SERVER_PASSWORD: password },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  try {
+    let said = "";
+    server.stdout.setEncoding("utf8");
+    server.stdout.on("data", (chunk) => {
+      said += chunk;
+    });
+    const end = Date.now() + 10_000;
+    while (!said.includes("\n")) {
+      if (server.exitCode !== null) throw new Error(`the fake server ended: ${said.trim()}`);
+      if (Date.now() > end) throw new Error("the fake server did not listen");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const url = JSON.parse(said.split("\n")[0]).url;
+    const check = (runtime, given) =>
+      spawnSync(runtime, [artifact, "sse-check", url], {
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, KODEL_SSE_CHECK_PASSWORD: given },
+      });
+    const runtimes = [process.execPath];
+    if (spawnSync("bun", ["--version"]).status === 0) runtimes.push("bun");
+    for (const runtime of runtimes) {
+      const ok = check(runtime, password);
+      if (ok.status !== 0 || !ok.stdout.startsWith("ok server.connected")) {
+        throw new Error(`${runtime}: the stream was not read: ${ok.stdout}${ok.stderr}`);
+      }
+      const refused = check(runtime, "a-wrong-password");
+      if (refused.status !== 1 || !refused.stdout.startsWith("refused:")) {
+        throw new Error(
+          `${runtime}: a wrong password was not refused: ${refused.stdout}${refused.stderr}`,
+        );
+      }
+      if (`${ok.stdout}${refused.stdout}`.includes(password))
+        throw new Error(`${runtime}: the password was printed`);
+    }
+    console.log(
+      `sse client ok under ${runtimes.map((r) => (r === process.execPath ? "node" : r)).join(" and ")}`,
+    );
+  } finally {
+    server.kill("SIGKILL");
+  }
+}
+
 console.log(`artifact ok under node ${process.version}: ${size} bytes, version ${version}`);
 
 // A run of this repository's own pipeline has KODEL_ENGINE=1 in its environment, and under it `kodel mcp`

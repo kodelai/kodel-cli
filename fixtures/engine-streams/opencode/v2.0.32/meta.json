@@ -1,0 +1,9 @@
+{
+  "engine": "opencode",
+  "version": "2.0.32",
+  "taken": "2026-11-30",
+  "source": "recorded with scripts/take-engine-stream.mjs",
+  "format": "One JSON value per line: an event of the stream of opencode's server (`GET /api/event`), in order; a line {\"kodel_sent\": {method, path, body}} is a request kodel made at that point. A request of someone else (the outside scenario's, as an agent with the password could make it) is not a line: only the events it caused are. Ids, paths, the host, the person's providers and the account are masked; text went through kodel's redaction.",
+  "scenarios": ["gate", "interrupt", "outside", "permission", "resume", "unknown"],
+  "hand_written": ["unknown"]
+}

@@ -90,6 +90,12 @@ This repository adds these rules:
   background) and end your turn, whatever `agent_hints.wait` says for other agents, and you go on when it
   reports. You cannot decide: your server serves no decision tool, and the person's commands refuse inside
   your session (`docs/decisions.md`).
+- A background agent of `worker: sdk` (`docs/engines.md`) is driven by kodel over its engine's own protocol, with
+  no terminal, and lives at a gate like one in a terminal. Its engine is claude, codex or opencode. It never starts
+  `kodel wait`, and no answer of its server names one (where its engine has a deny list, that refuses it too): at a
+  `waiting` answer you tell what waits and end your turn, and you stay alive. Your holder watches the run and, after the person's decision, gives you one message
+  (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
+  from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
 
 A step may keep a file with the run instead of in the project (a plan, a screenshot) with
 `pipeline_attachment_write`; a pipeline can require one with an `attachment` check, and the person sees
@@ -150,7 +156,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.

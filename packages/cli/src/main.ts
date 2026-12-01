@@ -13,7 +13,32 @@ if (process.argv[2] === "hook") {
     process.exit(0);
   }
   // The PTY module is loaded here, in the holder, and only for a terminal session; the session code imports none.
-  process.exit(await holderMain({ loadPty: async () => (await import("./pty-loader")).loadPty() }));
+  // The engine adapters of sdk sessions are small and have no native part: loaded with the holder, made per session.
+  const { sdkEngineAdapters } = await import("./engine-adapters");
+  process.exit(
+    await holderMain({
+      loadPty: async () => (await import("./pty-loader")).loadPty(),
+      engines: sdkEngineAdapters(),
+    }),
+  );
+} else if (process.argv[2] === "ws-check") {
+  // Not a command of the CLI: the packaging checks ask the built file whether its WebSocket client, the one codex's
+  // adapter uses, reaches a server that wants a token (the token comes in the environment, never in the argv).
+  const { wsCheckMain } = await import("./codex-worker");
+  process.exit(
+    await wsCheckMain(process.argv[3] ?? "", process.env.KODEL_WS_CHECK_TOKEN ?? "", (text) =>
+      process.stdout.write(text),
+    ),
+  );
+} else if (process.argv[2] === "sse-check") {
+  // Not a command of the CLI: the packaging checks ask the built file whether its client of server-sent events, the
+  // one opencode's adapter uses, reaches a server that wants a password (in the environment, never in the argv).
+  const { sseCheckMain } = await import("./opencode-worker");
+  process.exit(
+    await sseCheckMain(process.argv[3] ?? "", process.env.KODEL_SSE_CHECK_PASSWORD ?? "", (text) =>
+      process.stdout.write(text),
+    ),
+  );
 } else if (process.argv[2] === "pty-check") {
   // Not a command of the CLI: the packaging checks ask an installed kodel whether its PTY module works.
   const { ptyCheckMain } = await import("./pty-loader");

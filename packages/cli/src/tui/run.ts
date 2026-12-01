@@ -72,7 +72,8 @@ const FRAME_MS = 100;
  */
 export type StartCheck =
   /** `warning`: the task's links would hold it back from `kodel serve`; the question says so and still starts. */
-  | { ok: true; pipelines: string[]; warning?: string; note?: string }
+  /** `engines`: the engines that can be the agent here, asked after the pipeline when there is more than one. */
+  | { ok: true; pipelines: string[]; warning?: string; note?: string; engines?: string[] }
   | { ok: false; message: string; reason?: string };
 
 /** The child that has the terminal while the screen is away (`kodel agent attach`). */
@@ -169,7 +170,7 @@ export interface TuiOptions {
   /** `s` on a task: the preflight and the pipelines that load; nothing is made. */
   prepareStart?: (key: string) => Promise<StartCheck>;
   /** The person confirmed a start: a run for the task, then a background agent for the run. A person's act, never an agent's. */
-  startTask?: (key: string, pipeline: string) => Promise<StartResult>;
+  startTask?: (key: string, pipeline: string, engine?: string) => Promise<StartResult>;
   /** The person confirmed a resume: the agent of the run goes on after their decision at journal line `seq`. */
   resumeWorker?: (runId: string, seq: number, sessionId?: string) => Promise<StartResult>;
   /** The person typed a reason and confirmed: the run is canceled (`../cancel-run.ts`). A person's act, never an agent's. */
@@ -540,6 +541,7 @@ export async function runTui(
                 check.pipelines,
                 check.warning,
                 check.note,
+                check.engines,
               )
             : withStartRefused(model, effect.seq, effect.key, check.message, check.reason);
         })
@@ -563,7 +565,7 @@ export async function runTui(
         });
         return;
       }
-      start(effect.key, effect.pipeline)
+      start(effect.key, effect.pipeline, effect.engine)
         .then(
           (outcome) => outcome,
           (error: unknown): StartResult => ({

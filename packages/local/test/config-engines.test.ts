@@ -14,6 +14,7 @@ import { parse } from "yaml";
 import {
   COMMIT_TO_USE_TERMINAL_COMMAND,
   CONFIG_FILE,
+  canBeWorkerEngine,
   configEngineResolver,
   ENGINES_ONLY_AS_COMMITTED,
   engineProfileSchema,
@@ -24,7 +25,8 @@ import {
   type HeadConfig,
   type HeadConfigReader,
   loadConfig,
-  ONLY_CLAUDE_IS_A_WORKER,
+  ONLY_WORKER_ENGINES,
+  onlySdkWorker,
   unattendedEngines,
   WORKER_ENGINES,
 } from "../src";
@@ -182,11 +184,12 @@ describe("t42 the worker keys of a profile", () => {
     expect(run.ok && run.launch.argv).toEqual(["review", "--", "p"]);
   });
 
-  test("t47_only_claude_is_a_worker", async () => {
-    for (const name of ["codex", "opencode", "reviewer", "claude-2"]) {
+  test("t47_only_the_worker_engines_can_be_a_worker", async () => {
+    for (const name of ["reviewer", "claude-2", "gemini"]) {
       for (const keys of [
         "    worker: terminal\n",
         "    worker: print\n",
+        "    worker: sdk\n",
         "    terminal: {}\n",
         "    terminal:\n      command: [codex]\n",
         "    command: [x]\n    worker: print\n",
@@ -194,11 +197,11 @@ describe("t42 the worker keys of a profile", () => {
         const error = await refusal(`engines:\n  ${name}:\n${keys}`);
         expect(error.code).toBe("CONFIG_INVALID");
         expect(error.message, `${name} ${keys}`).toContain(
-          `engines.${name}: only claude can be a worker in this version; codex and opencode are a follow-up task`,
+          `engines.${name}: only claude, codex and opencode can be a worker`,
         );
       }
     }
-    expect(ONLY_CLAUDE_IS_A_WORKER).toContain("follow-up task");
+    expect(ONLY_WORKER_ENGINES).toBe("only claude, codex and opencode can be a worker");
     // A step profile of another name with neither key loads as it did; `claude` may carry both.
     await write(
       "engines:\n  codex:\n    command: [codex, exec]\n  claude:\n    command: [claude, -p]\n    worker: print\n",
@@ -541,5 +544,178 @@ describe("t47 the engines block is used as committed", () => {
     const refused = unattendedEngines(found);
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.reason).toMatch(/git rev-parse failed: \S/);
+  });
+});
+
+describe("fhxb the sdk keys of a claude profile", () => {
+  test("fhxb_engines_accepts_worker_sdk_with_permissions_and_model", async () => {
+    await write("engines:\n  claude: { worker: sdk, permissions: dontAsk, model: opus }\n");
+    expect((await loadConfig(dir)).engines).toEqual({
+      claude: { worker: "sdk", permissions: "dontAsk", model: "opus" },
+    });
+    await write("engines:\n  claude:\n    worker: sdk\n    permissions: auto\n");
+    expect((await loadConfig(dir)).engines).toEqual({
+      claude: { worker: "sdk", permissions: "auto" },
+    });
+    // Both keys are optional with sdk; a step command beside them is the steps' program, as before.
+    await write("engines:\n  claude:\n    worker: sdk\n    command: [claude, -p]\n");
+    expect((await loadConfig(dir)).engines).toEqual({
+      claude: { worker: "sdk", command: ["claude", "-p"] },
+    });
+    // A value the engine does not take is named with its key.
+    const rows: [string, string][] = [
+      [
+        "engines:\n  claude: { worker: sdk, permissions: bypassPermissions }\n",
+        "engines.claude.permissions",
+      ],
+      ["engines:\n  claude: { worker: sdk, model: '' }\n", "engines.claude.model"],
+      [
+        "engines:\n  claude: { worker: sdk, model: --dangerously-skip-permissions }\n",
+        "engines.claude.model: the value begins with -",
+      ],
+    ];
+    for (const [text, said] of rows) {
+      const error = await refusal(text);
+      expect(error.code, text).toBe("CONFIG_INVALID");
+      expect(error.message, text).toContain(said);
+    }
+  });
+
+  test("fhxb_engines_refuses_permissions_without_sdk", async () => {
+    for (const worker of ["", "    worker: terminal\n", "    worker: print\n"]) {
+      const permissions = await refusal(`engines:\n  claude:\n${worker}    permissions: dontAsk\n`);
+      expect(permissions.code).toBe("CONFIG_INVALID");
+      expect(permissions.message, worker).toContain(
+        "engines.claude.permissions: only with worker: sdk",
+      );
+      const model = await refusal(`engines:\n  claude:\n${worker}    model: opus\n`);
+      expect(model.message, worker).toContain("engines.claude.model: only with worker: sdk");
+    }
+    // codex carries them only with worker: sdk, like claude.
+    const other = await refusal("engines:\n  codex:\n    permissions: auto\n");
+    expect(other.message).toContain("engines.codex.permissions: only with worker: sdk");
+  });
+});
+
+describe("fhxb codex and opencode as workers", () => {
+  test("fhxb_codex_and_opencode_are_workers_only_in_sdk_mode", async () => {
+    // codex: a worker only with worker: sdk, with its keys.
+    for (const keys of ["    worker: terminal\n", "    worker: print\n"]) {
+      const error = await refusal(`engines:\n  codex:\n${keys}`);
+      expect(error.code).toBe("CONFIG_INVALID");
+      expect(error.message, keys).toContain(
+        "engines.codex.worker: codex can be a worker only with worker: sdk",
+      );
+    }
+    for (const keys of [
+      "    terminal: {}\n",
+      "    worker: sdk\n    terminal:\n      command: [codex]\n",
+    ]) {
+      const error = await refusal(`engines:\n  codex:\n${keys}`);
+      expect(error.message, keys).toContain(
+        "engines.codex.terminal: codex can be a worker only with worker: sdk",
+      );
+    }
+    expect(onlySdkWorker("codex")).toBe("codex can be a worker only with worker: sdk");
+    await write(
+      "engines:\n  codex:\n    worker: sdk\n    permissions: auto\n    model: gpt-5.4-mini\n",
+    );
+    expect((await loadConfig(dir)).engines).toEqual({
+      codex: { worker: "sdk", permissions: "auto", model: "gpt-5.4-mini" },
+    });
+    expect(WORKER_ENGINES.codex).toEqual({
+      terminalFlags: [],
+      withoutProfile: false,
+      mechanisms: ["sdk"],
+    });
+    // A step profile named codex, with no worker key, loads as before.
+    await write("engines:\n  codex:\n    command: [codex, exec]\n");
+    expect((await loadConfig(dir)).engines).toEqual({ codex: { command: ["codex", "exec"] } });
+    // opencode: the same rule, and its model as opencode names it (provider/model).
+    for (const keys of ["    worker: terminal\n", "    worker: print\n"]) {
+      const error = await refusal(`engines:\n  opencode:\n${keys}`);
+      expect(error.message, keys).toContain(
+        "engines.opencode.worker: opencode can be a worker only with worker: sdk",
+      );
+    }
+    const terminal = await refusal("engines:\n  opencode:\n    terminal: {}\n");
+    expect(terminal.message).toContain(
+      "engines.opencode.terminal: opencode can be a worker only with worker: sdk",
+    );
+    const loose = await refusal("engines:\n  opencode:\n    model: openai/gpt-5.4-mini\n");
+    expect(loose.message).toContain("engines.opencode.model: only with worker: sdk");
+    await write(
+      "engines:\n  opencode:\n    worker: sdk\n    permissions: auto\n    model: openai/gpt-5.4-mini\n",
+    );
+    expect((await loadConfig(dir)).engines).toEqual({
+      opencode: { worker: "sdk", permissions: "auto", model: "openai/gpt-5.4-mini" },
+    });
+    expect(WORKER_ENGINES.opencode).toEqual({
+      terminalFlags: [],
+      withoutProfile: false,
+      mechanisms: ["sdk"],
+    });
+    expect(canBeWorkerEngine("opencode", {})).toBe(false);
+    expect(canBeWorkerEngine("opencode", { opencode: { worker: "sdk" } })).toBe(true);
+  });
+});
+
+describe("fhxb the sdk keys are used only as committed (T-47)", () => {
+  test("fhxb_t47_uncommitted_sdk_keys_refuse_an_unattended_start", async () => {
+    const SDK = "engines:\n  claude: { worker: sdk, permissions: dontAsk }\n";
+    const { root, store } = await project("", SDK);
+    const against = () => enginesAgainstHead({ root, storeRoot: store });
+    const unattended = async () => unattendedEngines(await against());
+    const refused = { ok: false, reason: ENGINES_ONLY_AS_COMMITTED } as const;
+    expect(await unattended()).toEqual({
+      ok: true,
+      engines: { claude: { worker: "sdk", permissions: "dontAsk" } },
+    });
+    // Each new key, changed only in the working copy, refuses a start nobody watches, and a person is shown it.
+    const edits: [string, string][] = [
+      [
+        "engines:\n  claude: { worker: sdk, permissions: auto }\n",
+        '  engines.claude.permissions: committed "dontAsk", now "auto"',
+      ],
+      [
+        "engines:\n  claude: { worker: sdk, permissions: dontAsk, model: opus }\n",
+        '  engines.claude.model: committed absent, now "opus"',
+      ],
+      [
+        "engines:\n  claude: { worker: terminal }\n",
+        '  engines.claude.worker: committed "sdk", now "terminal"',
+      ],
+    ];
+    for (const [text, line] of edits) {
+      await write(text, store);
+      expect(await unattended(), text).toEqual(refused);
+      expect(enginesQuestion(await against()), text).toContain(line);
+    }
+    // `worker: sdk` itself, added in the working copy to a committed terminal block, is refused as well.
+    git(dir, "commit", "-q", "-am", "terminal");
+    await write(SDK, store);
+    expect(await unattended()).toEqual(refused);
+    // Committed: used.
+    git(dir, "commit", "-q", "-am", "sdk");
+    expect((await unattended()).ok).toBe(true);
+
+    // A config git does not track: `worker: sdk` is honoured with the note, `permissions: auto` (more than the
+    // default lets the agent do) is not.
+    const bare = join(dir, "bare");
+    await mkdir(join(bare, ".kodel"), { recursive: true });
+    const read = gitHeadConfigReader(undefined, () => false);
+    const loose = async () =>
+      unattendedEngines(
+        await enginesAgainstHead({ root: bare, storeRoot: join(bare, ".kodel"), read }),
+      );
+    await write("engines:\n  claude: { worker: sdk, model: opus }\n", join(bare, ".kodel"));
+    const taken = await loose();
+    expect(taken.ok && taken.note).toContain("engines.claude.worker: sdk is taken from");
+    await write("engines:\n  claude: { worker: sdk, permissions: auto }\n", join(bare, ".kodel"));
+    expect(await loose()).toEqual({
+      ok: false,
+      reason:
+        "engines.claude.permissions: auto is used only as committed, and git does not track .kodel/config.yaml: commit .kodel/config.yaml to use permissions: auto",
+    });
   });
 });

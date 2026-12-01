@@ -52,7 +52,7 @@ const maskFor = (adapter, root) => (value) => {
     .replaceAll(adapter.place.dir, "/masked/run")
     .replaceAll(root, "/masked/project")
     .replace(/"a_[0-9a-z]{9}_[0-9a-z]{4}"/g, '"a_000000000_0000"')
-    .replace(/"(started|since|at|lastOutputAt)":\d+/g, (_m, k) => `"${k}":1700000000000`)
+    .replace(/"(started|since|at|lastOutputAt|ts)":\d+/g, (_m, k) => `"${k}":1700000000000`)
     .replace(/"pid":\d+/g, '"pid":4242')
     .replace(/"value":"[^"]*"/g, '"value":"MASKED"')
     .replace(/"boot":"[^"]*"/g, '"boot":"MASKED"')
@@ -79,6 +79,27 @@ const put = (name, masked) => {
   if (check) stale.push(name);
   else {
     writeFileSync(file, `${JSON.stringify(masked, null, 2)}\n`);
+    written.push(name);
+  }
+};
+/** A file of JSON lines (the feed of an sdk session): every line masked, compared line by line. */
+const putLines = (name, lines) => {
+  const file = join(out, name);
+  const golden = existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l))
+    : undefined;
+  if (
+    golden !== undefined &&
+    golden.length === lines.length &&
+    golden.every((g, i) => comparable(g) === comparable(lines[i]))
+  )
+    return;
+  if (check) stale.push(name);
+  else {
+    writeFileSync(file, lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
     written.push(name);
   }
 };
@@ -245,16 +266,167 @@ async function ptyPart() {
   }
 }
 
+/** Why the sdk part cannot be taken here (its holder binds a unix socket), or `undefined`. */
+async function sdkProblem() {
+  if (process.platform === "win32") return "sdk sessions are not supported on Windows";
+  const { createServer } = await import("node:net");
+  const dir = temp("kd-fx-probe-", existsSync("/tmp") ? "/tmp" : tmpdir());
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", (error) => resolve(`a unix socket cannot be bound here (${error.code})`));
+    server.listen(join(dir, "p.sock"), () => server.close(() => resolve(undefined)));
+  });
+}
+
+/**
+ * The records and the feed of an sdk session (`mode: sdk`, TASK-FHXB). The holder runs from source with the
+ * testkit's entry, which gives it the scripted engine adapter under every engine name: no real engine runs, and
+ * the engine's process is `sleep`. Its script makes every event the feed keeps but `log.truncated`.
+ */
+async function sdkPart() {
+  const fakeEntry = new URL("../packages/testkit/src/fake-engine-holder-entry.ts", import.meta.url)
+    .pathname;
+  const top = temp("kd-fx-", existsSync("/tmp") ? "/tmp" : tmpdir());
+  const base = join(top, "st");
+  const root = join(top, "project");
+  mkdirSync(root);
+  const adapter = new PipesSessionAdapter({
+    base,
+    root,
+    holder: { exec: process.execPath, args: [fakeEntry, "holder"] },
+    intermediate: { exec: process.execPath, args: [fakeEntry] },
+    pollMs: 50,
+  });
+  const mask = maskFor(adapter, root);
+  const read = (id, file) => JSON.parse(readFileSync(join(adapter.place.dir, id, file), "utf8"));
+  const conversation = "00000000-0000-4000-8000-000000000000";
+  // A token of the shape the redaction knows, made here so that no secret is in this file.
+  const token = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+  const script = {
+    engineVersion: "1.0.0",
+    capabilities: { usageLimits: true },
+    turns: [
+      {
+        steps: [
+          { kind: "kodel", name: "pipeline_next_step", summary: "run r_000000000_0000" },
+          { kind: "permission", name: "Bash", detail: "kodel gate approve r_000000000_0000" },
+          { kind: "message", text: `The plan is written: ${token} stays out.` },
+          {
+            kind: "usage",
+            windows: [
+              { name: "five_hour", used: 0.25, resets_at: 1700018000000 },
+              { name: "seven_day", used: 0.1 },
+            ],
+          },
+        ],
+        cost: 0.42,
+        tokens: { input: 1200, output: 310, cache_read: 800 },
+      },
+      {
+        steps: [
+          { kind: "tool", name: "Read", id: "tool_2_0", summary: "plan.md" },
+          { kind: "error", message: "the engine went away" },
+          { kind: "exit", code: 0 },
+        ],
+      },
+    ],
+  };
+  const sdkSpec = (over = {}) => ({
+    argv: ["sleep", "600"],
+    cwd: root,
+    mode: "sdk",
+    timeoutMs: 120000,
+    env: { FAKE_ENGINE_SCRIPT: JSON.stringify(script) },
+    agent: { engine: "claude", session: conversation },
+    sdk: {
+      engine: "claude",
+      permissions: "dontAsk",
+      model: "opus",
+      prompt: "Drive the run",
+      session: conversation,
+    },
+    ...over,
+  });
+  // The feed appears with the holder's first event: until then there is none.
+  const feedOf = (id) =>
+    (existsSync(join(adapter.place.dir, id, "events.jsonl"))
+      ? readFileSync(join(adapter.place.dir, id, "events.jsonl"), "utf8")
+      : ""
+    )
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l));
+  const turns = async (id, n) => {
+    for (let i = 0; i < 200; i++) {
+      if (feedOf(id).filter((e) => e.type === "turn.completed").length >= n) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`the sdk session ${id} did not finish turn ${n}`);
+  };
+  try {
+    // A session that runs, then a person's message, and the engine ends by itself.
+    const live = await adapter.start(sdkSpec({ name: "fixture-sdk" }));
+    // read at once: the record names the socket, and no turn event has been written into it yet
+    put("session-sdk.json", mask(read(live.id, "session.json")));
+    put("status-running-sdk.json", mask(read(live.id, "status.json")));
+    await turns(live.id, 1);
+    await adapter.send(live.id, "go on");
+    await adapter.wait(live.id, { timeoutMs: 15000 });
+    put("status-exited-sdk.json", mask(read(live.id, "status.json")));
+    putLines("events-sdk.jsonl", feedOf(live.id).map(mask));
+
+    // A session a person stopped after its first turn.
+    const stopped = await adapter.start(sdkSpec());
+    await turns(stopped.id, 1);
+    await adapter.stop(stopped.id);
+    put("status-stopped-sdk.json", mask(read(stopped.id, "status.json")));
+
+    // An engine that names its conversation itself (as codex does): the holder writes the id once.
+    const observed = await adapter.start(
+      sdkSpec({
+        env: {
+          FAKE_ENGINE_SCRIPT: JSON.stringify({
+            observed: true,
+            nativeId: "thread-00000000",
+            readyMs: 200,
+          }),
+        },
+        agent: { engine: "codex" },
+        sdk: { engine: "codex", permissions: "dontAsk", prompt: "Drive the run" },
+      }),
+    );
+    await turns(observed.id, 1);
+    put("agent-observed.json", mask(read(observed.id, "agent.json")));
+  } finally {
+    for (const row of await adapter.list().catch(() => [])) {
+      if (row.status.state === "running" || row.status.state === "starting")
+        await adapter.stop(row.id).catch(() => {});
+    }
+  }
+}
+
 mkdirSync(out, { recursive: true });
 let skipped;
+let sdkSkipped;
 try {
   await pipesPart();
+  sdkSkipped = await sdkProblem();
+  if (sdkSkipped === undefined) await sdkPart();
   skipped = ptyProblem();
   if (skipped === undefined) await ptyPart();
 } finally {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
 }
 
+if (sdkSkipped !== undefined) {
+  console.log(
+    `the sdk part (*-sdk.json, events-sdk.jsonl, agent-observed.json) was skipped: ${sdkSkipped}`,
+  );
+  if (required) {
+    console.error("KODEL_REQUIRE_PTY=1: a skip is a failure");
+    process.exit(1);
+  }
+}
 if (skipped !== undefined) {
   console.log(`the terminal part (*-pty.json) was skipped: ${skipped}`);
   if (required) {

@@ -1,0 +1,8 @@
+{"kodel_sent":{"id":4,"method":"turn/start","params":{"threadId":"00000000-0000-4000-8000-000000000002","input":[{"type":"text","text":"Say hello.","text_elements":[]}],"cwd":"/work/project","approvalPolicy":"never","sandboxPolicy":{"type":"workspaceWrite","writableRoots":[],"networkAccess":true,"excludeTmpdirEnvVar":false,"excludeSlashTmp":true}}}}
+{"id":4,"result":{"turn":{"id":"00000000-0000-4000-8000-000000000003"}}}
+{"method":"turn/started","params":{"threadId":"00000000-0000-4000-8000-000000000002","turn":{"id":"00000000-0000-4000-8000-000000000003","items":[],"status":"inProgress","error":null}}}
+{"method":"thread/futureFeature/updated","params":{"threadId":"00000000-0000-4000-8000-000000000002","value":1}}
+{"method":"item/completed","params":
+{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_01","text":"Hello.","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"00000000-0000-4000-8000-000000000002","turnId":"00000000-0000-4000-8000-000000000003"}}
+{"method":"item/tool/call","id":7,"params":{"threadId":"00000000-0000-4000-8000-000000000002","turnId":"00000000-0000-4000-8000-000000000003","callId":"call_01","tool":"lookup","arguments":{}}}
+{"method":"turn/completed","params":{"threadId":"00000000-0000-4000-8000-000000000002","turn":{"id":"00000000-0000-4000-8000-000000000003","items":[],"status":"completed","error":null}}}

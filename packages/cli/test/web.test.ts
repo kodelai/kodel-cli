@@ -12,7 +12,7 @@ import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
 import { runCli } from "../src/cli";
 import { createDecisionTools } from "../src/tui/decide";
 import { clientAddress } from "../src/web/address";
-import { demoApi, projectApi } from "../src/web/command";
+import { demoApi, PAIRING_SCOPE, projectApi, serveWeb } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import {
   COOKIE,
@@ -562,6 +562,51 @@ describe("commands", () => {
     const shown = await cli(true, "web", "pair");
     expect(shown.code).toBe(0);
     expect(shown.out).toContain("#pair=");
+  });
+
+  test("fhxb_web_at_a_terminal_always_offers_a_new_pairing", async () => {
+    const base = join(dir, "state");
+    const store = new DeviceStore(join(base, "web"));
+    const serve = async (interactive: boolean) => {
+      let out = "";
+      let stop = () => {};
+      const first = new Promise<void>((resolve) => {
+        stop = resolve;
+      });
+      const serving = serveWeb(
+        {
+          out: (t) => {
+            out += t;
+          },
+          err: () => {},
+          interactive,
+        },
+        {
+          api: await demoApi(Date.now()),
+          base,
+          host: "127.0.0.1",
+          port: 0,
+          signals: { first, second: new Promise<void>(() => {}) },
+        },
+      );
+      // The server has printed what it prints at its start once it says how to stop it.
+      while (!out.includes("Ctrl-C stops the server.")) await new Promise((r) => setTimeout(r, 10));
+      stop();
+      await serving;
+      return out;
+    };
+    const none = await serve(true);
+    expect(none).toContain("#pair=");
+    expect(none).toContain(PAIRING_SCOPE);
+    await store.redeemPairing((await store.createPairing()).code, "phone");
+    // A device is paired already: a new one is still offered a code, at the terminal only.
+    const one = await serve(true);
+    expect(one).toContain("1 device(s) paired.");
+    expect(one).toContain("#pair=");
+    expect(one).toContain(PAIRING_SCOPE);
+    expect(PAIRING_SCOPE).toContain("this machine");
+    const unattended = await serve(false);
+    expect(unattended).not.toContain("#pair=");
   });
 
   test("t44_revoke_is_for_a_person", async () => {

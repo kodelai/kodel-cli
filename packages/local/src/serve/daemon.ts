@@ -56,6 +56,7 @@ import {
 } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig, type ProjectConfig } from "../config";
+import { DEFAULT_WORKER_ENGINE } from "../engines";
 import type { RunSummary } from "../pipeline-host";
 import type { RunMeta } from "../store";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
@@ -129,12 +130,20 @@ export interface ServeLauncherPort {
     worktreesDir?: string;
     /** Nobody watches the daemon's starts: what would stop at a question is refused. */
     unattended?: boolean;
+    /** The engine of the agents asked about; claude without it. */
+    engine?: string;
+    /** The places in `serve.start` of the rules that start this engine: each must name it as committed. */
+    rules?: readonly number[];
   }): Promise<{ ok: true; note?: string } | { ok: false; reason: string }>;
   /** Starts the first session of a run (`kw-<run>`); throws with the reason. */
   start(input: {
     runId: string;
     workdir: string;
     title: string;
+    /** The engine of the agent: the rule's; claude without it. */
+    engine?: string;
+    /** The place in `serve.start` of the rule the engine is taken from: it is used only as committed. */
+    rule?: number;
     /** Who started the run, as a kind; the daemon gives none (its starts have no origin). */
     startedBy?: Started;
   }): Promise<{ name: string }>;
@@ -413,8 +422,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   let baseBuild: string | undefined;
   let lastCycleAt: number | undefined;
   let quietFrom = deps.quietFrom ?? started;
+  /** `key`: the engines asked about and their rules; a change of the rules asks again at once. */
   let preflight:
-    | { at: number; result: { ok: true; note?: string } | { ok: false; reason: string } }
+    | {
+        at: number;
+        key: string;
+        result: { ok: true; note?: string } | { ok: false; reason: string };
+      }
     | undefined;
   /** Lines said once per change of a condition outside the plan (idle, a failed write, a start's environment). */
   const said = new Map<string, string>();
@@ -476,18 +490,36 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         reason: `the pipeline ${missing.pipeline} does not load; nothing is started`,
       };
     }
+    // Every engine the rules start, each with its rules: one that cannot start holds every start back, as a
+    // pipeline that does not load does.
+    const engines = new Map<string, number[]>();
+    for (const [n, rule] of start.entries()) {
+      const engine = rule.engine ?? DEFAULT_WORKER_ENGINE;
+      engines.set(engine, [...(engines.get(engine) ?? []), n]);
+    }
+    const key = JSON.stringify([...engines]);
     const at = now();
-    if (preflight === undefined || at - preflight.at >= PREFLIGHT_TTL_MS) {
-      preflight = {
-        at,
-        result: await deps.launcher.preflight({
+    if (preflight === undefined || preflight.key !== key || at - preflight.at >= PREFLIGHT_TTL_MS) {
+      let result: { ok: true; note?: string } | { ok: false; reason: string } = { ok: true };
+      const notes: string[] = [];
+      for (const [engine, rules] of engines) {
+        const one = await deps.launcher.preflight({
           dialog: config.decisions.dialog,
           taskLink: true,
           pipelines: listed.pipelines.length,
           worktreesDir: resolve(deps.root, config.worktree.dir),
           unattended: true,
-        }),
-      };
+          ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
+          rules,
+        });
+        if (!one.ok) {
+          result = one;
+          break;
+        }
+        if (one.note !== undefined && !notes.includes(one.note)) notes.push(one.note);
+      }
+      if (result.ok && notes.length > 0) result = { ok: true, note: notes.join("; ") };
+      preflight = { at, key, result };
     }
     // What the launcher only remarks on (a config git does not track, a trust it cannot tell): said once.
     sayOnChange("preflight-note", preflight.result.ok ? preflight.result.note : undefined);
@@ -848,6 +880,15 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           );
           return;
         }
+        const engine = rule.engine ?? DEFAULT_WORKER_ENGINE;
+        if (engine !== (action.engine ?? DEFAULT_WORKER_ENGINE)) {
+          takeBack();
+          sayOnChange(
+            `start:${key}`,
+            `not started: ${key}: the rule that matches it now names engine ${engine}`,
+          );
+          return;
+        }
         const admitted = admitStart({
           task: view,
           runs,
@@ -894,7 +935,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         memory.mine.push(runId);
         const workdir = outcome.workdir?.path ?? deps.root;
         try {
-          const { name } = await deps.launcher.start({ runId, workdir, title: task.title });
+          const { name } = await deps.launcher.start({
+            runId,
+            workdir,
+            title: task.title,
+            ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
+            rule: config.serve.start.indexOf(rule),
+          });
           say(`started: ${key}: run ${runId} (agent ${name})`);
           const declined = (view.dependencies ?? []).filter((d) => d.state === "declined");
           if (declined.length > 0) {

@@ -3,9 +3,15 @@
  * everything that is one agent's: its argv in a terminal and as a print process, how its conversation is
  * named and resumed, how it is pointed at its kodel server, its tool lists, and what the spike showed of
  * it. The launcher and the commands reach an agent through `agentProfile(name)` only, so another agent is
- * another entry and no branch. One entry today: `claude` (`claude-worker.ts`).
+ * another entry and no branch: `claude` (`claude-worker.ts`), and `codex` (`codex-worker.ts`) and `opencode`
+ * (`opencode-worker.ts`), each a worker by `worker: sdk` only.
  */
-import type { WorkerMechanism, WorkerSettings } from "@kodel-ai/local";
+import {
+  DEFAULT_WORKER_ENGINE,
+  type WorkerMechanism,
+  type WorkerPermissions,
+  type WorkerSettings,
+} from "@kodel-ai/local";
 import type { RedactRule } from "@kodel-ai/pipeline-core";
 import type { DigestOptions } from "./claude-stream";
 import {
@@ -16,6 +22,8 @@ import {
   type TrustAnswer,
   type WorkerRecord,
 } from "./claude-worker";
+import { codexProfile } from "./codex-worker";
+import { opencodeProfile } from "./opencode-worker";
 import type { WorkerDecision } from "./worker-launcher";
 
 /**
@@ -39,6 +47,7 @@ export const terminalRefusal = (reason: string): string =>
 
 export interface ProfileWorkerArgv {
   mechanism: WorkerMechanism;
+  /** Last in a terminal argv, after `-p` in a print one; an sdk worker gets it over its input, never in its argv. */
   prompt: string;
   mcpConfig: string;
   allowed: readonly string[];
@@ -49,6 +58,10 @@ export interface ProfileWorkerArgv {
   resume?: string;
   /** `terminal.command` of the profile's config, for a terminal worker: the program and the flags the person added. */
   command?: readonly string[];
+  /** `permissions` of the config: only an sdk worker takes it (`dontAsk` when absent). */
+  permissions?: WorkerPermissions;
+  /** `model` of the config: only an sdk worker takes it. */
+  model?: string;
 }
 
 export interface ProfileSessionArgv {
@@ -72,6 +85,28 @@ export interface AgentProfile {
   readonly idleWrites: boolean;
   /** Whether a conversation made by one mechanism is continued by the other. */
   readonly resumeAcrossModes: boolean;
+  /** The mechanisms it can be a worker by (`worker:`); a profile with one continues every conversation by it. */
+  readonly mechanisms: readonly WorkerMechanism[];
+  /**
+   * The engine names a new conversation itself (codex's thread): the starter writes no id, and the holder writes the
+   * one the engine named (`source: observed`). Otherwise the launcher chooses it.
+   */
+  readonly namesConversation?: boolean;
+  /** The id of a new conversation the launcher chooses, from a fresh uuid (the uuid itself when absent). */
+  conversationId?(uuid: string): string;
+  /** The commands a person runs to see whether it is signed in, and to sign in. */
+  readonly auth: { readonly status: string; readonly login: string };
+  /**
+   * An engine that cannot say whether it is signed in: `kodel agent doctor` shows its sign-in row as unknown with these
+   * words, and runs no probe.
+   */
+  readonly signIn?: { readonly value: string; readonly fix: string };
+  /** What `kodel agent doctor` says this engine leaves open, a row each (always unknown: it judges nothing). */
+  readonly gaps?: readonly {
+    readonly check: string;
+    readonly value: string;
+    readonly fix: string;
+  }[];
   /** How it waits for the person: it starts the wait command in the background and ends its turn. */
   readonly wait: "background";
 
@@ -111,16 +146,49 @@ export interface AgentProfile {
     environment: Record<string, string | undefined>,
     readText: (path: string) => Promise<string | undefined>,
   ): Promise<TrustAnswer>;
+  /**
+   * What `kodel agent attach` says of an sdk session of this agent, which has no terminal: how a person takes the
+   * conversation over. `session` is the id of the conversation, `workdir` the folder it runs in.
+   */
+  attachHint(input: { name: string; session?: string; workdir?: string }): string;
   /** A few lines of what a print worker did, from the tail of its output. */
   digest(tail: string, options?: DigestOptions): string[];
 }
 
-export const AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = { claude: claudeProfile };
+export const AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
+  claude: claudeProfile,
+  codex: codexProfile,
+  opencode: opencodeProfile,
+};
 
 /** The profile of an agent by name; nothing for a name that has no entry. */
 export function agentProfile(name: string): AgentProfile | undefined {
   return Object.hasOwn(AGENT_PROFILES, name) ? AGENT_PROFILES[name] : undefined;
 }
+
+/**
+ * The engines a new agent of a run can be started with under this `engines` block: every profile of the table whose
+ * mechanism (the block's `worker:`, else the default) is one of its own, the default engine first. An engine that is a
+ * worker only by `worker: sdk` is offered only where its profile says so.
+ */
+export function workerEngines(
+  engines: Readonly<Record<string, WorkerSettings>>,
+  profiles: Readonly<Record<string, AgentProfile>> = AGENT_PROFILES,
+): string[] {
+  const usable = Object.values(profiles)
+    .filter((p) => p.mechanisms.includes(workerMechanismOf(settingsFor(engines, p.name))))
+    .map((p) => p.name);
+  return [
+    ...usable.filter((name) => name === DEFAULT_WORKER_ENGINE),
+    ...usable.filter((name) => name !== DEFAULT_WORKER_ENGINE).sort(),
+  ];
+}
+
+/** The settings of one engine in an `engines` block, or nothing. */
+export const settingsFor = (
+  engines: Readonly<Record<string, WorkerSettings>>,
+  name: string,
+): WorkerSettings | undefined => (Object.hasOwn(engines, name) ? engines[name] : undefined);
 
 /** How the workers of this project are started: the profile's `worker:` key, else the default. */
 export function workerMechanismOf(settings: WorkerSettings | undefined): WorkerMechanism {

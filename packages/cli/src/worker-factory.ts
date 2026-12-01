@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  committedRuleEngines,
   enginesAgainstHead,
   loadMcpRoles,
   openTaskService,
@@ -86,6 +87,8 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     engines:
       input.engines ??
       (async () => unattendedEngines(await enginesAgainstHead({ root, storeRoot: input.dataDir }))),
+    // The engine a `serve.start` rule names is held to the commit as well (only the engine: R-4).
+    ruleEngines: () => committedRuleEngines({ root, storeRoot: input.dataDir }),
     terminalSize: () => terminalSizeOf(process.stdout),
   });
 }
@@ -107,7 +110,10 @@ export function serveWorkerOf(status: WorkerStatus): ServeWorkerView {
     ...(status.lastOutputAt === undefined ? {} : { lastOutputAt: status.lastOutputAt }),
     ...(status.stopped === true ? { stopped: true } : {}),
     ...(status.childAlive === true ? { childAlive: true } : {}),
-    ...(status.terminal === true ? { terminal: true } : {}),
+    // The rule's `terminal` is "stays alive at a wait": a terminal of its own, or an sdk session.
+    ...(status.staysAtWait === true || status.terminal === true ? { terminal: true } : {}),
+    // A person attaches only to a terminal of its own; an sdk or print worker is read in its logs.
+    ...(status.state === "unknown" ? {} : { look: status.terminal === true ? "attach" : "logs" }),
     ...(status.endedBy === undefined ? {} : { endedBy: status.endedBy }),
     ...(status.idleWrites === true ? { idleWrites: true } : {}),
     ...(status.groupUnread === true ? { groupUnread: true } : {}),

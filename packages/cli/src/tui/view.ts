@@ -146,9 +146,11 @@ import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "./tasks-load";
 import {
   endedWord,
   NOT_GONE_ON_LINE,
+  NOT_GONE_ON_SDK_LINE,
   type ResumeOffer,
   resumeOffer,
   STALLED_LINE,
+  STALLED_SDK_LINE,
   WAITS_WITH_YOU_LINE,
 } from "./worker-resume";
 
@@ -276,6 +278,10 @@ export interface StartQuestion {
   seq: number;
   /** The pipelines that load, once the loop answered; one is asked with `y`, several with a digit. */
   pipelines?: string[];
+  /** The engines that can be a worker here, when more than one can: asked with a digit after the pipeline. */
+  engines?: string[];
+  /** The pipeline the person chose, while the engine is asked. */
+  pipeline?: string;
   /** The task's links would hold it back from `kodel serve` (T-45): one more line of the question. */
   warning?: string;
   /** What the preflight tells the person once though the start may go on (a folder whose trust is not known). */
@@ -378,7 +384,7 @@ export type Effect =
   /** `s` on a task: the loop runs the preflight and lists the pipelines, then answers with `withStartReady`. */
   | { type: "prepare_start"; key: string; seq: number }
   /** The person confirmed: a run for the task and a background agent for the run. A person's act, never an agent's. */
-  | { type: "start_task"; key: string; pipeline: string; seq: number }
+  | { type: "start_task"; key: string; pipeline: string; seq: number; engine?: string }
   /** The person confirmed: the agent of the run goes on after their decision at journal line `seq`. */
   | { type: "resume_worker"; runId: string; seq: number }
   /** The person typed a reason and confirmed: the run ends for good. A person's act, never an agent's. */
@@ -734,6 +740,7 @@ export function withStartReady(
   pipelines: string[],
   warning?: string,
   note?: string,
+  engines?: string[],
 ): Model {
   if (m.start === null || m.start.seq !== seq || m.start.key !== key) return m;
   const { [key]: _was, ...startRefused } = m.startRefused;
@@ -743,6 +750,7 @@ export function withStartReady(
     askedAt: m.now,
     ...(warning === undefined ? {} : { warning }),
     ...(note === undefined || note === "" ? {} : { note }),
+    ...(engines === undefined || engines.length < 2 ? {} : { engines }),
   };
   return { ...m, start, startRefused, notice: "" };
 }
@@ -878,6 +886,13 @@ function openKey(m: Model): Model {
   const w = m.workers[s.id];
   if (w === undefined) return { ...m, notice: "Nothing to open: no agent of kodel on this run." };
   const name = plain(w.name);
+  if (w.mode === "sdk") {
+    // D-13: the card shows its feed; nothing here types into it or controls it.
+    return {
+      ...m,
+      notice: `Nothing to open: ${name} has no terminal (worker: sdk): kodel agent logs ${name}`,
+    };
+  }
   if (w.terminal !== true) {
     return {
       ...m,
@@ -925,8 +940,9 @@ function startQuestionKey(m: Model, key: string, alone: boolean, size: Size): Mo
   const q = m.start;
   if (q === null) return m;
   const cancelled: Model = { ...m, start: null, notice: "Cancelled." };
-  if (q.pipelines === undefined) return cancelled;
-  const offered = q.pipelines.slice(0, PICKER_MAX);
+  const offer = offerOf(q);
+  if (offer === undefined) return cancelled;
+  const offered = offer.items;
   const chosen =
     offered.length === 1
       ? key === "y"
@@ -943,16 +959,41 @@ function startQuestionKey(m: Model, key: string, alone: boolean, size: Size): Mo
       return { ...m, notice: `The question is not all visible: ${MAKE_TALLER}.` };
     }
   } else if (Number(key) > window.shown) {
-    return { ...m, notice: `Pipeline ${key} is not visible: ${MAKE_TALLER}.` };
+    const noun = offer.noun === "pipeline" ? "Pipeline" : "Engine";
+    return { ...m, notice: `${noun} ${key} is not visible: ${MAKE_TALLER}.` };
   }
   if (m.now - (q.askedAt ?? m.now) < COMMENT_GUARD_MS) return { ...m, notice: WAIT_FOR_Y };
+  // The pipeline is chosen: where more than one engine can be the agent, the engine is asked next, with its guard.
+  if (offer.noun === "pipeline" && q.engines !== undefined) {
+    return { ...m, start: { ...q, pipeline: chosen, askedAt: m.now }, notice: "" };
+  }
+  const pipeline = offer.noun === "engine" ? (q.pipeline ?? chosen) : chosen;
+  const engine = offer.noun === "engine" ? chosen : undefined;
   return {
     ...m,
     start: null,
     starting: { ...m.starting, [q.key]: true },
     notice: `Starting ${q.key}…`,
-    effects: [...m.effects, { type: "start_task", key: q.key, pipeline: chosen, seq: q.seq }],
+    effects: [
+      ...m.effects,
+      {
+        type: "start_task",
+        key: q.key,
+        pipeline,
+        seq: q.seq,
+        ...(engine === undefined ? {} : { engine }),
+      },
+    ],
   };
+}
+
+/** What the start question offers now: the pipelines, then (where several can be the agent) the engines. */
+function offerOf(q: StartQuestion): { items: string[]; noun: "pipeline" | "engine" } | undefined {
+  if (q.pipelines === undefined) return undefined;
+  if (q.pipeline !== undefined && q.engines !== undefined) {
+    return { items: q.engines.slice(0, PICKER_MAX), noun: "engine" };
+  }
+  return { items: q.pipelines.slice(0, PICKER_MAX), noun: "pipeline" };
 }
 
 /**
@@ -1007,8 +1048,12 @@ function workerTag(m: Model, s: Session): string | undefined {
   if (isServeResumesLine(offer?.line)) return `${WORKER_MARK} serve resumes`;
   if (offer?.line === "agent waiting for you") return `${WORKER_MARK} for you`;
   if (offer?.line === WAITS_WITH_YOU_LINE) return `${WORKER_MARK} with you`;
-  if (offer?.line === STALLED_LINE) return `${WORKER_MARK} stalled`;
-  if (offer?.line === NOT_GONE_ON_LINE) return `${WORKER_MARK} not moving`;
+  if (offer?.line === STALLED_LINE || offer?.line === STALLED_SDK_LINE) {
+    return `${WORKER_MARK} stalled`;
+  }
+  if (offer?.line === NOT_GONE_ON_LINE || offer?.line === NOT_GONE_ON_SDK_LINE) {
+    return `${WORKER_MARK} not moving`;
+  }
   if (w.state === "killed")
     return `${WORKER_MARK} ${w.label.startsWith("stopped") ? "stopped" : "killed"}`;
   return `${WORKER_MARK} ${w.state}`;
@@ -1017,7 +1062,14 @@ function workerTag(m: Model, s: Session): string | undefined {
 function workerStyle(m: Model, s: Session, line: string): string {
   if (m.offers[s.id]?.offer !== undefined) return bold(green(line));
   if (line === "agent waiting for you") return yellow(line);
-  if (line === STALLED_LINE || line === NOT_GONE_ON_LINE) return yellow(line);
+  if (
+    line === STALLED_LINE ||
+    line === NOT_GONE_ON_LINE ||
+    line === STALLED_SDK_LINE ||
+    line === NOT_GONE_ON_SDK_LINE
+  ) {
+    return yellow(line);
+  }
   if (line === WAITS_WITH_YOU_LINE) return cyan(line);
   if (
     line.startsWith("agent starting") ||
@@ -1420,7 +1472,10 @@ function startWindowOf(m: Model, q: StartQuestion, cols: number, height: number)
     );
     return { modal, shown: 0 };
   }
-  const offered = q.pipelines.slice(0, PICKER_MAX);
+  const offer = offerOf(q) ?? { items: q.pipelines.slice(0, PICKER_MAX), noun: "pipeline" };
+  const offered = offer.items;
+  const all = offer.noun === "engine" ? (q.engines ?? []) : q.pipelines;
+  const choose = `choose ${offer.noun === "engine" ? "an engine" : "a pipeline"}`;
   const content: string[] = [];
   const buttons: { key: string; text: string }[] = [];
   let keys: string;
@@ -1437,8 +1492,12 @@ function startWindowOf(m: Model, q: StartQuestion, cols: number, height: number)
     keys = `y start · ${CANCEL_WORDS}`;
     buttons.push({ key: "y", text: "[y Start]" });
   } else {
-    const more = q.pipelines.length - offered.length;
-    content.push(...warning, ...wrap(bold(`Start ${q.key} in a background agent with:`)));
+    const more = all.length - offered.length;
+    const asked =
+      offer.noun === "engine"
+        ? `Start ${q.key} (pipeline ${q.pipeline ?? ""}) in a background agent of:`
+        : `Start ${q.key} in a background agent with:`;
+    content.push(...warning, ...wrap(bold(asked)));
     firstRow = content.length;
     for (const [i, p] of offered.entries()) {
       content.push(`  ${bold(String(i + 1))} ${clip(p, inner - 4)}`);
@@ -1447,7 +1506,7 @@ function startWindowOf(m: Model, q: StartQuestion, cols: number, height: number)
     if (more > 0) content.push(dim(`  ${more} more are not offered here`));
     content.push(dim(named));
     if (q.note !== undefined) content.push(...wrap(yellow(plain(q.note))));
-    keys = `${pickerDigits(offered.length)} choose a pipeline · ${CANCEL_WORDS}`;
+    keys = `${pickerDigits(offered.length)} ${choose} · ${CANCEL_WORDS}`;
   }
   buttons.push({ key: "escape", text: "[Esc Cancel]" });
   const box = (footer: string) =>
@@ -1472,8 +1531,8 @@ function startWindowOf(m: Model, q: StartQuestion, cols: number, height: number)
   if (picker && shown < offered.length) {
     modal = box(
       shown > 0
-        ? `${pickerDigits(shown)} choose a pipeline · ${CANCEL_WORDS}`
-        : `${MAKE_TALLER} to choose a pipeline · ${CANCEL_WORDS}`,
+        ? `${pickerDigits(shown)} ${choose} · ${CANCEL_WORDS}`
+        : `${MAKE_TALLER} to ${choose} · ${CANCEL_WORDS}`,
     );
   }
   return { modal, shown };
@@ -3372,13 +3431,14 @@ function taskInputLine(input: TaskInput, cols: number, notice = ""): string {
  */
 function startLine(m: Model, q: StartQuestion, cols: number, height: number, notice = ""): string {
   if (notice !== "") return yellow(notice);
-  if (q.pipelines === undefined) return `${dim("Checking…")}   ${bold("Esc")} cancel`;
-  const offered = q.pipelines.slice(0, PICKER_MAX);
+  const offer = offerOf(q);
+  if (offer === undefined) return `${dim("Checking…")}   ${bold("Esc")} cancel`;
+  const offered = offer.items;
   if (offered.length === 1) return `${bold("y")} start   ${bold("Esc")} cancel`;
   const { shown } = startWindowOf(m, q, cols, height);
   // No row of the picker fits: no digit is offered, and the line fits the narrowest terminal (40 columns).
   if (shown === 0) return `${bold(MAKE_TALLER)}   ${bold("Esc")} cancel`;
-  return `${bold(pickerDigits(shown))} choose a pipeline   ${bold("Esc")} cancel`;
+  return `${bold(pickerDigits(shown))} choose ${offer.noun === "engine" ? "an engine" : "a pipeline"}   ${bold("Esc")} cancel`;
 }
 
 /** The bottom line while the resume question is in its window. */

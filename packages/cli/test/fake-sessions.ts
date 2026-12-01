@@ -53,7 +53,14 @@ export class FakeSessions implements AgentSessions {
   private reads = 0;
 
   capabilities(): SessionCapabilities {
-    return { pty: true, send: false, attach: true, lastOutputAt: false, streams: false };
+    return {
+      pty: true,
+      send: false,
+      attach: true,
+      lastOutputAt: false,
+      streams: false,
+      sdk: false,
+    };
   }
 
   /** Adds a row as a listing would show it. */

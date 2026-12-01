@@ -1,5 +1,30 @@
 import { describe, expect, test } from "bun:test";
-import { agentEnv, agentUsageOf, comparableSum, responsesOf, windowUsage } from "./harness";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import {
+  createSessionWorkerLauncher,
+  execChild,
+  findOnPath,
+} from "../../packages/cli/src/worker-launcher-session";
+import { PipesSessionAdapter } from "../../packages/local/src";
+import { writeFakeClaudeStream } from "../../packages/testkit/src";
+import {
+  agentEngines,
+  agentEnv,
+  agentUsageOf,
+  comparableSum,
+  engineBinOf,
+  engineBinVariable,
+  engineLine,
+  engineUnderTest,
+  responsesOf,
+  sessionEnvOf,
+  usageLimitOf,
+  windowUsage,
+} from "./harness";
 
 describe("the environment the agent under test gets", () => {
   test("carries nothing that could start these scenarios again inside the sandbox", () => {
@@ -143,5 +168,105 @@ describe("the agent's own account of the responses of a turn", () => {
       cacheRead: 400,
       cacheWrite: 40,
     });
+  });
+});
+
+describe("the engine under test comes from outside (TASK-FHXB, D-8)", () => {
+  /** A fake `claude` of a version, in a folder of its own, under a name that is not the engine's. */
+  const fakeAt = (root: string, version: string) =>
+    writeFakeClaudeStream({ dir: join(root, `v${version}`), name: "some-claude", version }).program;
+
+  test("fhxb_engine_binary_and_version_come_from_outside", async () => {
+    const root = mkdtempSync(join(tmpdir(), "kd-engine-bin-"));
+    try {
+      const old = fakeAt(root, "0.0.1");
+      const young = fakeAt(root, "99.0.0");
+      for (const [program, version] of [
+        [old, "0.0.1"],
+        [young, "99.0.0"],
+      ] as const) {
+        const binDir = join(root, `bin-${version}`);
+        const given = { PATH: process.env.PATH, [engineBinVariable("claude")]: program };
+        const found = engineUnderTest("claude", binDir, given);
+        // The given program, placed under the engine's own name, with the version it printed.
+        expect(found).toMatchObject({ ok: true, engine: "claude", bin: program, version });
+        expect(engineLine(found)).toBe(`engine under test: claude ${version} (${program})`);
+        const environment = sessionEnvOf(binDir, { PATH: process.env.PATH, HOME: root });
+        // kodel finds the engine by its name on the session's PATH: that is the given program.
+        expect(await findOnPath("claude", environment)).toBe(join(binDir, "claude"));
+        const asked = spawnSync("claude", ["--version"], { encoding: "utf8", env: environment });
+        expect(asked.stdout).toContain(version);
+
+        // A start of an sdk worker is neither refused nor warned of, whatever the version.
+        const env = Object.fromEntries(
+          Object.entries(environment).filter((p): p is [string, string] => p[1] !== undefined),
+        );
+        const launcher = createSessionWorkerLauncher({
+          adapter: new PipesSessionAdapter({
+            base: join(root, "state"),
+            root,
+            holder: { exec: "node", args: ["kodel.js", "session-holder", "holder"] },
+            intermediate: { exec: "node", args: ["kodel.js", "session-holder"] },
+          }),
+          self: { exec: "node", args: ["kodel.js"] },
+          root,
+          stateBase: join(root, "state"),
+          environment,
+          rules: [],
+          servedTools: ["pipeline_next_step", "pipeline_complete_step"],
+          which: (name) => findOnPath(name, environment),
+          exec: (file, args, options) => execChild(file, args, { ...options, env }),
+          platform: process.platform === "win32" ? "linux" : process.platform,
+          clock: Date.now,
+          uuid: () => randomUUID(),
+          engines: async () => ({ ok: true, engines: { claude: { worker: "sdk" } } }),
+          ptyProbe: () => ({ ok: false, reason: "an sdk worker needs no terminal" }),
+        });
+        expect(
+          await launcher.preflight({ dialog: false, taskLink: false, noTask: true, pipelines: 1 }),
+        ).toEqual({ ok: true });
+      }
+
+      // Without the variable, the engine's own name on PATH.
+      const bare = engineUnderTest("claude", join(root, "bin-bare"), {
+        PATH: [join(root, "v99.0.0"), process.env.PATH].join(delimiter),
+        [engineBinVariable("claude")]: "some-claude",
+      });
+      expect(bare).toMatchObject({ ok: true, version: "99.0.0", program: young });
+      // A program that is not there is a reason to skip, said as such.
+      const missing = engineUnderTest("claude", join(root, "bin-missing"), {
+        PATH: "",
+        [engineBinVariable("claude")]: join(root, "nope"),
+      });
+      expect(missing).toMatchObject({ ok: false });
+      expect(engineLine(missing)).toContain("skipped: claude is not here");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("fhxb_engines_of_the_scenarios_come_from_the_environment", () => {
+    expect(agentEngines({})).toEqual(["claude"]);
+    expect(agentEngines({ KODEL_AGENT_ENGINES: "claude, codex,,opencode,claude" })).toEqual([
+      "claude",
+      "codex",
+      "opencode",
+    ]);
+    expect(engineBinVariable("opencode")).toBe("KODEL_AGENT_OPENCODE_BIN");
+    expect(engineBinOf("codex", {})).toBe("codex");
+    expect(engineBinOf("codex", { KODEL_AGENT_CODEX_BIN: "/x/codex" })).toBe("/x/codex");
+  });
+
+  test("fhxb_a_used_up_subscription_is_seen_in_the_feed", () => {
+    expect(
+      usageLimitOf([{ type: "usage.limits", windows: [{ name: "five_hour", used: 0.4 }] }]),
+    ).toBe(undefined);
+    expect(
+      usageLimitOf([{ type: "usage.limits", windows: [{ name: "five_hour", used: 1 }] }]),
+    ).toBe("the five_hour limit is used up");
+    expect(
+      usageLimitOf([{ type: "error", message: "Claude AI usage limit reached|1795000000" }]),
+    ).toContain("usage limit reached");
+    expect(usageLimitOf([{ type: "message.completed", text: "all done" }])).toBeUndefined();
   });
 });

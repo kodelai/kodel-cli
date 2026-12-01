@@ -258,7 +258,7 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
 
 type StartAsk = Extract<ActionAnswer<StartResultView>, { step: "confirm" }>;
 
-/** The second question of a Start: what warns, which pipeline, and the person's yes. */
+/** The second question of a Start: what warns, which pipeline, which engine, and the person's yes. */
 function StartSheet(props: {
   taskKey: string;
   ask: StartAsk;
@@ -270,6 +270,9 @@ function StartSheet(props: {
   const pipelines = ask.pipelines ?? [];
   const warnings = ask.warnings ?? [];
   const [pipeline, setPipeline] = useState<string | undefined>(pipelines[0]);
+  const engines = ask.engines ?? [];
+  // None chosen: the engine of the `serve.start` rule the task matches, else the default.
+  const [engine, setEngine] = useState("");
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
@@ -277,6 +280,7 @@ function StartSheet(props: {
       const r = await api.startTask(props.taskKey, {
         flow: ask.flow,
         ...(pipeline === undefined ? {} : { pipeline }),
+        ...(engine === "" ? {} : { engine }),
       });
       if (r.step === "done") props.onAnswer(r.result);
     } catch (e) {
@@ -322,6 +326,21 @@ function StartSheet(props: {
           {pipelines.map((p) => (
             <option key={p} value={p}>
               {p}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {engines.length > 1 ? (
+        <select
+          class="field"
+          aria-label="Engine"
+          value={engine}
+          onChange={(e) => setEngine((e.target as HTMLSelectElement).value)}
+        >
+          <option value="">Engine: as the project says</option>
+          {engines.map((name) => (
+            <option key={name} value={name}>
+              {name}
             </option>
           ))}
         </select>

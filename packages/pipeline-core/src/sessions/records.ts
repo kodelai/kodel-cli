@@ -42,7 +42,7 @@ const specShape = z
     input: z.boolean().optional(),
     timeoutMs: z.number().optional(),
     name: z.string().optional(),
-    mode: z.enum(["pipes", "pty"]).optional(),
+    mode: z.enum(["pipes", "pty", "sdk"]).optional(),
     lifetime: z.enum(["detached", "with-starter"]).optional(),
     origin: z.enum(["cli", "host"]).optional(),
     parent: z.string().optional(),
@@ -64,7 +64,8 @@ export const sessionRecordSchema = z
     v: z.number().int(),
     id: z.string(),
     name: z.string().optional(),
-    mode: z.enum(["pipes", "pty"]),
+    /** A mode this build does not know makes the record unreadable (`CANNOT_READ`), never a guess. */
+    mode: z.enum(["pipes", "pty", "sdk"]),
     spec: specShape,
     started: z.number(),
     /** Who started it, when a path that knows says so (a person at the TUI or the web, an agent through a manager). */
@@ -163,6 +164,14 @@ export const SESSION_RECORD_CAPABILITIES = {
     /** `agent.json`: a file a build that does not know it never reads; it derives the same status without it. */
     agent: true,
     pty: true,
+    /**
+     * `mode: sdk` (TASK-FHXB, D-14): a value an older build of `v` 1 reads as `CANNOT_READ`, so it lists one
+     * unreadable row and keeps the record (`rm` refuses it while its holder lives, `prune` leaves it). The `v`
+     * is bumped when the format is frozen.
+     */
+    sdk: true,
+    /** `events.jsonl`, the feed of an sdk session: a file of its own with its own codec (`sessions/events.ts`). */
+    events: true,
     /** `status.sock`: an optional field a build that does not know it drops without changing any status. */
     sock: true,
     /** `startedBy` of `session.json` and `via` of the stop record: optional notes a build that does not know them drops. */

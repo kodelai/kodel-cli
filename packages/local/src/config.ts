@@ -15,6 +15,7 @@ import {
   defaultHistory,
   defaultToolCalls,
   defaultUsage,
+  ENGINE_PROFILE_NAME,
   type HistoryConfig,
   isValidGlob,
   KodelError,
@@ -30,7 +31,7 @@ import {
 import type { ServeRules } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { z } from "zod";
-import { type EngineProfile, enginesSchema } from "./engines";
+import { canBeWorkerEngine, type EngineProfile, enginesSchema } from "./engines";
 import { MAX_PATCH_KB } from "./patch-text";
 import { CONFIG_FILE } from "./project-locate";
 import {
@@ -275,6 +276,11 @@ export const serveSchema = z
         z
           .object({
             pipeline: z.string().min(1),
+            /** The engine of the agents this rule starts; claude without it. */
+            engine: z
+              .string()
+              .regex(ENGINE_PROFILE_NAME, "an engine name is lowercase letters, digits, - and _")
+              .optional(),
             match: z
               .object({
                 status: names.optional(),
@@ -301,6 +307,7 @@ export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): Se
     stalled_after_s: given?.stalled_after_s ?? DEFAULT_SERVE.stalled_after_s,
     start: (given?.start ?? []).map((rule) => ({
       pipeline: rule.pipeline,
+      ...(rule.engine === undefined ? {} : { engine: rule.engine }),
       match: {
         ...(rule.match?.status === undefined ? {} : { status: rule.match.status }),
         ...(rule.match?.priority === undefined ? {} : { priority: rule.match.priority }),
@@ -310,6 +317,19 @@ export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): Se
       },
     })),
   };
+}
+
+/** Why a `serve.start` rule names an engine that cannot be the agent of a run under this `engines` block, or nothing. */
+export function serveEngineProblem(
+  start: readonly { engine?: string | undefined }[],
+  engines: Readonly<Record<string, EngineProfile>>,
+): string | undefined {
+  for (const [n, rule] of start.entries()) {
+    if (rule.engine !== undefined && !canBeWorkerEngine(rule.engine, engines)) {
+      return `serve.start[${n}].engine: "${rule.engine}" has no profile in engines that can be a worker`;
+    }
+  }
+  return undefined;
 }
 
 const toolNames = z.array(z.string().min(1).max(64)).max(64);
@@ -554,6 +574,11 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
   const mcpRoles = mcpRolesOf(parsed.data.mcp);
   const mcpProblem = roleOverridesProblem(mcpRoles);
   if (mcpProblem !== undefined) throw invalid(file, mcpProblem);
+  const engineProblem = serveEngineProblem(
+    parsed.data.serve?.start ?? [],
+    parsed.data.engines ?? {},
+  );
+  if (engineProblem !== undefined) throw invalid(file, engineProblem);
   let version: { version: string; major: number };
   try {
     version = parseVersion(parsed.data.version ?? 1);

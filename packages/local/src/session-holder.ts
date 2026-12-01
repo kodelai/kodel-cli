@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+  AGENT_ENGINE_PATTERN,
+  AGENT_SESSION_PATTERN,
   encodeRecord,
   MAX_SESSION_TIMEOUT_MS,
   type RedactRule,
@@ -29,6 +31,7 @@ import {
   STOP_FILE,
   type StatusRecord,
 } from "./session-records";
+import { type EngineAdapters, runSdkHolder, type SdkHolderParts } from "./session-sdk";
 
 /** A redaction rule that can cross to the holder: a pattern, no function. */
 export interface WireRule {
@@ -46,7 +49,23 @@ const holderInputSchema = z.object({
   env: z.record(z.string()),
   timeoutMs: z.number().positive().max(MAX_SESSION_TIMEOUT_MS).optional(),
   input: z.boolean().optional(),
-  mode: z.enum(["pipes", "pty"]).optional(),
+  mode: z.enum(["pipes", "pty", "sdk"]).optional(),
+  /** `mode: sdk`: what drives the engine. The prompt and the watcher come only this way, never in a file. */
+  sdk: z
+    .object({
+      engine: z.string().regex(AGENT_ENGINE_PATTERN),
+      permissions: z.enum(["dontAsk", "auto"]),
+      model: z.string().min(1).max(256).optional(),
+      prompt: z.string(),
+      session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
+      resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
+      wake: z
+        .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
+        .strict()
+        .optional(),
+    })
+    .strict()
+    .optional(),
   /** The first size of the terminal (`mode: pty`); it is not in any record. */
   size: z
     .object({ cols: z.number().int().positive(), rows: z.number().int().positive() })
@@ -123,6 +142,8 @@ export interface HolderDeps {
   now?: () => number;
   /** For `mode: pty`: the module loader (without one the session ends `holder_error`), and what a test replaces. */
   pty?: PtyHolderParts;
+  /** For `mode: sdk`: the engine adapters (without the session's engine it ends `holder_error`), and what a test replaces. */
+  sdk?: SdkHolderParts;
 }
 
 const toRules = (wire: WireRule[] | undefined): RedactRule[] =>
@@ -228,6 +249,21 @@ export async function runHolder(deps: HolderDeps): Promise<number> {
       statusEveryMs: STATUS_MIN_INTERVAL_MS,
       lastBytes,
       parts: deps.pty ?? {},
+    });
+  }
+  if (input.mode === "sdk") {
+    return runSdkHolder({
+      input,
+      boot,
+      now,
+      first,
+      rules,
+      safe,
+      failBoot,
+      tailBytes: input.tailBytes ?? DEFAULT_TAIL_BYTES,
+      statusEveryMs: STATUS_MIN_INTERVAL_MS,
+      lastBytes,
+      parts: deps.sdk ?? {},
     });
   }
 
@@ -421,7 +457,9 @@ export const writeBoot = (dir: string, line: string): void => {
 };
 
 /** Process entry of the holder: the framed input is stdin; the boot report goes to the session folder. */
-export async function holderMain(parts: { loadPty?: PtyLoader } = {}): Promise<number> {
+export async function holderMain(
+  parts: { loadPty?: PtyLoader; engines?: EngineAdapters } = {},
+): Promise<number> {
   process.chdir("/");
   const raw = await readInput(process.stdin);
   if (raw === undefined) return 1; // the starter died mid-write: nobody waits for an answer
@@ -437,6 +475,7 @@ export async function holderMain(parts: { loadPty?: PtyLoader } = {}): Promise<n
     input,
     boot: (line) => writeBoot(input.dir, line),
     ...(parts.loadPty ? { pty: { load: parts.loadPty } } : {}),
+    ...(parts.engines ? { sdk: { engines: parts.engines } } : {}),
   });
 }
 

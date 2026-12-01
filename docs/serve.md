@@ -7,7 +7,7 @@ project config:
 - it **starts** a task that matches your rule in a background worker, within two limits;
 - it **resumes** a worker that ended at a gate or a pause once you have decided, with no TUI open;
 - it **notes** in a run that its worker is gone, so `kodel status`, `kodel report` and the TUI say so;
-- it **finishes** the terminal session of a worker whose run is over.
+- it **finishes** the live session (terminal or sdk) of a worker whose run is over.
 
 It decides nothing about a run: it never approves a gate, resumes a pause, accepts a change or acks a state.
 Those stay your commands. The design decision is **T-44** (see the end of this page).
@@ -28,6 +28,10 @@ How a worker runs is a setting of the `engines` block (`docs/engines.md`): `engi
   your decision, with or without a daemon or a TUI. It cannot decide. A session lives up to 7 days.
 - `print`: `claude -p`, as before this setting existed. It prints and exits; at a gate it exits, and the
   daemon (or `s` in the TUI) resumes it after your decision.
+- `sdk` (TASK-FHXB): kodel drives `claude` over its own protocol, with no terminal (`MODE` `sdk`). **At a gate
+  it stays alive** too, but it does not start `kodel wait`: the session's holder watches the run (below) and
+  gives the agent one message after your decision. `kodel agent logs kw-<run>` and the TUI's card show what it
+  does; there is nothing to attach to. It needs no terminal module.
 
 Nothing switches between the two by itself. Where a terminal cannot run (kodel from source under Bun, the
 optional package `@lydell/node-pty` or its binary missing), a start is refused with the reason, no run is made
@@ -36,14 +40,52 @@ and the daemon uses no attempt; the refusal spells the line that keeps print wor
 and the TUI use the `engines` block only as committed (`HEAD` of the checkout), since a worker's shell can
 write the file. `kodel agent doctor` says whether a worker can start here, and why not: one line a check
 with a mark in front (`✓` holds, `✗` does not, `?` cannot be told) and what was found, an indented `→` line
-under every `✗` and `?` that says what to do, and the verdict apart at the end. The marks are coloured only
-when the output is a terminal and `NO_COLOR` is not set.
+under every `✗` and `?` that says what to do, with each command to type in backticks (`` run `claude auth
+status`; if it says signed out, run `claude auth login` ``), and the verdict apart at the end. The marks are
+coloured only when the output is a terminal and `NO_COLOR` is not set.
+
+`kodel status` lists each run with its agent in the `AGENT` column: the name of its latest session (`kw-<run>`, or
+`kw-<run>-d<seq>` after a decision) and its state in the words of `kodel agent ls` (`running`, `exited (0)`,
+`stopped`, …), `-` for a run that has none and `?` where the records cannot be read. A run at a gate reads `waiting
+at <step>#<attempt> (gate)`, not `running`; in a fork the steps being worked come first (`running at a#1 [a],
+waiting at b-gate#1 [b] (gate)`).
 
 A terminal worker's `kodel mcp` server lives as long as its session, so a worker that is alive keeps the
 server of the build that started it: a fix of the server reaches it only when it is stopped and resumed.
 Neither `agent doctor` nor `--status` shows a worker's build.
 
-Kodel never types into a session. What is typed there is typed by you.
+Kodel never types into a terminal session. What is typed there is typed by you. The one message kodel gives an
+agent is the holder's to an sdk session, after a decision (below): it names the decision and asks for
+`pipeline_next_step`, and decides nothing.
+
+### The holder of an sdk worker watches its run
+
+An sdk worker's holder runs `kodel wait <run> --json --timeout 600` (the same build, the starter's environment)
+as a child of its own, again and again while the session lives, never two at once. Each answer names the run's
+last decision (its journal line, time and words). When no turn runs and that decision was made after the session
+started, not before the agent's last call of a kodel tool (its own or a subagent's, as the engine's stream shows
+it), and was not told yet, the holder gives the agent one message:
+
+```text
+Kodel run <run>: <what>. Call pipeline_next_step with run_id <run> and go on from its answer; never call pipeline_start.
+```
+
+`<what>` is `approved at "<node>"`, `rejected at "<node>"`, `resumed` or `change accepted`; the reason of a
+rejection comes from `pipeline_next_step`, as for every agent. A decision older than the agent's last call was in
+an answer it already read, and gets no message; one decision never gets two. While the run waits for nobody the
+watcher looks again after 30 seconds, then less often, up to every 5 minutes; a watcher whose 600 seconds ran out
+is started again at once; a watcher that fails (not its time, not one line of JSON, an outcome it does not know) is
+started again after 5 seconds, and at the fifth failure in a row the session ends with the error `the run is not
+watched any more (was kodel upgraded? stop this agent and start it again)`. The 600 seconds also bound how long a
+watcher outlives a holder that was killed. When the answer says the run is over, the holder ends the engine and
+the session is `exited 0`.
+
+A turn the holder started (the first, or the one after its message) that ends in an error or without any call of
+a kodel tool ends the session (`exited 1`): an agent that does nothing with the message is not given another. After
+a decision such a worker is resumed like any that ended at the wait (below), at most three times in a row. The
+holder does not wake an agent that ended its turn outside a wait while the run then moved without your decision:
+that agent stays alive and quiet, holds its place and is named `stalled` (below); `kodel agent stop` ends it. A
+message a person sends to the session is a turn of theirs and does not count for this rule.
 
 ## The `serve` block
 
@@ -64,6 +106,7 @@ serve:
         parent: TASK-AB12          # direct children only
         approval: required         # default; `any` also takes a task that waits for `kodel task approve`
     - pipeline: triage
+      engine: claude       # optional; the engine of the agent (claude without it), used only as committed
       match:
         approval: any
 ```
@@ -73,6 +116,18 @@ that rule's `pipeline` is the one the task starts with; a task no rule fits is n
 required` (the default) a task that waits for your approval does not fit the rule, so a later rule with
 `approval: any` may take it. In the example a person's urgent child of TASK-AB12 starts with `dev`, and every
 other `todo` task, an agent's too, starts with `triage`. A key a rule does not know is an error that names it.
+
+A rule's `engine` names the engine of the agents it starts; without it they are claude. It must name an engine
+that can be a worker, with a profile in `engines` where that engine needs one (`serve.start[<n>].engine: "<name>"
+has no profile in engines that can be a worker`). It chooses the program of a start nobody watches, so it is used
+only as committed: when the engine of rule `<n>` is not the one `HEAD` of the checkout names for that rule
+(claude for a rule that names none), the daemon starts nothing and says `serve.start[<n>].engine is used only as
+committed: commit .kodel/config.yaml or put the rule back as it was`. Only the engine is held to the commit; the
+rest of the block is read from the working file. `manager_start_task` and the web UI's Start take the engine of the
+rule that matches the task the same way; `s` in the TUI asks for the engine when more than one can be the agent,
+and `kodel agent start --pipeline <name> --engine <name>` names it. A run keeps its engine while the record of its
+agent is there (a resume takes the engine the record names, whatever the config says then); with no record a new
+start chooses again.
 
 With `enabled` not `true`, or a config that does not load, the daemon is idle: it does nothing, says why
 once and looks again every cycle. A kodel older than this block refuses the whole config (`unknown key:
@@ -162,8 +217,8 @@ may be alive), `max_workers` is how many agents work at once.
   A run whose worker died before a wait, or stopped at a wait that another agent then took the run on from
   (that worker is not counted or noted as dead), frees its place: the daemon never resumes that worker.
 - `max_workers` counts agents that are working: a live worker whose run does not only wait for you. A
-  terminal worker that is alive while its run only waits for you (a gate, a pause) holds **no** `max_workers`
-  place; in a fork with a step left for the agent it holds one. A print worker, a worker whose state cannot
+  terminal or sdk worker that is alive while its run only waits for you (a gate, a pause) holds **no** `max_workers`
+  place, and is not `stalled` there; in a fork with a step left for the agent it holds one. A print worker, a worker whose state cannot
   be read, a live worker of a run that cannot be read, and a worker still finishing after its run ended
   each hold one. So with `max_workers: 1` and `max_runs: 3` a second task starts while the first waits at
   its gate, and with three open runs none does.
@@ -233,14 +288,15 @@ the run id.
 ## Resuming after your decision
 
 **A terminal worker that is alive needs no resume**: its own `kodel wait` reports your decision and it goes
-on. If it has not called the engine 2 minutes after your decision, the daemon says once `kw-… has not gone on
-since your decision (N s); nothing is typed for you, open it: kodel agent attach <id>` and the card says `the
-agent has not gone on since your decision · o opens it`; no such line when the run already waits for you
+on. Nor does a live sdk worker: its holder tells it (above), and the daemon and `s` in the TUI never start a second
+agent beside it. If it has not called the engine 2 minutes after your decision, the daemon says once `kw-… has not gone on
+since your decision (N s); nothing is typed for you, open it: kodel agent attach <id>` (for an sdk worker `see
+what it does: kodel agent logs <id>`) and the card says `the agent has not gone on since your decision · o opens it`; no such line when the run already waits for you
 again. This line is also the only sign of a worker whose `kodel wait` was lost: before your decision nothing
 tells it from one that waits, because kodel does not see what an agent runs.
 
 **A worker that ended at the wait** is resumed in a new session. That is a print worker (it always exits at a
-wait), and a terminal worker that ended while its run waited for you (it quit, a reboot, its 7-day timeout,
+wait), and a terminal or sdk worker that ended while its run waited for you (it quit, a reboot, its 7-day timeout,
 a lost holder), or after your decision without any agent having called the engine since. One you stopped
 (`kodel agent stop`) is never resumed by the daemon, however its record says it ended (a stop of what a
 holder left behind after its own timeout, error or signal is your stop too). If it was a terminal worker and
@@ -302,7 +358,7 @@ stopped is not noted. The note changes no state and no route; a run of format 1 
 changed (the daemon logs the death instead). A note the run does not take (its record's time is ahead of the
 run's clock, say) is logged once as `not noted: …`. See `docs/history.md` and `docs/run-formats.md`.
 
-A terminal worker that ended while its run waited for you is not gone: no note, no count, it keeps its
+A terminal or sdk worker that ended while its run waited for you is not gone: no note, no count, it keeps its
 `max_runs` place and is resumed after your decision (above). A worker whose process still runs without a
 holder is not gone either.
 
@@ -318,7 +374,8 @@ says `not_watching agents` once); the inbox of a server outside the sandbox list
 
 `stalled_after_s` means "quiet for this long". A print worker is stalled when it has printed nothing for
 that long. A terminal worker with a step open is stalled when it has printed nothing **and** called the
-engine with nothing for that long: an agent in a long honest step prints, while one stopped at a usage limit,
+engine with nothing for that long, and so is an sdk worker (its "printed" is the last event of a turn in its
+feed; the holder's own events do not count) — its line names no calls, and sends you to `kodel agent logs`: an agent in a long honest step prints, while one stopped at a usage limit,
 an expired sign-in or a prompt of its own does neither and does not exit. Never while its run only waits for
 you. The time is counted from the latest of the worker's last output, the last call of an agent, its start,
 the daemon's start, and the last gap of more than 60 seconds between two cycles, such as a sleep. It gets one

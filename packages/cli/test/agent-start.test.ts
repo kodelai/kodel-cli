@@ -651,17 +651,22 @@ describe("t47 kodel agent start --pipeline", () => {
       [["--resume", "cc", "and", "a", "prompt"], "--resume takes no prompt"],
       [["--resume", "cc", "--pipeline", "one"], "--resume takes no --pipeline"],
       [["--resume", "cc", "--name", "other"], "--resume takes no --name"],
+      [["--resume", "cc", "--engine", "claude"], "--resume takes no --engine"],
       [["--name", "not a name", "hello"], "the name is not valid"],
+      // An engine this build has no profile for (TASK-FHXB): refused by name, before anything is asked.
+      [["--engine", "gemini", "hello"], "there is no agent profile gemini"],
+      [["--pipeline", "one", "--engine", "gemini", "do it"], "there is no agent profile gemini"],
+      // codex is the agent of a run only: a person's own session of it is not started by kodel.
+      [
+        ["--engine", "codex", "hello"],
+        "codex is started by kodel only as the agent of a run (worker: sdk): kodel agent start --pipeline <name> --engine codex <prompt>, or run codex yourself",
+      ],
     ];
     for (const [args, reason] of rows) {
       const r = await start({ sessions: none, launcher }, ...args);
       expect(r.code, args.join(" ")).toBe(1);
       expect(r.err, args.join(" ")).toContain(reason);
     }
-    // Which engine a worker uses is not built: `--engine` is an unknown flag.
-    const engine = await start({ sessions: none, launcher }, "--engine", "codex", "hello");
-    expect(engine.code).toBe(1);
-    expect(engine.err).toContain("unknown option '--engine'");
     expect(none.specs).toEqual([]);
     expect(none.calls).toEqual([]);
     expect(launcher.starts).toEqual([]);

@@ -1,0 +1,148 @@
+/**
+ * What the chat panel of a run shows of its agent of `worker: sdk`, without the page: which controls it offers
+ * (only what the engine declared, AC-7) and the lines the stream of events makes.
+ */
+import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import type { AgentView } from "../agent";
+
+export interface ChatControls {
+  /** The "Interrupt" button: the engine can end a turn, and the page may write. */
+  interrupt: boolean;
+  /** The box to send a message in: the page may write, and the session runs. */
+  send: boolean;
+  /** A message sent during a turn waits for its end (the engine cannot take it into the turn that runs). */
+  queued: boolean;
+  /** The engine reports how much of its usage windows is used. */
+  limits: boolean;
+}
+
+/** Only what the engine declared `true`: a capability it lacks has no button at all. */
+export function chatControls(
+  agent: Pick<AgentView, "state" | "capabilities">,
+  canChat: boolean,
+): ChatControls {
+  const live = canChat && agent.state === "running";
+  const c = agent.capabilities;
+  return {
+    interrupt: live && c.interrupt === true,
+    send: live,
+    queued: c.steer !== true,
+    limits: c.usageLimits === true,
+  };
+}
+
+export interface ChatLine {
+  /** The event it came from; a streamed message keeps the key of its turn. */
+  key: string;
+  kind: "message" | "person" | "tool" | "turn" | "denied" | "error" | "note";
+  text: string;
+  ok?: boolean;
+}
+
+export interface ChatState {
+  lines: ChatLine[];
+  /** The text the agent writes now, as the holder released it; replaced by the message when it is complete. */
+  live?: { turn: number; text: string };
+  working: boolean;
+  limits?: { name: string; used: number }[];
+}
+
+export const EMPTY_CHAT: ChatState = { lines: [], working: false };
+
+/** The most lines a panel keeps; older ones scroll away. */
+const MAX_LINES = 500;
+
+const short = (text: string, max = 300) => {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+};
+
+/** The state after one event of the stream; an event the page does not know changes nothing. */
+export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
+  const add = (line: ChatLine, rest: Partial<ChatState> = {}): ChatState => ({
+    ...state,
+    ...rest,
+    lines: [...state.lines, line].slice(-MAX_LINES),
+  });
+  const key = String(e.seq);
+  switch (e.type) {
+    case "session.status":
+      return { ...state, working: e.status === "working" };
+    case "turn.started":
+      return add(
+        {
+          key,
+          kind: "turn",
+          text:
+            e.origin === "person"
+              ? "A message from a person"
+              : e.origin === "wake"
+                ? "Told of a decision"
+                : "Started",
+        },
+        { working: true },
+      );
+    case "message.person":
+      // What the person sent, as the holder redacted it: plain text, never read as markdown.
+      return add({
+        key,
+        kind: "person",
+        text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+      });
+    case "message.delta": {
+      const live = state.live?.turn === e.turn ? state.live.text : "";
+      return { ...state, live: { turn: e.turn, text: live + e.text } };
+    }
+    case "message.completed": {
+      const { live: _gone, ...rest } = state;
+      return {
+        ...rest,
+        lines: [
+          ...state.lines,
+          {
+            key,
+            kind: "message" as const,
+            text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+          },
+        ].slice(-MAX_LINES),
+      };
+    }
+    case "tool.started":
+      return add({
+        key: `tool:${e.tool}`,
+        kind: "tool",
+        text: `${e.name}${e.summary ? `: ${short(e.summary)}` : ""}`,
+      });
+    case "tool.completed":
+      return {
+        ...state,
+        lines: state.lines.map((l) => (l.key === `tool:${e.tool}` ? { ...l, ok: e.ok } : l)),
+      };
+    case "permission.denied":
+      return add({
+        key,
+        kind: "denied",
+        text: `${e.name} refused by the ${e.by}${e.detail ? `: ${short(e.detail)}` : ""}`,
+      });
+    case "turn.completed": {
+      const { live: _gone, ...rest } = state;
+      const cost = e.cost ? ` · $${e.cost.usd.toFixed(2)}` : "";
+      return {
+        ...rest,
+        working: false,
+        lines: [
+          ...state.lines,
+          { key, kind: "turn" as const, text: `Turn ${e.status}${cost}`, ok: e.status === "ok" },
+        ].slice(-MAX_LINES),
+      };
+    }
+    case "usage.limits":
+      return { ...state, limits: e.windows.map((w) => ({ name: w.name, used: w.used })) };
+    case "error":
+      return add({ key, kind: "error", text: short(e.message, 1000) });
+    case "log.truncated":
+      return add({ key, kind: "note", text: `${e.dropped} earlier events were dropped` });
+    default:
+      return state;
+  }
+}

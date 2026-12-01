@@ -29,6 +29,7 @@ import {
   monitorKey,
 } from "@kodel-ai/pipeline-core";
 import { serverInstructions } from "@kodel-ai/pipeline-core/mcp";
+import { type ServeRunView, stalledWorker } from "@kodel-ai/pipeline-core/serve";
 import { askLink, makeStates, snapshotAll } from "../../local/test/helpers/run-states";
 import { runCli } from "../src/cli";
 import { HUMAN_ONLY_COMMANDS } from "../src/human-only";
@@ -37,6 +38,7 @@ import {
   type MonitorDeps,
   type MonitorFlags,
   monitorFlags,
+  monitorWorkerOf,
   openMonitorSource,
   restartProbe,
   runMonitor,
@@ -1072,4 +1074,34 @@ describe("vakc kodel monitor over a real project", () => {
     expect(idsOf(event)).toEqual([id]);
     expect(event?.endsWith(` id=${id}`)).toBe(true);
   }, 240_000);
+});
+
+describe("fhxb an sdk agent seen by the monitor (TASK-FHXB, AC-6)", () => {
+  test("fhxb_monitor_does_not_call_an_sdk_agent_at_a_wait_stalled", () => {
+    // A live sdk agent whose run waits for the person, quiet far past the limit: alive, not stuck.
+    const worker = monitorWorkerOf([
+      {
+        id: "a_000000001_fake",
+        name: `kw-${R}`,
+        command: "claude -p --input-format stream-json",
+        status: { state: "running" },
+        mode: "sdk",
+        agent: { engine: "claude" },
+      },
+    ]);
+    expect(worker).toMatchObject({ state: "running", terminal: true, look: "logs" });
+    const run: ServeRunView = {
+      runId: R,
+      status: "running",
+      canNote: true,
+      waitsForPerson: true,
+      noted: [],
+      idleAtWait: true,
+      marksAt: T0 + 2 * HOUR,
+      ...(worker === undefined ? {} : { worker }),
+    };
+    expect(stalledWorker(run, { now: T0 + 2 * HOUR, stalledMs: 60_000, quietFrom: T0 })).toBe(
+      undefined,
+    );
+  });
 });

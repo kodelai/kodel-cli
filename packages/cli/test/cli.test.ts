@@ -4,7 +4,13 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { insideSessionOf, LocalPipelineHost, resolveBase } from "@kodel-ai/local";
+import {
+  insideSessionOf,
+  LocalPipelineHost,
+  parseWatchLine,
+  resolveBase,
+  WATCH_GAVE_UP_CODE,
+} from "@kodel-ai/local";
 import { defaultRegistry, docTopics } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -12,6 +18,7 @@ import { plain, runCli } from "../src/cli";
 import { INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { SKILLS } from "../src/init/skills";
 import type { WorkerLauncher } from "../src/worker-launcher";
+import { FakeSessions } from "./fake-sessions";
 
 let dir: string;
 
@@ -354,7 +361,7 @@ describe("status", () => {
     expect(list.out).toContain(id);
     expect(list.out).toContain("demo");
     const [header, row] = list.out.split("\n");
-    expect(header).toMatch(/^RUN\s+PIPELINE\s+STATUS\s+WORKDIR\s+SLUG\s+TASK$/);
+    expect(header).toMatch(/^RUN\s+PIPELINE\s+STATUS\s+AGENT\s+WORKDIR\s+SLUG\s+TASK$/);
     expect(row?.indexOf("demo")).toBe(header?.indexOf("PIPELINE"));
     const bare = await cli("status", "--no-headers");
     expect(bare.out.split("\n").length).toBe(list.out.split("\n").length - 1);
@@ -364,6 +371,46 @@ describe("status", () => {
     expect(row).toMatch(/ - +t +t$/);
     expect(one.out).toContain("waiting:   approve (gate)");
     expect(one.out).toContain("integrity: ok");
+  });
+
+  test("fhxb_status_names_the_agent_of_each_run_and_its_state", async () => {
+    const id = await runAtGate();
+    const sessions = new FakeSessions();
+    const status = async () => {
+      let out = "";
+      const code = await runCli(["status"], {
+        cwd: dir,
+        out: (t) => {
+          out += t;
+        },
+        err: () => {},
+        interactive: true,
+        environment: {},
+        select: async () => [],
+        confirm: async () => true,
+        agent: { sessions: async () => sessions },
+      });
+      expect(code).toBe(0);
+      const [header, ...rows] = out.split("\n");
+      const column = header?.indexOf("AGENT") ?? -1;
+      expect(column).toBeGreaterThan(0);
+      const row = rows.find((r) => r.startsWith(id)) ?? "";
+      expect(row).toContain("waiting at approve#1 (gate)");
+      return row.slice(column);
+    };
+    // A session that is no run's agent is not named: the run has none, a dash.
+    sessions.add({ id: "a_000000003_sh00", name: "sh1", status: { state: "running" } });
+    expect(await status()).toMatch(/^- /);
+    // The first session of the run ended; the resumed one (`-d<seq>`) is the run's agent now.
+    sessions.add({ id: "a_000000001_one0", name: `kw-${id}`, status: { state: "exited" } });
+    expect(await status()).toStartWith(`kw-${id} exited `);
+    sessions.add({
+      id: "a_000000002_two0",
+      name: `kw-${id}-d7`,
+      mode: "sdk",
+      status: { state: "running" },
+    });
+    expect(await status()).toStartWith(`kw-${id}-d7 running `);
   });
 
   test("--json lists the runs as an array of objects", async () => {
@@ -1440,6 +1487,62 @@ describe("wait", () => {
     expect(result.err).toContain("there is no run");
   });
 
+  test("fhxb_wait_json_reports_outcomes_and_plain_output_is_unchanged", async () => {
+    const json = (out: string) => {
+      const lines = out.split("\n").filter((l) => l !== "");
+      expect(lines).toHaveLength(1);
+      // What the holder's watcher reads is exactly what it parses.
+      expect(parseWatchLine(out)).toEqual(JSON.parse(lines[0] as string));
+      return JSON.parse(lines[0] as string) as Record<string, unknown>;
+    };
+    // At the gate, nothing decided yet: the watcher gives up with the gave-up code and no decision.
+    const id = await runAtGate();
+    const gaveUp = await cliAs(FAST, "wait", id, "--json", "--timeout", "1");
+    expect(gaveUp.code).toBe(WATCH_GAVE_UP_CODE);
+    expect(json(gaveUp.out)).toEqual({ run: id, outcome: "gave_up", run_over: false });
+
+    // Rejected: the run works again and waits for nobody; the rejection is the last decision.
+    expect((await cli("gate", "reject", id, "--reason", "again")).code).toBe(0);
+    const rejected = json((await cliAs(FAST, "wait", id, "--json")).out);
+    expect(rejected).toMatchObject({
+      run: id,
+      outcome: "not_waiting",
+      run_over: false,
+      last_decision: { what: 'rejected at "approve"' },
+    });
+    const run = await hostOf().open(id);
+    await run?.completeStep("write", 2);
+    await run?.waitForRest(5_000);
+
+    // Decided while it watches: the decision with its line of the journal and its time.
+    const wait = started(FAST, "wait", id, "--json");
+    await wait.ready();
+    expect((await cli("gate", "approve", id)).code).toBe(0);
+    const decided = await wait.result;
+    expect(decided.code).toBe(0);
+    const answer = json(decided.out);
+    const record = (await run?.journal())?.filter((r) => r.event === "gate_decided").at(-1);
+    expect(answer).toEqual({
+      run: id,
+      outcome: "decided",
+      // the engine's own step after the gate may still run
+      run_over: answer.run_over,
+      last_decision: { seq: record?.seq, at: record?.ts, what: 'approved at "approve"' },
+    });
+
+    // The run is over: not waiting, at once, with the same last decision.
+    await run?.waitForRest(5_000);
+    const after = await cliAs(FAST, "wait", id, "--json");
+    expect(after.code).toBe(0);
+    expect(json(after.out)).toEqual({ ...answer, outcome: "not_waiting", run_over: true });
+
+    // Without the flag the line is the one it always was, byte for byte.
+    expect((await cliAs(FAST, "wait", id)).out).toBe(
+      `${id}: not waiting for a person (completed). Call pipeline_next_step.\n`,
+    );
+    expect((await cli("wait", "--help")).out).toContain("--json");
+  });
+
   test("tNN_the_real_program_with_no_terminal_reports_a_decision_and_a_timeout", async () => {
     const id = await runAtGate();
     const main = join(import.meta.dir, "../src/main.ts");
@@ -1668,7 +1771,9 @@ describe("a store made from the golden runs of the stored formats", () => {
     const list = await cli("status");
     expect(list.out).toContain(`${id}`);
     expect(list.out).not.toContain("format 1");
-    expect(list.out).toContain("running at approve#1");
+    // a run at a gate reads as waiting, not running
+    expect(list.out).toContain("waiting at approve#1 (gate)");
+    expect(list.out).not.toContain("running at approve#1");
   });
 });
 

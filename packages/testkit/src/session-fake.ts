@@ -51,7 +51,14 @@ export class FakeSessionAdapter implements SessionAdapter {
   private counter = 0;
 
   capabilities(): SessionCapabilities {
-    return { pty: false, send: false, attach: false, lastOutputAt: false, streams: true };
+    return {
+      pty: false,
+      send: false,
+      attach: false,
+      lastOutputAt: false,
+      streams: true,
+      sdk: false,
+    };
   }
 
   async start(spec: SessionSpec): Promise<StartResult> {
@@ -201,7 +208,14 @@ export class RemoteStyleSessionAdapter implements SessionAdapter {
   private next = 41;
 
   capabilities(): SessionCapabilities {
-    return { pty: false, send: false, attach: false, lastOutputAt: false, streams: false };
+    return {
+      pty: false,
+      send: false,
+      attach: false,
+      lastOutputAt: false,
+      streams: false,
+      sdk: false,
+    };
   }
 
   private inside(id: string): string {
