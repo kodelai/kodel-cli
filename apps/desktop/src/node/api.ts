@@ -1,8 +1,6 @@
 /**
- * The node-level calls of the desktop app: whether a node is there and speaks our API, and its projects. The
- * screens of one project go through `@kodel-ai/node-client` (see `routes.ts`); this file holds only what that
- * client does not know yet, the `/v1` routes above a project. Kept thin on purpose: the node's `/v1` contract
- * (TASK-JEGN) may still move.
+ * The desktop's check of a node before the shared screens take over: whether it is there, speaks our API and
+ * lets this device in. Everything after that goes through `@kodel-ai/node-client`.
  *
  * Every answer of a `/v1` node carries `Kodel-Api: <version>`; an address that answers without it is not such a
  * node (an older `kodel web`, something else on the port). A cross-origin page reads that header only when the

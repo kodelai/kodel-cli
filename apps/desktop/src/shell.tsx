@@ -1,8 +1,8 @@
 /** @jsxImportSource preact */
 /**
- * The desktop's own level above the shared screens: which node, whether it is there and lets this device in,
- * its projects; then the screens of one project (`App` of `@kodel-ai/ui`) with a client for it. One local node
- * for now; the factory of several nodes builds on this.
+ * The desktop's own level above the shared screens: which node, and whether it is there and lets this device in.
+ * Once it does, the shared `App` of `@kodel-ai/ui` takes over with a client for the node: its projects, the runs
+ * of each, what waits across them. One local node for now; the factory of several nodes builds on this.
  */
 import {
   createNodeClient,
@@ -28,32 +28,15 @@ import {
   authHeaders,
   type NodeState,
   type NodeTarget,
-  type Project,
   probeNode,
 } from "./node/api.ts";
 import { environmentCredentials } from "./node/credentials.ts";
-import { projectFetch } from "./node/routes.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
 
 /** How often a node that is not there is asked again. */
 const RETRY_MS = 3_000;
 
 const globalFetch: Fetch = (input, init) => fetch(input, init);
-
-const STATE_TEXT: Record<Project["state"], string> = {
-  active: "Runs going",
-  idle: "Idle",
-  off: "Off",
-  error: "Error",
-  missing: "Folder missing",
-};
-const STATE_DOT: Record<Project["state"], string> = {
-  active: "running",
-  idle: "done",
-  off: "canceled",
-  error: "failed",
-  missing: "unreadable",
-};
 
 function KodelStatus() {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
@@ -188,93 +171,29 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
   }
 }
 
-function ProjectList(props: {
-  address: string;
-  projects: Project[];
-  waiting: Record<string, number>;
-  live: boolean;
-  onOpen: (id: string) => void;
-}) {
-  return (
-    <div class="app screen" id="node-state" data-state="ready">
-      <header class="bar">
-        <div class="bar-title">
-          <h1>Projects</h1>
-          <span class="bar-sub">
-            {props.address} · {props.live ? "live" : "offline"}
-          </span>
-        </div>
-      </header>
-      {props.projects.length === 0 ? (
-        <p class="empty" id="no-projects">
-          This node has no projects yet.
-        </p>
-      ) : (
-        <div id="projects">
-          {props.projects.map((p) => {
-            const openable = p.state !== "missing" && p.state !== "error";
-            const waiting = props.waiting[p.id] ?? 0;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                class="row project-row"
-                data-project={p.id}
-                data-state={p.state}
-                disabled={!openable}
-                onClick={() => props.onOpen(p.id)}
-              >
-                <span class={`dot dot-${STATE_DOT[p.state]}`} />
-                <span class="row-main">
-                  <span class="row-title">{p.id}</span>
-                  <span class="row-meta">
-                    {STATE_TEXT[p.state]}
-                    {p.serve ? " · served" : ""}
-                    {p.reason ? ` · ${p.reason}` : ""}
-                  </span>
-                </span>
-                {waiting > 0 ? (
-                  <span class="badge project-waiting" title="Waiting for you">
-                    {waiting}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      <footer class="node-foot">
-        <KodelStatus />
-        <CliCommand />
-      </footer>
-    </div>
-  );
-}
-
-function ProjectScreens(props: { target: NodeTarget; projectId: string; onBack: () => void }) {
-  const { target, projectId } = props;
+/** The shared screens for the node, with the desktop's lines at their foot. */
+function NodeScreens(props: { target: NodeTarget }) {
+  const { target } = props;
   const client = useMemo(
     () =>
       createNodeClient({
         baseUrl: target.address,
         auth: { kind: "bearer", token: target.token ?? "" },
-        fetch: projectFetch(projectId, globalFetch),
+        fetch: globalFetch,
       }),
-    [target, projectId],
+    [target],
   );
   return (
-    <div class="project" data-project={projectId}>
-      <nav class="desktop-bar">
-        <button type="button" id="back-to-projects" class="btn" onClick={props.onBack}>
-          ‹ Projects
-        </button>
-        <span class="desktop-bar-title">{projectId}</span>
-      </nav>
+    <div class="node" id="node-state" data-state="ready">
       <ClientContext.Provider value={client}>
         <PlatformContext.Provider value={DESKTOP_PLATFORM}>
           <App />
         </PlatformContext.Provider>
       </ClientContext.Provider>
+      <footer class="node-foot">
+        <KodelStatus />
+        <CliCommand />
+      </footer>
     </div>
   );
 }
@@ -287,9 +206,7 @@ const waitingIn = (sessions: unknown): number =>
 export function Shell() {
   const [target, setTarget] = useState<NodeTarget | undefined>();
   const [node, setNode] = useState<NodeState>({ kind: "connecting", address: "…" });
-  const [open, setOpen] = useState<string | undefined>();
   const [waiting, setWaiting] = useState<Record<string, number>>({});
-  const [live, setLive] = useState(false);
 
   useEffect(() => {
     nodeConfig()
@@ -321,21 +238,19 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // The node's stream keeps the list current: `node` when its projects change, `runs` with what waits.
+  // The tray counts what waits in every project. `App` keeps a stream of its own for its screens; this one only
+  // counts, and notices a node that went away or changed while the screens are up.
   const ready = node.kind === "ready";
   useEffect(() => {
     if (!ready || !target) return;
-    let stream: EventStream | undefined = fetchEvents(
+    const stream: EventStream = fetchEvents(
       globalFetch,
       `${target.address}/v1/events`,
       authHeaders(target.token),
       {
-        open: () => setLive(true),
-        error: () => {
-          setLive(false);
-          void check();
-        },
+        error: () => void check(),
         events: {
+          // The node's projects changed: check it again, as it may also have stopped letting the app in.
           node: () => void check(),
           runs: (raw) => {
             const data = JSON.parse(raw) as { project?: unknown; sessions?: unknown };
@@ -346,46 +261,19 @@ export function Shell() {
         },
       },
     );
-    return () => {
-      stream?.close();
-      stream = undefined;
-      setLive(false);
-    };
+    return () => stream.close();
   }, [ready, target, check]);
 
-  const openProject = (id: string) => {
-    // The screens of a project route by the hash; each project starts on its list of runs.
-    history.replaceState(null, "", "#/runs");
-    setOpen(id);
-  };
-  const back = () => {
-    history.replaceState(null, "", "#/");
-    setOpen(undefined);
-    void check();
-  };
-
-  // The screens of a project title the window themselves; above them it counts what waits in every project.
-  const inProject = open !== undefined && node.kind === "ready";
-  const waitingAll = node.kind === "ready" ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
-  useEffect(() => {
-    if (!inProject) document.title = waitingAll > 0 ? `(${waitingAll}) Kodel` : "Kodel";
-  }, [inProject, waitingAll]);
+  const waitingAll = ready ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
   useEffect(() => {
     // The tray is a hint: a failure is only logged.
     traySetWaiting(waitingAll).catch((e: unknown) => console.warn("tray:", e));
   }, [waitingAll]);
+  // Once the node is ready, `App` titles the window (with what waits); before that it is just the app's name.
+  useEffect(() => {
+    if (!ready) document.title = "Kodel";
+  }, [ready]);
 
   if (node.kind !== "ready") return <NodeNotice node={node} onRetry={() => void check()} />;
-  if (open !== undefined && target) {
-    return <ProjectScreens key={open} target={target} projectId={open} onBack={back} />;
-  }
-  return (
-    <ProjectList
-      address={node.address}
-      projects={node.projects}
-      waiting={waiting}
-      live={live}
-      onOpen={openProject}
-    />
-  );
+  return target ? <NodeScreens target={target} /> : null;
 }

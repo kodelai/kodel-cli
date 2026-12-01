@@ -1,6 +1,6 @@
-// The window against the fake `/v1` node (`test/fake-node.ts`): its projects, a project in the shared screens,
-// and each state the node can be in. The spec changes the node's mode through its test handle.
-import { $, $$, browser, expect } from "@wdio/globals";
+// The window against the fake `/v1` node (`test/fake-node.ts`): the node in the shared screens, and each state
+// the node can be in. The spec changes the node's mode through its test handle.
+import { $, browser, expect } from "@wdio/globals";
 
 const nodeUrl = () => {
   const url = process.env.KODEL_DESKTOP_NODE;
@@ -28,22 +28,12 @@ describe("the node", () => {
     await setNode({ mode: "ok", token: process.env.KODEL_DESKTOP_NODE_TOKEN });
   });
 
-  it("lists the projects of the node", async () => {
+  it("shows the node in the shared screens: the runs of its projects and what waits", async () => {
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
-    await expect($$(".project-row")).toBeElementsArrayOfSize(3);
-    await expect($('.project-row[data-project="etude"]')).toBeEnabled();
-    await expect($('.project-row[data-project="gone"]')).toBeDisabled();
-    // One run of `etude` waits for a person: the node's stream says so.
-    await expect($('.project-row[data-project="etude"] .project-waiting')).toHaveText("1");
-  });
-
-  it("opens a project in the shared screens and comes back", async () => {
-    await $('.project-row[data-project="etude"]').click();
-    await expect($('.project[data-project="etude"]')).toBeDisplayed();
     await expect($("a.row*=Add a --json flag")).toBeDisplayed();
     await expect($("a.row*=Fix the login timeout")).toBeDisplayed();
-    await $("#back-to-projects").click();
-    await expect(nodeState()).toHaveAttribute("data-state", "ready");
+    // One run of `etude` waits for a person: the shared screens title the window with it.
+    await expect(browser).toHaveTitle("(1) Kodel");
   });
 
   it("says when the node is not running", async () => {

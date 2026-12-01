@@ -7,8 +7,9 @@
  * - errors are `{ ok: false, code, message }`;
  * - `GET /healthz` and `POST /v1/pair` need no device; everything else under `/v1` wants
  *   `Authorization: Bearer <token>`;
- * - `GET /v1/node`, `/v1/projects`, `/v1/inbox`, and the stream `/v1/events` (`event: node`, `event: runs`);
- * - per project, what the shared screens ask through the desktop's route seam: `me` and `runs`.
+ * - `GET /v1/node`, `/v1/projects`, `/v1/inbox`, and the stream `/v1/events` (`event: node` with the projects,
+ *   `event: runs` with one project's runs);
+ * - per project, what the shared screens ask of it here: `me` and `runs`.
  *
  * The webview is another origin than the node, so the node answers CORS, preflights included, and exposes
  * `Kodel-Api`: a real node must do the same for the desktop to work (`docs/desktop.md`).
@@ -144,6 +145,13 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     eventId += 1;
     res.write(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
+  /** What waits for a person across the projects: one `gate` entry for each waiting run. */
+  const inboxOf = () =>
+    [...state.sessions].flatMap(([project, list]) =>
+      list
+        .filter((r) => r.status === "waiting")
+        .map((r) => ({ project, kind: "gate", run_id: r.id, title: r.title })),
+    );
   const runsOf = (project: string) => ({
     project,
     sessions: state.sessions.get(project) ?? [],
@@ -169,7 +177,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
-      for (const s of streams) send(s, "node", {});
+      for (const s of streams) send(s, "node", { projects: state.projects });
       return;
     }
 
@@ -229,7 +237,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (req.method === "GET" && path === "/v1/projects") {
       return json(200, { ok: true, projects: state.projects });
     }
-    if (req.method === "GET" && path === "/v1/inbox") return json(200, { ok: true, items: [] });
+    if (req.method === "GET" && path === "/v1/inbox")
+      return json(200, { ok: true, entries: inboxOf() });
     if (req.method === "GET" && path === "/v1/events") {
       res.writeHead(200, {
         ...headers,
@@ -239,7 +248,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       });
       streams.add(res);
       req.on("close", () => streams.delete(res));
-      send(res, "node", {});
+      send(res, "node", { projects: state.projects });
       for (const p of state.projects) send(res, "runs", runsOf(p.id));
       return;
     }
@@ -268,7 +277,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       for (const s of streams) send(s, "runs", runsOf(project));
     },
     emitNode() {
-      for (const s of streams) send(s, "node", {});
+      for (const s of streams) send(s, "node", { projects: state.projects });
     },
     close() {
       for (const s of streams) s.end();

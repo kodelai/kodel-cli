@@ -5,7 +5,7 @@ owns only what a browser cannot do: the window, the tray, system notifications, 
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
 calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
 shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that finds the
-node and lists its projects (see "The node" below).
+node and checks that it lets the app in (see "The node" below).
 
 It is built for macOS and Linux. Windows comes later; until then Windows users use the web UI. Builds are not
 signed yet.
@@ -15,9 +15,9 @@ signed yet.
 ```
 apps/desktop/
   index.html, src/main.tsx  the frontend entry; renders src/shell.tsx
-  src/shell.tsx             the node's states, its projects, and a project in the shared screens (`App`)
-  src/node/                 the node layer: api.ts (/healthz, /v1/projects), routes.ts (the route seam),
-                            credentials.ts (the sign-in seam)
+  src/shell.tsx             the node's states, then the node in the shared screens (`App`)
+  src/node/                 the check of the node: api.ts (/healthz, /v1/projects), credentials.ts (the
+                            sign-in seam)
   src/platform.ts           the `Platform` the shared screens get (notifications)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
   src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
@@ -91,21 +91,19 @@ Before it shows anything, the window checks the node (`src/node/api.ts`):
 | `api_mismatch` | an answer without `Kodel-Api: 1`, or 404 `unknown_api_version` | which version it speaks and what to update |
 | `signed_out` | no device token, or 401 on `/v1/projects` | "Not signed in" |
 | `error` | any other error of the node | its code and message |
-| `ready` | `GET /v1/projects` answers | the projects, kept current by `GET /v1/events` (`node`, `runs`) |
+| `ready` | `GET /v1/projects` answers | the shared screens |
 
-Opening a project mounts the shared `App` of `packages/ui` with a `@kodel-ai/node-client` client for that node
-and a `Platform` (`src/platform.ts`: notifications, below; no terminal yet). The count of what waits in every
-project goes to the tray (`tray_set_waiting`).
+Once the node is ready, the window mounts the shared `App` of `packages/ui` with a `@kodel-ai/node-client` client
+for that node, which speaks `/v1` itself: the node's projects, the runs of each, what waits across them. With it
+goes a `Platform` (`src/platform.ts`: notifications, below; no terminal yet). The count of what waits in every
+project goes to the tray (`tray_set_waiting`), from a stream of the node's events the shell keeps for that.
 
-Two seams are meant to go away, and each lives in one file:
+One seam is meant to go away, and it lives in one file:
 
-- **Routes** (`src/node/routes.ts`). `node-client` still calls the routes of a node of one project (`/api/me`,
-  `/api/sessions`, `/api/runs/…`, `/api/events`). The project's client gets a `fetch` that moves them to
-  `/v1/projects/{id}/…` (`sessions` to `runs`) and cuts the node's one stream to that project's `runs` events,
-  renamed `sessions`. It goes once `node-client` speaks `/v1` itself (TASK-JEGN).
 - **Sign-in** (`src/node/credentials.ts`). How the app gets a device token for a node is not decided. Every token
   comes from a `NodeCredentials`; the only one now reads `KODEL_DESKTOP_NODE_TOKEN` (through `node_config`), for
-  development and the e2e tests. Without it the window shows "not signed in".
+  development and the e2e tests. Without it the window shows "not signed in". It goes with the local sign-in over
+  the node's unix socket (TASK-E63M on the node, the desktop side in progress).
 
 What the window needs of a node, besides the `/v1` routes: it is another origin (`tauri://localhost` on macOS and
 Linux), so the node must answer CORS for it, preflights included (`Authorization`, `Last-Event-ID`), accept the
@@ -248,8 +246,8 @@ follows.
 |---|---|---|
 | Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
 | Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`) | `bun run test:rust` |
-| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the node layer and the route seam against the fake node (`test/fake-node.ts`), with the real `node-client`; the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
-| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; the fake node's projects, a project in the shared screens, and every state of the node | see below |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the check of the node against the fake node (`test/fake-node.ts`), with the real `node-client`; the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; the node in the shared screens, and every state of the node | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 
 The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
