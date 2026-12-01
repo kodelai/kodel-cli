@@ -73,7 +73,13 @@ pub fn run() {
         let found = kodel.program().map(|p| p.display().to_string());
         println!("smoke: kodel {}", found.as_deref().unwrap_or("not found"));
     }
-    let mut builder = configure(tauri::Builder::default(), kodel, Node::from_env())
+    // A smoke check starts no node: it runs in the environment of whoever builds, with their state base.
+    let node = if smoke {
+        Node::from_env().without_start()
+    } else {
+        Node::from_env()
+    };
+    let mut builder = configure(tauri::Builder::default(), kodel, node)
         .setup(|app| {
             if let Err(e) = tray::create(app.handle()) {
                 eprintln!("kodel-desktop: no tray icon: {e}");

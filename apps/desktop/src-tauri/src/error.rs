@@ -46,6 +46,14 @@ pub const NODE_REQUEST_INVALID: &str = "NODE_REQUEST_INVALID";
 pub const NODE_TOO_MANY_STREAMS: &str = "NODE_TOO_MANY_STREAMS";
 /// An open stream broke off (sent on its channel, not as a command's error).
 pub const NODE_STREAM_BROKEN: &str = "NODE_STREAM_BROKEN";
+/// The app does not start the node of a socket it was pointed at (`KODEL_DESKTOP_NODE_SOCKET`).
+pub const NODE_START_UNAVAILABLE: &str = "NODE_START_UNAVAILABLE";
+/// The `kodel daemon` the app started exited before its node answered.
+pub const NODE_START_FAILED: &str = "NODE_START_FAILED";
+/// The `kodel daemon` the app started did not answer on the socket in time; it is left running.
+pub const NODE_START_TIMEOUT: &str = "NODE_START_TIMEOUT";
+/// The node's record names a live `kodel daemon`, and nothing answers on its socket.
+pub const NODE_NOT_ANSWERING: &str = "NODE_NOT_ANSWERING";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";

@@ -37,6 +37,11 @@ tauri-plugin-wdio-webdriver = { version = "1.5", optional = true }
 
 # Whether the session has a tray (a StatusNotifierWatcher on D-Bus) before the window is hidden to it. Already
 # in the tree through the notification plugin.
+# The node's record and its start (`src/node/start.rs`): the user's id names the record, signal 0 asks whether its
+# process lives. Already in the tree through tokio and tauri.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 

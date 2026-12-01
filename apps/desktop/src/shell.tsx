@@ -7,18 +7,20 @@
 import { createNodeClient } from "@kodel-ai/node-client";
 import { App, ClientContext, PlatformContext } from "@kodel-ai/ui";
 import type { ComponentChildren } from "preact";
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   type CommandError,
   cliCommandStatus,
   installCliCommand,
   isCommandError,
   nodeConfig,
+  nodeStart,
   traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
+import { WaitNotes } from "./node/notes.ts";
 import { type NodeWatch, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
 
@@ -39,13 +41,33 @@ function KodelStatus() {
   );
 }
 
+const asCommandError = (e: unknown): CommandError =>
+  isCommandError(e) ? e : { code: "BRIDGE_ERROR", message: String(e) };
+
 async function settle<T>(p: Promise<T>): Promise<T | CommandError> {
   try {
     return await p;
   } catch (e) {
-    return isCommandError(e) ? e : { code: "BRIDGE_ERROR", message: String(e) };
+    return asCommandError(e);
   }
 }
+
+/**
+ * What the window shows: the node's own states (`node/api.ts`), and the app's start of the node (`nodeStart`) while it
+ * runs and when it failed.
+ */
+type View =
+  | NodeState
+  | { kind: "starting"; socket: string }
+  | { kind: "start_failed"; socket: string; code: string; message: string };
+
+/** The heading of a failed start, by the shell's code. */
+const START_FAILED_TITLE: Record<string, string> = {
+  KODEL_NOT_FOUND: "kodel was not found",
+  NODE_START_FAILED: "The Kodel node did not start",
+  NODE_START_TIMEOUT: "The Kodel node did not come up in time",
+  NODE_NOT_ANSWERING: "The Kodel node does not answer",
+};
 
 /** The `kodel` command in the PATH, and the button that installs it (or replaces another kodel). */
 function CliCommand() {
@@ -81,11 +103,17 @@ function Notice(props: {
   title: string;
   children: ComponentChildren;
   onRetry?: () => void;
+  onStart?: () => void;
 }) {
   return (
     <div class="pair node-notice" id="node-state" data-state={props.state}>
       <h1>{props.title}</h1>
       {props.children}
+      {props.onStart ? (
+        <button type="button" id="node-start" class="btn primary wide" onClick={props.onStart}>
+          Start the node
+        </button>
+      ) : null}
       {props.onRetry ? (
         <button type="button" id="node-retry" class="btn primary wide" onClick={props.onRetry}>
           Try again
@@ -109,8 +137,13 @@ function mismatchText(got: string | null): string {
   }`;
 }
 
-function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetry: () => void }) {
-  const { node, onRetry } = props;
+function NodeNotice(props: {
+  node: Exclude<View, { kind: "ready" }>;
+  onRetry: () => void;
+  /** Starts the node; absent where the app does not start one (a socket it was pointed at). */
+  onStart?: () => void;
+}) {
+  const { node, onRetry, onStart } = props;
   const where = <code>{node.socket}</code>;
   switch (node.kind) {
     case "connecting":
@@ -119,11 +152,42 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
           <p class="muted">Looking for the Kodel node on {where}.</p>
         </Notice>
       );
+    case "starting":
+      return (
+        <Notice state="starting" title="Starting the Kodel node…">
+          <p class="muted">
+            Nothing answered on {where}, so the app starts the node of this computer (
+            <code>kodel daemon run</code>). It keeps running when the app is closed.
+          </p>
+        </Notice>
+      );
+    case "start_failed":
+      return (
+        <Notice
+          state="start_failed"
+          title={START_FAILED_TITLE[node.code] ?? "The Kodel node could not be started"}
+          onRetry={onStart ?? onRetry}
+        >
+          <p id="node-start-detail">
+            <code>{node.code}</code>: {node.message}
+          </p>
+          <p class="muted">
+            You can also start it yourself: <code>kodel daemon run</code>. The app finds it by
+            itself.
+          </p>
+        </Notice>
+      );
     case "unreachable":
       return (
-        <Notice state="unreachable" title="Kodel is not running" onRetry={onRetry}>
+        <Notice
+          state="unreachable"
+          title="Kodel is not running"
+          onStart={onStart}
+          onRetry={onRetry}
+        >
           <p>
-            Nothing answers on {where} ({node.detail}). Start the Kodel node on this computer:{" "}
+            Nothing answers on {where} ({node.detail}).{" "}
+            {onStart ? "Start the node here, or" : "Start the Kodel node on this computer:"}{" "}
             <code>kodel daemon run</code>.
           </p>
           <p class="muted">Trying again every few seconds…</p>
@@ -148,38 +212,67 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
 }
 
 export function Shell() {
-  const [node, setNode] = useState<NodeState>({ kind: "connecting", socket: "…" });
+  const [node, setNode] = useState<View>({ kind: "connecting", socket: "…" });
   const [socket, setSocket] = useState<string | undefined>();
+  const [canStart, setCanStart] = useState(false);
+  // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
+  // node the person stopped is not started again behind their back.
+  const autoStart = useRef(true);
 
   useEffect(() => {
     nodeConfig()
       .then((config) => {
         setNode({ kind: "connecting", socket: config.socket });
+        setCanStart(config.canStart);
         setSocket(config.socket);
       })
       .catch((e: unknown) => {
-        const error: CommandError = isCommandError(e)
-          ? e
-          : { code: "BRIDGE_ERROR", message: String(e) };
-        setNode({ kind: "error", socket: "(no socket)", ...error });
+        setNode({ kind: "error", socket: "(no socket)", ...asCommandError(e) });
       });
   }, []);
 
-  const check = useCallback(async () => {
+  const start = useCallback(async () => {
     if (socket === undefined) return;
+    autoStart.current = false;
+    setNode({ kind: "starting", socket });
+    try {
+      await nodeStart();
+    } catch (e) {
+      const error = asCommandError(e);
+      if (error.code !== "NODE_START_UNAVAILABLE") {
+        setNode({ kind: "start_failed", socket, ...error });
+        return;
+      }
+    }
     setNode(await probeNode(socket, nodeFetch));
   }, [socket]);
+
+  const check = useCallback(async () => {
+    if (socket === undefined) return;
+    const probed = await probeNode(socket, nodeFetch);
+    if (probed.kind === "unreachable" && canStart && autoStart.current) {
+      await start();
+      return;
+    }
+    // A failed start stays on screen until the node answers (one that came up late, or one the person started).
+    setNode((current) =>
+      probed.kind === "unreachable" && current.kind === "start_failed" ? current : probed,
+    );
+  }, [socket, canStart, start]);
 
   useEffect(() => {
     void check();
   }, [check]);
 
   useEffect(() => {
-    if (node.kind !== "unreachable") return;
+    if (node.kind !== "unreachable" && node.kind !== "start_failed") return;
     const t = setInterval(() => void check(), RETRY_MS);
     return () => clearInterval(t);
   }, [node.kind, check]);
 
+  // Each new thing that waits at a gate or a pause while the app runs is told once (`node/notes.ts`), for as long as
+  // the app runs: a new stream or a node that came back does not tell it again.
+  const notes = useRef(new WaitNotes());
   // The tray counts what waits in every project, from the node's stream that `App` opens (`node/watch.ts`); the
   // same stream tells the shell when the node changed or went away, and the shell checks it again.
   const [waiting, setWaiting] = useState<Record<string, number>>({});
@@ -187,6 +280,9 @@ export function Shell() {
   const watch = useMemo<NodeWatch>(
     () => ({
       waiting: (project, count) => setWaiting((w) => ({ ...w, [project]: count })),
+      runs: (project, sessions) => {
+        for (const note of notes.current.next(project, sessions)) DESKTOP_PLATFORM.notify?.(note);
+      },
       changed: () => void check(),
     }),
     [check],
@@ -211,7 +307,15 @@ export function Shell() {
     [watch],
   );
 
-  if (node.kind !== "ready") return <NodeNotice node={node} onRetry={() => void check()} />;
+  if (node.kind !== "ready") {
+    return (
+      <NodeNotice
+        node={node}
+        onRetry={() => void check()}
+        {...(canStart ? { onStart: () => void start() } : {})}
+      />
+    );
+  }
   return (
     <>
       <nav class="desktop-bar" id="node-state" data-state="ready">

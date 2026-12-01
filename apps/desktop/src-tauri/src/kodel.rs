@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::cli_link::CliLink;
 use crate::error::{CommandError, KODEL_FAILED, KODEL_NOT_FOUND, KODEL_TIMEOUT};
+use crate::node::start::DaemonCommand;
 
 /// Names the `kodel` to run instead of looking for one (development and tests).
 pub const KODEL_ENV: &str = "KODEL_DESKTOP_KODEL";
@@ -20,6 +21,8 @@ pub struct Kodel {
     program: Option<PathBuf>,
     timeout: Duration,
     link: CliLink,
+    /// The AppImage this app runs from, when `program` is the kodel it carries (`$APPIMAGE`).
+    appimage: Option<PathBuf>,
 }
 
 /// What a finished `kodel` printed.
@@ -41,7 +44,14 @@ impl Kodel {
             program,
             timeout,
             link,
+            appimage: None,
         }
+    }
+
+    /// The kodel found is the one the AppImage at `image` carries: a node is started through the image.
+    pub fn with_appimage(mut self, image: Option<PathBuf>) -> Self {
+        self.appimage = image;
+        self
     }
 
     /// Where the `kodel` command goes and what it points to.
@@ -60,6 +70,7 @@ impl Kodel {
             bundled.as_deref(),
             path_var.as_deref(),
         );
+        let from_bundle = program.is_some() && program == bundled;
         let link = CliLink::for_platform(
             bundled,
             std::env::var_os("APPIMAGE")
@@ -68,7 +79,30 @@ impl Kodel {
             std::env::var_os("HOME").map(PathBuf::from),
             path_var,
         );
-        Self::new(program, DEFAULT_TIMEOUT).with_link(link)
+        let appimage = std::env::var_os("APPIMAGE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|_| from_bundle);
+        Self::new(program, DEFAULT_TIMEOUT)
+            .with_link(link)
+            .with_appimage(appimage)
+    }
+
+    /// How to run `kodel daemon run` as a process that outlives the app: the kodel found, except the one an AppImage
+    /// carries, which lives in the image's mount only while a process of the image runs; that one is run as
+    /// `<image> --kodel`, which keeps its own mount for as long as the node runs.
+    pub fn daemon_command(&self) -> Option<DaemonCommand> {
+        let program = self.program.clone()?;
+        Some(match &self.appimage {
+            Some(image) => DaemonCommand {
+                program: image.clone(),
+                args: vec![OsString::from(crate::cli_link::KODEL_ARG)],
+            },
+            None => DaemonCommand {
+                program,
+                args: Vec::new(),
+            },
+        })
     }
 
     pub fn program(&self) -> Option<&Path> {
@@ -249,6 +283,27 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         let err = exec_bundled(None, Vec::<OsString>::new());
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_node_is_started_with_the_kodel_found_or_through_the_appimage() {
+        assert_eq!(Kodel::new(None, DEFAULT_TIMEOUT).daemon_command(), None);
+        let plain = Kodel::new(Some(PathBuf::from("/usr/bin/kodel")), DEFAULT_TIMEOUT);
+        assert_eq!(
+            plain.daemon_command(),
+            Some(DaemonCommand {
+                program: PathBuf::from("/usr/bin/kodel"),
+                args: vec![]
+            })
+        );
+        let image = plain.with_appimage(Some(PathBuf::from("/home/a/Kodel.AppImage")));
+        assert_eq!(
+            image.daemon_command(),
+            Some(DaemonCommand {
+                program: PathBuf::from("/home/a/Kodel.AppImage"),
+                args: vec![OsString::from("--kodel")]
+            })
+        );
     }
 
     #[tokio::test]

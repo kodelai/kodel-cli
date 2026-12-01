@@ -49,6 +49,10 @@ pub fn notify<R: Runtime>(
         recorded.push((title, body));
         return Ok(());
     }
+    #[cfg(feature = "e2e")]
+    if let Some(log) = std::env::var_os(E2E_LOG_ENV).filter(|v| !v.is_empty()) {
+        return e2e_log(std::path::Path::new(&log), &title, &body);
+    }
     // The plugin hands the notification to the system on a task of its own. A person who refused
     // notifications (macOS asks once) is not reported back on desktop: the notification is dropped by the
     // system, and the tray and the window still show what waits.
@@ -58,6 +62,28 @@ pub fn notify<R: Runtime>(
         .body(body)
         .show()
         .map_err(|e| CommandError::new(NOTIFY_FAILED, format!("could not notify: {e}")))
+}
+
+/// An e2e build (`--features e2e`, never a release) with this variable set appends each notification to the file it
+/// names, one JSON line `{ "title", "body" }`, instead of showing it: the end-to-end tests read what was sent.
+#[cfg(feature = "e2e")]
+pub const E2E_LOG_ENV: &str = "KODEL_DESKTOP_E2E_NOTIFY_LOG";
+
+#[cfg(feature = "e2e")]
+fn e2e_log(path: &std::path::Path, title: &str, body: &str) -> Result<(), CommandError> {
+    use std::io::Write;
+    let line = serde_json::json!({ "title": title, "body": body }).to_string();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| writeln!(f, "{line}"))
+        .map_err(|e| {
+            CommandError::new(
+                NOTIFY_FAILED,
+                format!("could not log the notification: {e}"),
+            )
+        })
 }
 
 /// A title of 1 to [`TITLE_MAX`] characters on one line, a body of at most [`BODY_MAX`] characters whose only

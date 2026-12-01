@@ -445,7 +445,7 @@ fn node_config_names_the_socket() {
     let (app, _) = app(Node::at("/run/user/kodel/node.sock"));
     assert_eq!(
         invoke(&app, "main", "node_config", json!({})),
-        Ok(json!({ "socket": "/run/user/kodel/node.sock" }))
+        Ok(json!({ "socket": "/run/user/kodel/node.sock", "canStart": false }))
     );
 }
 

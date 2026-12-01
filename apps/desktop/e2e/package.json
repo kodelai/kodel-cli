@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "description": "End-to-end tests of the desktop app: WebdriverIO drives the real window through the embedded WebDriver server. Kept out of the workspace so `bun install` at the root does not fetch WebdriverIO.",
   "scripts": {
-    "test": "wdio run wdio.conf.ts"
+    "test": "wdio run wdio.conf.ts && wdio run wdio.start.conf.ts"
   },
   "devDependencies": {
     "@wdio/cli": "9.33.1",

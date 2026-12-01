@@ -40,6 +40,8 @@ export interface FakeSession {
   title: string;
   pipeline: string;
   status: "waiting" | "running" | "done" | "failed" | "canceled";
+  /** What a waiting run waits for: `approve` a gate, `paused` a pause. */
+  need?: "approve" | "paused" | "hand_edit" | "pipeline_edit";
   step: string;
   since: number;
   steps: never[];
@@ -49,6 +51,15 @@ export interface FakeSession {
 export interface FakeNodeOptions {
   mode?: FakeMode;
   projects?: FakeProject[];
+  /** Where to listen; a socket in a temporary folder of its own when absent. */
+  socket?: string;
+}
+
+/** What `POST /__test` changes: `sessions` replaces the runs of the projects it names and sends `event: runs` for them. */
+export interface FakeChange {
+  mode?: FakeMode;
+  projects?: FakeProject[];
+  sessions?: Record<string, FakeSession[]>;
 }
 
 export interface FakeNode {
@@ -90,7 +101,7 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
     [
       "etude",
       [
-        run("r-gate", "Add a --json flag", "waiting", "review"),
+        { ...run("r-gate", "Add a --json flag", "waiting", "review"), need: "approve" },
         run("r-work", "Fix the login timeout", "running", "implement"),
       ],
     ],
@@ -132,9 +143,9 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
   const streams = new Set<ServerResponse>();
   let eventId = 0;
 
-  const dir = mkdtempSync(join(tmpdir(), "kfn-"));
+  const dir = options.socket === undefined ? mkdtempSync(join(tmpdir(), "kfn-")) : undefined;
   const state = {
-    socket: join(dir, "node.sock"),
+    socket: options.socket ?? join(dir ?? "", "node.sock"),
     mode: options.mode ?? ("ok" as FakeMode),
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
@@ -163,11 +174,18 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
 
     // The handle of the tests, outside the API and its modes.
     if (path === "/__test" && req.method === "POST") {
-      const body = (await readBody(req)) as Partial<typeof state> | undefined;
+      const body = (await readBody(req)) as FakeChange | undefined;
       if (body?.mode) state.mode = body.mode;
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      if (body?.sessions) {
+        for (const [project, sessions] of Object.entries(body.sessions)) {
+          state.sessions.set(project, sessions);
+          for (const s of streams) send(s, "runs", runsOf(project));
+        }
+        return;
+      }
       if (state.mode === "down") {
         // A node that went away takes its open streams with it.
         for (const s of streams) s.destroy();
@@ -265,7 +283,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       // Bun's server may already count itself closed once its connections are gone; that is closed enough.
       return new Promise<void>((resolve, reject) => {
         server.close((e) => {
-          rmSync(dir, { recursive: true, force: true });
+          if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+          else rmSync(state.socket, { force: true });
           e && (e as { code?: string }).code !== "ERR_SERVER_NOT_RUNNING" ? reject(e) : resolve();
         });
         server.closeAllConnections();
@@ -275,10 +294,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
 }
 
 /** Changes a fake node in another process (the e2e specs) through its test handle, over its socket. */
-export function setFakeNode(
-  socket: string,
-  change: { mode?: FakeMode; projects?: FakeProject[] },
-): Promise<void> {
+export function setFakeNode(socket: string, change: FakeChange): Promise<void> {
   const body = JSON.stringify(change);
   return new Promise((resolve, reject) => {
     const req = httpRequest(

@@ -8,6 +8,7 @@ import {
   isCommandError,
   kodelVersion,
   nodeConfig,
+  nodeStart,
   notify,
   traySetWaiting,
 } from "../src/bridge.ts";
@@ -46,9 +47,33 @@ test("any other rejection becomes a BRIDGE_ERROR", async () => {
 
 test("nodeConfig calls the node_config command and returns its answer", async () => {
   mockIPC((cmd) => {
-    if (cmd === "node_config") return { socket: "/home/a/.kodel/run/node.sock" };
+    if (cmd === "node_config") return { socket: "/home/a/.kodel/run/node.sock", canStart: true };
   });
-  expect(await nodeConfig()).toEqual({ socket: "/home/a/.kodel/run/node.sock" });
+  expect(await nodeConfig()).toEqual({ socket: "/home/a/.kodel/run/node.sock", canStart: true });
+});
+
+test("nodeStart calls node_start with no argument and passes its refusal on", async () => {
+  const calls: { cmd: string; args: unknown }[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    return { outcome: "started", pid: 4242, log: "/home/a/.kodel/desktop/node.log" };
+  });
+  expect(await nodeStart()).toEqual({
+    outcome: "started",
+    pid: 4242,
+    log: "/home/a/.kodel/desktop/node.log",
+  });
+  expect(calls).toEqual([{ cmd: "node_start", args: {} }]);
+  mockIPC(() => {
+    throw {
+      code: "NODE_START_FAILED",
+      message: "kodel daemon exited with code 78: kodel: refused",
+    };
+  });
+  await expect(nodeStart()).rejects.toEqual({
+    code: "NODE_START_FAILED",
+    message: "kodel daemon exited with code 78: kodel: refused",
+  });
 });
 
 test("installCliCommand passes replace and returns the new status", async () => {

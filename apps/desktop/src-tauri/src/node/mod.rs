@@ -7,13 +7,16 @@
 
 pub mod client;
 pub mod routes;
+pub mod start;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crate::error::{BAD_NODE_SOCKET, CommandError};
+use crate::error::{BAD_NODE_SOCKET, CommandError, NODE_START_UNAVAILABLE};
+use crate::node::start::{DaemonCommand, START_TIMEOUT, Started, Starter};
 
 /// Names the socket itself: for development and the tests, which run a fake node in a temporary folder.
 pub const SOCKET_ENV: &str = "KODEL_DESKTOP_NODE_SOCKET";
@@ -24,6 +27,19 @@ pub const STATE_DIR_ENV: &str = "KODEL_STATE_DIR";
 /// the state base is found by the rule of `kodel` (`KODEL_STATE_DIR`, an absolute path, else `~/.kodel`), so the
 /// app finds the node that a `kodel daemon` started in the same environment listens on.
 pub fn socket_from(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf, CommandError> {
+    place_from(lookup).map(|place| place.socket)
+}
+
+/// Where the node is: its socket, and the state base it belongs to when the socket is that base's own (not one
+/// named by [`SOCKET_ENV`]): only then may the app start a node for it ([`start`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub socket: PathBuf,
+    pub base: Option<PathBuf>,
+}
+
+/// [`socket_from`], with the state base.
+pub fn place_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Place, CommandError> {
     let given = |name: &str| lookup(name).filter(|v| !v.is_empty());
     if let Some(socket) = given(SOCKET_ENV) {
         let path = PathBuf::from(&socket);
@@ -33,7 +49,10 @@ pub fn socket_from(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf, C
                 format!("{SOCKET_ENV} must be an absolute path (got {socket:?})"),
             ));
         }
-        return Ok(path);
+        return Ok(Place {
+            socket: path,
+            base: None,
+        });
     }
     let base = match given(STATE_DIR_ENV) {
         Some(dir) => {
@@ -56,38 +75,97 @@ pub fn socket_from(lookup: impl Fn(&str) -> Option<String>) -> Result<PathBuf, C
             }
         },
     };
-    Ok(base.join("run").join("node.sock"))
+    Ok(Place {
+        socket: base.join("run").join("node.sock"),
+        base: Some(base),
+    })
 }
 
 /// The most streams the window keeps open at once: a leak in the frontend ends here, not in the node.
 pub const MAX_STREAMS: usize = 32;
 
-/// The app's state for the node: where its socket is (or why it is not known) and the open streams.
+/// The app's state for the node: where its socket is (or why it is not known), the state base when the app may
+/// start the node there, and the open streams.
 pub struct Node {
-    socket: Result<PathBuf, CommandError>,
+    place: Result<Place, CommandError>,
+    starter: Starter,
     streams: Streams,
 }
 
 impl Node {
     pub fn new(socket: Result<PathBuf, CommandError>) -> Self {
+        Self::of(socket.map(|socket| Place { socket, base: None }))
+    }
+
+    fn of(place: Result<Place, CommandError>) -> Self {
         Self {
-            socket,
+            place,
+            starter: Starter::new(START_TIMEOUT),
             streams: Streams::default(),
         }
     }
 
     /// The node of the app's environment.
     pub fn from_env() -> Self {
-        Self::new(socket_from(|name| std::env::var(name).ok()))
+        Self::of(place_from(|name| std::env::var(name).ok()))
     }
 
-    /// A node at `socket` (tests).
+    /// A node at `socket`, which the app does not start (tests).
     pub fn at(socket: impl Into<PathBuf>) -> Self {
         Self::new(Ok(socket.into()))
     }
 
+    /// The node of the state base `base`, at `<base>/run/node.sock`, which the app starts when nothing answers
+    /// there (tests).
+    pub fn in_base(base: impl Into<PathBuf>) -> Self {
+        let base = base.into();
+        Self::of(Ok(Place {
+            socket: base.join("run").join("node.sock"),
+            base: Some(base),
+        }))
+    }
+
+    /// The same node, which the app does not start (the smoke check, which must leave the person's state base alone).
+    pub fn without_start(mut self) -> Self {
+        if let Ok(place) = &mut self.place {
+            place.base = None;
+        }
+        self
+    }
+
+    /// How long [`Self::start`] waits for a node it started to answer.
+    pub fn with_start_timeout(mut self, timeout: Duration) -> Self {
+        self.starter = Starter::new(timeout);
+        self
+    }
+
     pub fn socket(&self) -> Result<&Path, CommandError> {
-        self.socket.as_deref().map_err(Clone::clone)
+        self.place
+            .as_ref()
+            .map(|p| p.socket.as_path())
+            .map_err(Clone::clone)
+    }
+
+    /// Whether the app may start this node: its socket is the one of a state base.
+    pub fn can_start(&self) -> bool {
+        matches!(&self.place, Ok(Place { base: Some(_), .. }))
+    }
+
+    /// Makes sure a node answers on the socket, starting `kodel daemon run` with `command` when none runs
+    /// ([`start::start`]).
+    pub async fn start(&self, command: Option<DaemonCommand>) -> Result<Started, CommandError> {
+        let place = self.place.as_ref().map_err(Clone::clone)?;
+        let Some(base) = place.base.as_deref() else {
+            return Err(CommandError::new(
+                NODE_START_UNAVAILABLE,
+                format!(
+                    "the app starts no node for {}: it was pointed at that socket ({SOCKET_ENV}), or it runs \
+                     a smoke check",
+                    place.socket.display()
+                ),
+            ));
+        };
+        self.starter.start(base, &place.socket, command).await
     }
 
     pub fn streams(&self) -> &Streams {

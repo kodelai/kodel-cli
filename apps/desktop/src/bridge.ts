@@ -43,11 +43,32 @@ export function kodelVersion(): Promise<KodelVersion> {
 export interface NodeConfig {
   /** The node's unix socket, `<state base>/run/node.sock` unless `KODEL_DESKTOP_NODE_SOCKET` names another. */
   socket: string;
+  /** Whether the app starts a node when nothing answers there (`nodeStart`); not for a socket it was pointed at. */
+  canStart: boolean;
 }
 
 /** Which node the window talks to (`src-tauri/src/commands/node_config.rs`); `BAD_NODE_SOCKET` when it cannot be placed. */
 export function nodeConfig(): Promise<NodeConfig> {
   return call<NodeConfig>("node_config");
+}
+
+export interface NodeStarted {
+  /** `running`: a node answered and nothing was started; `started`: the app started `kodel daemon run`. */
+  outcome: "running" | "started";
+  /** The node's process, when the app knows it. */
+  pid: number | null;
+  /** Where the output of a node the app started goes. */
+  log: string | null;
+}
+
+/**
+ * Makes sure the local node runs: starts `kodel daemon run` when nothing answers on its socket and its record names
+ * no live node, and waits until it answers (`src-tauri/src/node/start.rs`). Fails with `KODEL_NOT_FOUND`,
+ * `NODE_START_FAILED` (it exited: its first error line), `NODE_START_TIMEOUT` (left running), `NODE_NOT_ANSWERING`
+ * (a node runs and does not answer there) or `NODE_START_UNAVAILABLE` (a socket the app was pointed at).
+ */
+export function nodeStart(): Promise<NodeStarted> {
+  return call<NodeStarted>("node_start");
 }
 
 /** A header as it crosses the bridge: `[name, value]`. */

@@ -9,14 +9,16 @@ import type { EventHandlers, NodeClient, Session } from "@kodel-ai/node-client";
 export interface NodeWatch {
   /** How many runs of `project` wait for a person, on each `runs` event. */
   waiting(project: string, count: number): void;
+  /** The runs of `project` as each `runs` event gives them (what is new is told to the person: `notes.ts`). */
+  runs?(project: string, sessions: Session[]): void;
   /** The node's projects changed (`node`), or its stream failed: the shell checks the node again. */
   changed(): void;
 }
 
-const waitingIn = (sessions: unknown): number =>
+const sessionsOf = (sessions: unknown): Session[] =>
   Array.isArray(sessions)
-    ? (sessions as Session[]).filter((s) => s?.status === "waiting").length
-    : 0;
+    ? (sessions as unknown[]).filter((s): s is Session => typeof s === "object" && s !== null)
+    : [];
 
 /** The events of the stream as `watch` takes them, then as the screens' own handlers do. */
 export function teeHandlers(handlers: EventHandlers, watch: NodeWatch): EventHandlers {
@@ -25,7 +27,11 @@ export function teeHandlers(handlers: EventHandlers, watch: NodeWatch): EventHan
   events.runs = (raw) => {
     try {
       const data = JSON.parse(raw) as { project?: unknown; sessions?: unknown };
-      if (typeof data.project === "string") watch.waiting(data.project, waitingIn(data.sessions));
+      if (typeof data.project === "string") {
+        const sessions = sessionsOf(data.sessions);
+        watch.waiting(data.project, sessions.filter((s) => s.status === "waiting").length);
+        watch.runs?.(data.project, sessions);
+      }
     } catch {
       // Not ours to judge: the screens' handler gets the event as it came.
     }
