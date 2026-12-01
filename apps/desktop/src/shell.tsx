@@ -4,13 +4,7 @@
  * Once it does, the shared `App` of `@kodel-ai/ui` takes over with a client for the node: its projects, the runs
  * of each, what waits across them. One local node for now; the factory of several nodes builds on this.
  */
-import {
-  createNodeClient,
-  type EventStream,
-  type Fetch,
-  fetchEvents,
-  type Session,
-} from "@kodel-ai/node-client";
+import { createNodeClient, type Fetch } from "@kodel-ai/node-client";
 import { App, ClientContext, PlatformContext } from "@kodel-ai/ui";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
@@ -23,14 +17,9 @@ import {
   traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
-import {
-  API_VERSION,
-  authHeaders,
-  type NodeState,
-  type NodeTarget,
-  probeNode,
-} from "./node/api.ts";
+import { API_VERSION, type NodeState, type NodeTarget, probeNode } from "./node/api.ts";
 import { environmentCredentials } from "./node/credentials.ts";
+import { type NodeWatch, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
 
 /** How often a node that is not there is asked again. */
@@ -172,16 +161,19 @@ function NodeNotice(props: { node: Exclude<NodeState, { kind: "ready" }>; onRetr
 }
 
 /** The shared screens for the node, with the desktop's lines at their foot. */
-function NodeScreens(props: { target: NodeTarget }) {
-  const { target } = props;
+function NodeScreens(props: { target: NodeTarget; watch: NodeWatch }) {
+  const { target, watch } = props;
   const client = useMemo(
     () =>
-      createNodeClient({
-        baseUrl: target.address,
-        auth: { kind: "bearer", token: target.token ?? "" },
-        fetch: globalFetch,
-      }),
-    [target],
+      watchedClient(
+        createNodeClient({
+          baseUrl: target.address,
+          auth: { kind: "bearer", token: target.token ?? "" },
+          fetch: globalFetch,
+        }),
+        watch,
+      ),
+    [target, watch],
   );
   return (
     <div class="node" id="node-state" data-state="ready">
@@ -197,11 +189,6 @@ function NodeScreens(props: { target: NodeTarget }) {
     </div>
   );
 }
-
-const waitingIn = (sessions: unknown): number =>
-  Array.isArray(sessions)
-    ? (sessions as Session[]).filter((s) => s?.status === "waiting").length
-    : 0;
 
 export function Shell() {
   const [target, setTarget] = useState<NodeTarget | undefined>();
@@ -238,31 +225,16 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // The tray counts what waits in every project. `App` keeps a stream of its own for its screens; this one only
-  // counts, and notices a node that went away or changed while the screens are up.
+  // The tray counts what waits in every project, from the node's stream that `App` opens (`node/watch.ts`);
+  // the same stream tells the shell when the node changed or went away.
   const ready = node.kind === "ready";
-  useEffect(() => {
-    if (!ready || !target) return;
-    const stream: EventStream = fetchEvents(
-      globalFetch,
-      `${target.address}/v1/events`,
-      authHeaders(target.token),
-      {
-        error: () => void check(),
-        events: {
-          // The node's projects changed: check it again, as it may also have stopped letting the app in.
-          node: () => void check(),
-          runs: (raw) => {
-            const data = JSON.parse(raw) as { project?: unknown; sessions?: unknown };
-            if (typeof data.project !== "string") return;
-            const project = data.project;
-            setWaiting((w) => ({ ...w, [project]: waitingIn(data.sessions) }));
-          },
-        },
-      },
-    );
-    return () => stream.close();
-  }, [ready, target, check]);
+  const watch = useMemo<NodeWatch>(
+    () => ({
+      waiting: (project, count) => setWaiting((w) => ({ ...w, [project]: count })),
+      changed: () => void check(),
+    }),
+    [check],
+  );
 
   const waitingAll = ready ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
   useEffect(() => {
@@ -275,5 +247,5 @@ export function Shell() {
   }, [ready]);
 
   if (node.kind !== "ready") return <NodeNotice node={node} onRetry={() => void check()} />;
-  return target ? <NodeScreens target={target} /> : null;
+  return target ? <NodeScreens target={target} watch={watch} /> : null;
 }

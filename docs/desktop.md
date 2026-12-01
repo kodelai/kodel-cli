@@ -105,6 +105,13 @@ One seam is meant to go away, and it lives in one file:
   development and the e2e tests. Without it the window shows "not signed in". It goes with the local sign-in over
   the node's unix socket (TASK-E63M on the node, the desktop side in progress).
 
+**Known issue on Linux.** WebKitGTK hands a page the bytes of a streamed `fetch` response late: the end of a chunk
+waits for the next bytes the server sends (`curl` gets them at once). An event of the node's stream can so reach
+the screens only with the node's next ping, up to 25 s later, and the e2e test "says when the node is not running"
+fails on Linux for it. It goes with the stream over the Rust side (`tauri::ipc::Channel`), which the local
+sign-in brings. WebKitGTK also keeps two connections per host, so the window opens one stream only: the shell
+watches the one `App` opens (`src/node/watch.ts`).
+
 What the window needs of a node, besides the `/v1` routes: it is another origin (`tauri://localhost` on macOS and
 Linux), so the node must answer CORS for it, preflights included (`Authorization`, `Last-Event-ID`), accept the
 device token as `Authorization: Bearer` on `/v1`, and list `Kodel-Api` in `Access-Control-Expose-Headers`, or the
