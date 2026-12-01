@@ -3,6 +3,15 @@
  * given has no way to write. What the tracker answers is not trusted: a row that is not what it should
  * be is dropped and counted, and a failure becomes a state, never a throw into the screen.
  */
+import type {
+  CardSlot,
+  NewTaskInput,
+  TaskCardData,
+  TaskComment,
+  TaskLinkData,
+  TaskRow,
+  TasksLoad,
+} from "@kodel-ai/node-client";
 import {
   type DependencyRef,
   needsApproval,
@@ -12,6 +21,16 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { plain } from "../plain";
 
+export type {
+  CardSlot,
+  NewTaskInput,
+  TaskCardData,
+  TaskComment,
+  TaskLinkData,
+  TaskRow,
+  TasksLoad,
+} from "@kodel-ai/node-client";
+
 /** How many tasks the Backlog block shows. A constant for now. */
 export const BACKLOG_COUNT = 5;
 /** One page of the Tasks screen; the contract's largest page. */
@@ -19,73 +38,6 @@ export const SCREEN_LIMIT = 200;
 /** The Backlog reads the unstarted tasks page by page, up to this many pages. */
 export const BACKLOG_PAGES = 4;
 
-export interface TaskRow {
-  key: string;
-  title: string;
-  state: TaskState;
-  status: string;
-  priority?: string;
-  parent?: string;
-  runCount: number;
-  /** An agent made or changed the task and no person approved it since (`kodel task approve`). */
-  waitsForApproval?: boolean;
-  /** The dependencies that hold the task back from `kodel serve`; absent when none does. */
-  blockedBy?: string[];
-}
-
-/** The links of a task as the card shows them and the start warning reads them. */
-export interface TaskLinkData {
-  dependsOn?: string[];
-  dependencies?: DependencyRef[];
-  blocks?: string[];
-  conflictsWith?: string[];
-}
-
-export interface TaskComment {
-  text: string;
-  at: string;
-  by?: string;
-}
-
-/** Everything the card of a task shows. */
-export interface TaskCardData extends TaskLinkData {
-  key: string;
-  title: string;
-  state: TaskState;
-  status: string;
-  priority?: string;
-  parent?: string;
-  waitsForApproval?: boolean;
-  blockedBy?: string[];
-  runs: string[];
-  body?: string;
-  comments: TaskComment[];
-  subtasks: { key: string; title: string }[];
-}
-
-export type TasksLoad =
-  | {
-      status: "ready";
-      /** Every state, in the adapter's order. */
-      rows: TaskRow[];
-      /** The adapter has more than the page that was read. */
-      more: boolean;
-      /** Task files the adapter could not read, and rows it sent that were dropped. */
-      problems: number;
-      /** The unstarted tasks, in the adapter's order: the Backlog filters and cuts them when it draws. */
-      todo: TaskRow[];
-      /** There are more unstarted tasks than were read. */
-      todoCut: boolean;
-    }
-  | { status: "off" }
-  | { status: "error"; message: string };
-
-export type CardSlot =
-  | { status: "loading" }
-  | { status: "ready"; card: TaskCardData }
-  | { status: "failed"; message: string };
-
-/** What a `TaskService` answers; a failure is a value, and the rest is unchecked. */
 export type Answer = { ok: boolean };
 
 /** The part of a `TaskService` the screens read; it has no write in it. */
@@ -99,14 +51,6 @@ export interface TasksSource {
  * reach it; it adds a comment and changes nothing else.
  */
 export type TaskCommenter = (key: string, text: string) => Promise<void>;
-
-/** What the form of a new task sends: the fields `TaskService.create` takes from a person here. */
-export interface NewTaskInput {
-  title: string;
-  body?: string;
-  priority?: string;
-  parent?: string;
-}
 
 /**
  * The other write of the TUI: a task a person filled in with `n`. It calls only `create` and answers the key

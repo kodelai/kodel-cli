@@ -27,7 +27,9 @@
       },
       "devDependencies": {
         "@kodel-ai/local": "workspace:*",
+        "@kodel-ai/node-client": "workspace:*",
         "@kodel-ai/pipeline-core": "workspace:*",
+        "@kodel-ai/ui": "workspace:*",
         "zod": "^3.24.0",
       },
       "optionalDependencies": {
@@ -47,6 +49,13 @@
         "@modelcontextprotocol/sdk": "^1.31.0",
       },
     },
+    "packages/node-client": {
+      "name": "@kodel-ai/node-client",
+      "version": "0.0.0",
+      "dependencies": {
+        "@kodel-ai/pipeline-core": "workspace:*",
+      },
+    },
     "packages/pipeline-core": {
       "name": "@kodel-ai/pipeline-core",
       "version": "0.0.0",
@@ -62,6 +71,17 @@
       "version": "0.0.0",
       "dependencies": {
         "@kodel-ai/local": "workspace:*",
+        "@kodel-ai/pipeline-core": "workspace:*",
+      },
+    },
+    "packages/ui": {
+      "name": "@kodel-ai/ui",
+      "version": "0.0.0",
+      "dependencies": {
+        "@kodel-ai/node-client": "workspace:*",
+        "preact": "10",
+      },
+      "devDependencies": {
         "@kodel-ai/pipeline-core": "workspace:*",
       },
     },
@@ -91,9 +111,13 @@
 
     "@kodel-ai/local": ["@kodel-ai/local@workspace:packages/local"],
 
+    "@kodel-ai/node-client": ["@kodel-ai/node-client@workspace:packages/node-client"],
+
     "@kodel-ai/pipeline-core": ["@kodel-ai/pipeline-core@workspace:packages/pipeline-core"],
 
     "@kodel-ai/testkit": ["@kodel-ai/testkit@workspace:packages/testkit"],
+
+    "@kodel-ai/ui": ["@kodel-ai/ui@workspace:packages/ui"],
 
     "@lydell/node-pty": ["@lydell/node-pty@1.1.0", "", { "optionalDependencies": { "@lydell/node-pty-darwin-arm64": "1.1.0", "@lydell/node-pty-darwin-x64": "1.1.0", "@lydell/node-pty-linux-arm64": "1.1.0", "@lydell/node-pty-linux-x64": "1.1.0", "@lydell/node-pty-win32-arm64": "1.1.0", "@lydell/node-pty-win32-x64": "1.1.0" } }, "sha512-VDD8LtlMTOrPKWMXUAcB9+LTktzuunqrMwkYR1DMRBkS6LQrCt+0/Ws1o2rMml/n3guePpS7cxhHF7Nm5K4iMw=="],
 

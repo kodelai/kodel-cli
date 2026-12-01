@@ -4,9 +4,10 @@
  * answers. Lines picked in the diff wait here, each with the person's note, and go with the next
  * question at once. An answer can go along with a rejection as a comment.
  */
+
+import type { AskRef, AskThread, AskTurn } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AskRef, AskThread, AskTurn } from "../ask";
-import { api } from "./api";
+import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { clock, Modal, TextBox } from "./ui";
@@ -111,6 +112,7 @@ export function AskPanel(props: {
   notify: (text: string, ok: boolean) => void;
   onComment?: (text: string) => void;
 }) {
+  const api = useClient();
   const [thread, setThread] = useState<AskThread | undefined>();
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);

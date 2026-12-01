@@ -1,9 +1,8 @@
 /** @jsxImportSource preact */
-/** The web UI: pairing, the list of runs (kept current by the server's event stream) and a run. */
-import { render } from "preact";
+/** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
+import { ApiError, type Me, type Session } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Session } from "../../tui/session";
-import { ApiError, api, type Me } from "./api";
+import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -86,6 +85,7 @@ function guessName(): string {
 }
 
 function PairScreen(props: { code?: string; onPaired: () => void }) {
+  const api = useClient();
   const [name, setName] = useState(guessName());
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
@@ -143,7 +143,8 @@ const routeKey = (r: Route) =>
           ? `task:${r.key}`
           : "pair";
 
-function App() {
+export function App() {
+  const api = useClient();
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
@@ -192,7 +193,7 @@ function App() {
         if (e instanceof ApiError && e.status === 401) setMe(null);
         else setUnreachable(true);
       });
-  }, []);
+  }, [api]);
   useEffect(whoami, []);
 
   useLayoutEffect(() => {
@@ -217,24 +218,24 @@ function App() {
         setProposals(r.proposals);
       })
       .catch(() => undefined);
-    const events = new EventSource("/api/events");
-    events.addEventListener("open", () => setLive(true));
-    events.addEventListener("error", () => {
-      setLive(false);
-      // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
-      whoami();
-    });
-    events.addEventListener("sessions", (e) => {
-      const data = JSON.parse((e as MessageEvent<string>).data) as {
-        sessions: Session[];
-        proposals: number;
-      };
-      setSessions(data.sessions);
-      setProposals(data.proposals);
-      setNow(Date.now());
+    const events = api.sessionEvents({
+      open: () => setLive(true),
+      error: () => {
+        setLive(false);
+        // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
+        whoami();
+      },
+      events: {
+        sessions: (raw) => {
+          const data = JSON.parse(raw) as { sessions: Session[]; proposals: number };
+          setSessions(data.sessions);
+          setProposals(data.proposals);
+          setNow(Date.now());
+        },
+      },
     });
     return () => events.close();
-  }, [me, whoami]);
+  }, [api, me, whoami]);
 
   if (route.kind === "pair" && !me) {
     return <PairScreen code={route.code} onPaired={whoami} />;
@@ -344,6 +345,3 @@ function App() {
     </div>
   );
 }
-
-const root = document.getElementById("app");
-if (root) render(<App />, root);

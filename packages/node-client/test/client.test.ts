@@ -1,0 +1,264 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ApiError,
+  createNodeClient,
+  EventParser,
+  type EventSourceLike,
+  type Fetch,
+  fetchEvents,
+} from "../src/index";
+
+interface Seen {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+/** A fetch that records each call and answers JSON. */
+function recorder(answer: () => Response = () => Response.json({ ok: true })) {
+  const seen: Seen[] = [];
+  const fetch: Fetch = async (url, init) => {
+    seen.push({ url, init });
+    return answer();
+  };
+  return { seen, fetch };
+}
+
+const headersOf = (s: Seen | undefined) => new Headers(s?.init?.headers);
+
+describe("the address of the node", () => {
+  test("a call goes to the node's origin, with the path of the API", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317/",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    await client.me();
+    await client.detail("r_1/x", { kind: "gate", node: "review step", prompt: "", command: "" });
+    expect(seen.map((s) => s.url)).toEqual([
+      "http://127.0.0.1:4317/api/me",
+      "http://127.0.0.1:4317/api/runs/r_1%2Fx/detail?kind=gate&node=review%20step",
+    ]);
+    expect(client.baseUrl).toBe("http://127.0.0.1:4317");
+  });
+
+  test("a body is sent as JSON, a call without one sends no content type", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    await client.agentSend("r", "hello");
+    await client.sessions();
+    expect(seen[0]?.init?.method).toBe("POST");
+    expect(seen[0]?.init?.body).toBe(JSON.stringify({ text: "hello" }));
+    expect(headersOf(seen[0]).get("content-type")).toBe("application/json");
+    expect(headersOf(seen[1]).has("content-type")).toBe(false);
+  });
+});
+
+describe("the way in", () => {
+  test("with the cookie, the browser sends it to its own origin and no header is added", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    await client.me();
+    expect(seen[0]?.init?.credentials).toBe("same-origin");
+    expect(headersOf(seen[0]).has("authorization")).toBe(false);
+    expect(client.auth).toBe("cookie");
+  });
+
+  test("with a token, every call carries it and sends no cookie", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "bearer", token: "kdt_secret" },
+      fetch,
+    });
+    await client.me();
+    await client.createTask({ title: "x" });
+    for (const s of seen) {
+      expect(s.init?.credentials).toBe("omit");
+      expect(headersOf(s).get("authorization")).toBe("Bearer kdt_secret");
+    }
+    expect(headersOf(seen[1]).get("content-type")).toBe("application/json");
+  });
+});
+
+describe("answers", () => {
+  test("a refusal becomes an ApiError with the node's code and words", async () => {
+    const { fetch } = recorder(() =>
+      Response.json({ ok: false, code: "no_agent", message: "No agent." }, { status: 404 }),
+    );
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    const error = await client.agentSession("r").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 404, code: "no_agent", message: "No agent." });
+  });
+
+  test("an answer that is not JSON is `bad_answer`", async () => {
+    const { fetch } = recorder(() => new Response("<html>", { status: 502 }));
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    await expect(client.me()).rejects.toMatchObject({ status: 502, code: "bad_answer" });
+  });
+
+  test("a wrapped answer is unwrapped", async () => {
+    const { fetch } = recorder(() => Response.json({ ok: true, task: { status: "loading" } }));
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    expect(await client.task("K-1")).toEqual({ status: "loading" });
+  });
+});
+
+describe("event streams", () => {
+  test("with the cookie, the browser's EventSource is opened on the node's address", () => {
+    const opened: { url: string; types: string[]; closed: boolean }[] = [];
+    const listeners = new Map<string, (e: Event) => void>();
+    class FakeSource {
+      readonly rec: { url: string; types: string[]; closed: boolean };
+      constructor(url: string) {
+        this.rec = { url, types: [], closed: false };
+        opened.push(this.rec);
+      }
+      addEventListener(type: string, listener: (e: Event) => void) {
+        this.rec.types.push(type);
+        listeners.set(type, listener);
+      }
+      close() {
+        this.rec.closed = true;
+      }
+    }
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch: recorder().fetch,
+      EventSource: FakeSource satisfies EventSourceLike,
+    });
+    const got: string[] = [];
+    const stream = client.agentEvents("r 1", {
+      open: () => got.push("open"),
+      events: { agent: (d) => got.push(`agent ${d}`), message: (d) => got.push(`msg ${d}`) },
+    });
+    listeners.get("open")?.(new Event("open"));
+    listeners.get("agent")?.(new MessageEvent("agent", { data: "{}" }));
+    listeners.get("message")?.(new MessageEvent("message", { data: "[1]" }));
+    stream.close();
+    expect(opened).toEqual([
+      {
+        url: "http://127.0.0.1:4317/api/runs/r%201/agent/events",
+        types: ["open", "agent", "message"],
+        closed: true,
+      },
+    ]);
+    expect(got).toEqual(["open", "agent {}", "msg [1]"]);
+  });
+
+  test("with a token, the stream is read over fetch with the token, and events reach their listeners", async () => {
+    const { seen, fetch } = recorder(
+      () =>
+        new Response('event: sessions\ndata: {"a":1}\n\ndata: plain\nid: 7\n\n', {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const client = createNodeClient({
+      baseUrl: "https://node.test",
+      auth: { kind: "bearer", token: "kdt_secret" },
+      fetch,
+    });
+    const got: string[] = [];
+    let stream: { close(): void } | undefined;
+    await new Promise<void>((resolve) => {
+      stream = client.sessionEvents({
+        open: () => got.push("open"),
+        error: () => {
+          got.push("error");
+          stream?.close();
+          resolve();
+        },
+        events: { sessions: (d) => got.push(`sessions ${d}`), message: (d) => got.push(d) },
+      });
+    });
+    expect(seen[0]?.url).toBe("https://node.test/api/events");
+    expect(headersOf(seen[0]).get("authorization")).toBe("Bearer kdt_secret");
+    expect(headersOf(seen[0]).get("accept")).toBe("text/event-stream");
+    expect(got).toEqual(["open", 'sessions {"a":1}', "plain", "error"]);
+    expect(client.canStream).toBe(true);
+  });
+});
+
+describe("fetchEvents", () => {
+  const stream = (text: string) =>
+    new Response(text, { headers: { "content-type": "text/event-stream" } });
+
+  test("a stream that ends is opened again, with the last event id", async () => {
+    const seen: Headers[] = [];
+    const answers = [stream("id: 4\ndata: one\n\n"), stream("data: two\n\n")];
+    const got: string[] = [];
+    await new Promise<void>((resolve) => {
+      const s = fetchEvents(
+        async (_url, init) => {
+          seen.push(new Headers(init?.headers));
+          const next = answers.shift();
+          if (next === undefined) {
+            s.close();
+            resolve();
+            return new Response("", { status: 204 });
+          }
+          return next;
+        },
+        "https://node.test/api/events",
+        {},
+        { events: { message: (d) => got.push(d) } },
+        async () => undefined,
+      );
+    });
+    expect(got).toEqual(["one", "two"]);
+    expect(seen[0]?.has("last-event-id")).toBe(false);
+    expect(seen[1]?.get("last-event-id")).toBe("4");
+  });
+
+  test("an answer that is not a stream (a revoked token) is not asked again", async () => {
+    let calls = 0;
+    await new Promise<void>((resolve) => {
+      fetchEvents(
+        async () => {
+          calls++;
+          return Response.json({ ok: false }, { status: 401 });
+        },
+        "https://node.test/api/events",
+        {},
+        { error: () => resolve(), events: {} },
+        async () => undefined,
+      );
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toBe(1);
+  });
+
+  test("the parser takes events split anywhere, CRLF, comments and multi-line data", () => {
+    const p = new EventParser();
+    const text = ": hello\r\nevent: agent\r\ndata: a\r\ndata: b\r\n\r\nretry: 500\n\ndata:x\n\n";
+    const out = [];
+    for (const ch of text) out.push(...p.push(ch));
+    expect(out).toEqual([
+      { event: "agent", data: "a\nb" },
+      { event: "message", data: "x" },
+    ]);
+    expect(p.retry).toBe(500);
+  });
+});

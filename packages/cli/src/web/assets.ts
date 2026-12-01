@@ -1,6 +1,7 @@
 /**
- * The page and its script and styles. The built CLI carries them in itself (`scripts/build-cli.mjs`
- * defines `__KODEL_WEB_APP__`); run from source under Bun, the app is built when the server starts.
+ * The page and its script and styles. The screens are `@kodel-ai/ui` (`packages/ui`), entered by its web entry.
+ * The built CLI carries them in itself (`scripts/build-cli.mjs` defines `__KODEL_WEB_APP__`); run from source
+ * under Bun, the app is built when the server starts.
  */
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -34,12 +35,12 @@ export async function loadAssets(): Promise<Assets> {
   if (typeof __KODEL_WEB_APP__ !== "undefined") {
     return { html: HTML, js: __KODEL_WEB_APP__.js, css: __KODEL_WEB_APP__.css };
   }
-  const dir = join(dirname(fileURLToPath(import.meta.url)), "app");
+  const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "ui", "src");
   if (typeof Bun === "undefined") {
     throw new Error("this build carries no web app; build the CLI with `bun run build`");
   }
   const built = await Bun.build({
-    entrypoints: [join(dir, "main.tsx")],
+    entrypoints: [join(dir, "web.tsx")],
     target: "browser",
     minify: true,
   });

@@ -1,0 +1,207 @@
+/**
+ * The calls of a screen to one node: JSON in and out, and the node's event streams. A client is made with the
+ * node's address and the way in: the cookie of a paired device that the page's own origin carries (the web UI a
+ * node serves), or a device token sent as `Authorization: Bearer` (a client the node does not serve, such as the
+ * desktop app). The client keeps no state of its own besides the open streams it was asked for.
+ */
+
+import type {
+  ActionAnswer,
+  AgentView,
+  AskRef,
+  AskThread,
+  CancelAnswer,
+  CardSlot,
+  CheckResult,
+  Comment,
+  DecisionOutcome,
+  DecisionRef,
+  GateDetail,
+  Me,
+  NewTaskInput,
+  Session,
+  StartResultView,
+  StopResultView,
+  TasksLoad,
+  WebDiff,
+} from "./contract";
+import { type EventHandlers, type EventStream, fetchEvents } from "./events";
+
+/** How a client proves the device to the node. */
+export type NodeAuth =
+  /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
+  | { kind: "cookie" }
+  /** A device token (`kodel web token add`), sent with every call and every stream. */
+  | { kind: "bearer"; token: string };
+
+/** The browser's `EventSource`, or a stand-in with the same surface (tests). */
+export type EventSourceLike = new (
+  url: string,
+) => {
+  addEventListener(type: string, listener: (e: Event) => void): void;
+  close(): void;
+};
+
+/** The part of `fetch` the client uses: a stand-in only needs this much. */
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface NodeClientOptions {
+  /** The node's origin, e.g. `http://127.0.0.1:4317`; a trailing slash is dropped. */
+  baseUrl: string;
+  auth: NodeAuth;
+  /** Defaults to the global `fetch`. */
+  fetch?: Fetch;
+  /** Defaults to the global `EventSource`; used only with the cookie. */
+  EventSource?: EventSourceLike;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type { EventHandlers, EventStream };
+
+/** The API of one run; a URL, not a place on disk. */
+const RUNS_API = "/api/runs";
+const TASKS_API = "/api/tasks";
+const run = (id: string) => `${RUNS_API}/${encodeURIComponent(id)}`;
+const task = (key: string) => `${TASKS_API}/${encodeURIComponent(key)}`;
+
+export function createNodeClient(options: NodeClientOptions) {
+  const base = options.baseUrl.replace(/\/+$/, "");
+  const { auth } = options;
+  const doFetch: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
+  const url = (path: string) => `${base}${path}`;
+  const authHeaders = (): Record<string, string> =>
+    auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
+
+  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await doFetch(url(path), {
+      method,
+      // The cookie goes along only to the page's own origin; a token needs no cookie at all.
+      credentials: auth.kind === "cookie" ? "same-origin" : "omit",
+      headers: {
+        ...authHeaders(),
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    let data: { ok?: boolean; code?: string; message?: string } & Record<string, unknown>;
+    try {
+      data = (await res.json()) as typeof data;
+    } catch {
+      throw new ApiError(res.status, "bad_answer", `The server answered ${res.status}.`);
+    }
+    if (!res.ok || data.ok === false) {
+      throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
+    }
+    return data as T;
+  }
+
+  /**
+   * A stream of server-sent events. With the cookie it is the browser's own `EventSource`, which cannot send a
+   * header; with a token it is read over `fetch`, and reconnects the way an `EventSource` does.
+   */
+  function events(path: string, handlers: EventHandlers): EventStream {
+    if (auth.kind === "bearer") {
+      return fetchEvents(doFetch, url(path), authHeaders(), handlers);
+    }
+    const Source = options.EventSource ?? globalThis.EventSource;
+    const source = new Source(url(path));
+    if (handlers.open) source.addEventListener("open", handlers.open);
+    const onError = handlers.error;
+    if (onError) source.addEventListener("error", () => onError());
+    for (const [name, listener] of Object.entries(handlers.events)) {
+      source.addEventListener(name, (e) => listener((e as MessageEvent<string>).data));
+    }
+    return { close: () => source.close() };
+  }
+
+  return {
+    baseUrl: base,
+    auth: auth.kind,
+    /** Whether this client can open a stream here at all (a cookie client needs the browser's `EventSource`). */
+    canStream:
+      auth.kind === "bearer" || (options.EventSource ?? globalThis.EventSource) !== undefined,
+    events,
+    me: () => call<Me & { ok: true }>("GET", "/api/me"),
+    pair: (code: string, name: string) => call<{ ok: true }>("POST", "/api/pair", { code, name }),
+    logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
+    sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", "/api/sessions"),
+    /** The list of runs as it changes: one `sessions` event with the whole list each time. */
+    sessionEvents: (handlers: EventHandlers) => events("/api/events", handlers),
+    detail: (id: string, pick?: DecisionRef) => {
+      const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
+      return call<{ detail: GateDetail }>("GET", `${run(id)}/detail${q}`).then((r) => r.detail);
+    },
+    diff: (id: string, path: string) =>
+      call<{ diff: WebDiff }>("GET", `${run(id)}/diff?path=${encodeURIComponent(path)}`).then(
+        (r) => r.diff,
+      ),
+    addComment: (id: string, node: string, attempt: number, c: Comment) =>
+      call<{ ok: true }>("POST", `${run(id)}/comments`, { node, attempt, ...c }),
+    deleteComment: (id: string, node: string, attempt: number, index: number) =>
+      call<{ ok: true }>("DELETE", `${run(id)}/comments`, { node, attempt, index }),
+    check: (
+      id: string,
+      ref: DecisionRef,
+      decision: "approve" | "reject" | "resume",
+      reason?: string,
+    ) =>
+      call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/check`, {
+        ref,
+        decision,
+        ...(reason === undefined ? {} : { reason }),
+      }),
+    tasks: () => call<{ tasks: TasksLoad }>("GET", TASKS_API).then((r) => r.tasks),
+    task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
+    commentTask: (key: string, text: string) =>
+      call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
+    createTask: (input: NewTaskInput) =>
+      call<{ key: string }>("POST", TASKS_API, input).then((r) => r.key),
+    askThread: (id: string) =>
+      call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
+    ask: (id: string, question: string, refs: AskRef[] = []) =>
+      call<{ thread: AskThread }>("POST", `${run(id)}/ask`, { question, refs }).then(
+        (r) => r.thread,
+      ),
+    checkCancel: (id: string, reason: string) =>
+      call<{ flow: number; task: string | null }>("POST", `${run(id)}/cancel/check`, { reason }),
+    cancel: (id: string, flow: number) =>
+      call<{ answer: CancelAnswer }>("POST", `${run(id)}/cancel/decide`, { flow }).then(
+        (r) => r.answer,
+      ),
+    startTask: (key: string, body: { pipeline?: string; engine?: string; flow?: number }) =>
+      call<ActionAnswer<StartResultView>>("POST", `${task(key)}/start`, body),
+    stopAgent: (id: string, flow?: number) =>
+      call<ActionAnswer<StopResultView>>(
+        "POST",
+        `${run(id)}/stop-agent`,
+        flow === undefined ? {} : { flow },
+      ),
+    /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
+    agentSession: (id: string) =>
+      call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
+    /**
+     * The agent's events: `agent` (the view, as it changes), unnamed messages (one `SessionEvent` each) and `end`
+     * when a session that is over has sent what it kept.
+     */
+    agentEvents: (id: string, handlers: EventHandlers, native = false) =>
+      events(`${run(id)}/agent/events${native ? "?native=1" : ""}`, handlers),
+    agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
+    agentSend: (id: string, text: string) =>
+      call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
+    decide: (id: string, flow: number) =>
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decide`, { flow }).then(
+        (r) => r.outcome,
+      ),
+  };
+}
+
+export type NodeClient = ReturnType<typeof createNodeClient>;

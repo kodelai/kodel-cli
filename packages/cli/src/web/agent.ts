@@ -7,6 +7,7 @@
  * can be split, native events only of the kinds the engine's adapter calls whole); every string is redacted once more
  * with the project's rules before it goes to the page.
  */
+import type { AgentView } from "@kodel-ai/node-client";
 import {
   type SdkCapabilities,
   type SessionAdapter,
@@ -16,20 +17,10 @@ import {
 } from "@kodel-ai/pipeline-core";
 import type { WorkerStatus } from "../worker-launcher";
 
+export type { AgentView } from "@kodel-ai/node-client";
+
 /** The longest message a page may send the agent, in characters. */
 export const AGENT_TEXT_LIMIT = 16_000;
-
-/** The agent of a run as the page sees it: its latest session, driven over the engine's own protocol. */
-export interface AgentView {
-  /** The session record (`kw-<run>` or `kw-<run>-d<seq>`): the first half of the stream's cursor. */
-  id: string;
-  name: string;
-  mode: "sdk";
-  engine?: string;
-  /** `running` while its holder lives; any other state shows the feed it kept. */
-  state: WorkerStatus["state"];
-  capabilities: SdkCapabilities;
-}
 
 /** Where a page's stream left off: `<session>:<seq>`. */
 export interface AgentCursor {

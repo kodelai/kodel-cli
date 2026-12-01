@@ -2,8 +2,9 @@
  * What the chat panel of a run shows of its agent of `worker: sdk`, without the page: which controls it offers
  * (only what the engine declared, AC-7) and the lines the stream of events makes.
  */
+
+import type { AgentView } from "@kodel-ai/node-client";
 import type { SessionEvent } from "@kodel-ai/pipeline-core";
-import type { AgentView } from "../agent";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */

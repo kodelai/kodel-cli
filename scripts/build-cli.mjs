@@ -22,16 +22,16 @@ const commit = (() => {
   }
 })();
 
-// The web UI's page script and styles go inside the CLI, so the package stays one file to run.
+// The web UI's page script and styles (`packages/ui`) go inside the CLI, so the package stays one file to run.
 const web = (() => {
-  const app = join(cli, "src", "web", "app");
+  const app = join(cli, "..", "ui", "src");
   const out = mkdtempSync(join(tmpdir(), "kodel-web-"));
   try {
     const built = spawnSync(
       "bun",
       [
         "build",
-        join(app, "main.tsx"),
+        join(app, "web.tsx"),
         "--target",
         "browser",
         "--minify",

@@ -4,6 +4,7 @@
  * worker, and the interface the loop sees. `claude-worker.ts` is the claude profile behind it, and
  * `worker-launcher-session.ts` the one that starts real sessions; tests give the TUI a fake.
  */
+import type { WorkerGone } from "@kodel-ai/node-client";
 import type {
   JournalRecord,
   SessionMode,
@@ -12,6 +13,8 @@ import type {
   StopVia,
 } from "@kodel-ai/pipeline-core";
 import type { RunDecision } from "@kodel-ai/pipeline-core/serve";
+
+export type { WorkerGone } from "@kodel-ai/node-client";
 
 /** A session lives this long at most; the person's `kodel agent stop` ends it sooner. */
 export const WORKER_TIMEOUT_MS = 12 * 3_600_000;
@@ -179,16 +182,6 @@ export interface WorkerLauncher {
   finish(runId: string): Promise<void>;
   /** Whether a person's terminal can be connected to the run's live record now, and which record that is. */
   attachable(runId: string): Promise<{ ok: true; id: string } | { ok: false; reason: string }>;
-}
-
-/** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */
-export interface WorkerGone {
-  worker: string;
-  id?: string;
-  reason: string;
-  /** When it was seen gone (milliseconds). */
-  at: number;
-  exit_code?: number;
 }
 
 /** The `worker_note`s of a journal, oldest first; a record without the shape is left out (a journal is not trusted). */

@@ -3,10 +3,16 @@
  * The Runs tab: what needs you, what is working, and what finished, by day. One row per run: a dot for
  * its state, its title, one line of what it is doing, and how long.
  */
+
+import {
+  formatAge,
+  type RowLabel,
+  rowLabels,
+  type Session,
+  sortSessions,
+} from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { type RowLabel, rowLabels } from "../../tui/label";
-import { formatAge, type Session, sortSessions } from "../../tui/session";
 import { Icon } from "./icons";
 
 const DAY_MS = 24 * 60 * 60_000;
