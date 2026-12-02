@@ -303,7 +303,7 @@ The page is the same code the desktop app will use, in two packages of this repo
   run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
   task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. In the Manager mode the input
   starts a manager session of the node (`/v1/managers`, TASK-W6WY) with the tasks picked with ○ on the board in its
-  context; the session is in the history with a diamond and opens in the centre (`manager.tsx`), its events read
+  context and the engine picked from the node's (`/v1/managers/engines`; the device keeps the last pick); the session is in the history with a diamond and opens in the centre (`manager.tsx`), its events read
   as a run's agent chat reads them. A node without manager sessions answers 404 there, and the input says so. A narrower screen (a phone) keeps
   the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a

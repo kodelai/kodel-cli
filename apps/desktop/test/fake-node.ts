@@ -80,6 +80,9 @@ interface FakeManager {
   streams: Set<ServerResponse>;
 }
 
+/** The engines the fake node starts a manager with: claude by default, and codex. */
+export const FAKE_MANAGER_ENGINES = [{ name: "claude", default: true }, { name: "codex" }];
+
 /** What the fake manager answers: the words of the message it was sent, and the tasks put into its context. */
 export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
   `Fake manager: I read "${text.split("\n")[0]}"${
@@ -343,10 +346,17 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (path === "/v1/managers" && req.method === "GET") {
       return json(200, { ok: true, managers: managerList() });
     }
+    if (path === "/v1/managers/engines" && req.method === "GET") {
+      return json(200, { ok: true, engines: FAKE_MANAGER_ENGINES });
+    }
     if (path === "/v1/managers" && req.method === "POST") {
       const body = (await readBody(req)) as
-        | { text?: string; refs?: { project: string; task: string }[] }
+        | { text?: string; refs?: { project: string; task: string }[]; engine?: string }
         | undefined;
+      const engine = body?.engine ?? "claude";
+      if (!FAKE_MANAGER_ENGINES.some((e) => e.name === engine)) {
+        return fail(400, "bad_request", `No engine ${engine} on this node.`);
+      }
       if (!body?.text?.trim()) return fail(400, "bad_request", "A manager needs a first message.");
       const id = `km-${state.managers.size + 1}`;
       const now = Date.now();
@@ -355,7 +365,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           id,
           name: id,
           mode: "sdk",
-          engine: "claude",
+          engine,
           state: "running",
           capabilities: { interrupt: true, steer: false, usageLimits: false },
           title: (body.text.trim().split("\n")[0] ?? "").slice(0, 80),

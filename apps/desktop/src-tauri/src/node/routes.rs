@@ -64,6 +64,7 @@ pub const ROUTES: &[Route] = &[
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers"),
     json("POST", "/v1/managers"),
+    json("GET", "/v1/managers/engines"),
     json("GET", "/v1/managers/{mgr}"),
     stream("/v1/managers/{mgr}/events"),
     json("POST", "/v1/managers/{mgr}/send"),
@@ -304,6 +305,7 @@ mod tests {
     const NOT_IN_THE_NODE_YET: &[&str] = &[
         "GET /v1/managers",
         "POST /v1/managers",
+        "GET /v1/managers/engines",
         "GET /v1/managers/{mgr}",
         "GET /v1/managers/{mgr}/events",
         "POST /v1/managers/{mgr}/send",

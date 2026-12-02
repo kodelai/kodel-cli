@@ -3,7 +3,7 @@
  * The home of the workspace: the board of the projects (`board-model.ts`) and, below it, the input of a new session.
  * A task card opens the task's window on the right; a run card opens the run in the centre.
  */
-import type { ManagerRef, TaskRow } from "@kodel-ai/node-client";
+import type { ManagerEngine, ManagerRef, TaskRow } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   type BoardProject,
@@ -169,11 +169,15 @@ function Composer(props: {
   /** The tasks picked on the board for the manager's context. */
   refs: readonly ManagerRef[];
   onUnpick: (ref: ManagerRef) => void;
+  /** The engines the node starts a manager with (empty: none; absent: not read yet), and the one picked. */
+  engines: readonly ManagerEngine[] | undefined;
+  engine: string | undefined;
+  setEngine: (name: string) => void;
   onCreated: (project: string, key: string) => void;
   onManager: (id: string) => void;
 }) {
   const api = useClient();
-  const { data, filter, mode, setMode, refs } = props;
+  const { data, filter, mode, setMode, refs, engines, engine } = props;
   const served = data.projects.filter(isServed);
   const [project, setProject] = useState(filter.all ? "" : filter.project);
   const [text, setText] = useState("");
@@ -187,18 +191,21 @@ function Composer(props: {
   const worker = mode === "worker";
   const task = taskFromText(text);
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
-  const managers = data.managers !== null;
+  const noEngine = engines !== undefined && engines.length === 0;
+  const managers = data.managers !== null && !noEngine;
   const canSend =
     !busy && (worker ? task !== undefined && project !== "" : managers && text.trim() !== "");
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
       : `Makes a task in ${project} from what you write: the first line is its title. Starting it from here comes next.`
-    : !managers
+    : data.managers === null
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
-      : refs.length > 0
-        ? "Starts a manager session about the picked tasks."
-        : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
+      : noEngine
+        ? "This node has no engine to start a manager with."
+        : refs.length > 0
+          ? "Starts a manager session about the picked tasks."
+          : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
 
   const send = async () => {
     if (!canSend) return;
@@ -211,7 +218,7 @@ function Composer(props: {
         data.notify(`Created ${key} in ${project}`, true);
         props.onCreated(project, key);
       } else {
-        const manager = await api.startManager(text.trim(), [...refs]);
+        const manager = await api.startManager(text.trim(), [...refs], engine);
         setText("");
         props.onManager(manager.id);
       }
@@ -243,6 +250,21 @@ function Composer(props: {
               </button>
             ))}
           </fieldset>
+          {!worker && engines !== undefined && engines.length > 1 ? (
+            <select
+              id="ws-new-engine"
+              class="ws-opt"
+              value={engine}
+              aria-label="Engine of the manager"
+              onInput={(e) => props.setEngine((e.target as HTMLSelectElement).value)}
+            >
+              {engines.map((e) => (
+                <option key={e.name} value={e.name}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select
             id="ws-new-project"
             class="ws-opt"
@@ -317,6 +339,46 @@ function Composer(props: {
   );
 }
 
+/** The engine picked last for a manager session, kept on this device. */
+const ENGINE_KEY = "kodel.manager.engine";
+
+/**
+ * The engines the node starts a manager with, and the one picked: the one picked last on this device if the node
+ * still has it, else the node's default.
+ */
+function useManagerEngines(
+  supported: boolean,
+): [readonly ManagerEngine[] | undefined, string | undefined, (name: string) => void] {
+  const api = useClient();
+  const [engines, setEngines] = useState<readonly ManagerEngine[] | undefined>();
+  const [picked, setPicked] = useState<string | undefined>(() => {
+    try {
+      return localStorage.getItem(ENGINE_KEY) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  useEffect(() => {
+    if (!supported) return;
+    api
+      .managerEngines()
+      .then(setEngines)
+      .catch(() => setEngines([]));
+  }, [supported]);
+  const engine = engines?.some((e) => e.name === picked)
+    ? picked
+    : (engines?.find((e) => e.default)?.name ?? engines?.[0]?.name);
+  const pick = (name: string) => {
+    setPicked(name);
+    try {
+      localStorage.setItem(ENGINE_KEY, name);
+    } catch {
+      // Kept for this page only.
+    }
+  };
+  return [engines, engine, pick];
+}
+
 export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const { data, filter } = props;
   const projects = data.projects
@@ -325,6 +387,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const [tasks, reread] = useTasks(data, projects);
   const [mode, setMode] = useState<Mode>("manager");
   const [refs, setRefs] = useState<ManagerRef[]>([]);
+  const [engines, engine, setEngine] = useManagerEngines(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
       hasRef(old, ref.project, ref.task)
@@ -352,6 +415,9 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         setMode={setMode}
         refs={refs}
         onUnpick={toggle}
+        engines={engines}
+        engine={engine}
+        setEngine={setEngine}
         onCreated={(project, key) => {
           reread();
           location.hash = taskHash(key, project);

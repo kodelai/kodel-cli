@@ -20,6 +20,7 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerEngine,
   ManagerRef,
   ManagerView,
   Me,
@@ -223,9 +224,19 @@ export function createNodeClient(options: NodeClientOptions) {
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
-    /** Starts a manager session with its first message; `refs` are tasks put into its context. */
-    startManager: (text: string, refs: ManagerRef[] = []) =>
-      call<{ manager: ManagerView }>("POST", "/v1/managers", { text, refs }).then((r) => r.manager),
+    /** The engines this node can start a manager session with; empty where it has none. */
+    managerEngines: () =>
+      call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
+    /**
+     * Starts a manager session with its first message; `refs` are tasks put into its context, `engine` one of
+     * `managerEngines()` (absent: the node's default).
+     */
+    startManager: (text: string, refs: ManagerRef[] = [], engine?: string) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", {
+        text,
+        refs,
+        ...(engine === undefined ? {} : { engine }),
+      }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
