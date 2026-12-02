@@ -99,6 +99,11 @@ This repository adds these rules:
   `waiting` answer you tell what waits and end your turn, and you stay alive. Your holder watches the run and, after the person's decision, gives you one message
   (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
   from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
+- A third kind of background agent has no run: a session a person starts by hand from the web page (the Worker mode,
+  `docs/web.md`), `kx-<wid>` in `kodel agent ls`, `worker: sdk`. It has the tools of a worker and the deny rules of its
+  engine, nobody wakes it, and a gate is not its to decide. If you are one, there is no run to drive: work on what the
+  person said. A run you start with `pipeline_start` is yours to drive, and nothing wakes you after its gate. No tool of
+  yours starts or stops such a session.
 
 A step may keep a file with the run instead of in the project (a plan, a screenshot) with
 `pipeline_attachment_write`; a pipeline can require one with an `attachment` check, and the person sees

@@ -335,11 +335,24 @@ const SHOWN_KEYS = [
   "timeout",
 ];
 
-function profileLines(
+/** One key of one engine's profile that differs from the committed one (or, with no committed one, is set). */
+export interface EngineKeyDiff {
+  engine: string;
+  key: string;
+  /** `committed` is absent when there is no committed block to hold it to. */
+  committed?: string;
+  working: string;
+}
+
+/**
+ * What differs, key by key. Values of `SHOWN_KEYS` are shown as JSON; every other key (`env` among them) only as
+ * `set`, and in the working copy as `changed` when it differs: a value that may be a secret is never given.
+ */
+function profileKeyDiffs(
   now: Record<string, EngineProfile>,
   head: Record<string, EngineProfile> | undefined,
-): string[] {
-  const lines: string[] = [];
+): EngineKeyDiff[] {
+  const out: EngineKeyDiff[] = [];
   const value = (profile: EngineProfile | undefined, key: string) =>
     profile === undefined ? undefined : Reflect.get(profile, key);
   const show = (key: string, v: unknown) =>
@@ -350,14 +363,103 @@ function profileLines(
     for (const key of [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].sort()) {
       const [was, is] = [value(a, key), value(b, key)];
       if (head !== undefined && sameBlock(was, is)) continue;
-      lines.push(
-        head === undefined
-          ? `  engines.${name}.${key}: ${show(key, is)}`
-          : `  engines.${name}.${key}: committed ${show(key, was)}, now ${SHOWN_KEYS.includes(key) || is === undefined ? show(key, is) : "changed"}`,
-      );
+      out.push({
+        engine: name,
+        key,
+        ...(head === undefined ? {} : { committed: show(key, was) }),
+        working:
+          head === undefined || SHOWN_KEYS.includes(key) || is === undefined
+            ? show(key, is)
+            : "changed",
+      });
     }
   }
-  return lines;
+  return out;
+}
+
+function profileLines(
+  now: Record<string, EngineProfile>,
+  head: Record<string, EngineProfile> | undefined,
+): string[] {
+  return profileKeyDiffs(now, head).map((d) =>
+    d.committed === undefined
+      ? `  engines.${d.engine}.${d.key}: ${d.working}`
+      : `  engines.${d.engine}.${d.key}: committed ${d.committed}, now ${d.working}`,
+  );
+}
+
+/**
+ * How one engine's settings stand to the committed ones, for a person who is asked before a start:
+ * `differs` (the committed block is readable and this engine's block is not the same), `untracked` (git does not
+ * track the config file, so nothing is committed) or `unreadable` (git or the committed file could not be read;
+ * `reason` says why). The keys are the ones `kodel agent start` asks about.
+ */
+export interface EngineDiffView {
+  engine: string;
+  state: "differs" | "untracked" | "unreadable";
+  reason?: string;
+  keys: { key: string; committed?: string; working: string }[];
+}
+
+/**
+ * The engines that cannot be started without the person's word, as the web UI shows them. Nothing for a block that
+ * is the committed one. `untracked` and `unreadable` are about the whole file, so every engine of the working copy
+ * has one; `differs` names only the engines whose own block differs (an edit of another engine does not touch this
+ * one). Never a value of `env`.
+ */
+export function engineDiffs(found: EnginesAgainstHead): EngineDiffView[] {
+  if (found.state === "committed") return [];
+  const keysOf = (all: EngineKeyDiff[], engine: string) =>
+    all
+      .filter((d) => d.engine === engine)
+      .map(({ key, committed, working }) => ({
+        key,
+        ...(committed === undefined ? {} : { committed }),
+        working,
+      }));
+  if (found.state === "differs" && found.head !== undefined) {
+    const all = profileKeyDiffs(found.engines, found.head);
+    return [...new Set(all.map((d) => d.engine))].sort().map((engine) => ({
+      engine,
+      state: "differs" as const,
+      keys: keysOf(all, engine),
+    }));
+  }
+  const all = profileKeyDiffs(found.engines, undefined);
+  const reason =
+    found.state === "failed"
+      ? `the committed ${CONFIG_NAME} cannot be read: ${found.reason}`
+      : found.state === "differs"
+        ? `the engines block of the committed ${CONFIG_NAME} cannot be read`
+        : undefined;
+  return Object.keys(found.engines)
+    .sort()
+    .map((engine) => ({
+      engine,
+      state: found.state === "untracked" ? ("untracked" as const) : ("unreadable" as const),
+      ...(reason === undefined ? {} : { reason }),
+      keys: keysOf(all, engine),
+    }));
+}
+
+/**
+ * A fingerprint of what a person was shown for one engine: its working block and how it stands to the committed
+ * one. A confirmation holds only while this is the same.
+ */
+export function engineFingerprint(found: EnginesAgainstHead, engine: string): string {
+  const block = Object.hasOwn(found.engines, engine) ? found.engines[engine] : undefined;
+  const head =
+    found.state === "differs" && found.head !== undefined && Object.hasOwn(found.head, engine)
+      ? found.head[engine]
+      : undefined;
+  return JSON.stringify(
+    canonical({
+      state: found.state,
+      block,
+      head,
+      headKnown: found.state === "differs" ? found.head !== undefined : undefined,
+    }),
+  );
 }
 
 /**

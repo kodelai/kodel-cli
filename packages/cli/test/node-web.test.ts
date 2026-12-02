@@ -430,6 +430,14 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/stop device",
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
+      "GET /v1/projects/{id}/workers device",
+      "POST /v1/projects/{id}/workers device",
+      "GET /v1/projects/{id}/workers/{wid} device",
+      "GET /v1/projects/{id}/workers/{wid}/events device",
+      "POST /v1/projects/{id}/workers/{wid}/send device",
+      "POST /v1/projects/{id}/workers/{wid}/interrupt device",
+      "POST /v1/projects/{id}/workers/{wid}/stop device",
+      "GET /v1/projects/{id}/engines device",
       "GET /v1/projects/{id}/tasks device",
       "POST /v1/projects/{id}/tasks device",
       "GET /v1/projects/{id}/tasks/{key} device",
@@ -454,7 +462,11 @@ describe("jegn the node's /v1 API", () => {
     for (const route of SCOPE) {
       const key = routeKey(route);
       if (!HANDLED.has(key) || route.auth !== "device") continue;
-      const path = route.path.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
+      const path = route.path
+        .replace("{id}", "a")
+        .replace("{run}", "r_1")
+        .replace("{key}", "T-1")
+        .replace("{wid}", "w00000001");
       const answer = await handler.handle(request(route.method, path, { cookie }));
       expect([key, String(answer.body).includes("No such thing.")]).toEqual([key, false]);
     }

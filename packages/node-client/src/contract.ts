@@ -370,6 +370,66 @@ export interface AgentView {
   capabilities: SdkCapabilities;
 }
 
+// A session a person started by hand, with no run (the web UI's Worker mode).
+
+/**
+ * A hand-started session as the page sees it: the agent (`id` is its session record, the first half of the stream's
+ * cursor) and what it is about. `wid` names it everywhere (`kx-<wid>`, the branch `kodel/<wid>` of its own worktree).
+ */
+export interface WorkerView extends AgentView {
+  wid: string;
+  /** The task it works on, by key. */
+  task?: string;
+  /** The first line of the first message, redacted. */
+  title: string;
+  /** The branch of its worktree at the start (`(detached)` for a detached head). */
+  branch: string;
+  /** It works in the worktree of an open run, not in one of its own. */
+  shared: boolean;
+  started_at: number;
+  /** When the session last did anything: the time of its last output, else of its last state. */
+  last_at: number;
+}
+
+/**
+ * How one engine's settings stand to the commit: `differs` (the committed block is readable and this engine's block is
+ * not the same), `untracked` (git does not track the config file) or `unreadable` (git, or the committed file, could not
+ * be read; `reason` says why). A value of `env` is never in it.
+ */
+export interface EngineDiff {
+  engine: string;
+  state: "differs" | "untracked" | "unreadable";
+  reason?: string;
+  keys: { key: string; committed?: string; working: string }[];
+}
+
+/** An engine a session can be started with: its `worker` in the working copy is `sdk`. */
+export interface WorkerEngine {
+  name: string;
+  default?: true;
+  /** Its settings are not the committed ones: starting it needs the person's confirmation. */
+  needs_confirm?: true;
+}
+
+export interface StartWorkerBody {
+  /** The first message, as the person wrote it. */
+  text: string;
+  /** The task it works on; absent: none. */
+  task?: string;
+  engine?: string;
+  /** `same`: the worktree of the task's open run, when it has one; `own`: a worktree of its own (the default). */
+  branch?: "same" | "own";
+  /** The `flow` of a confirmation that was asked for with this very body. */
+  flow?: number;
+  /** Makes a repeat of the request return the same session. */
+  request_id?: string;
+}
+
+/** The session, or the confirmation the person must give first (the settings that would be used, against the commit). */
+export type StartWorkerAnswer =
+  | { worker: WorkerView }
+  | { step: "confirm"; flow: number; diffs: EngineDiff[] };
+
 // Questions about a run (the fork of the agent's session).
 
 /** Lines of the diff the question is about: where they are, what they say, and the person's note on them. */
@@ -445,6 +505,8 @@ export interface Me {
   canStopAgent: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
   canChat: boolean;
+  /** Sessions started by hand with no run: off in the demo, on Windows and where the server writes nothing. */
+  canWorkers?: boolean;
 }
 
 /** What the server says about a start or a stop that was asked for; the words are the engine's. */

@@ -58,6 +58,57 @@ describe("the address of the node", () => {
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
 
+  test("the calls of the Worker mode go to the open project's /workers and /engines", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    client.setProject("my app");
+    await client.workers();
+    await client.worker("w0abcdefg");
+    await client.workerEngines();
+    await client.startWorker({ text: "go", task: "T-1", branch: "same", request_id: "r1" });
+    await client.workerSend("w0abcdefg", "hi");
+    await client.workerInterrupt("w0abcdefg");
+    await client.workerStop("w0abcdefg");
+    const base = "http://127.0.0.1:4317/v1/projects/my%20app";
+    expect(seen.map((s) => `${s.init?.method} ${s.url.slice(base.length)}`)).toEqual([
+      "GET /workers",
+      "GET /workers/w0abcdefg",
+      "GET /engines",
+      "POST /workers",
+      "POST /workers/w0abcdefg/send",
+      "POST /workers/w0abcdefg/interrupt",
+      "POST /workers/w0abcdefg/stop",
+    ]);
+    expect(seen[3]?.init?.body).toBe(
+      JSON.stringify({ text: "go", task: "T-1", branch: "same", request_id: "r1" }),
+    );
+    // the stream of one session, with the native channel only when asked
+    const urls: string[] = [];
+    const Source = class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    };
+    const streaming = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      EventSource: Source as unknown as EventSourceLike,
+    });
+    streaming.setProject("my app");
+    streaming.workerEvents("w0abcdefg", { events: {} });
+    streaming.workerEvents("w0abcdefg", { events: {} }, true);
+    expect(urls.map((u) => u.slice(base.length))).toEqual([
+      "/workers/w0abcdefg/events",
+      "/workers/w0abcdefg/events?native=1",
+    ]);
+  });
+
   test("every trailing slash of the address is dropped, however many", () => {
     const many = `https://node.test${"/".repeat(100_000)}`;
     const client = createNodeClient({ baseUrl: many, auth: { kind: "cookie" } });

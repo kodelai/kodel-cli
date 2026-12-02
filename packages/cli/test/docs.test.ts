@@ -26,6 +26,7 @@ import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
 import { AGENT_TEXT_LIMIT } from "../src/web/agent";
+import { SCOPE } from "../src/web/scope";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -365,5 +366,52 @@ describe("vakc the docs name the monitor", () => {
     expect(agents).toContain("woken by `kodel monitor`");
     // Not a person's command: the rule that lists those does not name it.
     expect(HUMAN_ONLY_COMMANDS.filter((command) => command.startsWith("monitor"))).toEqual([]);
+  });
+});
+
+describe("the docs of the sessions a person starts by hand (the Worker mode)", () => {
+  test("wrk_docs_describe_worker_sessions", () => {
+    const web = flat(read("docs/web.md"));
+    // every route of the Worker mode is in the API table and in its own section
+    for (const route of SCOPE) {
+      if (!/\/(workers|engines)/.test(route.path)) continue;
+      const shown = route.path.replace("/v1/projects/{id}/", "").replace("{wid}", "<wid>");
+      // the three calls on one session are one table row (`.../<wid>/send`, `/interrupt`, `/stop`)
+      const named = /<wid>\/(interrupt|stop)$/.test(shown) ? `/${shown.split("/").pop()}` : shown;
+      expect(web, `${route.method} ${route.path}`).toContain(named);
+    }
+    for (const words of [
+      "`kx-<wid>`",
+      "no ceiling on how many a person has alive",
+      "`409 run_ambiguous`",
+      "`409 no_worktree`",
+      '`step: "confirm"`',
+      "the value of `env` is never shown",
+      "`request_id`",
+      "`event: workers`",
+      "A message to the agent is a way to run commands on this machine",
+      "A session lives 7 days at most",
+      "cannot ask the person at the page yet",
+    ]) {
+      expect(web, words).toContain(flat(words));
+    }
+    const formats = flat(read("docs/session-formats.md"));
+    for (const words of [
+      "`worker.json`",
+      "`sdk.person_first: true`",
+      "the `v` stays 1",
+      "`fixtures/session-formats/v1/worker.json`",
+      "this build's `prune` keeps the record while the folder is there",
+    ]) {
+      expect(formats, words).toContain(flat(words));
+    }
+    expect(flat(read("docs/mcp-roles.md"))).toContain("The agent of a session started by hand");
+    expect(flat(read("docs/engines.md"))).toContain("A session started by hand");
+    expect(flat(read("fixtures/session-formats/README.md"))).toContain(
+      "`worker.json` is the record",
+    );
+    const agents = flat(agentsMd);
+    expect(agents).toContain("A third kind of background agent has no run");
+    expect(agents).toContain("`kx-<wid>`");
   });
 });
