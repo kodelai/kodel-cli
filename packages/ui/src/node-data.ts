@@ -3,7 +3,7 @@
  * waits for the person, kept current by the node's event stream. The narrow screens and the workspace of a wide
  * one read the same.
  */
-import { ApiError, type Me, type Session } from "@kodel-ai/node-client";
+import { ApiError, type ManagerView, type Me, type Session } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { type InboxView, type ProjectView, pickProject } from "./projects";
@@ -28,6 +28,11 @@ export interface NodeData {
   project: string | undefined;
   runs: RunsByProject;
   inbox: InboxView[];
+  /**
+   * The node's manager sessions (TASK-W6WY), newest first; `undefined` while not read, `null` where the node has
+   * none to offer (an older node answers 404).
+   */
+  managers: ManagerView[] | null | undefined;
   /** Whether the node's event stream is open. */
   live: boolean;
   now: number;
@@ -48,6 +53,7 @@ export function useNodeData(): NodeData {
   const [project, setCurrent] = useState<string | undefined>();
   const [runs, setRuns] = useState<RunsByProject>(new Map());
   const [inbox, setInbox] = useState<InboxView[]>([]);
+  const [managers, setManagers] = useState<ManagerView[] | null | undefined>();
   const [live, setLive] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState<NodeData["toast"]>();
@@ -138,6 +144,10 @@ export function useNodeData(): NodeData {
   useEffect(() => {
     if (!signedIn) return;
     refreshInbox();
+    api
+      .managers()
+      .then(setManagers)
+      .catch((e) => setManagers(e instanceof ApiError && e.status === 404 ? null : undefined));
     const events = api.nodeEvents({
       open: () => setLive(true),
       error: () => {
@@ -163,6 +173,10 @@ export function useNodeData(): NodeData {
           setProjects(data.projects);
           refreshInbox();
         },
+        managers: (raw) => {
+          const data = JSON.parse(raw) as { managers: ManagerView[] };
+          setManagers(data.managers);
+        },
       },
     });
     return () => events.close();
@@ -174,6 +188,7 @@ export function useNodeData(): NodeData {
     project,
     runs,
     inbox,
+    managers,
     live,
     now,
     unreachable,

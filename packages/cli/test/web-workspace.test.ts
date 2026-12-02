@@ -5,6 +5,7 @@ import {
   dotOf,
   hashOf,
   historyOf,
+  historyWithManagers,
   OPEN_WINDOWS,
   openWindow,
   projectOfRun,
@@ -74,6 +75,32 @@ describe("ws the sessions of the left column", () => {
       "c",
     ]);
     expect(historyOf(runs, { all: false, project: "gone" })).toEqual([]);
+  });
+
+  test("ws_history_has_the_managers_of_the_node_by_time_and_not_under_a_project", () => {
+    const manager = {
+      id: "km-1",
+      name: "km-1",
+      mode: "sdk" as const,
+      state: "running" as const,
+      capabilities: {} as never,
+      title: "What waits?",
+      started_at: 1,
+      last_at: 25,
+    };
+    const all = historyWithManagers(historyOf(runs, { all: true }), [manager], { all: true });
+    expect(all.map((i) => (i.kind === "manager" ? i.manager.id : i.session.id))).toEqual([
+      "b",
+      "km-1",
+      "c",
+      "a",
+    ]);
+    const one = historyWithManagers(historyOf(runs, { all: false, project: "etude" }), [manager], {
+      all: false,
+      project: "etude",
+    });
+    expect(one.map((i) => i.kind)).toEqual(["run", "run"]);
+    expect(historyWithManagers([], null, { all: true })).toEqual([]);
   });
 
   test("ws_a_run_is_found_in_its_project", () => {

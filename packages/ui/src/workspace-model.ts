@@ -2,7 +2,7 @@
  * The workspace of a wide screen (the desktop app, the web UI on a computer): where the page is, the sessions in
  * its left column and the windows of its right one. Pure, so a test reads it without a browser.
  */
-import type { Session } from "@kodel-ai/node-client";
+import type { ManagerView, Session } from "@kodel-ai/node-client";
 
 /** What the centre of the workspace shows. A task is not a place: it opens a window on the right. */
 export type WsRoute =
@@ -102,6 +102,28 @@ export function historyOf(
   return items.sort(
     (a, b) => b.session.since - a.session.since || a.session.id.localeCompare(b.session.id),
   );
+}
+
+/** A row of the left column's history: a run of a project, or a manager session of the node. */
+export type HistoryItem =
+  | { kind: "run"; at: number; project: string; session: Session }
+  | { kind: "manager"; at: number; manager: ManagerView };
+
+/**
+ * The history of the left column: the runs `historyOf` lets through and the node's manager sessions, the most
+ * recent first. A manager belongs to no project, so a project picked on the left leaves it out.
+ */
+export function historyWithManagers(
+  runs: readonly SessionItem[],
+  managers: readonly ManagerView[] | null | undefined,
+  filter: ProjectFilter,
+): HistoryItem[] {
+  const items: HistoryItem[] = runs.map((r) => ({ kind: "run", at: r.session.since, ...r }));
+  if (filter.all) {
+    for (const manager of managers ?? [])
+      items.push({ kind: "manager", at: manager.last_at, manager });
+  }
+  return items.sort((a, b) => b.at - a.at);
 }
 
 /** The project a run belongs to, as the node's lists have it. */

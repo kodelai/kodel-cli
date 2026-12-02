@@ -28,7 +28,7 @@ describe("the home", () => {
   });
 
   it("opens a task's card beside the board, from a task card and from its run's card", async () => {
-    await column("queue").$('[data-card="T-2"]').click();
+    await column("queue").$('[data-card="T-2"] .ws-cmain').click();
     const win = $('[data-window="task:T-2"]');
     await expect(win).toBeDisplayed();
     await expect(win).toHaveAttribute("data-project", "etude");
@@ -39,7 +39,7 @@ describe("the home", () => {
     await expect($("#ws-board")).toBeDisplayed();
     await win.$(".ws-wx").click();
     // A run that works on a task opens that task, with the run listed in it.
-    await column("waiting").$('[data-card="r-gate"]').click();
+    await column("waiting").$('[data-card="r-gate"] .ws-cmain').click();
     const t1 = $('[data-window="task:T-1"]');
     await expect(t1.$('.ws-tp-run[data-run="r-gate"]')).toBeDisplayed();
     await expect($(".ws")).toHaveAttribute("data-route", "home");
@@ -47,19 +47,12 @@ describe("the home", () => {
   });
 
   it("opens the run of a card with no task", async () => {
-    await column("running").$('[data-card="r-work"]').click();
+    await column("running").$('[data-card="r-work"] .ws-cmain').click();
     await expect($(".ws")).toHaveAttribute("data-route", "run");
     await browser.execute(() => {
       location.hash = "#/";
     });
     await expect($("#ws-board")).toBeDisplayed();
-  });
-
-  it("sends nothing to the manager yet, and says so", async () => {
-    await expect($("#ws-mode-manager")).toHaveAttribute("aria-pressed", "true");
-    await $("#ws-new-text").setValue("What waits for me?");
-    await expect($("#ws-new-send")).toBeDisabled();
-    await expect($("#ws-new-hint")).toHaveText(expect.stringContaining("manager"));
   });
 
   it("makes a task for a worker in the chosen project and opens it", async () => {

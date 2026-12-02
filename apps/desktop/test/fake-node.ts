@@ -9,7 +9,8 @@
  * - errors are `{ ok: false, code, message }`;
  * - `GET /healthz`, `/v1/node`, `/v1/projects`, `/v1/inbox`, the stream `/v1/events` (`event: node` with the projects,
  *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
- *   tasks answers `off`).
+ *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
+ *   one fixed line.
  *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
  * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
@@ -61,6 +62,29 @@ export interface FakeTask {
   blockedBy?: string[];
   body?: string;
 }
+
+/** A manager session of the fake node: its view and the events of its feed. */
+interface FakeManager {
+  view: {
+    id: string;
+    name: string;
+    mode: "sdk";
+    engine: string;
+    state: "running" | "exited";
+    capabilities: Record<string, boolean | string>;
+    title: string;
+    started_at: number;
+    last_at: number;
+  };
+  events: Record<string, unknown>[];
+  streams: Set<ServerResponse>;
+}
+
+/** What the fake manager answers: the words of the message it was sent, and the tasks put into its context. */
+export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
+  `Fake manager: I read "${text.split("\n")[0]}"${
+    refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
+  }.`;
 
 export interface FakeNodeOptions {
   mode?: FakeMode;
@@ -192,6 +216,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
     tasks: fakeTasks(),
+    managers: new Map<string, FakeManager>(),
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -203,6 +228,25 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     sessions: state.sessions.get(project) ?? [],
     proposals: 0,
   });
+
+  const managerList = () =>
+    [...state.managers.values()].map((m) => m.view).sort((a, b) => b.last_at - a.last_at);
+  /** One turn of a manager: what the person sent, and the fixed answer. */
+  const managerTurn = (m: FakeManager, text: string, refs: { project: string; task: string }[]) => {
+    const now = Date.now();
+    const turn = m.events.filter((e) => e.type === "turn.started").length + 1;
+    const next = (type: string, rest: Record<string, unknown>) => {
+      const event = { v: 1, seq: m.events.length + 1, ts: now, type, ...rest };
+      m.events.push(event);
+      for (const s of m.streams) s.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    next("turn.started", { turn, origin: turn === 1 ? "start" : "person" });
+    next("message.person", { turn, text });
+    next("message.completed", { turn, text: fakeManagerAnswer(text, refs) });
+    next("turn.completed", { turn, status: "ok" });
+    m.view.last_at = now;
+    for (const s of streams) send(s, "managers", { managers: managerList() });
+  };
 
   const server = createServer((req, res) => {
     void handle(req, res).catch((e: unknown) => {
@@ -294,6 +338,80 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       send(res, "node", { projects: state.projects });
       for (const p of state.projects) send(res, "runs", runsOf(p.id));
       return;
+    }
+
+    if (path === "/v1/managers" && req.method === "GET") {
+      return json(200, { ok: true, managers: managerList() });
+    }
+    if (path === "/v1/managers" && req.method === "POST") {
+      const body = (await readBody(req)) as
+        | { text?: string; refs?: { project: string; task: string }[] }
+        | undefined;
+      if (!body?.text?.trim()) return fail(400, "bad_request", "A manager needs a first message.");
+      const id = `km-${state.managers.size + 1}`;
+      const now = Date.now();
+      const m: FakeManager = {
+        view: {
+          id,
+          name: id,
+          mode: "sdk",
+          engine: "claude",
+          state: "running",
+          capabilities: { interrupt: true, steer: false, usageLimits: false },
+          title: (body.text.trim().split("\n")[0] ?? "").slice(0, 80),
+          started_at: now,
+          last_at: now,
+        },
+        events: [],
+        streams: new Set(),
+      };
+      state.managers.set(id, m);
+      managerTurn(m, body.text.trim(), body.refs ?? []);
+      return json(200, { ok: true, manager: m.view });
+    }
+    const mgr = /^\/v1\/managers\/([^/]+)(?:\/(events|send|interrupt|stop))?$/.exec(path);
+    if (mgr?.[1]) {
+      const m = state.managers.get(decodeURIComponent(mgr[1]));
+      if (m === undefined) return fail(404, "manager_not_found", "No such manager session.");
+      const what = mgr[2];
+      if (what === undefined && req.method === "GET")
+        return json(200, { ok: true, manager: m.view });
+      if (what === "events" && req.method === "GET") {
+        res.writeHead(200, {
+          ...headers,
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        res.write(`event: agent\ndata: ${JSON.stringify(m.view)}\n\n`);
+        for (const e of m.events) res.write(`data: ${JSON.stringify(e)}\n\n`);
+        if (m.view.state !== "running") {
+          res.end("event: end\ndata: {}\n\n");
+          return;
+        }
+        m.streams.add(res);
+        req.on("close", () => m.streams.delete(res));
+        return;
+      }
+      if (req.method === "POST" && what === "send") {
+        const body = (await readBody(req)) as
+          | { text?: string; refs?: { project: string; task: string }[] }
+          | undefined;
+        if (!body?.text?.trim()) return fail(400, "bad_request", "An empty message.");
+        if (m.view.state !== "running") return fail(409, "not_running", "The session is over.");
+        managerTurn(m, body.text.trim(), body.refs ?? []);
+        return json(200, { ok: true });
+      }
+      if (req.method === "POST" && what === "interrupt") return json(200, { ok: true });
+      if (req.method === "POST" && what === "stop") {
+        m.view.state = "exited";
+        for (const s of m.streams) {
+          s.write(`event: agent\ndata: ${JSON.stringify(m.view)}\n\n`);
+          s.end("event: end\ndata: {}\n\n");
+        }
+        m.streams.clear();
+        for (const s of streams) send(s, "managers", { managers: managerList() });
+        return json(200, { ok: true });
+      }
     }
 
     const project = /^\/v1\/projects\/([^/]+)\/(.+)$/.exec(path);

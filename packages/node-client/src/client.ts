@@ -20,6 +20,8 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerRef,
+  ManagerView,
   Me,
   NewTaskInput,
   ProjectView,
@@ -95,6 +97,7 @@ export function createNodeClient(options: NodeClientOptions) {
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
   const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
   const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
+  const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -217,6 +220,21 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
+    // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
+    managers: () =>
+      call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** Starts a manager session with its first message; `refs` are tasks put into its context. */
+    startManager: (text: string, refs: ManagerRef[] = []) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", { text, refs }).then((r) => r.manager),
+    manager: (id: string) =>
+      call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
+    managerEvents: (id: string, handlers: EventHandlers) =>
+      events(`${managerApi(id)}/events`, handlers),
+    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     agentSession: (id: string) =>
       call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
     /**
