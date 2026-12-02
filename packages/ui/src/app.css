@@ -2030,3 +2030,17 @@ input.field {
     box-shadow: var(--ws-shadow);
   }
 }
+
+/* The workspace fills the window and scrolls inside its columns: the page itself never moves, not even the elastic
+   overscroll of macOS that would pull the whole layout away from the window's edges. */
+html:has(.ws),
+body:has(.ws) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.ws-center,
+.ws-hist,
+.ws-right {
+  overscroll-behavior: contain;
+}
