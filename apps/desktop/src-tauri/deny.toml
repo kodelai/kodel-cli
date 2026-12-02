@@ -23,6 +23,8 @@ allow = [
   "CC0-1.0",
   "Unicode-3.0",
   "BSL-1.0",
+  # Allowed for the npm packages too (scripts/check-licenses.mjs): libloading, through the tray of Linux.
+  "ISC",
 ]
 # Weak, file-level copyleft: compatible with Apache-2.0 for an app that ships the crates unmodified. Each use
 # is named so that a new MPL crate is looked at before it is let in.
