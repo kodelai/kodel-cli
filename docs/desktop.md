@@ -104,7 +104,8 @@ commands carry the window's calls:
 Both take only the paths of the node's route table for a device (`packages/cli/src/web/scope.ts`, `auth:
 "device"`) and `GET /healthz`, each with its method, and a stream only as a stream: not the pairing, not `/mcp`,
 not the page's files (`src-tauri/src/node/routes.rs`; a test reads `scope.ts` and fails when the two part). A path
-outside it, or one that is not a plain request target (no leading `/`, a fragment, a space, `..` as a segment), is
+outside it, or one that is not a plain request target (no leading `/`, a fragment, a space, `..` as a segment, a
+`\` or an encoded `/` or `\` in a segment, which the node's URL parser would turn into another path), is
 `NODE_PATH_REFUSED` and never reaches the node. Only `accept`, `content-type` and `last-event-id` are sent on; a
 cookie and `Authorization` are dropped, whatever the window passes. The other errors: `NODE_UNREACHABLE` (nothing
 listens on the socket), `NODE_TIMEOUT`, `NODE_BAD_ANSWER` (not HTTP, broken off, larger than 32 MiB),
@@ -264,13 +265,13 @@ What triggers it comes from the node layer; the shell only gives the screens two
 - **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
   beside the icon, `99+` above 99) shows it when it is not 0.
 
-The tray icon has a menu: open the window, quit. Closing the main window does not quit the app:
+The tray icon has a menu: open the window, quit. Where the icon is shown, closing the main window does not quit the app:
 
 | | Closing the window | Bringing it back |
 |---|---|---|
 | macOS | hides it; the icon stays in the menu bar and the Dock | the tray menu, or a click on the Dock icon |
 | Linux with a tray host (KDE, most panels, GNOME with the AppIndicator extension) | hides it | the tray menu (a click on the icon itself is not reported by AppIndicator) |
-| Linux without one (plain GNOME) | minimizes it: a hidden window could not be reached again | the taskbar or the dock |
+| Linux without one (plain GNOME) | quits the app: a hidden window could not be reached again, and with no tray there is no Quit to choose (the node keeps running) | open the app again |
 
 On Linux the icon is an AppIndicator (libayatana-appindicator, loaded at run time); whether a tray host is running
 is asked on D-Bus (the owner of `org.kde.StatusNotifierWatcher`) each time the window is closed. The library

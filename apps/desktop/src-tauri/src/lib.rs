@@ -37,10 +37,27 @@ pub fn configure<R: Runtime>(
         .manage(Waiting::default())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(commands::handler())
-        .on_page_load(page_loaded);
+        .on_page_load(page_loaded)
+        .on_window_event(window_event);
     #[cfg(feature = "e2e")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     builder
+}
+
+/// Closing the main window hides it where the tray brings it back; elsewhere it closes, and the app with its last
+/// window ([`tray::close_action`]).
+pub fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
+    if let WindowEvent::CloseRequested { api, .. } = event
+        && window.label() == "main"
+    {
+        match tray::close_action(tray::tray_shown(window.app_handle())) {
+            CloseAction::Hide => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            CloseAction::Quit => {}
+        }
+    }
 }
 
 /// A page that starts loading leaves the streams of the one before it behind: its channels lead nowhere, and they
@@ -79,24 +96,12 @@ pub fn run() {
     } else {
         Node::from_env()
     };
-    let mut builder = configure(tauri::Builder::default(), kodel, node)
-        .setup(|app| {
-            if let Err(e) = tray::create(app.handle()) {
-                eprintln!("kodel-desktop: no tray icon: {e}");
-            }
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == "main"
-            {
-                api.prevent_close();
-                let _ = match tray::close_action(tray::tray_shown(window.app_handle())) {
-                    CloseAction::Hide => window.hide(),
-                    CloseAction::Minimize => window.minimize(),
-                };
-            }
-        });
+    let mut builder = configure(tauri::Builder::default(), kodel, node).setup(|app| {
+        if let Err(e) = tray::create(app.handle()) {
+            eprintln!("kodel-desktop: no tray icon: {e}");
+        }
+        Ok(())
+    });
     if smoke {
         // Started before the app, so it also ends a start that hangs before the event loop runs.
         std::thread::spawn(|| {

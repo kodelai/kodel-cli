@@ -5,7 +5,8 @@
 //! again (`RunEvent::Reopen`, in `lib.rs`).
 //! Linux: the icon is an AppIndicator (libayatana-appindicator, StatusNotifierItem). It has only its menu: a click
 //! on the icon itself is not reported there. A session without a tray host (GNOME without the AppIndicator
-//! extension) shows no icon at all, so closing the window minimizes it instead of hiding it.
+//! extension) shows no icon at all, so closing the window quits the app there: a hidden window could not be reached
+//! again, and a minimized one would leave the person no way to quit.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -55,15 +56,16 @@ pub fn title(count: u32) -> Option<String> {
 pub enum CloseAction {
     /// Hide it: the tray icon brings it back.
     Hide,
-    /// Minimize it: without a tray, a hidden window could not be reached again.
-    Minimize,
+    /// Quit the app: without a tray, a hidden window could not be reached again and there is no Quit to choose.
+    /// The node is a process of its own and keeps running.
+    Quit,
 }
 
 pub fn close_action(tray_shown: bool) -> CloseAction {
     if tray_shown {
         CloseAction::Hide
     } else {
-        CloseAction::Minimize
+        CloseAction::Quit
     }
 }
 
@@ -157,9 +159,9 @@ mod tests {
     }
 
     #[test]
-    fn closing_hides_only_where_the_tray_brings_the_window_back() {
+    fn closing_hides_where_the_tray_brings_the_window_back_and_quits_elsewhere() {
         assert_eq!(close_action(true), CloseAction::Hide);
-        assert_eq!(close_action(false), CloseAction::Minimize);
+        assert_eq!(close_action(false), CloseAction::Quit);
     }
 
     #[test]
