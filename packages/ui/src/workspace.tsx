@@ -7,6 +7,7 @@ import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { usePlatform } from "./context";
+import { Home } from "./home";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -197,14 +198,7 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
 
   switch (route.kind) {
     case "home":
-      return (
-        <Soon id="ws-home" title="New session">
-          <p>
-            The board of {props.filter.all ? "every project" : <code>{props.filter.project}</code>}{" "}
-            and the input of a new session (manager or worker) come here.
-          </p>
-        </Soon>
-      );
+      return <Home data={data} filter={props.filter} />;
     case "run":
     case "step": {
       if (runProject !== undefined && runProject !== project) {

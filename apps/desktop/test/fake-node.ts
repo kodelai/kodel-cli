@@ -8,7 +8,8 @@
  * - every answer carries `Kodel-Api: 1`; a path under another version answers 404 `unknown_api_version`;
  * - errors are `{ ok: false, code, message }`;
  * - `GET /healthz`, `/v1/node`, `/v1/projects`, `/v1/inbox`, the stream `/v1/events` (`event: node` with the projects,
- *   `event: runs`), and per project `me` and `runs`.
+ *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
+ *   tasks answers `off`).
  *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
  * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
@@ -40,12 +41,25 @@ export interface FakeSession {
   title: string;
   pipeline: string;
   status: "waiting" | "running" | "done" | "failed" | "canceled";
+  taskKey?: string;
   /** What a waiting run waits for: `approve` a gate, `paused` a pause. */
   need?: "approve" | "paused" | "hand_edit" | "pipeline_edit";
   step: string;
   since: number;
   steps: never[];
   log: string[];
+}
+
+/** A task as the node lists it (`TaskRow`). */
+export interface FakeTask {
+  key: string;
+  title: string;
+  state: "todo" | "progress" | "done";
+  status: string;
+  runCount: number;
+  waitsForApproval?: boolean;
+  blockedBy?: string[];
+  body?: string;
 }
 
 export interface FakeNodeOptions {
@@ -68,6 +82,8 @@ export interface FakeNode {
   mode: FakeMode;
   projects: FakeProject[];
   sessions: Map<string, FakeSession[]>;
+  /** The tasks of the projects that have them on. */
+  tasks: Map<string, FakeTask[]>;
   /** Sends `event: runs` for a project to every open stream. */
   emitRuns(project: string): void;
   /** Sends `event: node` to every open stream (its projects changed). */
@@ -101,11 +117,33 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
     [
       "etude",
       [
-        { ...run("r-gate", "Add a --json flag", "waiting", "review"), need: "approve" },
+        { ...run("r-gate", "Add a --json flag", "waiting", "review"), need: "approve", taskKey: "T-1" },
         run("r-work", "Fix the login timeout", "running", "implement"),
       ],
     ],
     ["notes", []],
+  ]);
+}
+
+/** The tasks of `etude`: one its waiting run works on, one the node's serve would start, one an agent made. */
+export function fakeTasks(): Map<string, FakeTask[]> {
+  const task = (key: string, title: string, state: FakeTask["state"]): FakeTask => ({
+    key,
+    title,
+    state,
+    status: state,
+    runCount: 0,
+  });
+  return new Map([
+    [
+      "etude",
+      [
+        { ...task("T-1", "Add a --json flag", "progress"), runCount: 1 },
+        task("T-2", "Write the release notes", "todo"),
+        { ...task("T-3", "Try the new parser", "todo"), waitsForApproval: true },
+        task("T-4", "Old cleanup", "done"),
+      ],
+    ],
   ]);
 }
 
@@ -118,9 +156,9 @@ function me(project: string) {
     canDecide: false,
     canComment: false,
     canAsk: false,
-    canTasks: false,
+    canTasks: project === "etude",
     canCommentTask: false,
-    canCreateTask: false,
+    canCreateTask: project === "etude",
     canCancel: false,
     canStartTask: false,
     canStopAgent: false,
@@ -149,6 +187,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     mode: options.mode ?? ("ok" as FakeMode),
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
+    tasks: fakeTasks(),
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -260,6 +299,38 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      if (project[2] === "tasks") {
+        const tasks = state.tasks.get(id);
+        if (req.method === "GET") {
+          if (tasks === undefined) return json(200, { ok: true, tasks: { status: "off" } });
+          return json(200, {
+            ok: true,
+            tasks: {
+              status: "ready",
+              rows: tasks,
+              more: false,
+              problems: 0,
+              todo: tasks.filter((t) => t.state === "todo"),
+              todoCut: false,
+            },
+          });
+        }
+        if (req.method === "POST") {
+          if (tasks === undefined) return fail(409, "tasks_off", `Tasks are off in ${id}.`);
+          const body = (await readBody(req)) as { title?: string; body?: string } | undefined;
+          if (!body?.title) return fail(400, "bad_request", "A task needs a title.");
+          const key = `T-${tasks.length + 1}`;
+          tasks.push({
+            key,
+            title: body.title,
+            state: "todo",
+            status: "todo",
+            runCount: 0,
+            ...(body.body ? { body: body.body } : {}),
+          });
+          return json(200, { ok: true, key });
+        }
+      }
       if (req.method === "GET" && project[2] === "runs") {
         const { sessions, proposals } = runsOf(id);
         return json(200, { ok: true, sessions, proposals });

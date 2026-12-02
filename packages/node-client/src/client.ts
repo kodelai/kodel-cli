@@ -91,9 +91,9 @@ export function createNodeClient(options: NodeClientOptions) {
   /** The project the screen has open; set before the first call about one. */
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
-  const projectApi = () => `/v1/projects/${encodeURIComponent(current)}`;
+  const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
-  const tasksApi = () => `${projectApi()}/tasks`;
+  const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
   const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
@@ -185,12 +185,15 @@ export function createNodeClient(options: NodeClientOptions) {
         decision,
         ...(reason === undefined ? {} : { reason }),
       }),
-    tasks: () => call<{ tasks: TasksLoad }>("GET", tasksApi()).then((r) => r.tasks),
+    /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
+    tasks: (project?: string) =>
+      call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),
     task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
     commentTask: (key: string, text: string) =>
       call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
-    createTask: (input: NewTaskInput) =>
-      call<{ key: string }>("POST", tasksApi(), input).then((r) => r.key),
+    /** Creates a task in the open project, or in `project`; answers its key. */
+    createTask: (input: NewTaskInput, project?: string) =>
+      call<{ key: string }>("POST", tasksApi(project), input).then((r) => r.key),
     askThread: (id: string) =>
       call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
     ask: (id: string, question: string, refs: AskRef[] = []) =>

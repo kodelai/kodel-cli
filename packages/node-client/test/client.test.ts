@@ -45,6 +45,10 @@ describe("the address of the node", () => {
     await client.decide("r_1", 1).catch(() => undefined);
     await client.stopAgent("r_1");
     await client.tasks().catch(() => undefined);
+    // A board of every project reads and creates tasks in another project without opening it.
+    await client.tasks("other/one").catch(() => undefined);
+    await client.createTask({ title: "x" }, "other/one").catch(() => undefined);
+    expect(client.project()).toBe("my app");
     expect(seen.map((s) => s.url)).toEqual([
       "http://127.0.0.1:4317/v1/projects",
       "http://127.0.0.1:4317/v1/inbox",
@@ -54,6 +58,8 @@ describe("the address of the node", () => {
       "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/decisions",
       "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/agent/stop",
       "http://127.0.0.1:4317/v1/projects/my%20app/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
     ]);
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
