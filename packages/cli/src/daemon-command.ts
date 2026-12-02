@@ -38,6 +38,8 @@ export const STOP_WAIT_MS = 30_000;
 /** The parts of the web server the node drives (`web/node-web.ts`). */
 export interface NodeWebPort {
   url: string;
+  /** Prints the addresses; called once the first look has opened the projects, so they can be served. */
+  announce?(): Promise<void>;
   retireProject(id: string, drainMs: number): Promise<void>;
   projectChanged(id: string): void;
   close(drainMs: number): Promise<void>;
@@ -210,6 +212,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       retired: (id) => opened.retireProject(id, NODE_DRAIN_MS),
       changed: (id) => opened.projectChanged(id),
       stopping: () => void closeWeb(),
+      ready: () => opened.announce?.(),
     });
     const result = await node.run(controller.signal);
     if (result.exit !== 0)

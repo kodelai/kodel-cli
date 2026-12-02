@@ -498,6 +498,37 @@ describe("the node's loop", () => {
     expect(w.log.join("\n")).toContain("the last one read stays");
   });
 
+  test("jegn_node_tells_its_addresses_once_the_projects_are_open", async () => {
+    const w = world([entry("etude"), entry("broken")]);
+    w.unreadable.add("broken");
+    const opened = w.deps.open;
+    let open = 0;
+    w.deps.open = async (e) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const runtime = await opened(e);
+      open++;
+      return runtime;
+    };
+    const controller = new AbortController();
+    let cycles = 0;
+    w.deps.sleep = async () => {
+      if (++cycles === 3) controller.abort();
+    };
+    const seen: { open: number; runtime: boolean; broken: string | undefined }[] = [];
+    w.deps.ready = () => {
+      seen.push({
+        open,
+        runtime: node.runtime("etude") !== undefined,
+        broken: node.projects().find((p) => p.id === "broken")?.state,
+      });
+    };
+    const node = createNodeDaemon(w.deps);
+    await node.run(controller.signal);
+    // Once, after the first look: the project that opens is open, the one that cannot says so.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual({ open: 1, runtime: true, broken: "error" });
+  });
+
   test("jegn_stop_and_build_change_drain_the_same_way", async () => {
     for (const how of ["signal", "build"] as const) {
       const w = world([entry("etude")]);
