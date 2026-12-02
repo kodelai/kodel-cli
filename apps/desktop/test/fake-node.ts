@@ -8,7 +8,9 @@
  * - every answer carries `Kodel-Api: 1`; a path under another version answers 404 `unknown_api_version`;
  * - errors are `{ ok: false, code, message }`;
  * - `GET /healthz`, `/v1/node`, `/v1/projects`, `/v1/inbox`, the stream `/v1/events` (`event: node` with the projects,
- *   `event: runs`), and per project `me` and `runs`.
+ *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
+ *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
+ *   one fixed line.
  *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
  * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
@@ -40,6 +42,7 @@ export interface FakeSession {
   title: string;
   pipeline: string;
   status: "waiting" | "running" | "done" | "failed" | "canceled";
+  taskKey?: string;
   /** What a waiting run waits for: `approve` a gate, `paused` a pause. */
   need?: "approve" | "paused" | "hand_edit" | "pipeline_edit";
   step: string;
@@ -47,6 +50,41 @@ export interface FakeSession {
   steps: never[];
   log: string[];
 }
+
+/** A task as the node lists it (`TaskRow`). */
+export interface FakeTask {
+  key: string;
+  title: string;
+  state: "todo" | "progress" | "done";
+  status: string;
+  runCount: number;
+  waitsForApproval?: boolean;
+  blockedBy?: string[];
+  body?: string;
+}
+
+/** A manager session of the fake node: its view and the events of its feed. */
+interface FakeManager {
+  view: {
+    id: string;
+    name: string;
+    mode: "sdk";
+    engine: string;
+    state: "running" | "exited";
+    capabilities: Record<string, boolean | string>;
+    title: string;
+    started_at: number;
+    last_at: number;
+  };
+  events: Record<string, unknown>[];
+  streams: Set<ServerResponse>;
+}
+
+/** What the fake manager answers: the words of the message it was sent, and the tasks put into its context. */
+export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
+  `Fake manager: I read "${text.split("\n")[0]}"${
+    refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
+  }.`;
 
 export interface FakeNodeOptions {
   mode?: FakeMode;
@@ -68,6 +106,8 @@ export interface FakeNode {
   mode: FakeMode;
   projects: FakeProject[];
   sessions: Map<string, FakeSession[]>;
+  /** The tasks of the projects that have them on. */
+  tasks: Map<string, FakeTask[]>;
   /** Sends `event: runs` for a project to every open stream. */
   emitRuns(project: string): void;
   /** Sends `event: node` to every open stream (its projects changed). */
@@ -101,11 +141,37 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
     [
       "etude",
       [
-        { ...run("r-gate", "Add a --json flag", "waiting", "review"), need: "approve" },
+        {
+          ...run("r-gate", "Add a --json flag", "waiting", "review"),
+          need: "approve",
+          taskKey: "T-1",
+        },
         run("r-work", "Fix the login timeout", "running", "implement"),
       ],
     ],
     ["notes", []],
+  ]);
+}
+
+/** The tasks of `etude`: one its waiting run works on, one the node's serve would start, one an agent made. */
+export function fakeTasks(): Map<string, FakeTask[]> {
+  const task = (key: string, title: string, state: FakeTask["state"]): FakeTask => ({
+    key,
+    title,
+    state,
+    status: state,
+    runCount: 0,
+  });
+  return new Map([
+    [
+      "etude",
+      [
+        { ...task("T-1", "Add a --json flag", "progress"), runCount: 1 },
+        { ...task("T-2", "Write the release notes", "todo"), body: "List what changed since 0.1." },
+        { ...task("T-3", "Try the new parser", "todo"), waitsForApproval: true },
+        task("T-4", "Old cleanup", "done"),
+      ],
+    ],
   ]);
 }
 
@@ -118,9 +184,9 @@ function me(project: string) {
     canDecide: false,
     canComment: false,
     canAsk: false,
-    canTasks: false,
+    canTasks: project === "etude",
     canCommentTask: false,
-    canCreateTask: false,
+    canCreateTask: project === "etude",
     canCancel: false,
     canStartTask: false,
     canStopAgent: false,
@@ -149,6 +215,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     mode: options.mode ?? ("ok" as FakeMode),
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
+    tasks: fakeTasks(),
+    managers: new Map<string, FakeManager>(),
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -160,6 +228,25 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     sessions: state.sessions.get(project) ?? [],
     proposals: 0,
   });
+
+  const managerList = () =>
+    [...state.managers.values()].map((m) => m.view).sort((a, b) => b.last_at - a.last_at);
+  /** One turn of a manager: what the person sent, and the fixed answer. */
+  const managerTurn = (m: FakeManager, text: string, refs: { project: string; task: string }[]) => {
+    const now = Date.now();
+    const turn = m.events.filter((e) => e.type === "turn.started").length + 1;
+    const next = (type: string, rest: Record<string, unknown>) => {
+      const event = { v: 1, seq: m.events.length + 1, ts: now, type, ...rest };
+      m.events.push(event);
+      for (const s of m.streams) s.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    next("turn.started", { turn, origin: turn === 1 ? "start" : "person" });
+    next("message.person", { turn, text });
+    next("message.completed", { turn, text: fakeManagerAnswer(text, refs) });
+    next("turn.completed", { turn, status: "ok" });
+    m.view.last_at = now;
+    for (const s of streams) send(s, "managers", { managers: managerList() });
+  };
 
   const server = createServer((req, res) => {
     void handle(req, res).catch((e: unknown) => {
@@ -253,6 +340,80 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       return;
     }
 
+    if (path === "/v1/managers" && req.method === "GET") {
+      return json(200, { ok: true, managers: managerList() });
+    }
+    if (path === "/v1/managers" && req.method === "POST") {
+      const body = (await readBody(req)) as
+        | { text?: string; refs?: { project: string; task: string }[] }
+        | undefined;
+      if (!body?.text?.trim()) return fail(400, "bad_request", "A manager needs a first message.");
+      const id = `km-${state.managers.size + 1}`;
+      const now = Date.now();
+      const m: FakeManager = {
+        view: {
+          id,
+          name: id,
+          mode: "sdk",
+          engine: "claude",
+          state: "running",
+          capabilities: { interrupt: true, steer: false, usageLimits: false },
+          title: (body.text.trim().split("\n")[0] ?? "").slice(0, 80),
+          started_at: now,
+          last_at: now,
+        },
+        events: [],
+        streams: new Set(),
+      };
+      state.managers.set(id, m);
+      managerTurn(m, body.text.trim(), body.refs ?? []);
+      return json(200, { ok: true, manager: m.view });
+    }
+    const mgr = /^\/v1\/managers\/([^/]+)(?:\/(events|send|interrupt|stop))?$/.exec(path);
+    if (mgr?.[1]) {
+      const m = state.managers.get(decodeURIComponent(mgr[1]));
+      if (m === undefined) return fail(404, "manager_not_found", "No such manager session.");
+      const what = mgr[2];
+      if (what === undefined && req.method === "GET")
+        return json(200, { ok: true, manager: m.view });
+      if (what === "events" && req.method === "GET") {
+        res.writeHead(200, {
+          ...headers,
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        res.write(`event: agent\ndata: ${JSON.stringify(m.view)}\n\n`);
+        for (const e of m.events) res.write(`data: ${JSON.stringify(e)}\n\n`);
+        if (m.view.state !== "running") {
+          res.end("event: end\ndata: {}\n\n");
+          return;
+        }
+        m.streams.add(res);
+        req.on("close", () => m.streams.delete(res));
+        return;
+      }
+      if (req.method === "POST" && what === "send") {
+        const body = (await readBody(req)) as
+          | { text?: string; refs?: { project: string; task: string }[] }
+          | undefined;
+        if (!body?.text?.trim()) return fail(400, "bad_request", "An empty message.");
+        if (m.view.state !== "running") return fail(409, "not_running", "The session is over.");
+        managerTurn(m, body.text.trim(), body.refs ?? []);
+        return json(200, { ok: true });
+      }
+      if (req.method === "POST" && what === "interrupt") return json(200, { ok: true });
+      if (req.method === "POST" && what === "stop") {
+        m.view.state = "exited";
+        for (const s of m.streams) {
+          s.write(`event: agent\ndata: ${JSON.stringify(m.view)}\n\n`);
+          s.end("event: end\ndata: {}\n\n");
+        }
+        m.streams.clear();
+        for (const s of streams) send(s, "managers", { managers: managerList() });
+        return json(200, { ok: true });
+      }
+    }
+
     const project = /^\/v1\/projects\/([^/]+)\/(.+)$/.exec(path);
     if (project?.[1] && project[2]) {
       const id = decodeURIComponent(project[1]);
@@ -260,6 +421,51 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      const card = /^tasks\/([^/]+)$/.exec(project[2]);
+      if (card?.[1] && req.method === "GET") {
+        const key = decodeURIComponent(card[1]);
+        const t = state.tasks.get(id)?.find((x) => x.key === key);
+        if (t === undefined) return fail(404, "task_not_found", `No task ${key} in ${id}.`);
+        const runs = (state.sessions.get(id) ?? [])
+          .filter((r) => r.taskKey === key)
+          .map((r) => r.id);
+        return json(200, {
+          ok: true,
+          task: { status: "ready", card: { ...t, runs, comments: [], subtasks: [] } },
+        });
+      }
+      if (project[2] === "tasks") {
+        const tasks = state.tasks.get(id);
+        if (req.method === "GET") {
+          if (tasks === undefined) return json(200, { ok: true, tasks: { status: "off" } });
+          return json(200, {
+            ok: true,
+            tasks: {
+              status: "ready",
+              rows: tasks,
+              more: false,
+              problems: 0,
+              todo: tasks.filter((t) => t.state === "todo"),
+              todoCut: false,
+            },
+          });
+        }
+        if (req.method === "POST") {
+          if (tasks === undefined) return fail(409, "tasks_off", `Tasks are off in ${id}.`);
+          const body = (await readBody(req)) as { title?: string; body?: string } | undefined;
+          if (!body?.title) return fail(400, "bad_request", "A task needs a title.");
+          const key = `T-${tasks.length + 1}`;
+          tasks.push({
+            key,
+            title: body.title,
+            state: "todo",
+            status: "todo",
+            runCount: 0,
+            ...(body.body ? { body: body.body } : {}),
+          });
+          return json(200, { ok: true, key });
+        }
+      }
       if (req.method === "GET" && project[2] === "runs") {
         const { sessions, proposals } = runsOf(id);
         return json(200, { ok: true, sessions, proposals });

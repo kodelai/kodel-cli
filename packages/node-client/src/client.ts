@@ -20,6 +20,8 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerRef,
+  ManagerView,
   Me,
   NewTaskInput,
   ProjectView,
@@ -91,10 +93,11 @@ export function createNodeClient(options: NodeClientOptions) {
   /** The project the screen has open; set before the first call about one. */
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
-  const projectApi = () => `/v1/projects/${encodeURIComponent(current)}`;
+  const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
-  const tasksApi = () => `${projectApi()}/tasks`;
-  const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
+  const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
+  const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
+  const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -185,12 +188,17 @@ export function createNodeClient(options: NodeClientOptions) {
         decision,
         ...(reason === undefined ? {} : { reason }),
       }),
-    tasks: () => call<{ tasks: TasksLoad }>("GET", tasksApi()).then((r) => r.tasks),
-    task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
+    /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
+    tasks: (project?: string) =>
+      call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),
+    /** The card of a task of the open project, or of `project`. */
+    task: (key: string, project?: string) =>
+      call<{ task: CardSlot }>("GET", task(key, project)).then((r) => r.task),
     commentTask: (key: string, text: string) =>
       call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
-    createTask: (input: NewTaskInput) =>
-      call<{ key: string }>("POST", tasksApi(), input).then((r) => r.key),
+    /** Creates a task in the open project, or in `project`; answers its key. */
+    createTask: (input: NewTaskInput, project?: string) =>
+      call<{ key: string }>("POST", tasksApi(project), input).then((r) => r.key),
     askThread: (id: string) =>
       call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
     ask: (id: string, question: string, refs: AskRef[] = []) =>
@@ -212,6 +220,21 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
+    // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
+    managers: () =>
+      call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** Starts a manager session with its first message; `refs` are tasks put into its context. */
+    startManager: (text: string, refs: ManagerRef[] = []) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", { text, refs }).then((r) => r.manager),
+    manager: (id: string) =>
+      call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
+    managerEvents: (id: string, handlers: EventHandlers) =>
+      events(`${managerApi(id)}/events`, handlers),
+    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     agentSession: (id: string) =>
       call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
     /**

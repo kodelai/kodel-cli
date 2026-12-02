@@ -370,6 +370,23 @@ export interface AgentView {
   capabilities: SdkCapabilities;
 }
 
+// Manager sessions of the node (TASK-W6WY): a conversation with an agent of the manager's role, not tied to a run.
+
+/** A task the person put into a manager's context: the manager reads it with its own tools. */
+export interface ManagerRef {
+  project: string;
+  task: string;
+}
+
+/** A manager session as the node lists it: the view of its agent, and what the history shows of it. */
+export interface ManagerView extends AgentView {
+  /** From the first message the person sent. */
+  title: string;
+  started_at: number;
+  /** When it last said or was told something. */
+  last_at: number;
+}
+
 // Questions about a run (the fork of the agent's session).
 
 /** Lines of the diff the question is about: where they are, what they say, and the person's note on them. */

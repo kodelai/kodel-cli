@@ -296,7 +296,16 @@ The page is the same code the desktop app will use, in two packages of this repo
   system notifications and a terminal of its own through the same `Platform` interface). A screen at least
   760 px wide (a computer, the desktop app) gets the workspace (`workspace.tsx`): the projects, the places and
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
-  right. A narrower one (a phone) keeps the tabs at the bottom. Both read the node through the same hook
+  right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
+  not start by itself), Queue (the ones its serve starts when a place is free), Running, Waiting for me (gates,
+  pauses, failed runs) and Done (the newest finished runs), with the input of a new session below; a worker's
+  text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
+  run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
+  task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. In the Manager mode the input
+  starts a manager session of the node (`/v1/managers`, TASK-W6WY) with the tasks picked with ○ on the board in its
+  context; the session is in the history with a diamond and opens in the centre (`manager.tsx`), its events read
+  as a run's agent chat reads them. A node without manager sessions answers 404 there, and the input says so. A narrower screen (a phone) keeps
+  the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).
 

@@ -67,6 +67,10 @@ the updater are added with the work that needs them, not before.
   control) is added by name when the UI needs it: the window has two, `start-dragging` and
   `internal-toggle-maximize`, so the strips marked `data-tauri-drag-region` move it. A window with any other label
   gets nothing.
+- **Paths the node has not got yet.** The window may list a path of the node before the node serves it, while
+  both are built at once: the manager sessions (`/v1/managers`, TASK-W6WY). The test that keeps the allow-list
+  equal to the node's route table leaves those out (`NOT_IN_THE_NODE_YET` in `routes.rs`) and fails once the node
+  serves one of them, so the list is emptied when the node's side lands.
 - **Title bar.** On macOS the window's own buttons lie over the page (`titleBarStyle: Overlay`, no title shown), as
   in other desktop apps: the shell gives the shared screens a `titleBarInset` through `Platform`, and the top of
   the workspace's left column and of its places is where the window is dragged. Linux keeps the title bar of its

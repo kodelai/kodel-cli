@@ -37,7 +37,7 @@ function routeOf(hash: string): Route {
       index: step[3] ? "journal" : Number(step[2]),
     };
   }
-  const task = /^#\/task\/([^/]+)$/.exec(hash);
+  const task = /^#\/task\/([^/?]+)(?:\?project=[^&]*)?$/.exec(hash);
   if (task?.[1]) return { kind: "task", key: decodeURIComponent(task[1]) };
   const run = /^#\/run\/([^/]+)$/.exec(hash);
   if (run?.[1]) return { kind: "run", id: decodeURIComponent(run[1]) };

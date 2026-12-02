@@ -2,7 +2,7 @@
  * The workspace of a wide screen (the desktop app, the web UI on a computer): where the page is, the sessions in
  * its left column and the windows of its right one. Pure, so a test reads it without a browser.
  */
-import type { Session } from "@kodel-ai/node-client";
+import type { ManagerView, Session } from "@kodel-ai/node-client";
 
 /** What the centre of the workspace shows. A task is not a place: it opens a window on the right. */
 export type WsRoute =
@@ -14,7 +14,11 @@ export type WsRoute =
   | { kind: "onboarding" };
 
 /** Where an address leads: a place in the centre, or a task to open on the right. */
-export type WsTarget = { route: WsRoute } | { task: string };
+export type WsTarget = { route: WsRoute } | { task: string; project?: string };
+
+/** The address of a task's window; with its project, so a board of every project opens the right one. */
+export const taskHash = (key: string, project?: string): string =>
+  `#/task/${encodeURIComponent(key)}${project === undefined ? "" : `?project=${encodeURIComponent(project)}`}`;
 
 const decode = (part: string): string | undefined => {
   try {
@@ -36,11 +40,18 @@ export function targetOf(hash: string): WsTarget {
       return { route: { kind: "step", id, index: step[3] ? "journal" : Number(step[2]) } };
     }
   }
-  const one = /^#\/(run|manager|task)\/([^/]+)$/.exec(hash);
+  const task = /^#\/task\/([^/?]+)(?:\?project=([^&]+))?$/.exec(hash);
+  if (task?.[1]) {
+    const key = decode(task[1]);
+    const project = task[2] === undefined ? undefined : decode(task[2]);
+    if (key !== undefined && (task[2] === undefined || project !== undefined)) {
+      return project === undefined ? { task: key } : { task: key, project };
+    }
+  }
+  const one = /^#\/(run|manager)\/([^/]+)$/.exec(hash);
   if (one?.[1] && one[2]) {
     const id = decode(one[2]);
     if (id !== undefined) {
-      if (one[1] === "task") return { task: id };
       return { route: one[1] === "run" ? { kind: "run", id } : { kind: "manager", id } };
     }
   }
@@ -93,6 +104,28 @@ export function historyOf(
   );
 }
 
+/** A row of the left column's history: a run of a project, or a manager session of the node. */
+export type HistoryItem =
+  | { kind: "run"; at: number; project: string; session: Session }
+  | { kind: "manager"; at: number; manager: ManagerView };
+
+/**
+ * The history of the left column: the runs `historyOf` lets through and the node's manager sessions, the most
+ * recent first. A manager belongs to no project, so a project picked on the left leaves it out.
+ */
+export function historyWithManagers(
+  runs: readonly SessionItem[],
+  managers: readonly ManagerView[] | null | undefined,
+  filter: ProjectFilter,
+): HistoryItem[] {
+  const items: HistoryItem[] = runs.map((r) => ({ kind: "run", at: r.session.since, ...r }));
+  if (filter.all) {
+    for (const manager of managers ?? [])
+      items.push({ kind: "manager", at: manager.last_at, manager });
+  }
+  return items.sort((a, b) => b.at - a.at);
+}
+
 /** The project a run belongs to, as the node's lists have it. */
 export function projectOfRun(
   runs: ReadonlyMap<string, { sessions: Session[] }>,
@@ -126,13 +159,23 @@ export function dotOf(s: Session): Dot {
 export interface Win {
   kind: "task";
   id: string;
+  /** The project of the task; absent for a link that named none (it is the open project's). */
+  project?: string;
   folded: boolean;
+}
+
+/** Which window: two projects may each have a task of the same key. */
+export interface WinRef {
+  kind: Win["kind"];
+  id: string;
+  project?: string;
 }
 
 /** How many windows stay unfolded; an older one folds to its bar when a new one opens. */
 export const OPEN_WINDOWS = 4;
 
-const same = (a: Win, b: { kind: Win["kind"]; id: string }) => a.kind === b.kind && a.id === b.id;
+const same = (a: WinRef, b: WinRef) =>
+  a.kind === b.kind && a.id === b.id && a.project === b.project;
 
 /** Fold every window past the newest `OPEN_WINDOWS` unfolded ones. */
 function foldOld(wins: Win[]): Win[] {
@@ -145,17 +188,23 @@ function foldOld(wins: Win[]): Win[] {
 }
 
 /** Opens a window on top, unfolded; one already open moves to the top instead of opening twice. */
-export function openWindow(wins: readonly Win[], win: { kind: Win["kind"]; id: string }): Win[] {
+export function openWindow(wins: readonly Win[], win: WinRef): Win[] {
   const rest = wins.filter((w) => !same(w, win));
-  return foldOld([{ kind: win.kind, id: win.id, folded: false }, ...rest]);
+  const opened: Win = {
+    kind: win.kind,
+    id: win.id,
+    ...(win.project === undefined ? {} : { project: win.project }),
+    folded: false,
+  };
+  return foldOld([opened, ...rest]);
 }
 
-export function closeWindow(wins: readonly Win[], win: { kind: Win["kind"]; id: string }): Win[] {
+export function closeWindow(wins: readonly Win[], win: WinRef): Win[] {
   return wins.filter((w) => !same(w, win));
 }
 
 /** Folds an open window, or unfolds a folded one (which may fold the oldest open one). */
-export function toggleWindow(wins: readonly Win[], win: { kind: Win["kind"]; id: string }): Win[] {
+export function toggleWindow(wins: readonly Win[], win: WinRef): Win[] {
   const at = wins.find((w) => same(w, win));
   if (at === undefined) return [...wins];
   if (!at.folded) return wins.map((w) => (same(w, win) ? { ...w, folded: true } : w));

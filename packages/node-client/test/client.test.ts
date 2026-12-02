@@ -45,6 +45,16 @@ describe("the address of the node", () => {
     await client.decide("r_1", 1).catch(() => undefined);
     await client.stopAgent("r_1");
     await client.tasks().catch(() => undefined);
+    // A board of every project reads and creates tasks in another project without opening it.
+    await client.tasks("other/one").catch(() => undefined);
+    await client.createTask({ title: "x" }, "other/one").catch(() => undefined);
+    await client.task("T-1", "other/one").catch(() => undefined);
+    // Manager sessions belong to the node, not to the open project (TASK-W6WY).
+    await client.managers().catch(() => undefined);
+    await client.startManager("hi", [{ project: "p", task: "T-1" }]).catch(() => undefined);
+    await client.managerSend("km/1", "more").catch(() => undefined);
+    await client.managerStop("km/1").catch(() => undefined);
+    expect(client.project()).toBe("my app");
     expect(seen.map((s) => s.url)).toEqual([
       "http://127.0.0.1:4317/v1/projects",
       "http://127.0.0.1:4317/v1/inbox",
@@ -54,6 +64,13 @@ describe("the address of the node", () => {
       "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/decisions",
       "http://127.0.0.1:4317/v1/projects/my%20app/runs/r_1/agent/stop",
       "http://127.0.0.1:4317/v1/projects/my%20app/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1",
+      "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers/km%2F1/send",
+      "http://127.0.0.1:4317/v1/managers/km%2F1/stop",
     ]);
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });

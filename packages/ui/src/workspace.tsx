@@ -7,9 +7,12 @@ import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { usePlatform } from "./context";
+import { Home } from "./home";
+import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { Toast } from "./ui";
 import {
@@ -17,6 +20,7 @@ import {
   dotOf,
   hashOf,
   historyOf,
+  historyWithManagers,
   openWindow,
   type ProjectFilter,
   projectOfRun,
@@ -120,8 +124,14 @@ function Left(props: {
   onFilter: (f: ProjectFilter) => void;
 }) {
   const { data, route, filter } = props;
-  const history = useMemo(() => historyOf(data.runs, filter), [data.runs, filter]);
-  const current = route.kind === "run" || route.kind === "step" ? route.id : undefined;
+  const history = useMemo(
+    () => historyWithManagers(historyOf(data.runs, filter), data.managers, filter),
+    [data.runs, data.managers, filter],
+  );
+  const current =
+    route.kind === "run" || route.kind === "step" || route.kind === "manager"
+      ? route.id
+      : undefined;
   const platform = usePlatform();
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
@@ -144,21 +154,36 @@ function Left(props: {
       <div class="ws-cap">Sessions</div>
       <div class="ws-hist" id="ws-sessions">
         {history.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
-        {history.map(({ project, session }) => (
-          <a
-            key={session.id}
-            class="ws-sess"
-            href={`#/run/${encodeURIComponent(session.id)}`}
-            data-run={session.id}
-            data-project={project}
-            aria-current={session.id === current}
-            title={`${project} · ${session.title}`}
-          >
-            <span class={`ws-dot d-${dotOf(session)}`} />
-            <span class="ws-t">{nameOf(session) ?? session.title}</span>
-            {filter.all ? <span class="ws-a">{project}</span> : null}
-          </a>
-        ))}
+        {history.map((item) =>
+          item.kind === "manager" ? (
+            <a
+              key={`m:${item.manager.id}`}
+              class="ws-sess"
+              href={`#/manager/${encodeURIComponent(item.manager.id)}`}
+              data-manager={item.manager.id}
+              aria-current={item.manager.id === current}
+              title={`Manager · ${item.manager.title}`}
+            >
+              <span class={`ws-dot d-mgr${item.manager.state === "running" ? "" : " d-off"}`} />
+              <span class="ws-t">{item.manager.title}</span>
+              <span class="ws-a">manager</span>
+            </a>
+          ) : (
+            <a
+              key={item.session.id}
+              class="ws-sess"
+              href={`#/run/${encodeURIComponent(item.session.id)}`}
+              data-run={item.session.id}
+              data-project={item.project}
+              aria-current={item.session.id === current}
+              title={`${item.project} · ${item.session.title}`}
+            >
+              <span class={`ws-dot d-${dotOf(item.session)}`} />
+              <span class="ws-t">{nameOf(item.session) ?? item.session.title}</span>
+              {filter.all ? <span class="ws-a">{item.project}</span> : null}
+            </a>
+          ),
+        )}
       </div>
       <div class="ws-nodes" id="ws-nodes">
         <div class="ws-node" data-live={data.live}>
@@ -197,14 +222,7 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
 
   switch (route.kind) {
     case "home":
-      return (
-        <Soon id="ws-home" title="New session">
-          <p>
-            The board of {props.filter.all ? "every project" : <code>{props.filter.project}</code>}{" "}
-            and the input of a new session (manager or worker) come here.
-          </p>
-        </Soon>
-      );
+      return <Home data={data} filter={props.filter} />;
     case "run":
     case "step": {
       if (runProject !== undefined && runProject !== project) {
@@ -234,11 +252,7 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
       );
     }
     case "manager":
-      return (
-        <Soon id="ws-manager" title="Manager session">
-          <p>The conversation with the manager of the node comes here.</p>
-        </Soon>
-      );
+      return <ManagerScreen key={route.id} id={route.id} data={data} />;
     case "tasks":
       return me.canTasks ? (
         <div class="ws-view ws-embed" id="ws-tasks-view">
@@ -260,14 +274,20 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
   }
 }
 
-function Windows(props: { wins: Win[]; onClose: (w: Win) => void; onToggle: (w: Win) => void }) {
+function Windows(props: {
+  data: NodeData;
+  wins: Win[];
+  onClose: (w: Win) => void;
+  onToggle: (w: Win) => void;
+}) {
   return (
     <aside class="ws-right" id="ws-windows" aria-label="Windows">
       {props.wins.map((w) => (
         <section
-          key={`${w.kind}:${w.id}`}
+          key={`${w.kind}:${w.project ?? ""}:${w.id}`}
           class={`ws-win${w.folded ? " folded" : ""}`}
           data-window={`${w.kind}:${w.id}`}
+          data-project={w.project}
         >
           <div class="ws-wbar">
             <button
@@ -287,7 +307,12 @@ function Windows(props: { wins: Win[]; onClose: (w: Win) => void; onToggle: (w: 
           </div>
           {w.folded ? null : (
             <div class="ws-wbody">
-              <p class="ws-faint">The card of the task comes here.</p>
+              <TaskPanel
+                taskKey={w.id}
+                project={w.project}
+                sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
+                now={props.data.now}
+              />
             </div>
           )}
         </section>
@@ -301,7 +326,13 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
   const start = targetOf(location.hash);
   const [route, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
   const [wins, setWins] = useState<Win[]>(
-    "task" in start ? openWindow([], { kind: "task", id: start.task }) : [],
+    "task" in start
+      ? openWindow([], {
+          kind: "task",
+          id: start.task,
+          ...(start.project === undefined ? {} : { project: start.project }),
+        })
+      : [],
   );
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const routeRef = useRef(route);
@@ -315,7 +346,13 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
         return;
       }
       // A task opens beside the place, which stays: the address goes back to it.
-      setWins((old) => openWindow(old, { kind: "task", id: target.task }));
+      setWins((old) =>
+        openWindow(old, {
+          kind: "task",
+          id: target.task,
+          ...(target.project === undefined ? {} : { project: target.project }),
+        }),
+      );
       history.replaceState(null, "", hashOf(routeRef.current));
     };
     window.addEventListener("hashchange", onHash);
@@ -340,6 +377,7 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
       </main>
       {wins.length > 0 ? (
         <Windows
+          data={data}
           wins={wins}
           onClose={(w) => setWins((old) => closeWindow(old, w))}
           onToggle={(w) => setWins((old) => toggleWindow(old, w))}
