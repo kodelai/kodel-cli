@@ -19,6 +19,7 @@ import {
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
+import { AutoStart } from "./node/autostart.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { type NodeWatch, watchedClient } from "./node/watch.ts";
@@ -216,8 +217,8 @@ export function Shell() {
   const [socket, setSocket] = useState<string | undefined>();
   const [canStart, setCanStart] = useState(false);
   // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
-  // node the person stopped is not started again behind their back.
-  const autoStart = useRef(true);
+  // node the person stopped is not started again behind their back (`node/autostart.ts`).
+  const autoStart = useRef(new AutoStart());
 
   useEffect(() => {
     nodeConfig()
@@ -233,7 +234,6 @@ export function Shell() {
 
   const start = useCallback(async () => {
     if (socket === undefined) return;
-    autoStart.current = false;
     setNode({ kind: "starting", socket });
     try {
       await nodeStart();
@@ -250,7 +250,7 @@ export function Shell() {
   const check = useCallback(async () => {
     if (socket === undefined) return;
     const probed = await probeNode(socket, nodeFetch);
-    if (probed.kind === "unreachable" && canStart && autoStart.current) {
+    if (autoStart.current.take(probed.kind, canStart)) {
       await start();
       return;
     }

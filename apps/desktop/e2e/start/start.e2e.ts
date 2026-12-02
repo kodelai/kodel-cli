@@ -2,7 +2,7 @@
 // once, and the window shows the node's projects when it answers.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { $, $$, expect } from "@wdio/globals";
+import { $, $$, browser, expect } from "@wdio/globals";
 
 const base = () => {
   const dir = process.env.KODEL_STATE_DIR;
@@ -29,6 +29,21 @@ describe("the app starts the node", () => {
     await expect($$("section.project")).toBeElementsArrayOfSize(3);
     await expect($("a.row*=Add a --json flag")).toBeDisplayed();
     await expect($(".live.on")).toBeExisting();
+    expect(starts()).toBe(1);
+  });
+
+  it("does not start again a node that answered when the window opened and was stopped later", async () => {
+    // A new page is a window that opens on a node that runs: it takes it as it is.
+    await browser.refresh();
+    await expect($("#node-state")).toHaveAttribute("data-state", "ready");
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+    const record = JSON.parse(readFileSync(join(base(), "daemon", `${uid}.json`), "utf8"));
+    process.kill(record.pid, "SIGTERM");
+    await expect($("#node-state")).toHaveAttribute("data-state", "unreachable");
+    await expect($("#node-start")).toBeDisplayed();
+    // Past two of the window's checks (every 3 s): it offers the button, it starts nothing.
+    await browser.pause(7_000);
+    await expect($("#node-state")).toHaveAttribute("data-state", "unreachable");
     expect(starts()).toBe(1);
   });
 });
