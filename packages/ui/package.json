@@ -9,7 +9,8 @@
     "./app.css": "./src/app.css",
     "./chat-model": "./src/chat-model.ts",
     "./groups": "./src/groups.ts",
-    "./projects": "./src/projects.ts"
+    "./projects": "./src/projects.ts",
+    "./workspace-model": "./src/workspace-model.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",

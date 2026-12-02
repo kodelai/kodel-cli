@@ -29,11 +29,11 @@ describe("the node over its socket", () => {
 
   it("shows the node's projects and runs in the shared screens", async () => {
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
-    await expect($$("section.project")).toBeElementsArrayOfSize(3);
-    await expect($("a.row*=Add a --json flag")).toBeDisplayed();
-    await expect($("a.row*=Fix the login timeout")).toBeDisplayed();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
+    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    await expect($("#ws-sessions").$("a*=Fix the login timeout")).toBeDisplayed();
     // The node's stream reached the screens through the shell.
-    await expect($(".live.on")).toBeExisting();
+    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     // One run waits for a person: the inbox says so.
     await expect(browser).toHaveTitle("(1) Kodel");
   });
@@ -42,9 +42,9 @@ describe("the node over its socket", () => {
     await setNode({
       projects: [...FAKE_PROJECTS, { id: "added", state: "idle", serve: false }],
     });
-    await expect($$("section.project")).toBeElementsArrayOfSize(4);
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("4 projects"));
     await setNode({ projects: FAKE_PROJECTS });
-    await expect($$("section.project")).toBeElementsArrayOfSize(3);
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
   });
 
   it("says when the node is not running, and finds it again by itself", async () => {
@@ -55,8 +55,8 @@ describe("the node over its socket", () => {
     await setNode({ mode: "ok" });
     // Asked again every few seconds, without a click.
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
-    await expect($("a.row*=Add a --json flag")).toBeDisplayed();
-    await expect($(".live.on")).toBeExisting();
+    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
   });
 
   it("says the node is not running when nothing answers on its socket at start", async () => {

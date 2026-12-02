@@ -1,0 +1,351 @@
+/** @jsxImportSource preact */
+/**
+ * The workspace of a wide screen: the projects, the places and the sessions on the left, the place itself in the
+ * centre, and the windows the person opened (tasks for now) on the right. A narrow screen keeps the tabs of `App`.
+ */
+import type { Me } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { usePlatform } from "./context";
+import type { NodeData } from "./node-data";
+import { isWaiting } from "./projects";
+import { nameOf, RunScreen, StepScreen } from "./run";
+import { TasksTab } from "./tasks";
+import { Toast } from "./ui";
+import {
+  closeWindow,
+  dotOf,
+  hashOf,
+  historyOf,
+  openWindow,
+  type ProjectFilter,
+  projectOfRun,
+  targetOf,
+  toggleWindow,
+  type Win,
+  type WsRoute,
+} from "./workspace-model";
+
+/** The width from which a screen gets the workspace instead of the tabs. */
+export const WIDE_QUERY = "(min-width: 760px)";
+
+/** Whether the screen is wide enough for the workspace, kept current as the window is resized. */
+export function useWide(): boolean {
+  const query = typeof matchMedia === "function" ? matchMedia(WIDE_QUERY) : undefined;
+  const [wide, setWide] = useState(query?.matches ?? false);
+  useEffect(() => {
+    if (query === undefined) return;
+    const changed = () => setWide(query.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  }, []);
+  return wide;
+}
+
+function ProjectSwitch(props: {
+  data: NodeData;
+  filter: ProjectFilter;
+  onFilter: (f: ProjectFilter) => void;
+}) {
+  const { data, filter } = props;
+  const [open, setOpen] = useState(false);
+  const label = filter.all ? "All projects" : filter.project;
+  const pick = (f: ProjectFilter) => {
+    props.onFilter(f);
+    setOpen(false);
+  };
+  return (
+    <div class="ws-projsw">
+      <button
+        type="button"
+        id="ws-project"
+        class="ws-projbtn"
+        aria-haspopup="true"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span class="ws-logo">K</span>
+        <span class="ws-pt">
+          <span class="ws-pn">{label}</span>
+          <span class="ws-ps">
+            {data.projects.length} {data.projects.length === 1 ? "project" : "projects"}
+          </span>
+        </span>
+        <span class="ws-chev">▾</span>
+      </button>
+      {open ? (
+        <div class="ws-projmenu" id="ws-project-menu">
+          <button type="button" aria-current={filter.all} onClick={() => pick({ all: true })}>
+            <span class="ws-lbl">All projects</span>
+          </button>
+          {data.projects.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              data-project={p.id}
+              aria-current={!filter.all && filter.project === p.id}
+              onClick={() => pick({ all: false, project: p.id })}
+            >
+              <span class="ws-lbl">{p.id}</span>
+              {p.state === "error" || p.state === "missing" ? (
+                <span class="ws-faint">{p.state}</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function NavLink(props: {
+  href: string;
+  on: boolean;
+  id: string;
+  count?: number;
+  children: ComponentChildren;
+}) {
+  return (
+    <a class="ws-navlink" id={props.id} href={props.href} aria-current={props.on}>
+      <span class="ws-lbl">{props.children}</span>
+      {props.count ? <span class="ws-count">{props.count}</span> : null}
+    </a>
+  );
+}
+
+function Left(props: {
+  data: NodeData;
+  route: WsRoute;
+  filter: ProjectFilter;
+  onFilter: (f: ProjectFilter) => void;
+}) {
+  const { data, route, filter } = props;
+  const history = useMemo(() => historyOf(data.runs, filter), [data.runs, filter]);
+  const current = route.kind === "run" || route.kind === "step" ? route.id : undefined;
+  const platform = usePlatform();
+  return (
+    <aside class="ws-left" aria-label="Sections and sessions">
+      {platform.titleBarInset ? (
+        <div
+          class="ws-drag"
+          data-tauri-drag-region
+          style={{ height: `${platform.titleBarInset}px` }}
+        />
+      ) : null}
+      <ProjectSwitch data={data} filter={filter} onFilter={props.onFilter} />
+      <nav class="ws-nav">
+        <NavLink id="ws-new" href="#/" on={route.kind === "home"}>
+          New session · board
+        </NavLink>
+        <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
+          Tasks
+        </NavLink>
+      </nav>
+      <div class="ws-cap">Sessions</div>
+      <div class="ws-hist" id="ws-sessions">
+        {history.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
+        {history.map(({ project, session }) => (
+          <a
+            key={session.id}
+            class="ws-sess"
+            href={`#/run/${encodeURIComponent(session.id)}`}
+            data-run={session.id}
+            data-project={project}
+            aria-current={session.id === current}
+            title={`${project} · ${session.title}`}
+          >
+            <span class={`ws-dot d-${dotOf(session)}`} />
+            <span class="ws-t">{nameOf(session) ?? session.title}</span>
+            {filter.all ? <span class="ws-a">{project}</span> : null}
+          </a>
+        ))}
+      </div>
+      <div class="ws-nodes" id="ws-nodes">
+        <div class="ws-node" data-live={data.live}>
+          <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
+          <b>This node</b>
+          <span class="ws-sp" />
+          <span class="ws-faint">{data.live ? "live" : "offline"}</span>
+        </div>
+        {platform.sideFooter ? <div class="ws-footer">{platform.sideFooter}</div> : null}
+      </div>
+    </aside>
+  );
+}
+
+/** A place that is not built yet: says what it will be, so the skeleton can be clicked through. */
+function Soon(props: { id: string; title: string; children: ComponentChildren }) {
+  return (
+    <div class="ws-view" id={props.id}>
+      <header class="ws-head" data-tauri-drag-region>
+        <h1>{props.title}</h1>
+      </header>
+      <div class="ws-soon">{props.children}</div>
+    </div>
+  );
+}
+
+function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: ProjectFilter }) {
+  const { data, route } = props;
+  const { me, runs, project, choose } = data;
+  const runId = route.kind === "run" || route.kind === "step" ? route.id : undefined;
+  const runProject = runId === undefined ? undefined : projectOfRun(runs, runId);
+  // A run is read from its own project: the client's calls go there first.
+  useEffect(() => {
+    if (runProject !== undefined && runProject !== project) choose(runProject);
+  }, [runProject, project]);
+
+  switch (route.kind) {
+    case "home":
+      return (
+        <Soon id="ws-home" title="New session">
+          <p>
+            The board of {props.filter.all ? "every project" : <code>{props.filter.project}</code>}{" "}
+            and the input of a new session (manager or worker) come here.
+          </p>
+        </Soon>
+      );
+    case "run":
+    case "step": {
+      if (runProject !== undefined && runProject !== project) {
+        return <p class="ws-faint ws-pad">Opening…</p>;
+      }
+      const session = runs.get(project ?? "")?.sessions.find((s) => s.id === route.id);
+      return (
+        <div class="ws-view ws-embed" id="ws-run" data-run={route.id}>
+          {route.kind === "step" ? (
+            <StepScreen
+              key={`${project}:${route.id}:${route.index}`}
+              id={route.id}
+              index={route.index}
+              title={nameOf(session)}
+            />
+          ) : (
+            <RunScreen
+              key={`${project}:${route.id}`}
+              id={route.id}
+              session={session}
+              me={me}
+              now={data.now}
+              notify={data.notify}
+            />
+          )}
+        </div>
+      );
+    }
+    case "manager":
+      return (
+        <Soon id="ws-manager" title="Manager session">
+          <p>The conversation with the manager of the node comes here.</p>
+        </Soon>
+      );
+    case "tasks":
+      return me.canTasks ? (
+        <div class="ws-view ws-embed" id="ws-tasks-view">
+          <TasksTab me={me} onMore={() => undefined} notify={data.notify} />
+        </div>
+      ) : (
+        <Soon id="ws-tasks-view" title="Tasks">
+          <p>
+            Tasks are off in <code>{me.project}</code>.
+          </p>
+        </Soon>
+      );
+    case "onboarding":
+      return (
+        <Soon id="ws-onboarding" title="Connect a project">
+          <p>Adding a project to the node comes here.</p>
+        </Soon>
+      );
+  }
+}
+
+function Windows(props: { wins: Win[]; onClose: (w: Win) => void; onToggle: (w: Win) => void }) {
+  return (
+    <aside class="ws-right" id="ws-windows" aria-label="Windows">
+      {props.wins.map((w) => (
+        <section
+          key={`${w.kind}:${w.id}`}
+          class={`ws-win${w.folded ? " folded" : ""}`}
+          data-window={`${w.kind}:${w.id}`}
+        >
+          <div class="ws-wbar">
+            <button
+              type="button"
+              class="ws-wtog"
+              aria-expanded={!w.folded}
+              aria-label={w.folded ? "Unfold" : "Fold"}
+              onClick={() => props.onToggle(w)}
+            >
+              {w.folded ? "▸" : "▾"}
+            </button>
+            <span class="ws-wk">Task</span>
+            <span class="ws-wt">{w.id}</span>
+            <button type="button" class="ws-wx" aria-label="Close" onClick={() => props.onClose(w)}>
+              ×
+            </button>
+          </div>
+          {w.folded ? null : (
+            <div class="ws-wbody">
+              <p class="ws-faint">The card of the task comes here.</p>
+            </div>
+          )}
+        </section>
+      ))}
+    </aside>
+  );
+}
+
+export function Workspace(props: { data: NodeData & { me: Me } }) {
+  const { data } = props;
+  const start = targetOf(location.hash);
+  const [route, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const [wins, setWins] = useState<Win[]>(
+    "task" in start ? openWindow([], { kind: "task", id: start.task }) : [],
+  );
+  const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  useEffect(() => {
+    const onHash = () => {
+      const target = targetOf(location.hash);
+      if ("route" in target) {
+        setRoute(target.route);
+        return;
+      }
+      // A task opens beside the place, which stays: the address goes back to it.
+      setWins((old) => openWindow(old, { kind: "task", id: target.task }));
+      history.replaceState(null, "", hashOf(routeRef.current));
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const setFilter = (f: ProjectFilter) => {
+    setFilterState(f);
+    if (!f.all) data.choose(f.project);
+  };
+
+  const waiting = data.inbox.filter(isWaiting).length;
+  useEffect(() => {
+    document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
+  }, [waiting]);
+
+  return (
+    <div class={`ws${wins.length === 0 ? " no-right" : ""}`} data-route={route.kind}>
+      <Left data={data} route={route} filter={filter} onFilter={setFilter} />
+      <main class="ws-center" aria-label="Place">
+        <Center data={data} route={route} filter={filter} />
+      </main>
+      {wins.length > 0 ? (
+        <Windows
+          wins={wins}
+          onClose={(w) => setWins((old) => closeWindow(old, w))}
+          onToggle={(w) => setWins((old) => toggleWindow(old, w))}
+        />
+      ) : null}
+      {data.toast ? <Toast text={data.toast.text} ok={data.toast.ok} /> : null}
+    </div>
+  );
+}

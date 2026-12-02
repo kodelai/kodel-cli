@@ -5,7 +5,9 @@ owns only what a browser cannot do: the window, the tray, system notifications, 
 (Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
 calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
 shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that checks
-the node first (see "The node" below). The window reaches its node only through Rust, over the node's unix socket.
+the node first (see "The node" below). The window is wide, so the shared screens show their workspace of three
+columns (`docs/web.md`, "How the page is built"). The window reaches its node only through Rust, over the
+node's unix socket.
 
 It is built for macOS and Linux. Windows comes later; until then Windows users use the web UI. Builds are not
 signed yet.
@@ -62,7 +64,14 @@ the updater are added with the work that needs them, not before.
   `src/bridge.ts` turns any other rejection (a refused permission, say) into `BRIDGE_ERROR`.
 - **Least privilege.** `build.rs` lists the commands a window can be granted at all; `capabilities/main.json`
   grants the main window exactly what it uses. It does not take `core:default`: a core API (events, window
-  control) is added by name when the UI needs it. A window with any other label gets nothing.
+  control) is added by name when the UI needs it: the window has two, `start-dragging` and
+  `internal-toggle-maximize`, so the strips marked `data-tauri-drag-region` move it. A window with any other label
+  gets nothing.
+- **Title bar.** On macOS the window's own buttons lie over the page (`titleBarStyle: Overlay`, no title shown), as
+  in other desktop apps: the shell gives the shared screens a `titleBarInset` through `Platform`, and the top of
+  the workspace's left column and of its places is where the window is dragged. Linux keeps the title bar of its
+  window manager. Which kodel the app runs, and the button that installs the `kodel` command (shown only when there
+  is one to install), are at the foot of the left column (`Platform.sideFooter`).
 - **CSP** (`tauri.conf.json`): scripts, styles, fonts and images only from the app itself (images also as
   `data:`), connections only to the IPC. The window opens no connection of its own, to the node or anywhere
   else: its calls to the node go through Rust (see "The node"). `withGlobalTauri` is off.

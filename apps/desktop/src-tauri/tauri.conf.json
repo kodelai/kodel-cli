@@ -17,8 +17,14 @@
         "title": "Kodel",
         "width": 1200,
         "height": 800,
-        "minWidth": 720,
-        "minHeight": 480
+        "minWidth": 760,
+        "minHeight": 480,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 22
+        }
       }
     ],
     "security": {

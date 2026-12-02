@@ -1,0 +1,186 @@
+/**
+ * What the screens of a node know about it: who this device is there, its projects, the runs of each and what
+ * waits for the person, kept current by the node's event stream. The narrow screens and the workspace of a wide
+ * one read the same.
+ */
+import { ApiError, type Me, type Session } from "@kodel-ai/node-client";
+import { useCallback, useEffect, useState } from "preact/hooks";
+import { useClient } from "./context";
+import { type InboxView, type ProjectView, pickProject } from "./projects";
+
+/** The project this device opened last; a page that cannot keep it opens the first one. */
+const PROJECT_KEY = "kodel.project";
+function rememberedProject(): string | undefined {
+  try {
+    return localStorage.getItem(PROJECT_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type RunsByProject = ReadonlyMap<string, { sessions: Session[]; proposals: number }>;
+
+export interface NodeData {
+  /** This device in the open project; `undefined` while it is asked, `null` when the device is not paired. */
+  me: Me | null | undefined;
+  projects: ProjectView[];
+  /** The project the client's calls go to. */
+  project: string | undefined;
+  runs: RunsByProject;
+  inbox: InboxView[];
+  /** Whether the node's event stream is open. */
+  live: boolean;
+  now: number;
+  unreachable: boolean;
+  noProject: boolean;
+  toast: { text: string; ok: boolean; at: number } | undefined;
+  /** Opens a project: the calls of the page go to it from now on, and the device remembers it. */
+  choose(id: string): void;
+  /** Asks the node again who this device is (after pairing, or when it could not be reached). */
+  whoami(): void;
+  notify(text: string, ok: boolean): void;
+}
+
+export function useNodeData(): NodeData {
+  const api = useClient();
+  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [project, setCurrent] = useState<string | undefined>();
+  const [runs, setRuns] = useState<RunsByProject>(new Map());
+  const [inbox, setInbox] = useState<InboxView[]>([]);
+  const [live, setLive] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const [toast, setToast] = useState<NodeData["toast"]>();
+  const [unreachable, setUnreachable] = useState(false);
+  const [noProject, setNoProject] = useState(false);
+
+  const notify = useCallback((text: string, ok: boolean) => {
+    setToast({ text, ok, at: Date.now() });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(undefined), toast.ok ? 3_000 : 6_000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(tick);
+  }, []);
+
+  const choose = useCallback(
+    (id: string) => {
+      api.setProject(id);
+      setCurrent(id);
+      try {
+        localStorage.setItem(PROJECT_KEY, id);
+      } catch {
+        // Remembered for this page only.
+      }
+    },
+    [api],
+  );
+
+  const whoami = useCallback(() => {
+    api
+      .projects()
+      .then(async (list) => {
+        setProjects(list);
+        const id = pickProject(list, project ?? rememberedProject());
+        if (id === undefined) {
+          setUnreachable(false);
+          setMe(undefined);
+          setNoProject(true);
+          return;
+        }
+        setNoProject(false);
+        choose(id);
+        const m = await api.me();
+        setUnreachable(false);
+        setMe(m);
+      })
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 401) setMe(null);
+        else setUnreachable(true);
+      });
+  }, [api, project, choose]);
+  useEffect(whoami, []);
+
+  const refreshInbox = useCallback(() => {
+    api
+      .inbox()
+      .then(setInbox)
+      .catch(() => undefined);
+  }, []);
+
+  // Another project opened: its flags (what this device may do there) and its runs.
+  useEffect(() => {
+    if (project === undefined || !me) return;
+    api
+      .me()
+      .then(setMe)
+      .catch(() => undefined);
+    api
+      .sessions()
+      .then((r) => setRuns((old) => new Map(old).set(project, r)))
+      .catch(() => undefined);
+  }, [project]);
+
+  // A server that could not be reached is asked again until it answers.
+  useEffect(() => {
+    if (!unreachable) return;
+    const t = setInterval(whoami, 3_000);
+    return () => clearInterval(t);
+  }, [unreachable, whoami]);
+
+  const signedIn = me !== null && me !== undefined;
+  useEffect(() => {
+    if (!signedIn) return;
+    refreshInbox();
+    const events = api.nodeEvents({
+      open: () => setLive(true),
+      error: () => {
+        setLive(false);
+        // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
+        whoami();
+      },
+      events: {
+        runs: (raw) => {
+          const data = JSON.parse(raw) as {
+            project: string;
+            sessions: Session[];
+            proposals: number;
+          };
+          setRuns((old) =>
+            new Map(old).set(data.project, { sessions: data.sessions, proposals: data.proposals }),
+          );
+          setNow(Date.now());
+          refreshInbox();
+        },
+        node: (raw) => {
+          const data = JSON.parse(raw) as { projects: ProjectView[] };
+          setProjects(data.projects);
+          refreshInbox();
+        },
+      },
+    });
+    return () => events.close();
+  }, [signedIn]);
+
+  return {
+    me,
+    projects,
+    project,
+    runs,
+    inbox,
+    live,
+    now,
+    unreachable,
+    noProject,
+    toast,
+    choose,
+    whoami,
+    notify,
+  };
+}
