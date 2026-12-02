@@ -195,8 +195,9 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The card of a task of the open project, or of `project`. */
     task: (key: string, project?: string) =>
       call<{ task: CardSlot }>("GET", task(key, project)).then((r) => r.task),
-    commentTask: (key: string, text: string) =>
-      call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
+    /** Comments on a task of the open project, or of `project`. */
+    commentTask: (key: string, text: string, project?: string) =>
+      call<{ ok: true }>("POST", `${task(key, project)}/comments`, { text }),
     /** Creates a task in the open project, or in `project`; answers its key. */
     createTask: (input: NewTaskInput, project?: string) =>
       call<{ key: string }>("POST", tasksApi(project), input).then((r) => r.key),
@@ -212,8 +213,12 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ answer: CancelAnswer }>("POST", `${run(id)}/cancel/decide`, { flow }).then(
         (r) => r.answer,
       ),
-    startTask: (key: string, body: { pipeline?: string; engine?: string; flow?: number }) =>
-      call<ActionAnswer<StartResultView>>("POST", `${task(key)}/start`, body),
+    /** Starts a task of the open project, or of `project`: first a check (`confirm`), then with its `flow`. */
+    startTask: (
+      key: string,
+      body: { pipeline?: string; engine?: string; flow?: number },
+      project?: string,
+    ) => call<ActionAnswer<StartResultView>>("POST", `${task(key, project)}/start`, body),
     stopAgent: (id: string, flow?: number) =>
       call<ActionAnswer<StopResultView>>(
         "POST",

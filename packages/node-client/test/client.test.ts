@@ -49,6 +49,8 @@ describe("the address of the node", () => {
     await client.tasks("other/one").catch(() => undefined);
     await client.createTask({ title: "x" }, "other/one").catch(() => undefined);
     await client.task("T-1", "other/one").catch(() => undefined);
+    await client.startTask("T-1", {}, "other/one").catch(() => undefined);
+    await client.commentTask("T-1", "x", "other/one").catch(() => undefined);
     // Manager sessions belong to the node, not to the open project (TASK-W6WY).
     await client.managers().catch(() => undefined);
     await client.managerEngines().catch(() => undefined);
@@ -70,6 +72,8 @@ describe("the address of the node", () => {
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1/start",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1/comments",
       "http://127.0.0.1:4317/v1/managers",
       "http://127.0.0.1:4317/v1/managers/engines",
       "http://127.0.0.1:4317/v1/managers",

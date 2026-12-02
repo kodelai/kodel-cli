@@ -10,6 +10,7 @@ import {
   boardOf,
   type Card,
   COLUMNS,
+  type Column,
   cardNote,
   taskFromText,
   taskOfCard,
@@ -17,6 +18,7 @@ import {
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
+import { StartButton } from "./start";
 import { type ProjectFilter, taskHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
@@ -71,6 +73,9 @@ const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
 
 function CardView(props: {
   card: Card;
+  notify: (text: string, ok: boolean) => void;
+  /** A row of the list instead of a card of the board. */
+  row?: boolean;
   /** The tasks put into the manager's context, and how to put this card's in or take it out; absent: no ○. */
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
 }) {
@@ -84,6 +89,31 @@ function CardView(props: {
       : `#/run/${encodeURIComponent(card.kind === "run" ? card.run.id : "")}`;
   const id = card.kind === "task" ? card.task.key : card.run.id;
   const picked = pick !== undefined && task !== undefined && hasRef(pick.refs, card.project, task);
+  const start =
+    card.kind === "task" ? (
+      <span class="ws-cacts">
+        <StartButton
+          taskKey={card.task.key}
+          project={card.project}
+          notify={props.notify}
+          label={card.column === "queue" ? "Start now" : "Start"}
+        />
+      </span>
+    ) : null;
+  if (props.row) {
+    return (
+      <div class="ws-lrow" data-card={id} data-project={card.project}>
+        <span class={`ws-dot d-${card.column}`} />
+        <a class="ws-cmain" href={href}>
+          {task ? <span class="ws-mono ws-faint">{task}</span> : null}
+          <span class="ws-ct">{title}</span>
+          <span class="ws-faint">{card.project}</span>
+        </a>
+        <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
+        {start ?? <span />}
+      </div>
+    );
+  }
   return (
     <div
       class={`ws-card c-${card.column}${picked ? " picked" : ""}`}
@@ -100,6 +130,7 @@ function CardView(props: {
           <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
         </span>
       </a>
+      {start}
       {pick !== undefined && task !== undefined ? (
         <button
           type="button"
@@ -122,8 +153,10 @@ function Board(props: {
   filter: ProjectFilter;
   tasks: ReadonlyMap<string, TaskRow[] | undefined>;
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
+  view: BoardView;
 }) {
   const { data, filter, tasks } = props;
+  const [doneOpen, setDoneOpen] = useState(false);
   const board = useMemo(() => {
     const projects: BoardProject[] = data.projects
       .filter((p) => filter.all || p.id === filter.project)
@@ -138,8 +171,39 @@ function Board(props: {
       });
     return boardOf(projects);
   }, [data.projects, data.runs, filter, tasks]);
+  const key = (card: Card) =>
+    `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
+  if (props.view === "list") {
+    // What asks the person first, as the terminal UI orders it; Done folds.
+    return (
+      <div class="ws-list" id="ws-board" data-view="list">
+        {LIST_ORDER.map((id) => {
+          const c = COLUMNS.find((x) => x.id === id);
+          const cards = board[id];
+          const folded = id === "done" && !doneOpen;
+          return (
+            <section key={id} data-column={id}>
+              <button
+                type="button"
+                class="ws-lgrp ws-chip"
+                aria-expanded={!folded}
+                onClick={() => id === "done" && setDoneOpen(!doneOpen)}
+              >
+                {c?.title} <span class="ws-faint">{cards.length}</span>
+              </button>
+              {folded
+                ? null
+                : cards.map((card) => (
+                    <CardView key={key(card)} card={card} notify={data.notify} row />
+                  ))}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
   return (
-    <div class="ws-board" id="ws-board">
+    <div class="ws-board" id="ws-board" data-view="kanban">
       {COLUMNS.map((c) => (
         <section key={c.id} class="ws-col" data-column={c.id}>
           <h4>
@@ -150,6 +214,7 @@ function Board(props: {
             <CardView
               key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
               card={card}
+              notify={data.notify}
               {...(props.pick ? { pick: props.pick } : {})}
             />
           ))}
@@ -160,6 +225,10 @@ function Board(props: {
 }
 
 type Mode = "manager" | "worker";
+
+export type BoardView = "kanban" | "list";
+const LIST_ORDER: readonly Column[] = ["waiting", "running", "queue", "backlog", "done"];
+const VIEW_KEY = "kodel.board.view";
 
 function Composer(props: {
   data: NodeData;
@@ -387,6 +456,21 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const [tasks, reread] = useTasks(data, projects);
   const [mode, setMode] = useState<Mode>("manager");
   const [refs, setRefs] = useState<ManagerRef[]>([]);
+  const [view, setViewState] = useState<BoardView>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "kanban";
+    } catch {
+      return "kanban";
+    }
+  });
+  const setView = (v: BoardView) => {
+    setViewState(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      // Kept for this page only.
+    }
+  };
   const [engines, engine, setEngine] = useManagerEngines(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
@@ -399,12 +483,28 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
       <header class="ws-head" data-tauri-drag-region>
         <h1>New session</h1>
         <span class="ws-faint">{filter.all ? "all projects" : filter.project}</span>
+        <span class="ws-sp" />
+        <fieldset class="ws-chips" aria-label="View of the board">
+          {(["kanban", "list"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              class="ws-chip"
+              id={`ws-view-${v}`}
+              aria-pressed={view === v}
+              onClick={() => setView(v)}
+            >
+              {v === "kanban" ? "Kanban" : "List"}
+            </button>
+          ))}
+        </fieldset>
       </header>
       <div class="ws-homebody">
         <Board
           data={data}
           filter={filter}
           tasks={tasks}
+          view={view}
           {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
         />
       </div>

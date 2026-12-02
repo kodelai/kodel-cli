@@ -61,6 +61,7 @@ export interface FakeTask {
   waitsForApproval?: boolean;
   blockedBy?: string[];
   body?: string;
+  comments?: { text: string; at: string; by?: string }[];
 }
 
 /** A manager session of the fake node: its view and the events of its feed. */
@@ -431,6 +432,60 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      // A start: the node's check first (a `flow` to confirm with, the pipelines, a warning when the node is full),
+      // then with that flow a run of the task, under Running.
+      const act = /^tasks\/([^/]+)\/(start|comments)$/.exec(project[2]);
+      if (act?.[1] && req.method === "POST") {
+        const key = decodeURIComponent(act[1]);
+        const t = state.tasks.get(id)?.find((x) => x.key === key);
+        if (t === undefined) return fail(404, "task_not_found", `No task ${key} in ${id}.`);
+        const body = ((await readBody(req)) ?? {}) as { flow?: number; text?: string };
+        if (act[2] === "comments") {
+          if (!body.text?.trim()) return fail(400, "bad_request", "An empty comment.");
+          t.comments = [
+            ...(t.comments ?? []),
+            { text: body.text.trim(), at: new Date().toISOString(), by: "person" },
+          ];
+          return json(200, { ok: true });
+        }
+        if (body.flow === undefined) {
+          return json(200, {
+            ok: true,
+            step: "confirm",
+            flow: 1,
+            pipelines: ["dev"],
+            ...(t.key === "T-3"
+              ? {
+                  warnings: [
+                    { why: "full", reason: "serve.max_runs is reached: 3 of 3 runs are open" },
+                  ],
+                }
+              : {}),
+          });
+        }
+        const run_id = `r-${key}`;
+        t.state = "progress";
+        t.status = "progress";
+        const sessions = state.sessions.get(id) ?? [];
+        sessions.push({
+          id: run_id,
+          title: t.title,
+          pipeline: "dev",
+          status: "running",
+          step: "plan",
+          since: Date.now(),
+          steps: [],
+          log: [],
+          taskKey: key,
+        });
+        state.sessions.set(id, sessions);
+        for (const s of streams) send(s, "runs", runsOf(id));
+        return json(200, {
+          ok: true,
+          step: "done",
+          result: { status: "started", run_id, agent: `kw-${run_id}`, pipeline: "dev" },
+        });
+      }
       const card = /^tasks\/([^/]+)$/.exec(project[2]);
       if (card?.[1] && req.method === "GET") {
         const key = decodeURIComponent(card[1]);
@@ -441,7 +496,10 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           .map((r) => r.id);
         return json(200, {
           ok: true,
-          task: { status: "ready", card: { ...t, runs, comments: [], subtasks: [] } },
+          task: {
+            status: "ready",
+            card: { ...t, runs, comments: t.comments ?? [], subtasks: [] },
+          },
         });
       }
       if (project[2] === "tasks") {
