@@ -21,6 +21,7 @@ import {
 import { createServer } from "node:net";
 import { join } from "node:path";
 import {
+  liveProcess,
   type PipesAdapterOptions,
   PipesSessionAdapter,
   sessionDirOf,
@@ -182,14 +183,11 @@ export async function until<T>(
   }
 }
 
-export const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/**
+ * The process runs: a zombie does not. A process killed after its parent (the holder) is a zombie until it is
+ * reaped, and a signal still reaches a zombie; the session records count it as gone (`liveProcess`), so do the tests.
+ */
+export const alive = (pid: number): boolean => liveProcess(pid);
 
 /** A folder under `/tmp`: the runner's own `TMPDIR` is too long for a socket path on macOS. */
 export const shortDir = (prefix = "kd-"): string => realpathSync(mkdtempSync(join("/tmp", prefix)));
