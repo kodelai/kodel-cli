@@ -91,11 +91,20 @@ pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
     if target.contains('#') {
         return Err(Refusal::Malformed("it holds a fragment"));
     }
+    // The node reads its paths as a URL parser does, where `\` is `/` and dot segments then fold: `..\..\mcp` in
+    // one segment here would be `/mcp` there.
+    if target.contains('\\') {
+        return Err(Refusal::Malformed("it holds a backslash"));
+    }
     let path = target.split_once('?').map_or(target, |(path, _)| path);
     let parts: Vec<&str> = segments(path);
     for part in &parts {
         match decode(part) {
-            Some(value) if !value.is_empty() && value != "." && value != ".." => {}
+            Some(value)
+                if !value.is_empty()
+                    && value != "."
+                    && value != ".."
+                    && !value.contains(['/', '\\']) => {}
             _ => return Err(Refusal::NotAllowed),
         }
     }
@@ -178,6 +187,8 @@ mod tests {
             ("GET", "/v1/projects/%2e%2e/runs"),
             ("GET", "/v1/projects/%zz/runs"),
             ("GET", "/v1/projects/%ff/runs"),
+            ("GET", "/v1/projects/a%2f..%2f..%2fmcp/runs"),
+            ("GET", "/v1/projects/a%5c..%5c..%5cmcp/runs"),
             ("GET", "/v1/projects/"),
             ("GET", "/v1/projects/a/b/c/d/e/f/g"),
             ("HEAD", "/healthz"),
@@ -200,6 +211,9 @@ mod tests {
             "/v1/projects x",
             "/v1/projects\r\nCookie: a",
             "/v1/projécts",
+            // Allowed in this shape, but the node would read `/mcp`.
+            "/v1/projects/a/tasks/..\\..\\..\\..\\mcp",
+            "/v1/projects/a/runs/b\\..\\..\\..\\..\\v1\\events",
         ] {
             assert!(
                 matches!(check("GET", target), Err(Refusal::Malformed(_))),
