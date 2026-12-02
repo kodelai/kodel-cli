@@ -20,8 +20,9 @@
  * wrapper that is the holder's child (an agent left behind a wrapper that died), switch terminal modes
  * on at its start, and act on lines of its own at the start.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readEventLog } from "./event-log";
 
 export interface FakeTerminalAgentOptions {
   /** The folder the programs are written to: put it first on `PATH`. */
@@ -204,13 +205,7 @@ export function writeFakeTerminalAgent(options: FakeTerminalAgentOptions): FakeT
   for (const [shim, argv] of Object.entries(options.shims ?? {})) {
     executable(shim, [`exec ${argv.map(quote).join(" ")} "$@"`]);
   }
-  const events = (): Record<string, unknown>[] =>
-    existsSync(log)
-      ? readFileSync(log, "utf8")
-          .split("\n")
-          .filter((line) => line !== "")
-          .map((line) => JSON.parse(line) as Record<string, unknown>)
-      : [];
+  const events = (): Record<string, unknown>[] => readEventLog(log);
   return {
     bin: dir,
     program,
