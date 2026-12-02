@@ -117,7 +117,11 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
     [
       "etude",
       [
-        { ...run("r-gate", "Add a --json flag", "waiting", "review"), need: "approve", taskKey: "T-1" },
+        {
+          ...run("r-gate", "Add a --json flag", "waiting", "review"),
+          need: "approve",
+          taskKey: "T-1",
+        },
         run("r-work", "Fix the login timeout", "running", "implement"),
       ],
     ],

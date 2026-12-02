@@ -30,8 +30,7 @@ const task = (key: string, state: TaskRow["state"], extra: Partial<TaskRow> = {}
   ...extra,
 });
 
-const ids = (cards: Card[]) =>
-  cards.map((c) => (c.kind === "task" ? c.task.key : c.run.id));
+const ids = (cards: Card[]) => cards.map((c) => (c.kind === "task" ? c.task.key : c.run.id));
 
 describe("board the columns of the home", () => {
   test("board_tasks_and_runs_land_in_their_columns", () => {
