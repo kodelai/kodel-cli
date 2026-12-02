@@ -310,7 +310,7 @@ export function Shell() {
   const platform = useMemo<Platform>(
     () => ({
       ...DESKTOP_PLATFORM,
-      ...(MAC ? { titleBarInset: 30 } : {}),
+      ...(MAC ? { titleBarInset: 42 } : {}),
       sideFooter: (
         <>
           <KodelStatus />
