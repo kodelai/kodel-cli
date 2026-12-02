@@ -1,8 +1,8 @@
 /**
  * The calls of a screen to one node: JSON in and out, and the node's event streams. A client is made with the
  * node's address and the way in: the cookie of a paired device that the page's own origin carries (the web UI a
- * node serves), or a device token sent as `Authorization: Bearer` (a client the node does not serve, such as the
- * desktop app). The client keeps no state of its own besides the open streams it was asked for and the
+ * node serves), a device token sent as `Authorization: Bearer`, or a transport that is the way in itself (the
+ * desktop app, whose `fetch` reaches the node's unix socket). The client keeps no state of its own besides the open streams it was asked for and the
  * project the screen has open (`setProject`): a node serves every registered project (TASK-JEGN), and every call
  * but the node's own is about that one.
  */
@@ -36,7 +36,12 @@ export type NodeAuth =
   /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
   | { kind: "cookie" }
   /** A device token (`kodel web token add`), sent with every call and every stream. */
-  | { kind: "bearer"; token: string };
+  | { kind: "bearer"; token: string }
+  /**
+   * The `fetch` given is the way in: it reaches the node by a path only the person has (the desktop app's IPC to
+   * the node's unix socket, TASK-E63M). Nothing is added to a call, and the streams are read over that `fetch`.
+   */
+  | { kind: "transport" };
 
 /** The browser's `EventSource`, or a stand-in with the same surface (tests). */
 export type EventSourceLike = new (
@@ -121,7 +126,7 @@ export function createNodeClient(options: NodeClientOptions) {
    * header; with a token it is read over `fetch`, and reconnects the way an `EventSource` does.
    */
   function events(path: string, handlers: EventHandlers): EventStream {
-    if (auth.kind === "bearer") {
+    if (auth.kind !== "cookie") {
       return fetchEvents(doFetch, url(path), authHeaders(), handlers);
     }
     const Source = options.EventSource ?? globalThis.EventSource;
@@ -140,7 +145,7 @@ export function createNodeClient(options: NodeClientOptions) {
     auth: auth.kind,
     /** Whether this client can open a stream here at all (a cookie client needs the browser's `EventSource`). */
     canStream:
-      auth.kind === "bearer" || (options.EventSource ?? globalThis.EventSource) !== undefined,
+      auth.kind !== "cookie" || (options.EventSource ?? globalThis.EventSource) !== undefined,
     events,
     /** Opens a project: the calls below but the node's own are about it from now on. */
     setProject: (id: string) => {

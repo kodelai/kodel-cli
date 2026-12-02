@@ -1,0 +1,4 @@
+#!/bin/sh
+# A kodel that starts a fake node on its socket (apps/desktop/test/fake-kodel.ts), run with Bun.
+here=$(cd "$(dirname "$0")" && pwd)
+exec bun "$here/../../../test/fake-kodel.ts" "$@"

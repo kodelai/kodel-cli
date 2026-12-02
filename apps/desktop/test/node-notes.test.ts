@@ -1,0 +1,83 @@
+import { expect, test } from "bun:test";
+import type { Session } from "@kodel-ai/node-client";
+import { WaitNotes } from "../src/node/notes.ts";
+
+const run = (id: string, fields: Partial<Session> = {}): Session =>
+  ({
+    id,
+    title: `Run ${id}`,
+    pipeline: "dev",
+    status: "running",
+    step: "implement",
+    since: 1_000,
+    steps: [],
+    log: [],
+    ...fields,
+  }) as Session;
+
+const gate = (id: string, since = 2_000, fields: Partial<Session> = {}) =>
+  run(id, { status: "waiting", need: "approve", step: "review", since, ...fields });
+
+test("what waits at the first look of a project is taken in, not told", () => {
+  const notes = new WaitNotes();
+  expect(notes.next("etude", [gate("r1"), run("r2")])).toEqual([]);
+  // Sent again (a reconnect, another event of the project): still nothing.
+  expect(notes.next("etude", [gate("r1"), run("r2")])).toEqual([]);
+});
+
+test("a run that comes to a gate or a pause while the app runs is told once", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", [run("r1"), run("r2")]);
+  expect(
+    notes.next("etude", [gate("r1", 2_000, { headline: "Review the plan" }), run("r2")]),
+  ).toEqual([
+    {
+      title: "Waits for your decision: Run r1",
+      body: "etude · review\nReview the plan",
+      runId: "r1",
+    },
+  ]);
+  expect(
+    notes.next("etude", [gate("r1"), gate("r2", 3_000, { need: "paused", step: "test" })]),
+  ).toEqual([{ title: "Paused: Run r2", body: "etude · test", runId: "r2" }]);
+  // The same waits again, in any order: nothing.
+  expect(
+    notes.next("etude", [gate("r2", 3_000, { need: "paused", step: "test" }), gate("r1")]),
+  ).toEqual([]);
+});
+
+test("a run that waits again later is a new wait; the same wait that comes back is not", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", [gate("r1", 2_000)]);
+  // Decided: it runs; then the same wait shows up again (a stale snapshot): not told again.
+  notes.next("etude", [run("r1")]);
+  expect(notes.next("etude", [gate("r1", 2_000)])).toEqual([]);
+  // The next gate of the same run begins later: told.
+  expect(notes.next("etude", [gate("r1", 5_000, { step: "final" })]).map((n) => n.body)).toEqual([
+    "etude · final",
+  ]);
+});
+
+test("other waits (a hand edit, a pipeline change) and other states are not told", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", []);
+  expect(
+    notes.next("etude", [
+      gate("a", 1, { need: "hand_edit" }),
+      gate("b", 1, { need: "pipeline_edit" }),
+      gate("c", 1, { need: undefined }),
+      run("d", { status: "failed" }),
+      run("e", { status: "done" }),
+    ]),
+  ).toEqual([]);
+});
+
+test("each project has its own first look", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", []);
+  // A project seen for the first time later (added while the app runs): taken in.
+  expect(notes.next("notes", [gate("n1")])).toEqual([]);
+  // The same run id in two projects: two runs.
+  expect(notes.next("etude", [gate("n1")])).toHaveLength(1);
+  expect(notes.next("notes", [gate("n1")])).toEqual([]);
+});

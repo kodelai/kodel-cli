@@ -1,0 +1,409 @@
+# The desktop app (`apps/desktop`)
+
+The desktop app is a [Tauri 2](https://tauri.app) shell around the same `kodel` the command line runs. Rust
+owns only what a browser cannot do: the window, the tray, system notifications, and later the keychain
+(Keychain on macOS, Secret Service on Linux) and the updater. Everything else stays in `kodel`, which the shell
+calls: managing the node and its daemon, installing a node over SSH, the tunnel. The screens are TypeScript: the
+shared UI package (`packages/ui`) that the web UI uses too, under a thin level of the desktop's own that checks
+the node first (see "The node" below). The window reaches its node only through Rust, over the node's unix socket.
+
+It is built for macOS and Linux. Windows comes later; until then Windows users use the web UI. Builds are not
+signed yet.
+
+## Layout
+
+```
+apps/desktop/
+  index.html, src/main.tsx  the frontend entry; renders src/shell.tsx
+  src/shell.tsx             the node's states, then the shared screens (`App`) with one client for the node
+  src/node/                 the node layer: ipc-fetch.ts (the `fetch` of the client, over IPC), api.ts (the check
+                            of the node: /healthz, /v1/projects), watch.ts (the shell's view of App's stream),
+                            notes.ts (what new wait is told as a notification)
+  src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
+  src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
+  build.ts                  Bun.build of the frontend into dist/
+  test/                     TypeScript unit tests (bun test); fake-node.ts, a fake `/v1` node on a unix socket;
+                            fake-kodel.ts, a fake `kodel` whose `daemon run` serves it (or refuses, or hangs)
+  e2e/                      end-to-end tests (WebdriverIO), installed apart from the workspace
+  scripts/smoke.mjs         smoke check of a built bundle, and of the kodel it carries
+  scripts/prepare-kodel.ts  assembles the kodel a bundle carries (src-tauri/kodel-bundle/, not committed)
+  scripts/kodel-launcher.sh the bundled `kodel`: runs the bundled Node with kodel.js
+  kodel-bundle.json         the Node version the app carries, with the sha256 of each tarball
+  rust-toolchain.toml       the Rust version everyone builds with (here, so the tauri CLI gets it too)
+  src-tauri/
+    Cargo.toml, Cargo.lock  one crate, `kodel-desktop`: a library (`kodel_desktop`) and a thin binary
+    build.rs                the commands a window can be granted (AppManifest)
+    tauri.conf.json         window, CSP, bundle
+    tauri.bundle.json       added by `bun run build`: prepares the kodel and puts it in the bundle
+    capabilities/main.json  what the main window may call
+    src/lib.rs              `configure` (commands, state, plugins) and `run`
+    src/commands/           one file per command
+    src/node/               the node's socket, the allow-list of its paths, HTTP/1.1 over the socket, its start
+    src/kodel.rs            finds and runs the `kodel` CLI
+    src/cli_link.rs         the `kodel` command in the PATH
+    src/tray.rs             the tray icon, its menu and what closing the window does
+    src/error.rs            the error every command returns
+    tests/                  commands through the real IPC and permissions, with fake `kodel` programs and a fake
+                            node on a unix socket (tests/node.rs)
+    deny.toml               licenses and sources of the Rust crates (cargo-deny)
+```
+
+The logic lives in the library so the tests build the same app as `main.rs` does: `configure` takes the
+builder, `run` passes the real one and the tests pass `tauri::test::mock_builder()`. What the mock runtime
+cannot have (the tray icon, the window's close handler) is added in `run` only. Modules for the keychain and
+the updater are added with the work that needs them, not before.
+
+## The boundary between Rust and TypeScript
+
+- **The frontend runs no program.** It calls a command; the command runs `kodel` with arguments of its own.
+  There is no shell plugin and no `Command` API in the window.
+- **Few commands, typed both ways.** A command takes and returns plain data (`serde`). A failure is always
+  `{ code, message }` (`src/error.rs`), with a stable code like `KODEL_NOT_FOUND`, never raw process output.
+  `src/bridge.ts` turns any other rejection (a refused permission, say) into `BRIDGE_ERROR`.
+- **Least privilege.** `build.rs` lists the commands a window can be granted at all; `capabilities/main.json`
+  grants the main window exactly what it uses. It does not take `core:default`: a core API (events, window
+  control) is added by name when the UI needs it. A window with any other label gets nothing.
+- **CSP** (`tauri.conf.json`): scripts, styles, fonts and images only from the app itself (images also as
+  `data:`), connections only to the IPC. The window opens no connection of its own, to the node or anywhere
+  else: its calls to the node go through Rust (see "The node"). `withGlobalTauri` is off.
+- **`freezePrototype` is off.** It freezes `Object.prototype`, and Preact (the shared screens) copies a vnode by
+  assignment, including its own `constructor` field: under a frozen prototype that assignment throws, and no
+  screen ever re-renders. The CSP above (no inline or foreign scripts) is what keeps other code out of the
+  window.
+
+### Which `kodel`
+
+`src/kodel.rs` takes, in order: the program named by `KODEL_DESKTOP_KODEL`, the one the app bundle carries
+(`<resources>/kodel/bin/kodel`, below), the first `kodel` on the `PATH`. A development build (`bun run dev`,
+`cargo build`) carries none and takes the one on the `PATH`. A call has a timeout
+(10 s by default) and its process is killed when it is dropped.
+
+## The node
+
+The window talks to one node for now: the local one, over its unix socket. The person decided (2026-12-01) that
+the local desktop signs in with no pairing and no token: a request on the node's socket is the person, as a paired
+device is (TASK-E63M builds the node's side). The socket is `<state base>/run/node.sock`, found by the rule `kodel`
+uses for the state base (`KODEL_STATE_DIR`, an absolute path, else `~/.kodel`; a relative one is
+`BAD_NODE_SOCKET`), so the app finds the node that `kodel daemon` runs for the same environment.
+`KODEL_DESKTOP_NODE_SOCKET` names another socket (development, the tests). The Rust command `node_config` says
+which socket, for the screens to show.
+
+**The window reaches the node only through Rust.** The webview cannot open a unix socket, and its CSP allows only
+IPC. `src-tauri/src/node/` speaks HTTP/1.1 over the socket (`hyper`'s client, a connection per request), and two
+commands carry the window's calls:
+
+- `node_fetch { method, path, headers, body, timeoutMs }` answers `{ status, headers, body }` as the node gave
+  them (a 401 or a 404 is an answer, not an error), without `Set-Cookie`. 30 s by default, 120 s at most.
+- `node_stream_open { path, headers, channel }` opens a stream (`GET /v1/events`, a run's `agent/events`) and
+  answers `{ id, status, headers }` once the node sent the head; the body follows on the `tauri::ipc::Channel` as
+  `chunk` messages (text, a character never cut in two), then one `end` or one `error`. Messages may come before
+  the answer of `open`. `node_stream_close { id }` stops it and hangs up; closing one that is not open is no
+  error. A window holds at most 32 streams. A page that starts loading in the window (a reload) ends the streams
+  of the page before it with an `error` (`page_loaded` in `src/lib.rs`): their channels lead nowhere.
+
+Both take only the paths of the node's route table for a device (`packages/cli/src/web/scope.ts`, `auth:
+"device"`) and `GET /healthz`, each with its method, and a stream only as a stream: not the pairing, not `/mcp`,
+not the page's files (`src-tauri/src/node/routes.rs`; a test reads `scope.ts` and fails when the two part). A path
+outside it, or one that is not a plain request target (no leading `/`, a fragment, a space, `..` as a segment, a
+`\` or an encoded `/` or `\` in a segment, which the node's URL parser would turn into another path), is
+`NODE_PATH_REFUSED` and never reaches the node. Only `accept`, `content-type` and `last-event-id` are sent on; a
+cookie and `Authorization` are dropped, whatever the window passes. The other errors: `NODE_UNREACHABLE` (nothing
+listens on the socket), `NODE_TIMEOUT`, `NODE_BAD_ANSWER` (not HTTP, broken off, larger than 32 MiB),
+`NODE_REQUEST_INVALID` (a body over 4 MiB, a header that is not one), `NODE_TOO_MANY_STREAMS`.
+
+**The frontend** gives `@kodel-ai/node-client` the `fetch` of `src/node/ipc-fetch.ts` and the way in `{ kind:
+"transport" }` (the `fetch` is the way in: no header, no cookie, streams read over that `fetch`). That `fetch`
+sends a call asking for `text/event-stream` to `node_stream_open` and feeds the channel into the body of its
+`Response`; every other call goes to `node_fetch`. The events themselves, `Last-Event-ID` and the reconnect stay
+in `fetchEvents` of `node-client`, as for any client: Rust only carries bytes. Aborting a call, or cancelling a
+stream's body, closes the stream in Rust, also when it is given up on while it opens.
+
+Before it shows anything, the window checks the node (`src/node/api.ts`):
+
+| State | When | Shown |
+|---|---|---|
+| `connecting` | the check is under way | "Connecting…" |
+| `unreachable` | nothing listens on the socket, or `GET /healthz` gets no answer within 3 s | "Kodel is not running", the socket, `kodel daemon run` and, where the app starts the node, "Start the node"; asked again every 3 s |
+| `starting` | the app starts the node (below) | "Starting the Kodel node…" |
+| `start_failed` | the start failed | why (kodel not found, the daemon exited with its first error line, it did not come up in time, a node runs that does not answer), "Try again"; asked again every 3 s, so a node that comes up later is found |
+| `api_mismatch` | an answer without `Kodel-Api: 1`, or 404 `unknown_api_version` | which version it speaks and what to update |
+| `error` | a 401 on `/v1/projects` (a node that does not take its socket as the way in: older than TASK-E63M, "update kodel"), any other error of the node, or the shell's own refusal | its code and message |
+| `ready` | `GET /v1/projects` answers | the shared `App` of `packages/ui`, under a bar with the version of kodel and the `kodel` command |
+
+From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
+stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
+notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the
+client it hands `App` (`src/node/watch.ts`): the `runs` events give the count of what waits in every project,
+which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's failure makes the shell check the
+node again, so a node that goes away shows "Kodel is not running" again.
+
+### Starting the node
+
+When the window opens and nothing answers on the socket, the app starts the node itself: `node_start` runs `kodel
+daemon run` (`src-tauri/src/node/start.rs`) with the kodel of "Which kodel" above, and the window shows "Starting
+the Kodel node…" until the node answers, then its projects. The app starts it on its own only once, when the window
+opens; a node that goes away later (the person stopped it, say) is not started again behind their back: the window
+offers "Start the node" instead.
+
+- **Never a second node.** The app starts one only when nothing answers on the socket and the node's record
+  (`<state base>/daemon/<uid>.json`, `docs/daemon.md`) names no live process; a record whose process is alive means
+  a node is there (it may still be starting), so the app waits for it and starts nothing. `kodel daemon` itself
+  refuses (78) while another node of the state base runs, and one start at a time runs in the app (a reload while
+  it waits waits for the same start). The app checks only that the recorded pid is alive, not the process's
+  identity as `kodel daemon` does: a pid a dead node left and another process took since shows as "a node runs
+  that does not answer", with the pid; `kodel daemon status` tells, and `kodel daemon run` takes such a record over.
+- **It outlives the window.** The node is a process of its own (its own process group, stdin from `/dev/null`, the
+  folder `/`); the app waits for it on a thread only to reap it if it exits while the app runs. Closing or quitting
+  the app leaves it running. It is started with `KODEL_STATE_DIR` set to the state base the app watches. A kodel the
+  AppImage carries is started as `<image> --kodel daemon run`, so the image stays mounted while the node runs.
+- **Its output** goes to `<state base>/desktop/node.log` (kept across starts) and `node.err` (this start's errors), in
+  a folder only the user reads.
+- **What the window is told**: `{ outcome: "started" | "running", pid, log }`, or one of `KODEL_NOT_FOUND`,
+  `NODE_START_FAILED` (the daemon exited before it answered: its exit code and the first line of its errors, such as
+  `kodel daemon is already running` or a registry it refuses), `NODE_START_TIMEOUT` (no answer within 20 s; it is left
+  running, and the message says so with its pid and log), `NODE_NOT_ANSWERING` (the record names a live node that does
+  not answer on the socket), `NODE_START_UNAVAILABLE`.
+- **Not for a socket the app was pointed at**: with `KODEL_DESKTOP_NODE_SOCKET` set the app starts nothing there
+  (`node_config` answers `canStart: false`, `node_start` is `NODE_START_UNAVAILABLE`). Nor does the smoke check
+  (`--smoke`), which runs in the environment of whoever builds.
+
+The node gets the app's environment. An app opened from the Finder or the dock has the short `PATH` of the desktop
+session (`/usr/bin:/bin:/usr/sbin:/sbin` on macOS), so the engines a project starts (`claude`, `git`, ...) may not be
+found there: `kodel daemon status` then says `starts are blocked: …` for that project, and the window still works.
+A node run as a service (`docs/daemon.md`) is the way to give it the environment of your choice; the app finds it
+like any other. Until TASK-E63M a real `kodel daemon` does not listen on the socket: the app starts it, waits 20 s,
+and says it did not come up (and, opened again, that a node runs and does not answer).
+
+**Accepted risk** (the person's decision of 2026-12-01; the node states it in `docs/daemon.md` with TASK-E63M): any
+process of this OS user, an agent with a shell included, can reach the node's socket and gets the person's rights
+there: approve a gate, cancel a run, start a task, write to an agent. The desktop adds nothing to that and takes
+nothing from it: it is one more client of the socket. What it keeps closed is the window: a page in the window has
+no way to the node but the allow-list above, and there is no token it could leak.
+
+Until TASK-E63M is merged no `kodel daemon` listens on the socket, so a development build shows "Kodel is not
+running" against a real node; the tests run against the fake node. A remote node comes later, through a socket on
+this machine too: a tunnel (`ssh -L <local socket>:<remote node.sock>`) that `kodel` holds, with no pairing and no
+token either.
+
+## The kodel the app carries
+
+A bundle carries its own `kodel`, so the app, the command line, the TUI and the daemon are one version and the
+person needs no Node of their own. `bun run build` passes `src-tauri/tauri.bundle.json` to `tauri build`; its
+`beforeBuildCommand` runs `scripts/prepare-kodel.ts`, which assembles `src-tauri/kodel-bundle/`, and its
+`bundle.resources` copies that folder to `<resources>/kodel`: `Kodel.app/Contents/Resources/kodel` on macOS,
+`/usr/lib/Kodel/kodel` in the deb, `$APPDIR/usr/lib/Kodel/kodel` in the AppImage. A plain `cargo build` or
+`cargo test` does not need it, so the Rust checks download nothing.
+
+```
+kodel/
+  bin/kodel        the launcher: follows a link back to itself, then `exec bin/node lib/kodel.js "$@"`
+  bin/node         Node, from the official release tarball
+  lib/kodel.js     the single-file build of packages/cli (`bun run build` there), and kodel-hook.js
+  lib/package.json `"type": "module"`
+  lib/node_modules/@lydell/node-pty, node-pty-<os>-<arch>
+  LICENSE.node     Node's LICENSE as released: its MIT license and the notices of everything it bundles
+  manifest.json    the target, the versions and where each piece came from
+```
+
+- **Node** is the version pinned in `kodel-bundle.json` (now 24.23.0, an LTS line; kodel needs >= 22.19),
+  for the Rust target being built (`TAURI_ENV_TARGET_TRIPLE`, else the host): `aarch64`/`x86_64` of
+  `apple-darwin` and `unknown-linux-gnu`. The `.tar.gz` comes from `nodejs.org/dist` and must match the sha256
+  pinned there; the hashes are taken once from the release's `SHASUMS256.txt` (check its signature) and never
+  from what is downloaded with the tarball. Only `bin/node` and `LICENSE` are kept: no npm, npx, corepack or
+  headers. Node's license is MIT; its `LICENSE` file also carries the licenses of the code Node includes (all
+  permissive), and it ships beside the binary as released.
+- **node-pty** (`@lydell/node-pty`, MIT, the version packages/cli depends on) and its binary package for the
+  target come from the npm registry and must match the `integrity` that `bun.lock` records. `kodel.js` finds it
+  through `createRequire(import.meta.url)`, that is in `lib/node_modules`, as an npm install would.
+- Downloads are kept in `apps/desktop/.cache/downloads` (or `KODEL_DESKTOP_DOWNLOADS`) and checked again on every
+  use; CI caches that folder.
+- **Size**: about 120 MB more unpacked (Node 117 MB, kodel.js 3.7 MB, node-pty 0.2 MB). Measured on arm64: the
+  `.app` is 124 MB, the deb 46 MB, the AppImage 114 MB (it also carries the WebKitGTK libraries).
+
+To move Node up: change `node.version` and the four hashes in `kodel-bundle.json` and say so in the release
+notes. The smoke check runs the bundled kodel, so a Node that cannot run it fails there.
+
+The macOS build is unsigned: Node's binary keeps the signature of the Node project, the app has none yet.
+
+## The `kodel` command
+
+"Install the kodel command" (`install_cli_command`; `cli_command_status` says where it is and whose it is) puts a
+`kodel` in the PATH that runs the kodel of the app, like VS Code's `code`:
+
+| | where | what | rights |
+|---|---|---|---|
+| macOS | `/usr/local/bin/kodel` | a link to `Kodel.app/Contents/Resources/kodel/bin/kodel` | when the folder is not writable, macOS asks for an administrator's password (`osascript ... with administrator privileges`, the paths passed as arguments); the app never sees it. Closing the dialog is `CLI_CANCELLED` |
+| Linux, deb | `~/.local/bin/kodel` | a link to `/usr/lib/Kodel/kodel/bin/kodel` | none |
+| Linux, AppImage | `~/.local/bin/kodel` | a script that runs `<the AppImage> --kodel "$@"` (the image is mounted only while it runs, so a link into it would break); `--kodel` makes the app's binary `exec` its bundled kodel instead of opening a window | none |
+
+A `kodel` that is already there is replaced only if it is ours: a link to a launcher (it carries the line
+`# kodel-desktop: launcher`, or it is a dangling link to `.../kodel/bin/kodel` of an app that was moved or
+removed) or the AppImage script (`# kodel-desktop: appimage`). Anything else, such as the `kodel` of an npm
+install, is `CLI_CONFLICT` and nothing changes; the UI then asks the person and calls again with `replace: true`.
+A folder named `kodel` is never replaced. The answer says whether the folder is in the PATH (`in_path`): on
+Ubuntu `~/.local/bin` joins the PATH at the next login when it did not exist before. A development build has no
+bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later step.
+
+## Notifications and the tray
+
+The desktop tells the person when something waits for them (a gate, a pause) even while its window is hidden.
+What triggers it comes from the node layer; the shell only gives the screens two commands:
+
+- **What is told**: the shell watches the `runs` events of the node's stream (`src/node/watch.ts`) and tells, once, each
+  new thing that waits for the person at a gate (`need: approve`) or a pause (`paused`) while the app runs
+  (`src/node/notes.ts`): "Waits for your decision: <run>" or "Paused: <run>", with the project and the step. A wait is
+  the run, what it waits for and since when, so the next gate of the same run is told again and the same wait sent
+  again (a reconnect, a reload of the node) is not. The first snapshot of each project after the window opens is
+  only taken in: what already waited then is shown in the window and the tray, not notified. Other waits (a hand
+  edit, a change of the pipeline) are not notified yet.
+- **`notify(title, body)`**: a system notification, through the `tauri-plugin-notification` crate called from Rust.
+  The window is granted no permission of the plugin: its narrowest one, `allow-notify`, takes every option of a
+  notification (an icon path, a sound, actions) unchecked. The app's own command takes two strings and refuses,
+  with `NOTIFY_INVALID`, an empty title, a title over 120 or a body over 1000 characters, and any control
+  character (a line break is allowed in the body). `src/platform.ts` cleans and cuts what it sends to those
+  limits, so text from a node never makes it refuse; a failure is logged, never shown.
+- **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
+  beside the icon, `99+` above 99) shows it when it is not 0.
+
+The tray icon has a menu: open the window, quit. Where the icon is shown, closing the main window does not quit the app:
+
+| | Closing the window | Bringing it back |
+|---|---|---|
+| macOS | hides it; the icon stays in the menu bar and the Dock | the tray menu, or a click on the Dock icon |
+| Linux with a tray host (KDE, most panels, GNOME with the AppIndicator extension) | hides it | the tray menu (a click on the icon itself is not reported by AppIndicator) |
+| Linux without one (plain GNOME) | quits the app: a hidden window could not be reached again, and with no tray there is no Quit to choose (the node keeps running) | open the app again |
+
+On Linux the icon is an AppIndicator (libayatana-appindicator, loaded at run time); whether a tray host is running
+is asked on D-Bus (the owner of `org.kde.StatusNotifierWatcher`) each time the window is closed. The library
+is required: the app does not start without it (`libappindicator` panics when it cannot load it). The `.deb`
+depends on it and the AppImage carries it.
+
+**Permission.** macOS asks the person once whether the app may notify. On desktop the plugin cannot ask or read
+that answer (it always reports "granted"): a refused notification is dropped by the system without an error.
+So a notification is only a hint: the tray and the window show what waits whatever the person answered. A debug
+build notifies as Terminal (it has no bundle of its own); a bundle notifies as `ai.kodel.desktop`.
+
+The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform.ts`: `notify` sends through the
+command above (the `runId` of a note is not used yet), and
+`openInTerminal` is not offered yet, so the screens show no control for it.
+
+**A click on a notification** does nothing yet. The plugin (2.8.1) does report a click on desktop (`on_action`, the
+action `tap`), but opening a run of a given project from outside needs an entry of the shared `App` that it does not
+have (it opens a run of the project it shows, by `#/run/<id>`).
+
+### Dependencies
+
+- `tauri-plugin-notification` 2.8.1 (Apache-2.0 OR MIT), the official plugin: `notify-rust` (MIT OR Apache-2.0),
+  on macOS `mac-notification-sys`, on Linux `zbus` 5 (MIT, D-Bus in pure Rust). `notify-rust` is held at 4.18 in
+  `Cargo.lock`: 4.19 moved to `zbus` 6, a second copy of the D-Bus stack.
+- `zbus` 5 on Linux, named directly for the tray host check; already in the tree through the plugin.
+- The `tray-icon` feature of `tauri` (`tray-icon`, `libappindicator`: MIT OR Apache-2.0). It needs
+  `libayatana-appindicator3` on Linux at run time and its headers to build.
+- `libc` (MIT OR Apache-2.0, already in the tree through tokio): the user's id names the node's record, and signal 0
+  asks whether the process it names lives (`src/node/start.rs`).
+- For the node's socket: `hyper` 1 (features `client`, `http1`), `hyper-util` (feature `tokio`, for `TokioIo`)
+  and `http-body-util`, all MIT, the same versions the e2e build already linked through its WebDriver plugin. A
+  maintained HTTP/1.1 parser and chunked bodies (the node's streams are chunked) rather than a client of our own;
+  no TLS, no pool, no HTTP/2. `tokio` gains `net` and `rt` (it is in the tree through tauri).
+
+## Building
+
+Needs: Bun, Node >= 22.19, Rust (the version in `apps/desktop/rust-toolchain.toml`; rustup installs it on the
+first build). On Linux also the WebKitGTK headers:
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+```
+
+From `apps/desktop`:
+
+```bash
+bun run build:web     # the frontend into dist/ (the Rust build embeds it, so run it before cargo)
+bun run dev           # the app, built in debug
+bun run build         # release bundles: .app on macOS, .deb and AppImage on Linux, each with its kodel
+bun run prepare-kodel # only assemble src-tauri/kodel-bundle/ (downloads Node and node-pty the first time)
+```
+
+Where there is no FUSE (containers, CI runners), set `APPIMAGE_EXTRACT_AND_RUN=1` for `bun run build`: the
+AppImage tools are AppImages themselves.
+
+Tauri is held at 2.12 (crates `tauri ~2.12.7`, `tauri-build ~2.7.6`; npm `@tauri-apps/api` 2.12.5,
+`@tauri-apps/cli` 2.12.6): tauri 2.13 links gtk 0.19, and `tauri-plugin-wdio-webdriver` (the e2e tests) still
+links gtk 0.18, and one build cannot link two gtk-3. Move every Tauri package up together once the plugin
+follows.
+
+## Tests
+
+| Level | What | Run (from `apps/desktop`) |
+|---|---|---|
+| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
+| End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node; a new gate on the fake node told once as a notification, and not what waited when the window opened; with no node, the app starting it ("Starting the Kodel node…", then the projects; `kodel daemon run` started once) | see below |
+| Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
+
+The Rust tests need `dist/` (`bun run build:web`), because the app embeds it.
+
+No test sees a notification on the screen or reads the tray icon: the tests check what reaches the system's
+API, and the smoke check and the e2e tests start the real app with its tray.
+
+### End-to-end
+
+`tauri-driver` drives an app on Linux and Windows only: macOS has no WebDriver for WKWebView. So the tests use
+the **embedded** WebDriver server of `@wdio/tauri-service`: the plugin `tauri-plugin-wdio-webdriver` runs it
+inside the app, on macOS and Linux alike. The plugin opens an automation port, so it is compiled only with the
+`e2e` cargo feature; release bundles never have it, and the smoke check fails if one does.
+
+```bash
+cd apps/desktop
+bun run build:web
+cargo build --manifest-path src-tauri/Cargo.toml --features e2e
+cd e2e && bun install && bun run test      # on Linux: xvfb-run -a bun run test
+```
+
+`KODEL_DESKTOP_E2E_BINARY` points the tests at another binary. They set `KODEL_DESKTOP_KODEL` to the fake
+`kodel-ok`, so the window shows a known version, and start the fake `/v1` node of `test/fake-node.ts` on a unix
+socket in a temporary folder (`KODEL_DESKTOP_NODE_SOCKET`). The fake node implements the routes and the stream the
+screens use and the `Kodel-Api` header, and a test handle (`POST /__test` on the same socket) that the specs use to
+switch it off, to another API version, to no header, or to a node that refuses its socket (401), and to change its
+projects and runs. An e2e build with `KODEL_DESKTOP_E2E_NOTIFY_LOG` set writes each notification to that file as a
+JSON line instead of showing it, so a spec reads what was sent; the variable does nothing in a release build. `bun run
+test` then runs a second configuration, `wdio.start.conf.ts`: no socket is named, `KODEL_STATE_DIR` is a temporary
+folder and `kodel` is the fake of `test/fake-kodel.ts`, which serves the fake node on that state base's socket once
+the spec lets it; the configuration stops that node at the end. The e2e tools are installed apart from the workspace (their
+own `bun.lock`), so a `bun install` at the root does not fetch WebdriverIO; `node scripts/check-licenses.mjs
+--dir apps/desktop/e2e` checks their licenses.
+
+## CI
+
+The `desktop` job of `.github/workflows/ci.yml` runs on Ubuntu and macOS: rustfmt, clippy (warnings are
+errors), cargo-deny, the Rust tests, the TypeScript tests, the release bundle and its smoke check, then the e2e
+tests against an `e2e` build. The other jobs need no Rust: `bun run typecheck`, `bun run lint` and `bun test`
+at the root already cover the TypeScript of the app.
+
+To run the Linux part on a Mac (or any machine with Docker) before a push:
+
+```bash
+apps/desktop/scripts/linux-check.sh        # 6 CPUs, cargo, bun and downloads kept in Docker volumes
+apps/desktop/scripts/linux-check.sh --ci   # as on a CI runner: 2 CPUs, nothing kept
+```
+
+It runs the steps of the job (and typecheck, lint and the license checks) on Ubuntu 24.04 from a copy of the
+checkout, uncommitted changes included, in an image built once from `scripts/linux-check.Dockerfile`. On an
+arm64 Mac a first run takes about 11 minutes, a later one about 4.
+
+## Adding a command
+
+1. Write it in `src-tauri/src/commands/<name>.rs`: a `#[tauri::command]` function that returns
+   `Result<T, CommandError>` with a `Serialize` type `T`, and unit tests for its logic.
+2. Register it in `commands::handler` (`src/commands/mod.rs`).
+3. Add its name to `AppManifest::commands` in `build.rs`. The build then generates the permission
+   `allow-<name>` (dashes for underscores).
+4. Grant `allow-<name>` in the capability of the window that needs it (`capabilities/main.json`). Nothing else.
+5. Add its typed wrapper to `src/bridge.ts`; the UI imports only that.
+6. Test it at each level: an integration test in `src-tauri/tests/` through `invoke` (including the failures
+   and a window that was not granted it), a TypeScript test of the wrapper with `mockIPC`, and an e2e spec when
+   the UI shows its result.
+
+A command that runs `kodel` passes fixed arguments, or arguments it has checked itself; it never passes on
+what the frontend sent unchecked.

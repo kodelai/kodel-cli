@@ -1,0 +1,247 @@
+//! The commands through the real IPC path and the real permissions of `tauri.conf.json` and `capabilities/`, on
+//! the mock runtime (no window is opened), with fake `kodel` programs from `tests/fixtures`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use kodel_desktop::commands::notify::Notifications;
+use kodel_desktop::kodel::Kodel;
+use kodel_desktop::tray::Waiting;
+use serde_json::{Value, json};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
+use tauri::webview::InvokeRequest;
+use tauri::{App, Manager, WebviewUrl, WebviewWindowBuilder};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn app(kodel: Kodel) -> App<MockRuntime> {
+    kodel_desktop::configure(
+        mock_builder(),
+        kodel,
+        kodel_desktop::node::Node::at("/nonexistent/node.sock"),
+    )
+    .build(tauri::generate_context!())
+    .expect("the app builds")
+}
+
+fn kodel(name: &str) -> Kodel {
+    Kodel::new(Some(fixture(name)), Duration::from_secs(5))
+}
+
+/// Calls `cmd` from a window labelled `label`, as the frontend's `invoke` does.
+fn invoke(app: &App<MockRuntime>, label: &str, cmd: &str) -> Result<Value, Value> {
+    invoke_with(app, label, cmd, json!({}))
+}
+
+/// Calls `cmd` with `args` from a window labelled `label`.
+fn invoke_with(
+    app: &App<MockRuntime>,
+    label: &str,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, Value> {
+    let window = app.get_webview_window(label).unwrap_or_else(|| {
+        WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+            .build()
+            .expect("the window builds")
+    });
+    get_ipc_response(
+        &window,
+        InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().expect("a url"),
+            body: InvokeBody::Json(args),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .map(|body| body.deserialize::<Value>().expect("a json answer"))
+}
+
+fn code(answer: Result<Value, Value>) -> Value {
+    answer.expect_err("the command fails")["code"].clone()
+}
+
+#[test]
+fn kodel_version_returns_the_version_kodel_prints() {
+    let app = app(kodel("kodel-ok"));
+    assert_eq!(
+        invoke(&app, "main", "kodel_version"),
+        Ok(json!({ "version": "0.1.0" }))
+    );
+}
+
+#[test]
+fn kodel_version_refuses_output_that_is_not_a_version() {
+    let app = app(kodel("kodel-garbage"));
+    assert_eq!(
+        code(invoke(&app, "main", "kodel_version")),
+        "KODEL_BAD_OUTPUT"
+    );
+}
+
+#[test]
+fn kodel_version_reports_a_failing_kodel_with_its_first_error_line() {
+    let app = app(kodel("kodel-fails"));
+    let err = invoke(&app, "main", "kodel_version").expect_err("the command fails");
+    assert_eq!(err["code"], "KODEL_FAILED");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .contains("kodel: something broke"),
+        "{err}"
+    );
+}
+
+#[test]
+fn kodel_version_gives_up_on_a_kodel_that_does_not_answer() {
+    let app = app(Kodel::new(
+        Some(fixture("kodel-hangs")),
+        Duration::from_millis(300),
+    ));
+    assert_eq!(code(invoke(&app, "main", "kodel_version")), "KODEL_TIMEOUT");
+}
+
+#[test]
+fn kodel_version_without_kodel_is_not_found() {
+    let app = app(Kodel::new(None, Duration::from_secs(5)));
+    assert_eq!(
+        code(invoke(&app, "main", "kodel_version")),
+        "KODEL_NOT_FOUND"
+    );
+}
+
+#[test]
+fn a_window_without_a_capability_cannot_call_the_command() {
+    let app = app(kodel("kodel-ok"));
+    let err = invoke(&app, "other", "kodel_version").expect_err("refused");
+    assert!(
+        err.as_str().unwrap_or_default().contains("not allowed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_command_is_refused() {
+    let app = app(kodel("kodel-ok"));
+    assert!(invoke(&app, "main", "no_such_command").is_err());
+}
+
+/// An app whose notifications are kept for the test instead of shown.
+fn quiet_app() -> App<MockRuntime> {
+    let app = app(kodel("kodel-ok"));
+    app.state::<Notifications>().record();
+    app
+}
+
+#[test]
+fn notify_hands_the_title_and_body_on() {
+    let app = quiet_app();
+    assert_eq!(
+        invoke_with(
+            &app,
+            "main",
+            "notify",
+            json!({ "title": "Gate: review", "body": "Run r1 waits for you" })
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        app.state::<Notifications>().taken(),
+        vec![("Gate: review".to_owned(), "Run r1 waits for you".to_owned())]
+    );
+}
+
+#[test]
+fn notify_refuses_a_title_or_body_out_of_bounds() {
+    let app = quiet_app();
+    for args in [
+        json!({ "title": "", "body": "x" }),
+        json!({ "title": "a".repeat(121), "body": "" }),
+        json!({ "title": "t", "body": "b".repeat(1001) }),
+        json!({ "title": "t\u{1b}[2J", "body": "" }),
+    ] {
+        assert_eq!(
+            code(invoke_with(&app, "main", "notify", args)),
+            "NOTIFY_INVALID"
+        );
+    }
+    assert!(app.state::<Notifications>().taken().is_empty());
+}
+
+#[test]
+fn notify_without_its_arguments_is_refused() {
+    let app = quiet_app();
+    assert!(invoke_with(&app, "main", "notify", json!({ "title": "t" })).is_err());
+    assert!(app.state::<Notifications>().taken().is_empty());
+}
+
+#[test]
+fn tray_set_waiting_keeps_the_count() {
+    let app = app(kodel("kodel-ok"));
+    assert_eq!(
+        invoke_with(&app, "main", "tray_set_waiting", json!({ "count": 4 })),
+        Ok(Value::Null)
+    );
+    assert_eq!(app.state::<Waiting>().get(), 4);
+    assert_eq!(
+        invoke_with(&app, "main", "tray_set_waiting", json!({ "count": 0 })),
+        Ok(Value::Null)
+    );
+    assert_eq!(app.state::<Waiting>().get(), 0);
+}
+
+#[test]
+fn tray_set_waiting_refuses_a_count_that_is_not_a_natural_number() {
+    let app = app(kodel("kodel-ok"));
+    for count in [json!(-1), json!(1.5), json!("3"), json!(null)] {
+        assert!(
+            invoke_with(&app, "main", "tray_set_waiting", json!({ "count": count })).is_err(),
+            "{count}"
+        );
+    }
+    assert_eq!(app.state::<Waiting>().get(), 0);
+}
+
+#[test]
+fn a_window_without_a_capability_cannot_notify_or_set_the_tray() {
+    let app = quiet_app();
+    for (cmd, args) in [
+        ("notify", json!({ "title": "t", "body": "b" })),
+        ("tray_set_waiting", json!({ "count": 1 })),
+    ] {
+        let err = invoke_with(&app, "other", cmd, args).expect_err("refused");
+        assert!(
+            err.as_str().unwrap_or_default().contains("not allowed"),
+            "{cmd}: {err}"
+        );
+    }
+    assert!(app.state::<Notifications>().taken().is_empty());
+    assert_eq!(app.state::<Waiting>().get(), 0);
+}
+
+#[test]
+fn the_main_window_is_granted_none_of_the_notification_plugin() {
+    let app = quiet_app();
+    for cmd in [
+        "plugin:notification|notify",
+        "plugin:notification|request_permission",
+        "plugin:notification|is_permission_granted",
+        "plugin:notification|register_action_types",
+    ] {
+        let err = invoke_with(&app, "main", cmd, json!({ "options": { "title": "t" } }))
+            .expect_err("refused");
+        assert!(
+            err.as_str().unwrap_or_default().contains("not allowed"),
+            "{cmd}: {err}"
+        );
+    }
+}
