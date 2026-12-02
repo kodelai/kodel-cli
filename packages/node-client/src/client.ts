@@ -94,7 +94,7 @@ export function createNodeClient(options: NodeClientOptions) {
   const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
   const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
-  const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
+  const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -188,7 +188,9 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
       call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),
-    task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
+    /** The card of a task of the open project, or of `project`. */
+    task: (key: string, project?: string) =>
+      call<{ task: CardSlot }>("GET", task(key, project)).then((r) => r.task),
     commentTask: (key: string, text: string) =>
       call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
     /** Creates a task in the open project, or in `project`; answers its key. */

@@ -17,7 +17,7 @@ import {
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
-import type { ProjectFilter } from "./workspace-model";
+import { type ProjectFilter, taskHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -69,10 +69,11 @@ function CardView(props: { card: Card }) {
   const { card } = props;
   const task = taskOfCard(card);
   const title = card.kind === "task" ? card.task.title : card.run.title;
+  // A card about a task opens the task beside the board; a run of no task opens the run.
   const href =
-    card.kind === "task"
-      ? `#/task/${encodeURIComponent(card.task.key)}`
-      : `#/run/${encodeURIComponent(card.run.id)}`;
+    task !== undefined
+      ? taskHash(task, card.project)
+      : `#/run/${encodeURIComponent(card.kind === "run" ? card.run.id : "")}`;
   const id = card.kind === "task" ? card.task.key : card.run.id;
   return (
     <a class={`ws-card c-${card.column}`} href={href} data-card={id} data-project={card.project}>
@@ -263,9 +264,9 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
       <Composer
         data={data}
         filter={filter}
-        onCreated={(_project, key) => {
+        onCreated={(project, key) => {
           reread();
-          location.hash = `#/task/${encodeURIComponent(key)}`;
+          location.hash = taskHash(key, project);
         }}
       />
     </div>

@@ -11,6 +11,7 @@ import { Home } from "./home";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { Toast } from "./ui";
 import {
@@ -254,14 +255,20 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
   }
 }
 
-function Windows(props: { wins: Win[]; onClose: (w: Win) => void; onToggle: (w: Win) => void }) {
+function Windows(props: {
+  data: NodeData;
+  wins: Win[];
+  onClose: (w: Win) => void;
+  onToggle: (w: Win) => void;
+}) {
   return (
     <aside class="ws-right" id="ws-windows" aria-label="Windows">
       {props.wins.map((w) => (
         <section
-          key={`${w.kind}:${w.id}`}
+          key={`${w.kind}:${w.project ?? ""}:${w.id}`}
           class={`ws-win${w.folded ? " folded" : ""}`}
           data-window={`${w.kind}:${w.id}`}
+          data-project={w.project}
         >
           <div class="ws-wbar">
             <button
@@ -281,7 +288,12 @@ function Windows(props: { wins: Win[]; onClose: (w: Win) => void; onToggle: (w: 
           </div>
           {w.folded ? null : (
             <div class="ws-wbody">
-              <p class="ws-faint">The card of the task comes here.</p>
+              <TaskPanel
+                taskKey={w.id}
+                project={w.project}
+                sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
+                now={props.data.now}
+              />
             </div>
           )}
         </section>
@@ -295,7 +307,13 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
   const start = targetOf(location.hash);
   const [route, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
   const [wins, setWins] = useState<Win[]>(
-    "task" in start ? openWindow([], { kind: "task", id: start.task }) : [],
+    "task" in start
+      ? openWindow([], {
+          kind: "task",
+          id: start.task,
+          ...(start.project === undefined ? {} : { project: start.project }),
+        })
+      : [],
   );
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const routeRef = useRef(route);
@@ -309,7 +327,13 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
         return;
       }
       // A task opens beside the place, which stays: the address goes back to it.
-      setWins((old) => openWindow(old, { kind: "task", id: target.task }));
+      setWins((old) =>
+        openWindow(old, {
+          kind: "task",
+          id: target.task,
+          ...(target.project === undefined ? {} : { project: target.project }),
+        }),
+      );
       history.replaceState(null, "", hashOf(routeRef.current));
     };
     window.addEventListener("hashchange", onHash);
@@ -334,6 +358,7 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
       </main>
       {wins.length > 0 ? (
         <Windows
+          data={data}
           wins={wins}
           onClose={(w) => setWins((old) => closeWindow(old, w))}
           onToggle={(w) => setWins((old) => toggleWindow(old, w))}

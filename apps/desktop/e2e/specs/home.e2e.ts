@@ -27,11 +27,26 @@ describe("the home", () => {
     await expect($('[data-card="T-4"]')).not.toBeExisting();
   });
 
-  it("opens a task card's window on the right and a run card's run", async () => {
+  it("opens a task's card beside the board, from a task card and from its run's card", async () => {
     await column("queue").$('[data-card="T-2"]').click();
-    await expect($('[data-window="task:T-2"]')).toBeDisplayed();
+    const win = $('[data-window="task:T-2"]');
+    await expect(win).toBeDisplayed();
+    await expect(win).toHaveAttribute("data-project", "etude");
+    await expect(win.$(".ws-tp-title")).toHaveText("Write the release notes");
+    await expect(win.$(".ws-tp-body")).toHaveText(expect.stringContaining("since 0.1"));
+    // The board stays in the centre.
     await expect($(".ws")).toHaveAttribute("data-route", "home");
-    await $('[data-window="task:T-2"] .ws-wx').click();
+    await expect($("#ws-board")).toBeDisplayed();
+    await win.$(".ws-wx").click();
+    // A run that works on a task opens that task, with the run listed in it.
+    await column("waiting").$('[data-card="r-gate"]').click();
+    const t1 = $('[data-window="task:T-1"]');
+    await expect(t1.$('.ws-tp-run[data-run="r-gate"]')).toBeDisplayed();
+    await expect($(".ws")).toHaveAttribute("data-route", "home");
+    await t1.$(".ws-wx").click();
+  });
+
+  it("opens the run of a card with no task", async () => {
     await column("running").$('[data-card="r-work"]').click();
     await expect($(".ws")).toHaveAttribute("data-route", "run");
     await browser.execute(() => {

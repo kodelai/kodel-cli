@@ -2014,18 +2014,27 @@ input.field {
   padding: 10px 12px 14px;
 }
 
-/* Below this width the windows lie over the centre instead of beside it. */
-@media (max-width: 1180px) {
+/* A narrower window keeps the windows beside the place, with narrower columns; only below 1000 px do they lie
+   over the centre. */
+@media (max-width: 1280px) {
+  .ws {
+    grid-template-columns: 220px minmax(0, 1fr) 340px;
+  }
+  .ws.no-right {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1000px) {
   .ws,
   .ws.no-right {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 220px minmax(0, 1fr);
   }
   .ws-right {
     position: absolute;
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(380px, 92%);
+    width: min(360px, 92%);
     z-index: 20;
     box-shadow: var(--ws-shadow);
   }
@@ -2261,4 +2270,93 @@ body:has(.ws) {
 .ws-send:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+/* The card of a task in a window (task-panel.tsx). */
+.ws-tp {
+  display: grid;
+  gap: 12px;
+  font-size: 13.5px;
+}
+.ws-tp-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.ws-tp-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ws-pill.p-task-todo {
+  color: var(--ws-faint);
+}
+.ws-pill.p-task-progress {
+  color: var(--ws-run);
+}
+.ws-pill.p-task-done {
+  color: var(--ws-done);
+}
+.ws-tp-wait {
+  margin: 0;
+  border: 1px solid var(--ws-wait);
+  background: var(--ws-wait-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+.ws-tp-body {
+  overflow-wrap: anywhere;
+}
+.ws-tp-body > :first-child {
+  margin-top: 0;
+}
+.ws-tp-body > :last-child {
+  margin-bottom: 0;
+}
+.ws-tp-sec {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--ws-line);
+  padding-top: 10px;
+}
+.ws-tp-h {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-muted);
+}
+.ws-tp-line {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.ws-tp-k {
+  color: var(--ws-muted);
+  width: 96px;
+  flex: none;
+}
+.ws-link {
+  color: var(--ws-accent);
+}
+.ws-tp-run {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  border-radius: 6px;
+  padding: 3px 4px;
+}
+.ws-tp-run:hover {
+  background: var(--ws-hover);
+}
+.ws-tp-comment {
+  font-size: 13px;
+  display: grid;
+  gap: 2px;
+}
+.ws-bad {
+  color: var(--ws-fail);
 }

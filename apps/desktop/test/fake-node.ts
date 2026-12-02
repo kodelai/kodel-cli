@@ -143,7 +143,7 @@ export function fakeTasks(): Map<string, FakeTask[]> {
       "etude",
       [
         { ...task("T-1", "Add a --json flag", "progress"), runCount: 1 },
-        task("T-2", "Write the release notes", "todo"),
+        { ...task("T-2", "Write the release notes", "todo"), body: "List what changed since 0.1." },
         { ...task("T-3", "Try the new parser", "todo"), waitsForApproval: true },
         task("T-4", "Old cleanup", "done"),
       ],
@@ -303,6 +303,19 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      const card = /^tasks\/([^/]+)$/.exec(project[2]);
+      if (card?.[1] && req.method === "GET") {
+        const key = decodeURIComponent(card[1]);
+        const t = state.tasks.get(id)?.find((x) => x.key === key);
+        if (t === undefined) return fail(404, "task_not_found", `No task ${key} in ${id}.`);
+        const runs = (state.sessions.get(id) ?? [])
+          .filter((r) => r.taskKey === key)
+          .map((r) => r.id);
+        return json(200, {
+          ok: true,
+          task: { status: "ready", card: { ...t, runs, comments: [], subtasks: [] } },
+        });
+      }
       if (project[2] === "tasks") {
         const tasks = state.tasks.get(id);
         if (req.method === "GET") {

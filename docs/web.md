@@ -299,7 +299,9 @@ The page is the same code the desktop app will use, in two packages of this repo
   right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
   not start by itself), Queue (the ones its serve starts when a place is free), Running, Waiting for me (gates,
   pauses, failed runs) and Done (the newest finished runs), with the input of a new session below; a worker's
-  text makes a task in the project picked there (its first line is the title). A narrower screen (a phone) keeps
+  text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
+  run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
+  task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. A narrower screen (a phone) keeps
   the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).

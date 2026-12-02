@@ -9,6 +9,7 @@ import {
   openWindow,
   projectOfRun,
   targetOf,
+  taskHash,
   toggleWindow,
   type Win,
   type WsRoute,
@@ -45,6 +46,8 @@ describe("ws the places of the workspace", () => {
     expect(targetOf("")).toEqual({ route: { kind: "home" } });
     expect(targetOf("#/pipelines")).toEqual({ route: { kind: "home" } });
     expect(targetOf("#/task/TASK-E63M")).toEqual({ task: "TASK-E63M" });
+    expect(targetOf("#/task/T-1?project=my%20app")).toEqual({ task: "T-1", project: "my app" });
+    expect(targetOf(taskHash("a/b", "x y"))).toEqual({ task: "a/b", project: "x y" });
   });
 
   test("ws_a_broken_address_is_the_home", () => {
@@ -96,6 +99,14 @@ describe("ws the windows of the right column", () => {
     expect(ids(wins)).toEqual(["B", "A"]);
     wins = openWindow(wins, task("A"));
     expect(ids(wins)).toEqual(["A", "B"]);
+  });
+
+  test("ws_tasks_of_two_projects_with_one_key_are_two_windows", () => {
+    let wins = openWindow([], { kind: "task", id: "T-1", project: "a" });
+    wins = openWindow(wins, { kind: "task", id: "T-1", project: "b" });
+    expect(wins.map((w) => w.project)).toEqual(["b", "a"]);
+    wins = closeWindow(wins, { kind: "task", id: "T-1", project: "a" });
+    expect(wins.map((w) => w.project)).toEqual(["b"]);
   });
 
   test("ws_older_windows_fold_past_the_open_limit", () => {

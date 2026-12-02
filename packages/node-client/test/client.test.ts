@@ -48,6 +48,7 @@ describe("the address of the node", () => {
     // A board of every project reads and creates tasks in another project without opening it.
     await client.tasks("other/one").catch(() => undefined);
     await client.createTask({ title: "x" }, "other/one").catch(() => undefined);
+    await client.task("T-1", "other/one").catch(() => undefined);
     expect(client.project()).toBe("my app");
     expect(seen.map((s) => s.url)).toEqual([
       "http://127.0.0.1:4317/v1/projects",
@@ -60,6 +61,7 @@ describe("the address of the node", () => {
       "http://127.0.0.1:4317/v1/projects/my%20app/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1",
     ]);
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
