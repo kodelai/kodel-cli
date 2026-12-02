@@ -179,7 +179,11 @@ const REASON_WORDS: Record<string, string> = {
   no_status: "no answer",
 };
 /** How a stop that came through a manager's server or the web page reads beside the state. */
-const VIA_WORDS = { manager: "by a manager", web: "from the web page" } as const;
+const VIA_WORDS = {
+  manager: "by a manager",
+  web: "from the web page",
+  local: "over the local socket",
+} as const;
 const reasonWords = (reason: string): string => REASON_WORDS[reason] ?? reason.replace(/_/g, " ");
 
 /**

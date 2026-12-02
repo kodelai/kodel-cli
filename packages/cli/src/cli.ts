@@ -1878,6 +1878,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           startWeb: async (node) => {
             const opened = await startNodeWeb(io, {
               ...listen,
+              // The node's record is held by now, so no other node is judging this socket; not on Windows.
+              ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               source: {
                 projects: () => node()?.projects() ?? [],
                 project: (id) =>

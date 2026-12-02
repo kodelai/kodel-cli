@@ -14,8 +14,11 @@ import {
   type NodeRecordHandle,
   NodeRecordRefused,
   nodePlace,
+  nodeSocketPlace,
+  probeSocket,
   readNodeRecord,
   readRegistry,
+  type SocketConnect,
   servePlace,
 } from "@kodel-ai/local";
 import { redactText } from "@kodel-ai/pipeline-core";
@@ -236,6 +239,8 @@ export interface NodeStatusInput {
   project?: string;
   /** Prints the full serve status of one registered project (what `kodel serve --status` printed). */
   printProject?(entry: RegistryEntry): Promise<void>;
+  /** For tests: how the node's socket is connected to. */
+  connect?: SocketConnect;
 }
 
 /** `kodel daemon status`: from the node record and the registry; no login and no network. */
@@ -262,6 +267,12 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     );
     if (record.cycle_at !== undefined && input.now - record.cycle_at > CYCLE_LATE_MS) {
       input.out(`no cycle finished since ${iso(record.cycle_at)}\n`);
+    }
+    // Not from the record (it does not name the socket): what answers there now. Why it is off is in the node's own output.
+    if (input.platform !== "win32") {
+      const { path } = nodeSocketPlace(input.base);
+      const answer = await probeSocket(path, input.connect);
+      input.out(`local sign-in: ${answer === "live" ? plain(path) : "off"}\n`);
     }
   }
   const live = read?.kind === "record" && read.alive ? read.record : undefined;

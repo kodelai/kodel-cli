@@ -114,6 +114,48 @@ same state base) is shown with `error` and nothing is done in it until the recor
 | 75 | the kodel build on disk changed; it stops the same way as for a signal | start it again |
 | 78 | what a restart does not fix: another node for this user and state base (`kodel daemon is already running (pid 4242, since …, http://127.0.0.1:4317)`), a registry it refuses, a node record that cannot be written, the port taken (the message names `--port`), `KODEL_ENGINE` set or inside a session | not start it again |
 
+## Local sign-in: the node's unix socket
+
+Besides its TCP address the node listens on a unix socket, `<state base>/run/node.sock`, for the desktop app and
+other clients on the same machine (macOS and Linux; there is none on Windows and none with `--demo`). The state
+base is the one `kodel daemon status` prints as `state base:` (`KODEL_STATE_DIR` changes it, `~/.kodel` by
+default), so with the default it is `~/.kodel/run/node.sock`. A client connects to that path and speaks the API of
+`docs/web.md` over it, with no cookie and no pairing. The sign-in is **on by default**: a node that is updated
+listens there at its next start. There is no switch for it yet.
+
+```
+$ kodel daemon run
+…
+local sign-in: /home/me/.kodel/run/node.sock
+```
+
+- **What it opens.** Everything a paired device may do: read the runs, decide gates and pauses, cancel a run,
+  create and start tasks (as the page's Start does, which needs no `kodel task approve`), comment, stop an agent,
+  ask it and write to it. There is no path for devices or tokens, `POST /v1/pair` answers 404 on the socket, and
+  the manager's endpoint (`/mcp`) answers 401 on it, with `--mcp` or without, token or not. The page's `Origin`
+  check does not apply (a client of the socket is no browser page); a write must still be JSON. Nothing changes at
+  the TCP address: a request there is never local, whatever headers it carries.
+- **Who is "the person".** Whoever can open the file. The folder `<state base>/run` must be a real directory of
+  your user with mode 0700, and the socket is 0600; a folder that is not yours, or is open to others, is **not
+  changed** and the sign-in is off, with the reason in the output of the node (`local sign-in is off: …`). The
+  same holds for a path that is too long for a unix socket, a read-only disk, a socket of another process that
+  answers, and a file in the way: the node goes on, TCP works, only the socket is missing. A leftover socket
+  nobody listens on is replaced. `kodel daemon status` shows `local sign-in: <path>` when something answers
+  there, and `local sign-in: off` when nothing does.
+- **What is written down.** Every action over the socket is a line of the audit (`local approve …`,
+  `local created task …`; a device's lines say `device <id> …`) and of the node's output. In the history of a run
+  of format 2 the decision of a gate or a pause, a cancel, the origin of a start and the note on a stop say
+  `local` (`decided_via`, `origin.via`, `stoppedVia`); a run of format 1 has no place for it, and only the audit
+  has the line. The page and the terminal screen show such an action like a person's own: `local` is how to tell
+  it from a device's. A start over the socket is a start nobody watches, like a start from the page: it takes only
+  a pipeline that is committed.
+- **One person to the node.** Two clients of the socket are the same device to the node: the check one made can
+  be finished by the other. That is the price of having no pairing.
+- **A bridge hands it over.** `socat`, `ssh -L`, a socket path shared into a container or a VM give whoever reaches
+  the other end the rights of the person, with no sign-in at all. Do not forward this socket.
+
+`kodel daemon status` and `stop` are below.
+
 ## `kodel daemon status` and `stop`
 
 `kodel daemon status` reads the node's record and the registry: no login and no network. It says whether the
@@ -250,6 +292,17 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
 
 ## Accepted risks
 
+- **Any process of your OS user that opens `node.sock` acts with your rights** (the local sign-in, accepted).
+  Approving a gate, resuming a pause, cancelling a run, creating and starting a task without `kodel task approve`,
+  writing to another agent: all of it is open to a program that runs as you, **an agent with a shell included**,
+  though Principle 6 keeps those decisions out of the agent's tools. The page and the terminal screen show such an
+  action like yours; it can be told apart in the audit, and by `local` in the history of a run of format 2. What
+  stands against it: the socket and its folder are yours alone (0700, 0600), the instructions of the MCP server and
+  `AGENTS.md` forbid an agent to touch it, and the deny lists of a background agent (claude, opencode) refuse a
+  command that names `node.sock`. That stops a plain `curl --unix-socket`, not a script that builds the path, and
+  codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
+  the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
+  the network.
 - **Anything that can write the registry or a config can turn the node's work on** (Q-11, accepted as A). The
   registry and the config are plain files. The deny rule of background workers keeps them from editing the
   state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent

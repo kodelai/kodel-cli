@@ -107,6 +107,14 @@ const V2_ORIGIN_OPEN = "r_0mwx8a4t9_l1xz";
 const V2_ORIGIN_DONE = "r_0mwx8a4z5_uhx1";
 const V2_ORIGIN_RUNS = [V2_ORIGIN_OPEN, V2_ORIGIN_DONE];
 /**
+ * The format-2 runs a person decided over the node's local socket (`fixtures/formats/v2-local/`,
+ * `scripts/take-v2-local-fixture.mjs`, a real host): one started over it (`origin.via: local`) with its gate
+ * approved over it (`decided_via: local`) and left open at its last step, one canceled over it.
+ */
+const V2_LOCAL_OPEN = "r_0mx5ybxva_3npn";
+const V2_LOCAL_CANCELED = "r_0mx5ybyjy_isk4";
+const V2_LOCAL_RUNS = [V2_LOCAL_OPEN, V2_LOCAL_CANCELED];
+/**
  * The format-2 run with attachments (T-45, `scripts/take-v2-attachment-fixture.mjs`): two versions of a plan (the
  * first too short for the step's `attachment` check), a PNG, the gate and a later step.
  */
@@ -222,6 +230,7 @@ describe("the golden runs of the stored formats", () => {
       "v2-attachment",
       "v2-cancel",
       "v2-engine",
+      "v2-local",
       "v2-manager",
       "v2-model",
       "v2-origin",
@@ -240,6 +249,7 @@ describe("the golden runs of the stored formats", () => {
     expect(await runIds("v1-cancel")).toEqual([V1_CANCEL_AGENT]);
     expect(await runIds("v2-cancel")).toEqual([...V2_CANCEL_RUNS].sort());
     expect(await runIds("v2-origin")).toEqual([...V2_ORIGIN_RUNS].sort());
+    expect(await runIds("v2-local")).toEqual([...V2_LOCAL_RUNS].sort());
   });
 
   test("formats_a_fixture_file_that_was_edited_fails_the_hash_list", async () => {
@@ -309,9 +319,10 @@ async function checkFormats(from: string): Promise<{ opened: number }> {
           id === V2_WORKER_OPEN ||
           id === V2_ROLES_OPEN ||
           id === V2_ORIGIN_OPEN ||
+          id === V2_LOCAL_OPEN ||
           V2_MANAGER_RUNS.includes(id)
           ? ["running", "paused"]
-          : format === "v1-cancel" || format === "v2-cancel"
+          : format === "v1-cancel" || format === "v2-cancel" || id === V2_LOCAL_CANCELED
             ? ["canceled"]
             : ["completed"],
       ).toContain(String(status));
@@ -342,6 +353,7 @@ describe("every stored format against the current engine", () => {
         1 +
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
+        V2_LOCAL_RUNS.length +
         2,
     );
   });
@@ -364,6 +376,7 @@ describe("every stored format against the current engine", () => {
         1 +
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
+        V2_LOCAL_RUNS.length +
         2,
     });
   });
@@ -494,6 +507,59 @@ describe("every stored format against the current engine", () => {
       decided_by: "agent",
       decided_via: "manager",
     });
+  });
+
+  test("lsok_format_fixture_round_trip", async () => {
+    await copyRuns("v2-local");
+    const before = await hashTree(runsDir());
+    const reader = hostFor();
+    const journalOf = async (id: string) =>
+      (await readFile(join(runsDir(), id, "journal.jsonl"), "utf8"))
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    // `status` and `report` read both runs; the report names no agent decision, because none was made.
+    const open = await reader.open(V2_LOCAL_OPEN);
+    expect((await open?.state())?.status).toBe("running");
+    expect((await open?.report())?.agent_decisions ?? []).toEqual([]);
+    const canceled = await reader.open(V2_LOCAL_CANCELED);
+    expect((await canceled?.state())?.status).toBe("canceled");
+    // The stored marks: a person's decision over the socket says `local` and never names an agent.
+    const started = (await journalOf(V2_LOCAL_OPEN)).find((r) => r.event === "run_started");
+    expect(started).toMatchObject({ origin: { by: "person", via: "local" } });
+    const gate = (await journalOf(V2_LOCAL_OPEN)).find((r) => r.event === "gate_decided");
+    expect(gate).toMatchObject({ decision: "approved", decided_via: "local" });
+    expect(gate).not.toHaveProperty("decided_by");
+    const finished = (await journalOf(V2_LOCAL_CANCELED)).find((r) => r.event === "run_finished");
+    expect(finished).toMatchObject({ status: "canceled", decided_via: "local" });
+    expect(finished).not.toHaveProperty("decided_by");
+    // reading changed nothing on disk
+    expect(await hashTree(runsDir())).toEqual(before);
+
+    // The open run goes on in format 2 with its workdir made real; the journal is only appended to.
+    await mkdir(root, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    git("init", "-q");
+    git("config", "user.email", "t@example.com");
+    git("config", "user.name", "T");
+    git("commit", "-q", "--allow-empty", "-m", "initial");
+    await writeState(V2_LOCAL_OPEN, { ...(await readState(V2_LOCAL_OPEN)), workdir: root });
+    const metaPath = join(runsDir(), V2_LOCAL_OPEN, "meta.json");
+    const meta = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+    await writeFile(metaPath, `${JSON.stringify({ ...meta, workdir: root }, null, 2)}\n`);
+    const journalBefore = await readFile(join(runsDir(), V2_LOCAL_OPEN, "journal.jsonl"), "utf8");
+    const run = await hostFor().open(V2_LOCAL_OPEN);
+    if (!run) throw new Error("the open run does not open");
+    const done = await run.completeStep("ship", 1, "done", undefined, {
+      name: "agent",
+      version: "1",
+    });
+    expect(done.ok).toBe(true);
+    const state = await readState(V2_LOCAL_OPEN);
+    expect(state.v).toBe(2);
+    expect(state.status).toBe("completed");
+    const journalAfter = await readFile(join(runsDir(), V2_LOCAL_OPEN, "journal.jsonl"), "utf8");
+    expect(journalAfter.startsWith(journalBefore)).toBe(true);
   });
 
   test("tne3n_cancel_fixtures_open_and_report_who_canceled", async () => {

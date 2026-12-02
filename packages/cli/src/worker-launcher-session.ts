@@ -206,7 +206,11 @@ export function parseEntry(raw: unknown): SessionListEntry | undefined {
   if (raw.status.stoppedBy === "person" || raw.status.stoppedBy === "finish") {
     status.stoppedBy = raw.status.stoppedBy;
   }
-  if (raw.status.stoppedVia === "manager" || raw.status.stoppedVia === "web") {
+  if (
+    raw.status.stoppedVia === "manager" ||
+    raw.status.stoppedVia === "web" ||
+    raw.status.stoppedVia === "local"
+  ) {
     status.stoppedVia = raw.status.stoppedVia;
   }
   if (raw.status.childAlive === true) status.childAlive = true;

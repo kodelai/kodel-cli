@@ -7,9 +7,19 @@
  * health check and the pairing itself answer without one. A write must come from a page of this very
  * server (`Origin`), as JSON, so another site cannot make a browser send it. Every project is answered
  * with its own API and its own redaction.
+ *
+ * The node's unix socket (`<state base>/run/node.sock`) is the other way in: a request that the server of that
+ * socket marks `local` passes as the device `local`, with no cookie and no `Origin` (a write still has to be JSON).
+ * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
+ * never local, and the marker is set by the server alone, never read from a header.
  */
 import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
-import { type ForcedWarning, KodelError, redactText } from "@kodel-ai/pipeline-core";
+import {
+  type DecidedVia,
+  type ForcedWarning,
+  KodelError,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
@@ -51,6 +61,19 @@ const PAIR_WINDOW_MS = 60_000;
 /** The largest body a request may carry. */
 export const MAX_BODY = 64 * 1024;
 
+/** The one device of the unix socket: not in the store, never paired, never listed, and the same for every client of it. */
+export const LOCAL_DEVICE: Device = Object.freeze({ id: "local", name: "local", createdAt: 0 });
+/** Compared by identity: the id of a paired device is made by the store and can never be this object. */
+export const isLocal = (device: Device): boolean => device === LOCAL_DEVICE;
+
+/** Who a line of the audit names: the local socket, or a device with its id (and name where the line has always had it). */
+const whoOf = (device: Device, named = false): string =>
+  isLocal(device)
+    ? "local"
+    : named
+      ? `device ${device.id} "${device.name}"`
+      : `device ${device.id}`;
+
 export interface WebRequest {
   method: string;
   /** The path, without the query. */
@@ -58,8 +81,10 @@ export interface WebRequest {
   query: URLSearchParams;
   headers: Record<string, string | undefined>;
   body?: string;
-  /** The peer's address, as the socket has it. */
+  /** The peer's address, as the socket has it; empty on the unix socket. */
   ip: string;
+  /** Set by the server of the node's unix socket and by nothing else: no cookie and no `Origin` are asked. */
+  local?: true;
 }
 
 export interface WebResponse {
@@ -89,13 +114,13 @@ export interface WebApi {
   addTaskComment?(key: string, text: string): Promise<void>;
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
-  cancel?(runId: string, reason: string): Promise<WebCancelOutcome>;
+  cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
   /**
    * Start a task by request, as the terminal's `s` does. Absent in the demo, on Windows and when tasks
    * are off: that is all the page's button depends on (the keys of `decisions.agent` are for agents).
    */
   startTask?: {
-    check(key: string): Promise<ManualCheck>;
+    check(key: string, via?: WebVia): Promise<ManualCheck>;
     /** `force` is the warnings the person was shown, never more. */
     start(input: {
       key: string;
@@ -103,10 +128,12 @@ export interface WebApi {
       /** The engine the person chose among those the check offered; absent: the rule's, else the default. */
       engine?: string;
       force: ForcedWarning[];
+      /** The door the start came through: the page (default) or the node's local socket. */
+      via?: WebVia;
     }): Promise<ManualStartResult>;
   };
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
-  stopAgent?(runId: string): Promise<ManualStopResult>;
+  stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
   /**
    * The agent of a run driven over its engine's protocol (`worker: sdk`): its session, and its stream (served by
    * `server.ts`, not here). Absent where the server reads no agent (the demo, Windows).
@@ -117,6 +144,9 @@ export interface WebApi {
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
 }
+
+/** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
+export type WebVia = "web" | "local";
 
 /** What a cancel answers: the command's answer, or why it was refused, with its error code. */
 export type WebCancelOutcome = CancelAnswer | { ok: false; code: string; message: string };
@@ -433,6 +463,9 @@ function projectRoutes(
 
   const tasksOff = () => fail(404, "tasks_off", "This server reads no tasks.");
 
+  /** The door a person's action came through, for the history that keeps it. */
+  const doorOf = (device: Device): WebVia => (isLocal(device) ? "local" : "web");
+
   const startTask = async (request: WebRequest, device: Device, key: string) => {
     const start = api.startTask;
     if (!start) return fail(403, "read_only", "Tasks cannot be started here.");
@@ -440,7 +473,7 @@ function projectRoutes(
     if (!body) return fail(400, "bad_request", "The request is not understood.");
     try {
       if (body.flow === undefined) {
-        const checked = await start.check(key);
+        const checked = await start.check(key, doorOf(device));
         if (!checked.ok) {
           return json(200, { ok: true, step: "done", result: redactStart(checked.result) });
         }
@@ -477,11 +510,12 @@ function projectRoutes(
         ...(body.pipeline === undefined ? {} : { pipeline: body.pipeline }),
         ...(body.engine === undefined ? {} : { engine: body.engine }),
         force: asked.warnings,
+        via: doorOf(device),
       });
       audit(
         result.status === "started"
-          ? `device ${device.id} started ${key} (run ${result.run_id})`
-          : `device ${device.id} tried to start ${key}: refused (${result.why})`,
+          ? `${whoOf(device)} started ${key} (run ${result.run_id})`
+          : `${whoOf(device)} tried to start ${key}: refused (${result.why})`,
       );
       return json(200, { ok: true, step: "done", result: redactStart(result) });
     } catch (error) {
@@ -542,7 +576,7 @@ function projectRoutes(
           ...(body.priority === undefined ? {} : { priority: body.priority }),
           ...(parent === "" ? {} : { parent }),
         });
-        audit(`device ${device.id} created task ${made.key}`);
+        audit(`${whoOf(device)} created task ${made.key}`);
         return json(200, { ok: true, key: made.key });
       }
       case "GET /v1/projects/{id}/tasks/{key}":
@@ -562,7 +596,7 @@ function projectRoutes(
         const text = cleanText(body.text).trim();
         if (text === "") return fail(400, "bad_request", "The comment is empty.");
         await api.addTaskComment(taskKey, text);
-        audit(`device ${device.id} commented on task ${taskKey}`);
+        audit(`${whoOf(device)} commented on task ${taskKey}`);
         return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/runs/{run}": {
@@ -593,7 +627,7 @@ function projectRoutes(
           }));
           const thread = await api.ask(runId, question, refs);
           audit(
-            `device ${device.id} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
+            `${whoOf(device)} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
           );
           return json(200, { ok: true, thread: redactAll(thread, redact) });
         } catch (error) {
@@ -617,7 +651,7 @@ function projectRoutes(
           location: body.location,
           description: body.description,
         });
-        audit(`device ${device.id} commented on ${runId} ${body.node}#${body.attempt}`);
+        audit(`${whoOf(device)} commented on ${runId} ${body.node}#${body.attempt}`);
         return json(200, { ok: true });
       }
       case "DELETE /v1/projects/{id}/runs/{run}/comments": {
@@ -625,7 +659,7 @@ function projectRoutes(
         const body = parse(deleteCommentBody, request.body);
         if (!body) return fail(400, "bad_request", "Which comment?");
         await api.deleteComment(runId, body.node, body.attempt, body.index);
-        audit(`device ${device.id} removed a comment on ${runId} ${body.node}#${body.attempt}`);
+        audit(`${whoOf(device)} removed a comment on ${runId} ${body.node}#${body.attempt}`);
         return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/decisions/check": {
@@ -638,6 +672,7 @@ function projectRoutes(
           ref: body.ref as DecisionRef,
           decision: body.decision,
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
+          ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
         if (result.ok) {
@@ -658,7 +693,7 @@ function projectRoutes(
         const outcome = await api.decide(runId, checked.request);
         const { decision, ref } = checked.request;
         audit(
-          `device ${device.id} "${device.name}": ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+          `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
         return json(200, { ok: true, outcome: redactAll(outcome, redact) });
       }
@@ -677,11 +712,11 @@ function projectRoutes(
         if (asked?.kind !== "stop" || asked.device !== device.id || asked.runId !== runId) {
           return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
         }
-        const result = await stop(runId);
+        const result = await stop(runId, doorOf(device));
         audit(
           result.status === "stopped"
-            ? `device ${device.id} stopped the agent of ${runId}`
-            : `device ${device.id} tried to stop the agent of ${runId}: refused (${result.why})`,
+            ? `${whoOf(device)} stopped the agent of ${runId}`
+            : `${whoOf(device)} tried to stop the agent of ${runId}: refused (${result.why})`,
         );
         return json(200, { ok: true, step: "done", result: redactStop(result) });
       }
@@ -696,7 +731,7 @@ function projectRoutes(
         if (!interrupt) return fail(403, "read_only", "The agent cannot be interrupted here.");
         const done = await interrupt(runId);
         if (!done.ok) return fail(409, "not_running", redact(done.reason));
-        audit(`device ${device.id} interrupted the agent of ${runId}`);
+        audit(`${whoOf(device)} interrupted the agent of ${runId}`);
         return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/agent/send": {
@@ -715,7 +750,7 @@ function projectRoutes(
         if (!done.ok) return fail(409, "not_running", redact(done.reason));
         // The words stay out of the log: only who, to which run, and how long.
         audit(
-          `device ${device.id} sent a message to the agent of ${runId} (${body.text.length} characters)`,
+          `${whoOf(device)} sent a message to the agent of ${runId} (${body.text.length} characters)`,
         );
         return json(200, { ok: true });
       }
@@ -761,9 +796,13 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
         }
-        const outcome = await api.cancel(runId, checked.reason);
+        const outcome = await api.cancel(
+          runId,
+          checked.reason,
+          isLocal(device) ? "local" : undefined,
+        );
         audit(
-          `device ${device.id} "${device.name}": cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
+          `${whoOf(device, true)}: cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
         if (!outcome.ok) return fail(409, outcome.code, redact(outcome.message));
         return json(200, {
@@ -813,11 +852,13 @@ export interface Handler {
    */
   gate(request: WebRequest): Promise<Gate>;
   /** The device a request comes from, or nothing: what the event stream checks too. */
-  authenticate(headers: WebRequest["headers"]): Promise<Device | undefined>;
+  authenticate(headers: WebRequest["headers"], local?: boolean): Promise<Device | undefined>;
   /** Drops what a project's routes keep (checks asked for): its runtime was rebuilt or removed. */
   forget(projectId: string): void;
 }
 
+const LOCAL_NO_TOKEN =
+  "A token is not taken on the local socket; it opens the MCP endpoint of the node's address.";
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
   "A token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
@@ -829,8 +870,10 @@ export function createHandler(options: HandlerOptions): Handler {
   let failuresAll = { count: 0, until: 0 };
   const routes = new Map<string, { api: WebApi; run: ProjectRoute }>();
 
-  const authenticate = (headers: WebRequest["headers"]) =>
-    devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
+  const authenticate = (headers: WebRequest["headers"], local?: boolean) =>
+    local === true
+      ? Promise.resolve(LOCAL_DEVICE)
+      : devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
 
   /** A write from a page of another site, or not as JSON, is refused before anything is read. */
   const sameOrigin = (request: WebRequest): boolean =>
@@ -962,15 +1005,25 @@ export function createHandler(options: HandlerOptions): Handler {
       return { ok: false, response: respond(404, "text/plain; charset=utf-8", "not found\n") };
     }
     const { route, key, params } = match;
-    if (route.auth === "token") return { ok: true, key, params };
+    const local = request.local === true;
+    if (route.auth === "token") {
+      // The socket takes no token: whoever is there is the person, and a person has no use for the manager's endpoint.
+      return local
+        ? { ok: false, response: fail(401, "not_paired", LOCAL_NO_TOKEN) }
+        : { ok: true, key, params };
+    }
+    // Pairing is for a device that comes from outside: nothing on the socket needs it, and its counter is the network's.
+    if (local && key === "POST /v1/pair") {
+      return { ok: false, response: fail(404, "not_found", "No such thing.") };
+    }
     const isStatic = route.auth === "none" && key !== "POST /v1/pair";
     if (isStatic) return { ok: true, key, params };
     // A token is for the MCP endpoint only: carried anywhere else it opens nothing.
-    if (/^Bearer\s/i.test(request.headers.authorization ?? "")) {
+    if (!local && /^Bearer\s/i.test(request.headers.authorization ?? "")) {
       return { ok: false, response: fail(401, "not_paired", TOKEN_IS_NO_DEVICE) };
     }
     if (route.method !== "GET") {
-      if (!sameOrigin(request)) {
+      if (!local && !sameOrigin(request)) {
         return {
           ok: false,
           response: fail(403, "foreign_origin", "Requests from other sites are refused."),
@@ -981,7 +1034,7 @@ export function createHandler(options: HandlerOptions): Handler {
       }
     }
     if (route.auth === "none") return { ok: true, key, params };
-    const device = await authenticate(request.headers);
+    const device = await authenticate(request.headers, local);
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
     if (params.id === undefined) return { ok: true, key, params, device };
     const found = source.project(params.id);

@@ -6,6 +6,7 @@
  */
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { bindNodeSocket } from "@kodel-ai/local";
 import { type InboxItem, redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { plain } from "../plain";
@@ -71,6 +72,8 @@ export interface NodeWebSource {
 export interface NodeWeb {
   /** The main address. */
   url: string;
+  /** The path of the unix socket the node listens on for local clients; none where the sign-in is off. */
+  localSocket?: string;
   /**
    * The project was rebuilt or removed: its MCP sessions take no new call (a client initializes
    * again), the calls in flight finish (for at most `drainMs`), its agent event streams close.
@@ -100,6 +103,11 @@ export interface NodeWebOptions {
   pollMs?: number;
   keepAliveMs?: number;
   assets?: Assets;
+  /**
+   * The unix socket of local clients (`<base>/run/node.sock`, `docs/daemon.md`): given, the node tries to listen
+   * there once the address is up. Absent for `--demo`, whose sample data must not take the place of a real node's.
+   */
+  localSignIn?: { platform?: NodeJS.Platform; uid?: number };
 }
 
 /** The port is taken by another program: the caller exits 78 with this message. */
@@ -246,6 +254,20 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
       `MCP (manager tools): ${main}/v1/projects/<id>/mcp for every project · ${count === 0 ? "no token yet: kodel web token add --name <client>" : `${count} token(s)`}\n`,
     );
   }
+  // After the address is up and the node's record is held (the caller took it before it started this): a second node
+  // never gets here, so the socket of a running node is never judged by a node that is not the one.
+  let local: Awaited<ReturnType<typeof bindNodeSocket>> | undefined;
+  if (options.localSignIn !== undefined) {
+    local = await bindNodeSocket(web.localServer, {
+      base: options.base,
+      ...(options.localSignIn.platform === undefined
+        ? {}
+        : { platform: options.localSignIn.platform }),
+      ...(options.localSignIn.uid === undefined ? {} : { uid: options.localSignIn.uid }),
+    });
+    if (local.ok) io.out(`local sign-in: ${plain(local.path)}\n`);
+    else io.err(`kodel: local sign-in is off: ${plain(local.reason)}\n`);
+  }
   const paired = await devices.list();
   if (options.interactive ?? io.interactive) {
     // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
@@ -257,8 +279,12 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
 
   return {
     url: main,
+    ...(local?.ok ? { localSocket: local.path } : {}),
     retireProject: (id, drainMs) => web.retireProject(id, drainMs),
     projectChanged: (id) => web.projectChanged(id),
-    close: (drainMs) => web.close(drainMs),
+    close: async (drainMs) => {
+      await web.close(drainMs);
+      if (local?.ok) local.close();
+    },
   };
 }

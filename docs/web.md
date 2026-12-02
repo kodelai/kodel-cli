@@ -303,6 +303,15 @@ The client keeps the project the screen has open (`setProject`): every call but 
 accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
 come (`401` for now), and opens only the MCP endpoint.
 
+## The same API over the node's unix socket
+
+On macOS and Linux the node also listens on `<state base>/run/node.sock` (`docs/daemon.md`, "Local sign-in"). A
+client of that socket (the desktop app, a script of yours) needs no pairing and sends no cookie and no `Origin`; a
+write is still JSON. Every path of the table above that asks for a device is open on it, the answers are the same
+and `GET /v1/projects/<project>/me` names the device `local`. `POST /v1/pair` and every MCP path answer 404 and
+401 there. What a client does over it is written as `local` in the audit, and in the history of the run. Whoever
+can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`.
+
 ## What protects it
 
 - Nothing but the page itself, its script and styles, and `/healthz` answers without a paired device;
@@ -314,7 +323,8 @@ come (`401` for now), and opens only the MCP endpoint.
   on this machine (Caddy, Tailscale Serve) the address is the one the proxy forwards (`X-Forwarded-For`),
   so one client's wrong tries do not lock the others out; that header is believed only from the loopback.
 - A write (a decision, a comment, pairing) must come from a page of this server (`Origin`) as JSON, so
-  another site cannot make your browser send one.
+  another site cannot make your browser send one. (The unix socket has no page and no cookie: its folder and
+  file modes are its protection.)
 - The page loads only what this server serves (a strict Content-Security-Policy) and cannot be framed.
   Text from the agent is shown as text, never as markup.
 - A decision writes only what was checked for it: the server keeps the checked decision and the device
@@ -324,7 +334,7 @@ come (`401` for now), and opens only the MCP endpoint.
 - The node and a person's `kodel web pair|revoke|token` change `devices.json` and `tokens.json` one at a
   time (a lock file beside each), so neither undoes the other's change.
 - Each pairing, decision and comment is printed and appended to `~/.kodel/web/audit.log` with the
-  device that made it.
+  device that made it (`local` for the unix socket).
 
 Anyone who has your unlocked, paired phone can decide on your runs: revoke a lost device with
 `kodel web revoke`.

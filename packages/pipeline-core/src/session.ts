@@ -284,11 +284,11 @@ export type KilledReason = "stopped" | "timeout" | "start_late" | "rules_unknown
  */
 export type StopAsker = "person" | "finish";
 /**
- * A note on a person's stop: it came through a manager's server (`manager`) or the web page (`web`). Decides
- * nothing; a reader that does not know it reads the person's stop.
+ * A note on a person's stop: it came through a manager's server (`manager`), the web page (`web`) or the node's
+ * local socket (`local`). Decides nothing; a reader that does not know it reads the person's stop.
  */
-export type StopVia = "manager" | "web";
-export const STOP_VIAS: readonly StopVia[] = ["manager", "web"];
+export type StopVia = "manager" | "web" | "local";
+export const STOP_VIAS: readonly StopVia[] = ["manager", "web", "local"];
 /** The `by` of a stop record, per asker. `stop` is what every record said before the askers were told apart. */
 export const STOP_BY: Readonly<Record<StopAsker, string>> = { person: "stop", finish: "finish" };
 export const stopAskerOf = (by: string): StopAsker => (by === STOP_BY.finish ? "finish" : "person");

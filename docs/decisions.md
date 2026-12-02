@@ -30,7 +30,8 @@ run in `kodel tui`. Each asks for a reason and a confirmation. The run ends as `
 `kodel wait` returns, `kodel daemon` does not resume it, and every list shows it as canceled. Its open
 steps, gates, pauses and the holds of fork workers are closed, and a worker that reports a step after it
 is refused. The journal's `run_finished` keeps the `reason`; an agent's cancel adds `decided_by: agent`
-and its `instruction` (and `decided_via: manager` in format 2).
+and its `instruction` (and `decided_via: manager` in format 2). A person's cancel over the node's local socket has
+`decided_via: local` and no `decided_by` (`docs/run-formats.md`, "The local socket").
 
 The cancel is written first. Then the run's background agents (`kw-<run>` and every `kw-<run>-d<n>`
 still alive) and the engine session of its step are stopped, as kodel's own end of them, not as a

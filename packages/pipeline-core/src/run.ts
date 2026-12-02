@@ -581,6 +581,16 @@ const decidedBy = (by: AgentDecision | undefined, role: boolean): Record<string,
         ...(role && by.viaManager === true ? { decided_via: "manager" } : {}),
       };
 
+/**
+ * Where a person's decision came from when it was not a person's terminal or a paired device: the node's local
+ * socket. The journal keeps it as `decided_via: "local"`; an agent's decision never carries it (its own mark is
+ * `decided_by`), and a format that cannot hold it (format 1) writes nothing.
+ */
+export type DecidedVia = "local";
+
+const sourceMark = (source: DecidedVia | undefined, caps: FormatCapabilities) =>
+  source !== undefined && caps.decisionSource ? { decided_via: source } : {};
+
 /** A file in the run folder that holds what a command printed; `bytes` counts what is stored. */
 export interface OutputRef {
   ref: string;
@@ -749,6 +759,8 @@ export type RunEvent =
       decision: "approved" | "rejected";
       reason?: string;
       byAgent?: AgentDecision;
+      /** The person decided over the node's local socket. */
+      source?: DecidedVia;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -880,7 +892,7 @@ export type RunEvent =
    * `engineSession: "cleared"`: the host looked the paused step's open engine session up and found it
    * ended or gone (the person's resume is the confirmation); without it such a pause is not lifted.
    */
-  | { type: "resume"; node?: string; engineSession?: "cleared" }
+  | { type: "resume"; node?: string; engineSession?: "cleared"; source?: DecidedVia }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -925,7 +937,7 @@ export type RunEvent =
    * canceled; `byAgent` marks a cancel the agent made on the person's instruction (a manager with
    * `decisions.agent.cancel_run`). A run that is over takes no cancel (`Repeat`): the host says why.
    */
-  | { type: "cancel"; reason?: string; byAgent?: AgentDecision }
+  | { type: "cancel"; reason?: string; byAgent?: AgentDecision; source?: DecidedVia }
   /**
    * The patch of the whole run, or why there is none. Applied once the run has finished, like
    * `task_note`; only journaled.
@@ -1962,6 +1974,7 @@ class Machine {
     status: "completed" | "failed" | "canceled",
     reason?: string,
     byAgent?: AgentDecision,
+    source?: DecidedVia,
   ) {
     this.s.status = status;
     this.s.finishedAt = this.now;
@@ -1981,6 +1994,7 @@ class Machine {
       status,
       ...(reason === undefined ? {} : { reason }),
       ...decidedBy(byAgent, this.caps.executorRole),
+      ...(byAgent === undefined ? sourceMark(source, this.caps) : {}),
       ...(this.facts.head === undefined ? {} : { head: this.facts.head }),
       ...(this.facts.commits === undefined ? {} : { commits: this.facts.commits }),
       ...(this.facts.commitsTruncated === true ? { commits_truncated: true } : {}),
@@ -2086,11 +2100,13 @@ class Machine {
     if (event.type === "cancel") {
       if (this.s.status === "running" || this.s.status === "paused") {
         const reason = event.reason?.trim() ? event.reason.slice(0, MAX_CANCEL_REASON) : undefined;
-        this.end("canceled", reason, event.byAgent);
+        this.end("canceled", reason, event.byAgent, event.source);
       } else throw new Repeat();
       return;
     }
-    if (event.type === "resume") return this.resume(event.node, event.engineSession === "cleared");
+    if (event.type === "resume") {
+      return this.resume(event.node, event.engineSession === "cleared", event.source);
+    }
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
       const record = this.recordOf(event.node, event.attempt);
@@ -2339,6 +2355,7 @@ class Machine {
           decision: event.decision,
           reason: event.reason ?? null,
           ...decidedBy(event.byAgent, this.caps.executorRole),
+          ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
         });
         this.finish(
           visit,
@@ -3162,7 +3179,7 @@ class Machine {
     }
   }
 
-  private resume(node: string | undefined, sessionCleared = false) {
+  private resume(node: string | undefined, sessionCleared = false, source?: DecidedVia) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     const { pauses } = this.s;
     if (pauses.length === 0) throw new Repeat();
@@ -3202,6 +3219,7 @@ class Machine {
       node: pause.node,
       ...this.forkFields(pause.fork),
       ...(cleared === undefined ? {} : { session: cleared.id ?? cleared.name }),
+      ...sourceMark(source, this.caps),
     });
 
     if (pause.reason === "restarts") {
