@@ -13,6 +13,8 @@
     "allow-cli-command-status",
     "allow-install-cli-command",
     "allow-notify",
-    "allow-tray-set-waiting"
+    "allow-tray-set-waiting",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
   ]
 }

@@ -5,7 +5,7 @@
  * unix socket (`node/ipc-fetch.ts`). One local node for now; the factory of several nodes builds on this.
  */
 import { createNodeClient } from "@kodel-ai/node-client";
-import { App, ClientContext, PlatformContext } from "@kodel-ai/ui";
+import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -24,6 +24,9 @@ import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { type NodeWatch, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
+
+/** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
+const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
 
 /** How often a node that is not there is asked again. */
 const RETRY_MS = 3_000;
@@ -70,8 +73,11 @@ const START_FAILED_TITLE: Record<string, string> = {
   NODE_NOT_ANSWERING: "The Kodel node does not answer",
 };
 
-/** The `kodel` command in the PATH, and the button that installs it (or replaces another kodel). */
-function CliCommand() {
+/**
+ * The `kodel` command in the PATH, and the button that installs it (or replaces another kodel). `quiet` (the foot of
+ * the workspace) says nothing unless there is something to install.
+ */
+function CliCommand(props: { quiet?: boolean }) {
   const [view, setView] = useState<CliView | undefined>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -82,6 +88,7 @@ function CliCommand() {
     setView(cliView(await settle(installCliCommand(view?.action === "replace"))));
     setBusy(false);
   };
+  if (props.quiet && !view?.action) return null;
   return (
     <p class="hint cli-command">
       <span id="cli-status">{view?.text ?? ""}</span>{" "}
@@ -108,6 +115,7 @@ function Notice(props: {
 }) {
   return (
     <div class="pair node-notice" id="node-state" data-state={props.state}>
+      {MAC ? <div class="desktop-drag" data-tauri-drag-region /> : null}
       <h1>{props.title}</h1>
       {props.children}
       {props.onStart ? (
@@ -297,6 +305,22 @@ export function Shell() {
     if (!ready) document.title = "Kodel";
   }, [ready]);
 
+  // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the foot of the workspace says
+  // which kodel the app runs and offers the kodel command when there is one to install.
+  const platform = useMemo<Platform>(
+    () => ({
+      ...DESKTOP_PLATFORM,
+      ...(MAC ? { titleBarInset: 30 } : {}),
+      sideFooter: (
+        <>
+          <KodelStatus />
+          <CliCommand quiet />
+        </>
+      ),
+    }),
+    [],
+  );
+
   // One client for the node, its calls over the IPC: the screens pick the project themselves.
   const client = useMemo(
     () =>
@@ -317,16 +341,12 @@ export function Shell() {
     );
   }
   return (
-    <>
-      <nav class="desktop-bar" id="node-state" data-state="ready">
-        <KodelStatus />
-        <CliCommand />
-      </nav>
+    <div id="node-state" data-state="ready">
       <ClientContext.Provider value={client}>
-        <PlatformContext.Provider value={DESKTOP_PLATFORM}>
+        <PlatformContext.Provider value={platform}>
           <App />
         </PlatformContext.Provider>
       </ClientContext.Provider>
-    </>
+    </div>
   );
 }

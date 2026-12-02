@@ -293,7 +293,12 @@ The page is the same code the desktop app will use, in two packages of this repo
 - `packages/ui` (`@kodel-ai/ui`): the screens (Preact) and their styles. A screen reads its node's client and
   the platform it runs in from a context (`ClientContext`, `PlatformContext`); the web entry (`web.tsx`) gives
   one client for the page's own origin with the cookie, and a platform with nothing in it (a desktop app adds
-  system notifications and a terminal of its own through the same `Platform` interface).
+  system notifications and a terminal of its own through the same `Platform` interface). A screen at least
+  760 px wide (a computer, the desktop app) gets the workspace (`workspace.tsx`): the projects, the places and
+  the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
+  right. A narrower one (a phone) keeps the tabs at the bottom. Both read the node through the same hook
+  (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
+  window in the workspace).
 
 The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
 `/v1/inbox`, `/v1/events`) is about that one.

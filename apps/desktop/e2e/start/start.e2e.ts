@@ -26,9 +26,9 @@ describe("the app starts the node", () => {
     expect(starts()).toBe(1);
     writeFileSync(join(base(), "fake-kodel.go"), "");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
-    await expect($$("section.project")).toBeElementsArrayOfSize(3);
-    await expect($("a.row*=Add a --json flag")).toBeDisplayed();
-    await expect($(".live.on")).toBeExisting();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
+    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     expect(starts()).toBe(1);
   });
 
