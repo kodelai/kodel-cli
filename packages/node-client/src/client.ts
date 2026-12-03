@@ -27,9 +27,13 @@ import type {
   ProjectView,
   Session,
   StartResultView,
+  StartWorkerAnswer,
+  StartWorkerBody,
   StopResultView,
   TasksLoad,
   WebDiff,
+  WorkerEngine,
+  WorkerView,
 } from "./contract";
 import { type EventHandlers, type EventStream, fetchEvents } from "./events";
 
@@ -95,6 +99,8 @@ export function createNodeClient(options: NodeClientOptions) {
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
   const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
+  const workersApi = () => `${projectApi()}/workers`;
+  const worker = (wid: string) => `${workersApi()}/${encodeURIComponent(wid)}`;
   const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
   const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
   const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
@@ -246,6 +252,25 @@ export function createNodeClient(options: NodeClientOptions) {
     agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
+    /** The sessions started by hand: the live ones and the last twenty that ended. */
+    workers: () => call<{ workers: WorkerView[] }>("GET", workersApi()).then((r) => r.workers),
+    worker: (wid: string) => call<{ worker: WorkerView }>("GET", worker(wid)).then((r) => r.worker),
+    /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
+    workerEngines: () =>
+      call<{ engines: WorkerEngine[] }>("GET", `${projectApi()}/engines`).then((r) => r.engines),
+    /**
+     * Starts a session. The answer is the session, or `step: "confirm"` with the settings to be confirmed: ask again
+     * with the same body and the `flow` it gave.
+     */
+    startWorker: (body: StartWorkerBody) =>
+      call<{ ok: true } & StartWorkerAnswer>("POST", workersApi(), body),
+    /** The session's events: `agent` (its view), unnamed messages (one `SessionEvent` each) and `end`. */
+    workerEvents: (wid: string, handlers: EventHandlers, native = false) =>
+      events(`${worker(wid)}/events${native ? "?native=1" : ""}`, handlers),
+    workerSend: (wid: string, text: string) =>
+      call<{ ok: true }>("POST", `${worker(wid)}/send`, { text }),
+    workerInterrupt: (wid: string) => call<{ ok: true }>("POST", `${worker(wid)}/interrupt`, {}),
+    workerStop: (wid: string) => call<{ ok: true }>("POST", `${worker(wid)}/stop`, {}),
     decide: (id: string, flow: number) =>
       call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decisions`, { flow }).then(
         (r) => r.outcome,

@@ -21,6 +21,7 @@ export interface ScopeRoute {
 
 const P = "/v1/projects/{id}";
 const R = `${P}/runs/{run}`;
+const W = `${P}/workers/{wid}`;
 
 export const SCOPE = [
   { method: "GET", path: "/", auth: "none" },
@@ -52,6 +53,14 @@ export const SCOPE = [
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
   { method: "POST", path: `${R}/agent/send`, auth: "device" },
+  { method: "GET", path: `${P}/workers`, auth: "device" },
+  { method: "POST", path: `${P}/workers`, auth: "device" },
+  { method: "GET", path: W, auth: "device" },
+  { method: "GET", path: `${W}/events`, auth: "device" },
+  { method: "POST", path: `${W}/send`, auth: "device" },
+  { method: "POST", path: `${W}/interrupt`, auth: "device" },
+  { method: "POST", path: `${W}/stop`, auth: "device" },
+  { method: "GET", path: `${P}/engines`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
@@ -78,6 +87,7 @@ export const routeKey = (r: ScopeRoute): RouteKey => `${r.method} ${r.path}` as 
 export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
   `GET ${R}/agent/events`,
+  `GET ${W}/events`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

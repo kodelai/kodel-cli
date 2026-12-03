@@ -164,6 +164,22 @@ async function pipesPart() {
   await adapter.wait(resumed.id, { timeoutMs: 15000 });
   put("agent-resumed.json", mask(read(resumed.id, "agent.json")));
 
+  // The `worker` record of a session a person started by hand with no run: written with the folder, beside `agent.json`.
+  const hand = await adapter.start({
+    argv: ["sh", "-c", "exit 0"],
+    cwd: root,
+    name: "kx-w0fixture",
+    agent: { engine: "claude", session: conversation },
+    worker: {
+      task: "TASK-1",
+      title: "fix the login timeout",
+      branch: "kodel/w0fixture",
+      shared: false,
+    },
+  });
+  await adapter.wait(hand.id, { timeoutMs: 15000 });
+  put("worker.json", mask(read(hand.id, "worker.json")));
+
   const { statusRecordSchema } = await import("../packages/pipeline-core/src/index.ts");
   // The tombstone a reader writes when no holder ever answered: the same record, written by a reader.
   put(

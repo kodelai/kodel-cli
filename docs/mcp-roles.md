@@ -165,6 +165,16 @@ The worker then has `Bash` and `Edit` and no kodel tool. Its prompt tells it to 
 missing; the session ends as a dead worker that `kodel daemon` and the TUI report, and the run and its task are
 as they were. The resume prompt also says that the tools may have changed since the session began.
 
+## The agent of a session started by hand
+
+A session a person starts from the web page (`docs/web.md`, "A session of your own") has the worker's server too:
+`kodel mcp --role worker --no-decisions`, started with no run. It is the same set as the agent of a run, so it works without
+a run what needs none (`pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`, `pipeline_propose_change`
+without a `run_id`, the task tools, and `pipeline_start`), and the tools that need a `run_id` answer with the usual
+refusal. It has no decision tool and none of the manager's. No tool starts, stops or writes to such a session: it is the
+person's, from the page. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
+worker, and is read when the session starts.
+
 ## `kodel init`
 
 `kodel init` writes the server of the person's own agent with no role. When it rewrites a kodel daemonr entry

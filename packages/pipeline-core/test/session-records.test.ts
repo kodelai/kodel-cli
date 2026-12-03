@@ -16,6 +16,7 @@ import {
   statusRecordSchema,
   stopAskerOf,
   stopRecordSchema,
+  workerRecordSchema,
 } from "../src";
 
 const dir = join(import.meta.dir, "../../../fixtures/session-formats/v1");
@@ -26,6 +27,7 @@ const kindOf = (name: string): RecordKind => {
   if (file === "stop.json" || file === "stop-manager.json") return "stop";
   if (file === "name.json") return "name";
   if (file.startsWith("agent-")) return "agent";
+  if (file === "worker.json") return "worker";
   if (file.startsWith("status-")) return "status";
   throw new Error(`fixture ${file} has no kind`);
 };
@@ -57,6 +59,7 @@ describe("session record codec (format v1)", () => {
       "status-stopped-sdk.json",
       "stop-manager.json",
       "stop.json",
+      "worker.json",
     ]);
     // the feed of an sdk session is the one file of another codec (`sessions/events.ts`)
     expect(readdirSync(dir).filter((f) => f.endsWith(".jsonl"))).toEqual(["events-sdk.jsonl"]);
@@ -75,6 +78,7 @@ describe("session record codec (format v1)", () => {
       "status-running.json": "dacd64e5591d13885eb991a54315aeb7ce4865880ccf3a0f5997a5a7d30adbe5",
       "stop-manager.json": "2fb11ad2a3aa183c0b13a944cbd03e1d174de8f4c3e7ab10e5841e98af032257",
       "stop.json": "525d124846be46113236c65c25e0b79f602bea38ce225a580e9e0d916369cbd3",
+      "worker.json": "52d5270c50d8d8d06d1cac5ff52c0c489c53a75ecca9c0c31a803eba33aa84e4",
     };
     // the goldens of the terminal and the sdk holders (`agent-observed.json` is the sdk holder's) are taken apart
     const pipes = files.filter(
@@ -133,6 +137,7 @@ describe("session record codec (format v1)", () => {
       ...shape(stopRecordSchema, "stop"),
       ...shape(nameMarkerSchema, "name"),
       ...shape(agentRecordSchema, "agent"),
+      ...shape(workerRecordSchema, "worker"),
     ];
     for (const key of topLevel) {
       const name = key.replace(/^(\w+):/, "$1:");
