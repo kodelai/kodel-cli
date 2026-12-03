@@ -391,11 +391,6 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     }
   };
 
-  const died = (chain: SessionListEntry[], row: SessionListEntry): boolean => {
-    void chain;
-    return isTerminalState(row.status.state);
-  };
-
   /** True for a session that is a resume and never said a word and was not stopped by a person. */
   const diedBeforeFirstTurn = async (row: SessionListEntry): Promise<boolean> => {
     if (row.agent?.resumes === undefined) return false;

@@ -101,7 +101,9 @@ export const managerWakeAudit = (
 
 /** One line to `<state base>/web/audit.log`, as the node writes it: the time, then the line with no control character. */
 export async function appendAuditLine(base: string, line: string, now: number): Promise<void> {
-  const clean = line.replace(/[\u0000-\u001f\u007f]/g, " ");
+  const clean = [...line]
+    .map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? " " : c))
+    .join("");
   const dir = join(base, "web");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await appendFile(join(dir, "audit.log"), `${new Date(now).toISOString()} ${clean}\n`, {
