@@ -299,6 +299,9 @@ export class GitSnapshotter {
       if (left <= 0) return Promise.reject(new DeadlineError());
       return git(full, this.root, env, input, left);
     };
+    // Out of time before the first call starts no git: a git killed at once can fail in a way that reads as "not a
+    // repository" rather than as the deadline.
+    if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
     if (
       !(await this.isRepo(deadline === undefined ? undefined : Math.max(deadline.remainingMs(), 1)))
     ) {
