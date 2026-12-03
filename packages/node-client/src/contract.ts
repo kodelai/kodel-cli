@@ -430,7 +430,6 @@ export type StartWorkerAnswer =
   | { worker: WorkerView }
   | { step: "confirm"; flow: number; diffs: EngineDiff[] };
 
-
 // Manager sessions of the node (TASK-W6WY): a conversation with an agent of the manager's role, not tied to a run.
 
 /** A task the person put into a manager's context: the manager reads it with its own tools. */
