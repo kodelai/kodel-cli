@@ -15,6 +15,7 @@ import { nameOf, RunScreen, StepScreen } from "./run";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { Toast } from "./ui";
+import { WorkerScreen } from "./worker";
 import {
   closeWindow,
   dotOf,
@@ -28,6 +29,7 @@ import {
   toggleWindow,
   type Win,
   type WsRoute,
+  workerHash,
 } from "./workspace-model";
 
 /** The width from which a screen gets the workspace instead of the tabs. */
@@ -125,13 +127,15 @@ function Left(props: {
 }) {
   const { data, route, filter } = props;
   const history = useMemo(
-    () => historyWithManagers(historyOf(data.runs, filter), data.managers, filter),
+    () => historyWithManagers(historyOf(data.runs, filter), data.managers, filter, data.workers),
     [data.runs, data.managers, filter],
   );
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
-      : undefined;
+      : route.kind === "worker"
+        ? `${route.project}/${route.wid}`
+        : undefined;
   const platform = usePlatform();
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
@@ -167,6 +171,20 @@ function Left(props: {
               <span class={`ws-dot d-mgr${item.manager.state === "running" ? "" : " d-off"}`} />
               <span class="ws-t">{item.manager.title}</span>
               <span class="ws-a">manager</span>
+            </a>
+          ) : item.kind === "worker" ? (
+            <a
+              key={`w:${item.project}:${item.worker.wid}`}
+              class="ws-sess"
+              href={workerHash(item.project, item.worker.wid)}
+              data-worker={item.worker.wid}
+              data-project={item.project}
+              aria-current={`${item.project}/${item.worker.wid}` === current}
+              title={`${item.project} · ${item.worker.title}`}
+            >
+              <span class={`ws-dot d-run${item.worker.state === "running" ? "" : " d-off"}`} />
+              <span class="ws-t">{item.worker.title}</span>
+              <span class="ws-a">{filter.all ? `${item.project} · session` : "session"}</span>
             </a>
           ) : (
             <a
@@ -253,6 +271,15 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
     }
     case "manager":
       return <ManagerScreen key={route.id} id={route.id} data={data} />;
+    case "worker":
+      return (
+        <WorkerScreen
+          key={`${route.project}/${route.wid}`}
+          project={route.project}
+          wid={route.wid}
+          data={data}
+        />
+      );
     case "tasks":
       return me.canTasks ? (
         <div class="ws-view ws-embed" id="ws-tasks-view">
@@ -311,6 +338,13 @@ function Windows(props: {
                 taskKey={w.id}
                 project={w.project}
                 sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
+                workers={props.data.workers.get(w.project ?? props.data.project ?? "")}
+                onOpened={(worker) => {
+                  const project = w.project ?? props.data.project;
+                  if (project === undefined) return;
+                  props.data.refreshWorkers(project);
+                  location.hash = workerHash(project, worker.wid);
+                }}
                 now={props.data.now}
                 notify={props.data.notify}
               />

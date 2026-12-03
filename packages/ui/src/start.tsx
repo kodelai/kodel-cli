@@ -1,14 +1,18 @@
 /** @jsxImportSource preact */
 /**
- * Starting a task from the workspace (a card on the board, a task's window): the node's check first, and the sheet
- * that confirms it (`StartSheet`) when the node asks (warnings, a pipeline or an engine to pick); then the run is
- * the node's, and the board shows it under Running.
+ * Acting on a task from the workspace (a card on the board, a task's window), two ways:
+ * - **Run pipeline**: the node's check first, and the sheet that confirms it (`StartSheet`) when the node asks
+ *   (warnings, a pipeline or an engine to pick); then the run is the node's, and the board shows it under Running.
+ * - **Open session**: a session of the Worker mode on the task, with no pipeline: the agent gets the task as its
+ *   first message, and the session opens in the centre. The node asks first only when the engine's settings are not
+ *   the committed ones.
  */
-import type { StartResultView } from "@kodel-ai/node-client";
+import type { EngineDiff, StartResultView, WorkerView } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { useClient } from "./context";
 import { type StartAsk, StartSheet } from "./tasks";
+import { Modal } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -84,6 +88,128 @@ export function StartButton(props: {
         }}
       >
         {props.label ?? "Start"}
+      </button>
+      {sheet}
+    </>
+  );
+}
+
+/** The first message of a session opened on a task: the task as the agent should read it. */
+export function sessionText(taskKey: string, title: string, body?: string): string {
+  const head = `Work on task ${taskKey}: ${title}`;
+  return body === undefined || body.trim() === "" ? head : `${head}\n\n${body.trim()}`;
+}
+
+let requests = 0;
+const requestId = () => `ui-${Date.now().toString(36)}-${(requests++).toString(36)}`;
+
+/**
+ * Opens a session on `taskKey` in `project`: `open()` asks the node, `sheet` is the confirmation while the node asks
+ * for one, `busy` while a call is out. `onOpened` hears the session the node started.
+ */
+export function useOpenSession(
+  taskKey: string,
+  project: string | undefined,
+  text: string,
+  notify: Notify,
+  onOpened: (worker: WorkerView) => void,
+): { open: () => void; busy: boolean; sheet: ComponentChildren } {
+  const api = useClient();
+  const [ask, setAsk] = useState<{ flow: number; diffs: EngineDiff[]; id: string } | undefined>();
+  const [busy, setBusy] = useState(false);
+  const call = (flow?: { flow: number; id: string }) => {
+    if (busy) return;
+    setBusy(true);
+    const id = flow?.id ?? requestId();
+    api
+      .startWorker(
+        { text, task: taskKey, request_id: id, ...(flow ? { flow: flow.flow } : {}) },
+        project,
+      )
+      // Not busy before the sheet shows: its button is not drawn disabled for a moment a click could fall in.
+      .then((r) => {
+        setBusy(false);
+        if ("worker" in r) {
+          setAsk(undefined);
+          onOpened(r.worker);
+        } else {
+          setAsk({ flow: r.flow, diffs: r.diffs, id });
+        }
+      })
+      .catch((e: Error) => {
+        setBusy(false);
+        setAsk(undefined);
+        notify(e.message, false);
+      });
+  };
+  const sheet = ask ? (
+    <Modal
+      title={`Open a session on ${taskKey}?`}
+      onClose={() => setAsk(undefined)}
+      actions={
+        <>
+          <button type="button" class="btn" onClick={() => setAsk(undefined)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn primary"
+            disabled={busy}
+            onClick={() => call({ flow: ask.flow, id: ask.id })}
+          >
+            Open anyway
+          </button>
+        </>
+      }
+    >
+      <p class="muted small">The engine's settings are not the committed ones:</p>
+      {ask.diffs.map((d) => (
+        <div key={d.engine} class="warn-line">
+          <b>{d.engine}</b>: {d.reason ?? d.state}
+          {d.keys.map((k) => (
+            <div key={k.key} class="small">
+              {k.key}: {k.committed ?? "absent"} → {k.working}
+            </div>
+          ))}
+        </div>
+      ))}
+    </Modal>
+  ) : null;
+  return { open: () => call(), busy, sheet };
+}
+
+/** The Open session button of a task (on a card of the board, in a task's window). */
+export function SessionButton(props: {
+  taskKey: string;
+  project: string | undefined;
+  /** The first message: `sessionText` of the task. */
+  text: string;
+  notify: Notify;
+  onOpened: (worker: WorkerView) => void;
+  label?: string;
+  class?: string;
+}) {
+  const { open, busy, sheet } = useOpenSession(
+    props.taskKey,
+    props.project,
+    props.text,
+    props.notify,
+    props.onOpened,
+  );
+  return (
+    <>
+      <button
+        type="button"
+        class={props.class ?? "ws-btn"}
+        data-session-start={props.taskKey}
+        disabled={busy}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          open();
+        }}
+      >
+        {props.label ?? "Open session"}
       </button>
       {sheet}
     </>

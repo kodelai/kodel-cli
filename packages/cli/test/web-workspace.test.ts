@@ -89,12 +89,11 @@ describe("ws the sessions of the left column", () => {
       last_at: 25,
     };
     const all = historyWithManagers(historyOf(runs, { all: true }), [manager], { all: true });
-    expect(all.map((i) => (i.kind === "manager" ? i.manager.id : i.session.id))).toEqual([
-      "b",
-      "km-1",
-      "c",
-      "a",
-    ]);
+    expect(
+      all.map((i) =>
+        i.kind === "manager" ? i.manager.id : i.kind === "run" ? i.session.id : i.worker.wid,
+      ),
+    ).toEqual(["b", "km-1", "c", "a"]);
     const one = historyWithManagers(historyOf(runs, { all: false, project: "etude" }), [manager], {
       all: false,
       project: "etude",

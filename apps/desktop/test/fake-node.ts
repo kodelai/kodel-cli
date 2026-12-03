@@ -10,7 +10,8 @@
  * - `GET /healthz`, `/v1/node`, `/v1/projects`, `/v1/inbox`, the stream `/v1/events` (`event: node` with the projects,
  *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
  *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
- *   one fixed line.
+ *   one fixed line; and per project the sessions started by hand (`workers`, the Worker mode), the same way. A
+ *   session on task `T-1` asks first: its engine's settings are not the committed ones.
  *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
  * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
@@ -85,6 +86,16 @@ interface FakeManager {
 export const FAKE_MANAGER_ENGINES = [{ name: "claude", default: true }, { name: "codex" }];
 
 /** What the fake manager answers: the words of the message it was sent, and the tasks put into its context. */
+/** A session started by hand as the fake keeps it: a manager's, with the project and the task it works on. */
+interface FakeWorker {
+  view: FakeManager["view"] & { wid: string; task?: string; branch: string; shared: boolean };
+  events: FakeManager["events"];
+  streams: FakeManager["streams"];
+}
+
+export const fakeWorkerAnswer = (text: string) =>
+  `Fake agent: working on "${text.split("\n")[0]}".`;
+
 export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
   `Fake manager: I read "${text.split("\n")[0]}"${
     refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
@@ -221,6 +232,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     sessions: fakeSessions(),
     tasks: fakeTasks(),
     managers: new Map<string, FakeManager>(),
+    /** By `<project>/<wid>`. */
+    workers: new Map<string, FakeWorker>(),
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -236,6 +249,27 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
   const managerList = () =>
     [...state.managers.values()].map((m) => m.view).sort((a, b) => b.last_at - a.last_at);
   /** One turn of a manager: what the person sent, and the fixed answer. */
+  const workerList = (project: string) =>
+    [...state.workers.entries()]
+      .filter(([k]) => k.startsWith(`${project}/`))
+      .map(([, w]) => w.view)
+      .sort((a, b) => b.last_at - a.last_at);
+  /** One turn of a session started by hand: what the person sent, and the fixed answer. */
+  const workerTurn = (w: FakeWorker, text: string) => {
+    const now = Date.now();
+    const turn = w.events.filter((e) => e.type === "turn.started").length + 1;
+    const next = (type: string, rest: Record<string, unknown>) => {
+      const event = { v: 1, seq: w.events.length + 1, ts: now, type, ...rest };
+      w.events.push(event);
+      for (const s of w.streams) s.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    next("turn.started", { turn, origin: turn === 1 ? "start" : "person" });
+    next("message.person", { turn, text });
+    next("message.completed", { turn, text: fakeWorkerAnswer(text) });
+    next("turn.completed", { turn, status: "ok" });
+    w.view.last_at = now;
+  };
+
   const managerTurn = (m: FakeManager, text: string, refs: { project: string; task: string }[]) => {
     const now = Date.now();
     const turn = m.events.filter((e) => e.type === "turn.started").length + 1;
@@ -432,6 +466,99 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      if (project[2] === "workers" && req.method === "GET") {
+        return json(200, { ok: true, workers: workerList(id) });
+      }
+      if (project[2] === "workers" && req.method === "POST") {
+        const body = ((await readBody(req)) ?? {}) as {
+          text?: string;
+          task?: string;
+          flow?: number;
+        };
+        if (!body.text?.trim()) return fail(400, "bad_request", "A session needs a first message.");
+        if (body.task !== undefined && !state.tasks.get(id)?.some((x) => x.key === body.task)) {
+          return fail(404, "not_found", `there is no task ${body.task}`);
+        }
+        if (body.task === "T-1" && body.flow === undefined) {
+          return json(200, {
+            ok: true,
+            step: "confirm",
+            flow: 7,
+            diffs: [
+              {
+                engine: "claude",
+                state: "differs",
+                keys: [{ key: "engines.claude.model", committed: "sonnet", working: "opus" }],
+              },
+            ],
+          });
+        }
+        const wid = `w${String(state.workers.size + 1).padStart(8, "0")}`;
+        const now = Date.now();
+        const w: FakeWorker = {
+          view: {
+            id: `a_${wid}`,
+            name: `kx-${wid}`,
+            mode: "sdk",
+            engine: "claude",
+            state: "running",
+            capabilities: { interrupt: true, steer: false, usageLimits: false },
+            title: (body.text.trim().split("\n")[0] ?? "").slice(0, 80),
+            started_at: now,
+            last_at: now,
+            wid,
+            ...(body.task === undefined ? {} : { task: body.task }),
+            branch: `kodel/${wid}`,
+            shared: false,
+          },
+          events: [],
+          streams: new Set(),
+        };
+        state.workers.set(`${id}/${wid}`, w);
+        workerTurn(w, body.text.trim());
+        return json(200, { ok: true, worker: w.view });
+      }
+      const wk = /^workers\/([^/]+)(?:\/(events|send|interrupt|stop))?$/.exec(project[2]);
+      if (wk?.[1]) {
+        const w = state.workers.get(`${id}/${decodeURIComponent(wk[1])}`);
+        if (w === undefined) return fail(404, "not_found", "No such session.");
+        const what = wk[2];
+        if (what === undefined && req.method === "GET")
+          return json(200, { ok: true, worker: w.view });
+        if (what === "events" && req.method === "GET") {
+          res.writeHead(200, {
+            ...headers,
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+          });
+          res.write(`event: agent\ndata: ${JSON.stringify(w.view)}\n\n`);
+          for (const e of w.events) res.write(`data: ${JSON.stringify(e)}\n\n`);
+          if (w.view.state !== "running") {
+            res.end("event: end\ndata: {}\n\n");
+            return;
+          }
+          w.streams.add(res);
+          req.on("close", () => w.streams.delete(res));
+          return;
+        }
+        if (req.method === "POST" && what === "send") {
+          const body = ((await readBody(req)) ?? {}) as { text?: string };
+          if (!body.text?.trim()) return fail(400, "bad_request", "An empty message.");
+          if (w.view.state !== "running") return fail(409, "not_running", "The session is over.");
+          workerTurn(w, body.text.trim());
+          return json(200, { ok: true });
+        }
+        if (req.method === "POST" && what === "interrupt") return json(200, { ok: true });
+        if (req.method === "POST" && what === "stop") {
+          w.view.state = "exited";
+          for (const s of w.streams) {
+            s.write(`event: agent\ndata: ${JSON.stringify(w.view)}\n\n`);
+            s.end("event: end\ndata: {}\n\n");
+          }
+          w.streams.clear();
+          return json(200, { ok: true });
+        }
+      }
       // A start: the node's check first (a `flow` to confirm with, the pipelines, a warning when the node is full),
       // then with that flow a run of the task, under Running.
       const act = /^tasks\/([^/]+)\/(start|comments)$/.exec(project[2]);

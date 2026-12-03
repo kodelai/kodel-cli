@@ -2,15 +2,16 @@
 /**
  * The card of a task in a window of the workspace's right column: what it is, where it stands, what it waits for,
  * its runs, its subtasks and its comments. It reads the task from its own project, whichever project is open, and
- * reads it again when the project's runs change. Acting on it (start, comment) comes with the start of tasks.
+ * reads it again when the project's runs change. From here a person runs its pipeline, opens a session on it, or
+ * comments on it.
  */
-import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
+import { type CardSlot, formatAge, type Session, type WorkerView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import { nameOf } from "./run";
-import { StartButton } from "./start";
-import { dotOf, taskHash } from "./workspace-model";
+import { SessionButton, StartButton, sessionText } from "./start";
+import { dotOf, taskHash, workerHash } from "./workspace-model";
 
 function LinkList(props: {
   title: string;
@@ -35,12 +36,19 @@ function LinkList(props: {
   );
 }
 
+const sessionsOf = (workers: readonly WorkerView[] | undefined, key: string): WorkerView[] =>
+  (workers ?? []).filter((w) => w.task === key);
+
 export function TaskPanel(props: {
   taskKey: string;
   /** The task's project; absent: the open one. */
   project: string | undefined;
   /** The runs of that project, as the node's stream keeps them: what makes the card read again. */
   sessions: Session[] | undefined;
+  /** The sessions started by hand in that project: the ones on this task are listed. */
+  workers?: readonly WorkerView[] | undefined;
+  /** A session the person opened on the task from here. */
+  onOpened?: (worker: WorkerView) => void;
   now: number;
   notify: (text: string, ok: boolean) => void;
 }) {
@@ -93,11 +101,21 @@ export function TaskPanel(props: {
         {card.priority ? <span>{card.priority}</span> : null}
         {project ? <span class="ws-faint">{project}</span> : null}
         <span class="ws-sp" />
+        {card.state !== "done" ? (
+          <SessionButton
+            taskKey={card.key}
+            project={project}
+            text={sessionText(card.key, card.title, card.body)}
+            notify={props.notify}
+            onOpened={(w) => props.onOpened?.(w)}
+          />
+        ) : null}
         {card.state !== "done" && !working ? (
           <StartButton
             taskKey={card.key}
             project={project}
             notify={props.notify}
+            label="Run pipeline"
             class="ws-btn primary"
             onDone={() => setAsked((n) => n + 1)}
           />
@@ -141,6 +159,20 @@ export function TaskPanel(props: {
               </a>
             );
           })}
+        </div>
+      ) : null}
+      {sessionsOf(props.workers, card.key).length > 0 && project !== undefined ? (
+        <div class="ws-tp-sec">
+          <div class="ws-tp-h">
+            Sessions <span class="ws-faint">{sessionsOf(props.workers, card.key).length}</span>
+          </div>
+          {sessionsOf(props.workers, card.key).map((w) => (
+            <a key={w.wid} class="ws-tp-run" href={workerHash(project, w.wid)} data-worker={w.wid}>
+              <span class={`ws-dot d-run${w.state === "running" ? "" : " d-off"}`} />
+              <span class="ws-t">{w.title}</span>
+              <span class="ws-a">{w.engine ?? ""}</span>
+            </a>
+          ))}
         </div>
       ) : null}
       {card.subtasks.length > 0 ? (

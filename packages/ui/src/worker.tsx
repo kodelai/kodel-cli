@@ -1,0 +1,52 @@
+/** @jsxImportSource preact */
+/**
+ * A session a person started by hand on a project (the Worker mode: `worker: sdk`, no run, no pipeline) in the centre
+ * of the workspace (`conversation.tsx`). It works in a worktree of its own, or in the one of its task's open run.
+ */
+import type { WorkerView } from "@kodel-ai/node-client";
+import { useMemo } from "preact/hooks";
+import { useClient } from "./context";
+import { Conversation, type ConversationOps } from "./conversation";
+import type { NodeData } from "./node-data";
+import { taskHash } from "./workspace-model";
+
+export function WorkerScreen(props: { project: string; wid: string; data: NodeData }) {
+  const api = useClient();
+  const { project, wid, data } = props;
+  const ops = useMemo<ConversationOps<WorkerView & { id: string }>>(
+    () => ({
+      events: (handlers) => api.workerEvents(wid, handlers, false, project),
+      get: () => api.worker(wid, project),
+      send: (text) => api.workerSend(wid, text, project),
+      interrupt: () => api.workerInterrupt(wid, project),
+      stop: async () => {
+        await api.workerStop(wid, project);
+        data.refreshWorkers(project);
+      },
+    }),
+    [api, project, wid],
+  );
+  return (
+    <Conversation
+      kind="worker"
+      id={`${project}/${wid}`}
+      listed={data.workers.get(project)?.find((w) => w.wid === wid)}
+      ops={ops}
+      data={data}
+      fallback="Session"
+      whom="the agent"
+      extra={(view) => (
+        <span class="ws-faint" id="ws-worker-where">
+          {project}
+          {view?.task ? (
+            <>
+              {" · "}
+              <a href={taskHash(view.task, project)}>{view.task}</a>
+            </>
+          ) : null}
+          {view ? ` · ${view.branch}` : ""}
+        </span>
+      )}
+    />
+  );
+}

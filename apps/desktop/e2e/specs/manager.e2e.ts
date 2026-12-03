@@ -37,6 +37,8 @@ describe("a manager session", () => {
     await browser.refresh();
     await expect($("#ws-board")).toBeDisplayed();
     await $("#ws-mode-manager").click();
+    // The engines come from the node after the page has loaded.
+    await $("#ws-new-engine").waitForExist();
     await expect($("#ws-new-engine")).toHaveValue("claude");
     await browser.execute(() => {
       const select = document.querySelector("#ws-new-engine") as HTMLSelectElement;

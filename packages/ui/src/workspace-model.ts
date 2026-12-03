@@ -2,7 +2,7 @@
  * The workspace of a wide screen (the desktop app, the web UI on a computer): where the page is, the sessions in
  * its left column and the windows of its right one. Pure, so a test reads it without a browser.
  */
-import type { ManagerView, Session } from "@kodel-ai/node-client";
+import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 
 /** What the centre of the workspace shows. A task is not a place: it opens a window on the right. */
 export type WsRoute =
@@ -10,11 +10,16 @@ export type WsRoute =
   | { kind: "run"; id: string }
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "manager"; id: string }
+  | { kind: "worker"; project: string; wid: string }
   | { kind: "tasks" }
   | { kind: "onboarding" };
 
 /** Where an address leads: a place in the centre, or a task to open on the right. */
 export type WsTarget = { route: WsRoute } | { task: string; project?: string };
+
+/** The address of a session started by hand. */
+export const workerHash = (project: string, wid: string): string =>
+  `#/worker/${encodeURIComponent(project)}/${encodeURIComponent(wid)}`;
 
 /** The address of a task's window; with its project, so a board of every project opens the right one. */
 export const taskHash = (key: string, project?: string): string =>
@@ -48,6 +53,14 @@ export function targetOf(hash: string): WsTarget {
       return project === undefined ? { task: key } : { task: key, project };
     }
   }
+  const worker = /^#\/worker\/([^/]+)\/([^/]+)$/.exec(hash);
+  if (worker?.[1] && worker[2]) {
+    const project = decode(worker[1]);
+    const wid = decode(worker[2]);
+    if (project !== undefined && wid !== undefined) {
+      return { route: { kind: "worker", project, wid } };
+    }
+  }
   const one = /^#\/(run|manager)\/([^/]+)$/.exec(hash);
   if (one?.[1] && one[2]) {
     const id = decode(one[2]);
@@ -73,6 +86,8 @@ export function hashOf(route: WsRoute): string {
       }`;
     case "manager":
       return `#/manager/${encodeURIComponent(route.id)}`;
+    case "worker":
+      return workerHash(route.project, route.wid);
     case "tasks":
       return "#/tasks";
     case "onboarding":
@@ -104,9 +119,10 @@ export function historyOf(
   );
 }
 
-/** A row of the left column's history: a run of a project, or a manager session of the node. */
+/** A row of the left column's history: a run of a project, a session started by hand, or a manager of the node. */
 export type HistoryItem =
   | { kind: "run"; at: number; project: string; session: Session }
+  | { kind: "worker"; at: number; project: string; worker: WorkerView }
   | { kind: "manager"; at: number; manager: ManagerView };
 
 /**
@@ -117,8 +133,13 @@ export function historyWithManagers(
   runs: readonly SessionItem[],
   managers: readonly ManagerView[] | null | undefined,
   filter: ProjectFilter,
+  workers: ReadonlyMap<string, readonly WorkerView[]> = new Map(),
 ): HistoryItem[] {
   const items: HistoryItem[] = runs.map((r) => ({ kind: "run", at: r.session.since, ...r }));
+  for (const [project, list] of workers) {
+    if (!filter.all && filter.project !== project) continue;
+    for (const worker of list) items.push({ kind: "worker", at: worker.last_at, project, worker });
+  }
   if (filter.all) {
     for (const manager of managers ?? [])
       items.push({ kind: "manager", at: manager.last_at, manager });

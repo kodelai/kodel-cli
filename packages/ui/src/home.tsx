@@ -3,7 +3,7 @@
  * The home of the workspace: the board of the projects (`board-model.ts`) and, below it, the input of a new session.
  * A task card opens the task's window on the right; a run card opens the run in the centre.
  */
-import type { ManagerEngine, ManagerRef, TaskRow } from "@kodel-ai/node-client";
+import type { ManagerEngine, ManagerRef, TaskRow, WorkerView } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   type BoardProject,
@@ -18,8 +18,8 @@ import {
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
-import { StartButton } from "./start";
-import { type ProjectFilter, taskHash } from "./workspace-model";
+import { SessionButton, StartButton, sessionText } from "./start";
+import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -74,6 +74,8 @@ const hasRef = (refs: readonly ManagerRef[], project: string, task: string) =>
 function CardView(props: {
   card: Card;
   notify: (text: string, ok: boolean) => void;
+  /** A session the person opened on the card's task. */
+  onOpened: (project: string, worker: WorkerView) => void;
   /** A row of the list instead of a card of the board. */
   row?: boolean;
   /** The tasks put into the manager's context, and how to put this card's in or take it out; absent: no ○. */
@@ -92,6 +94,14 @@ function CardView(props: {
   const start =
     card.kind === "task" ? (
       <span class="ws-cacts">
+        <SessionButton
+          taskKey={card.task.key}
+          project={card.project}
+          text={sessionText(card.task.key, card.task.title)}
+          notify={props.notify}
+          onOpened={(w) => props.onOpened(card.project, w)}
+          label="Session"
+        />
         <StartButton
           taskKey={card.task.key}
           project={card.project}
@@ -157,6 +167,10 @@ function Board(props: {
 }) {
   const { data, filter, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
+  const opened = (project: string, worker: WorkerView) => {
+    data.refreshWorkers(project);
+    location.hash = workerHash(project, worker.wid);
+  };
   const board = useMemo(() => {
     const projects: BoardProject[] = data.projects
       .filter((p) => filter.all || p.id === filter.project)
@@ -194,7 +208,13 @@ function Board(props: {
               {folded
                 ? null
                 : cards.map((card) => (
-                    <CardView key={key(card)} card={card} notify={data.notify} row />
+                    <CardView
+                      key={key(card)}
+                      card={card}
+                      notify={data.notify}
+                      onOpened={opened}
+                      row
+                    />
                   ))}
             </section>
           );
@@ -215,6 +235,7 @@ function Board(props: {
               key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
               card={card}
               notify={data.notify}
+              onOpened={opened}
               {...(props.pick ? { pick: props.pick } : {})}
             />
           ))}
@@ -267,7 +288,7 @@ function Composer(props: {
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
-      : `Makes a task in ${project} from what you write: the first line is its title. Starting it from here comes next.`
+      : `Makes a task in ${project} from what you write (the first line is its title) and opens a session on it.`
     : data.managers === null
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
@@ -284,7 +305,26 @@ function Composer(props: {
         if (task === undefined) return;
         const key = await api.createTask(task, project);
         setText("");
-        data.notify(`Created ${key} in ${project}`, true);
+        data.refreshWorkers(project);
+        // The session on the new task; where the node asks first (the engine's settings are not the committed
+        // ones), the task's window has the button that asks.
+        const r = await api
+          .startWorker(
+            { text: sessionText(key, task.title, task.body), task: key, request_id: `new-${key}` },
+            project,
+          )
+          .catch((e: Error) => e);
+        if (!(r instanceof Error) && "worker" in r) {
+          data.refreshWorkers(project);
+          location.hash = workerHash(project, r.worker.wid);
+          return;
+        }
+        data.notify(
+          r instanceof Error
+            ? `Created ${key} in ${project}; no session: ${r.message}`
+            : `Created ${key} in ${project}; open its session from the task`,
+          !(r instanceof Error),
+        );
         props.onCreated(project, key);
       } else {
         const manager = await api.startManager(text.trim(), [...refs], engine);
