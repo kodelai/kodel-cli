@@ -171,6 +171,9 @@ describe("jegn the claude manager (stage 4)", () => {
       personText: "hi",
       session: UUID,
     });
-    expect(spec.sdk?.wake).toBeUndefined();
+    // the holder looks at the agents the conversation started (kind children), with the same state base and no key
+    expect(spec.sdk?.wake?.kind).toBe("children");
+    expect(spec.sdk?.wake?.argv.at(-1)).toBe("manager-children");
+    expect(JSON.stringify(spec.sdk?.wake)).not.toContain("sk-secret");
   });
 });
