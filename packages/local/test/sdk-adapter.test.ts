@@ -18,6 +18,7 @@ import {
   type SessionSpec,
 } from "@kodel-ai/pipeline-core";
 import type { FakeEngineCall, FakeEngineScript } from "../../testkit/src/fake-engine-adapter";
+import { managerWakeText } from "../src/manager-watch";
 import { processIdentity } from "../src/process-table";
 import { wakeText } from "../src/sdk-watcher";
 import { sessionDirOf } from "../src/session-paths";
@@ -468,6 +469,53 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
       .map((e) => (e as { origin: string }).origin);
     expect(origins).toEqual(["start", "wake"]);
   });
+
+  socketTest(
+    "jegn_manager_holder_shows_the_persons_words_wakes_on_children_and_does_not_end_on_a_quiet_turn",
+    async () => {
+      const adapter = make();
+      const script = join(root, "children.js");
+      const seen = join(root, "children.seen");
+      const run = "r_0mx111111_aaaa";
+      // the first look finds a gate of a child; every later one finds the same state
+      writeFileSync(
+        script,
+        `const fs = require("node:fs");
+const sign = ${JSON.stringify(`{"v":1,"signs":{"${run}":"gate:review:1"}}`)};
+if (!fs.existsSync(${JSON.stringify(seen)})) fs.writeFileSync(${JSON.stringify(seen)}, "1");
+console.log(sign);`,
+      );
+      const started = await adapter.start(
+        spec(
+          {},
+          {
+            prompt: `RULES-AND-RECAP\n\n${PROMPT}`,
+            personText: "what the person said",
+            wake: {
+              argv: [process.execPath, script],
+              env: { PATH: process.env.PATH ?? "" },
+              kind: "children",
+            },
+          },
+          { name: "km-1", origin: "cli" },
+        ),
+      );
+      await turnsDone(adapter, started.id, 2);
+      const feed = await adapter.feed(started.id);
+      // the feed shows what the person said, not the rules, the recap or the prompt
+      const said = feed.filter((e) => e.type === "message.person");
+      expect(said.map((e) => (e as { text: string }).text)).toEqual(["what the person said"]);
+      expect(sends()[0]).toContain("RULES-AND-RECAP");
+      // the wake-up is the fixed text and the turn is a wake turn; the quiet first turn did not end the session
+      expect(sends()[1]).toBe(managerWakeText(1, ["gate"]));
+      expect(
+        feed.filter((e) => e.type === "turn.started").map((e) => (e as { origin: string }).origin),
+      ).toEqual(["start", "wake"]);
+      expect((await adapter.status(started.id)).state).toBe("running");
+      expect(sends()[1]).not.toContain(run);
+      await adapter.stop(started.id);
+    },
+  );
 
   socketTest("fhxb_observed_conversation_id_is_written_once_by_the_holder", async () => {
     const adapter = make();
