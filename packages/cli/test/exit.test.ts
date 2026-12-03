@@ -28,7 +28,15 @@ test("output past 64 KiB on a pipe arrives whole when the CLI exits", () => {
 });
 
 test("a bare process.exit drops what is still queued: why the CLI waits", () => {
-  expect(child("process.exit(0);").length).toBeLessThan(SIZE);
+  // The reader starts only after a second, so the pipe is full when the child exits: a reader that drains it
+  // as fast as it fills (spawnSync on a fast machine) can let the whole write through before the exit.
+  const script = `process.stdout.write("x".repeat(${SIZE})); process.exit(0);`;
+  const run = spawnSync("sh", ["-c", `node -e '${script}' | { sleep 1; wc -c; }`], {
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect(run.error).toBeUndefined();
+  expect(Number(run.stdout.trim())).toBeLessThan(SIZE);
 });
 
 test("a reader that went away does not keep the CLI from exiting", () => {

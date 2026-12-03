@@ -3,12 +3,55 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A whole run on both systems for any branch, as a push to main gets.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its run still going; every run on main is kept, so its history stays whole.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Which parts a pull request touches, and where the jobs run: a pull request is checked on Linux, main (and a
+  # manual run) on Linux and macOS, every part.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      oses: ${{ github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]' }}
+      code: ${{ steps.filter.outputs.code }}
+      pty: ${{ steps.filter.outputs.pty }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge commit of a pull request and its first parent, the tip of the base branch.
+          fetch-depth: 2
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            printf 'code=true\npty=true\ndesktop=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          any() { grep -qE "$1" "$RUNNER_TEMP/changed" && echo true || echo false; }
+          workflow='^\.github/workflows/ci\.yml$'
+          # Documentation: the docs and notes folders and Markdown outside the code (the skills, the agent docs and
+          # the fixtures are Markdown the CLI ships or the tests read as data).
+          docs='^(docs|notes)/|^[^/]+\.md$|^(tests|spikes)/.*\.md$'
+          code=$(grep -vqE "$docs" "$RUNNER_TEMP/changed" && echo true || echo false)
+          pty=$(any "$workflow|^packages/(cli|local|pipeline-core)/|^tests/pty/|^package\.json$|^bun\.lock$|^scripts/(check-pty-artifact|take-session-fixtures)\.mjs$|^fixtures/session-formats/")
+          desktop=$(any "$workflow|^apps/desktop/|^packages/(ui|node-client)/|^package\.json$|^bun\.lock$")
+          printf 'code=%s\npty=%s\ndesktop=%s\n' "$code" "$pty" "$desktop" | tee -a "$GITHUB_OUTPUT"
+
   licenses:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,10 +72,12 @@ jobs:
   # The PTY module is native: only an install of the packed CLI on a real system shows that it arrives and
   # works. A check that cannot open a terminal here fails instead of skipping.
   pty:
+    needs: changes
+    if: needs.changes.outputs.pty == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.oses) }}
     runs-on: ${{ matrix.os }}
     # A terminal that hangs must not hold a runner for the six hours a job may take.
     timeout-minutes: 30
@@ -54,17 +99,20 @@ jobs:
       - run: bun test tests/pty --timeout 60000
       # The tests of the local adapters that bind a unix socket or read the process table skip where they
       # cannot run; here a skip is a failure (`KODEL_REQUIRE_PTY` is set for the whole job).
-      - run: bun test packages/local
+      - run: node scripts/test.mjs packages/local
         env:
           KODEL_REQUIRE_PROCTABLE: "1"
+          KODEL_TEST_JOBS: ${{ runner.os == 'macOS' && '2' || '3' }}
       - run: bun scripts/take-session-fixtures.mjs --check
 
-  test:
+  # What runs once for the whole tree: the types, the lint, the build and the shipped artifact on plain Node. A pull
+  # request that changes only documentation gets the lint and the tests that read the documentation.
+  check:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        # Windows is not tested: its tests were already failing, and no kodel agent command runs there yet.
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.oses) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -73,29 +121,62 @@ jobs:
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
       - run: bun run lint
-      - run: bun test
+      # The shards of the test job below run every test file exactly once.
+      - run: node scripts/test.mjs --check-shards 4
+      - if: needs.changes.outputs.code != 'true'
+        run: node scripts/test.mjs --docs
+        env:
+          KODEL_TEST_JOBS: "3"
+      - if: needs.changes.outputs.code == 'true'
+        run: bun run typecheck
+      - if: needs.changes.outputs.code == 'true'
+        run: bun run build
+      # The shipped artifact must work on plain Node, not only under Bun.
+      - if: needs.changes.outputs.code == 'true'
+        run: node scripts/check-artifact.mjs
+        env:
+          KODEL_REQUIRE_SOCKET: "1"
+
+  # Every test file, in four shards dealt out by scripts/test.mjs from the times in scripts/test-times.json.
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is not tested: its tests were already failing, and no kodel agent command runs there yet.
+        os: ${{ fromJSON(needs.changes.outputs.oses) }}
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: node scripts/test.mjs --shard ${{ matrix.shard }}/4
         env:
           # The real process-table tests (sessions, the engine-step guard of `kodel mcp`) must run, not skip.
           KODEL_REQUIRE_PROCTABLE: "1"
           # The tests of the node's local socket must run, not skip.
           KODEL_REQUIRE_SOCKET: "1"
+          # The files of a shard run in parallel processes; a runner has 4 CPUs on Linux and 3 on macOS.
+          KODEL_TEST_JOBS: ${{ runner.os == 'macOS' && '2' || '3' }}
           # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
           KODEL_REQUIRE_NODE: "1"
-      - run: bun run build
-      # The shipped artifact must work on plain Node, not only under Bun.
-      - run: node scripts/check-artifact.mjs
-        env:
-          KODEL_REQUIRE_SOCKET: "1"
 
   # The desktop app (docs/desktop.md): the Rust shell, its tests at every level, the release bundle and its
   # smoke check, and the end-to-end tests in a real window. Only this job needs Rust.
   desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.oses) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -147,3 +228,16 @@ jobs:
       - name: End-to-end tests
         working-directory: apps/desktop/e2e
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}bun run test
+
+  # The one check to require in branch protection: it passes when every job above passed or was skipped as not
+  # touched by the change, and fails when one failed or was cancelled.
+  ci-ok:
+    if: always()
+    needs: [changes, licenses, check, test, pty, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo '${{ toJSON(needs) }}'
+          exit 1
+      - run: echo "every job passed or was not needed"

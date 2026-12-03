@@ -722,16 +722,19 @@ describe("a worker in a terminal of its own, started through the launcher", () =
       const worker = await startWorker(s, run, "come back after a reboot");
       // A reboot: the holder and the agent are both gone, and nobody recorded an end.
       process.kill(worker.holder, "SIGKILL");
-      try {
-        process.kill(worker.child, "SIGKILL");
-      } catch {
-        // the hangup of its terminal ended it first
+      for (const pid of [worker.child, worker.agent.pid]) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // the hangup of its terminal ended it first
+        }
       }
       await until(async () => {
         const status = await s.adapter.status(worker.id);
         return status.state === "lost" && status.childAlive !== true;
       }, "the record to say lost with nothing left of it");
-      expect(alive(worker.agent.pid)).toBe(false);
+      // A killed process is gone only once it is reaped, which the record does not wait for.
+      await until(() => !alive(worker.agent.pid), "the agent to be gone");
       // The state is read again by a starter that knows nothing of before, and the person decides.
       await approve(await s.shell(), run.runId);
       const decision = await decisionIn(run);
