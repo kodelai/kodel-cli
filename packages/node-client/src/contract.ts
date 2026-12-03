@@ -438,20 +438,22 @@ export interface ManagerRef {
   task: string;
 }
 
-/** An engine the node can start a manager session with (`GET /v1/managers/engines`). */
-export interface ManagerEngine {
-  name: string;
-  /** The one a session gets when none is picked. */
-  default?: true;
-}
-
-/** A manager session as the node lists it: the view of its agent, and what the history shows of it. */
+/**
+ * A manager conversation as the node lists it: the view of its agent (the id of the first session of the
+ * conversation, the state of the last), and what the history shows of it.
+ */
 export interface ManagerView extends AgentView {
   /** From the first message the person sent. */
   title: string;
   started_at: number;
   /** When it last said or was told something. */
   last_at: number;
+}
+
+/** An engine a manager conversation can be started with on this node (`GET /v1/managers/engines`). */
+export interface ManagerEngine {
+  name: string;
+  default?: true;
 }
 
 // Questions about a run (the fork of the agent's session).

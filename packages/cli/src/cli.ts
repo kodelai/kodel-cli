@@ -10,11 +10,16 @@ import { isAbsolute, join, resolve } from "node:path";
 import {
   addProject,
   canonicalRoot,
+  committedAgentRights,
   createManagerReads,
+  DATA_DIR,
   enginesAgainstHead,
+  findOwnManagerSession,
   findProjectRoot,
   GitWorktreeProvider,
   hashSource,
+  holderAlive,
+  holderGone,
   insideHostSession,
   interruptibleSleep,
   LocalPipelineHost,
@@ -22,6 +27,7 @@ import {
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
+  managerPlaceInput,
   nodePlace,
   openTaskService,
   type ProjectRoot,
@@ -34,6 +40,7 @@ import {
   type StoragePlace,
   servePlace,
   serveTasksOf,
+  sessionPlace,
   setProjectServe,
   type UnattendedEngines,
 } from "@kodel-ai/local";
@@ -43,7 +50,9 @@ import {
   deadBranchNote,
   type JournalRecord,
   KodelError,
+  type ManagerHost,
   type NewTask,
+  NO_MANAGER_RIGHTS,
   needsApproval,
   RECORD_VERSION,
   type RunState,
@@ -203,6 +212,9 @@ interface McpFlags {
   monitorCommand?: string;
   role?: string;
   readOnly?: boolean;
+  /** The manager server of the node (stage 4): every project of the registry, one manager session. */
+  node?: boolean;
+  sessionRequired?: boolean;
 }
 
 /** A problem to report to the user without a stack trace. */
@@ -1295,6 +1307,108 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
   }
 
+  /**
+   * `kodel manager-children`: the look of the wake-up of a manager session (a child of its holder). Prints one line:
+   * how each run of the agents the conversation started stands. Nothing of a run's text.
+   */
+  async function lookAtChildren(): Promise<void> {
+    const environment = env.environment ?? process.env;
+    const base = resolveBase(environment);
+    const place = sessionPlace(managerPlaceInput(base));
+    const own = findOwnManagerSession(place);
+    if (!own.ok) throw new UserError(own.reason);
+    const parents = new Set(own.session.chain);
+    const { childRuns, signOf } = await import("./manager-children");
+    const signs: Record<string, string> = {};
+    const self = env.sessionLauncher ?? {
+      exec: process.execPath,
+      args: [process.argv[1] ?? "kodel"],
+    };
+    for (const entry of (await readRegistry(base)).projects) {
+      try {
+        const rows = await pipesAdapter({ root: entry.path, environment, launcher: self }).list();
+        const runs = childRuns(rows, parents);
+        if (runs.length === 0) continue;
+        const summaries = await (await scopeOfEntry(entry).host()).runSummaries();
+        for (const runId of runs) {
+          const sign = signOf(summaries.find((s) => s.meta.runId === runId)?.state);
+          if (sign !== undefined) signs[runId] = sign;
+        }
+      } catch {
+        // a project that cannot be read is not looked at this time
+      }
+    }
+    env.out(`${JSON.stringify({ v: 1, signs })}\n`);
+  }
+
+  program
+    .command("manager-children", { hidden: true })
+    .description(
+      "The look of a manager session's wake-up: how the agents it started stand (one line)",
+    )
+    .action(async () => {
+      await lookAtChildren();
+    });
+
+  /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
+  async function serveManagerNode(): Promise<void> {
+    const environment = env.environment ?? process.env;
+    const base = resolveBase(environment);
+    const place = sessionPlace(managerPlaceInput(base));
+    const { createManagerNodeServer } = await import("./manager-node-server");
+    const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+    let own: ReturnType<typeof findOwnManagerSession> | undefined;
+    const refusal = (): string | undefined => {
+      // Found once it is found; checked alive at every call: an engine that outlives its holder gets nothing.
+      if (own === undefined || !own.ok) own = findOwnManagerSession(place);
+      if (!own.ok) return own.reason;
+      return holderAlive(own.session.holder) ? undefined : holderGone(own.session.id).message;
+    };
+    const hosts = new Map<string, Promise<ManagerHost>>();
+    const server = createManagerNodeServer({
+      version: pkg.version,
+      projects: async () =>
+        (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
+      hostFor: (entry) => {
+        const key = `${entry.id}\0${entry.path}`;
+        let host = hosts.get(key);
+        if (host === undefined) {
+          const scope = scopeOfEntry({ id: entry.id, path: entry.path, serve: false });
+          host = (async () => {
+            const parts = await projectMcp(await scope.project(), {
+              role: "manager",
+              readOnly: false,
+              decisions: true,
+              waitHint: false,
+              noEngine: true,
+              noDialog: true,
+              toolSet: toolSetFor("manager", false),
+              scope,
+            });
+            return (parts.options.manager ?? {}) as ManagerHost;
+          })();
+          host.catch(() => hosts.delete(key));
+          hosts.set(key, host);
+        }
+        return host;
+      },
+      rights: async (id) => {
+        const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
+        if (entry === undefined)
+          return { rights: { ...NO_MANAGER_RIGHTS }, note: "not registered" };
+        return committedAgentRights({ root: entry.path, storeRoot: join(entry.path, DATA_DIR) });
+      },
+      refusal,
+      session: () => (own?.ok ? own.session.id : undefined),
+    });
+    await server.connect(new StdioServerTransport());
+    await new Promise<void>((resolve) => {
+      server.server.onclose = resolve;
+      process.stdin.once("end", resolve);
+      process.stdin.once("close", resolve);
+    });
+  }
+
   program
     .command("mcp")
     .description("Serve the pipeline tools to a coding agent over stdio")
@@ -1322,7 +1436,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "--read-only",
       "serve only the tools that write nothing, on top of the role and the mcp.roles block of the config",
     )
+    .option(
+      "--node",
+      "serve the manager tools of every project of the node's registry (with --role manager --session-required): the server of a manager session",
+    )
+    .option(
+      "--session-required",
+      "with --node: serve only while the holder of the manager session above this process is alive",
+    )
     .action(async (opts: McpFlags) => {
+      if (opts.node === true || opts.sessionRequired === true) {
+        if (opts.node !== true || opts.sessionRequired !== true || opts.role !== "manager") {
+          throw new UserError("--node needs --role manager and --session-required, all three");
+        }
+        if (opts.readOnly === true) throw new UserError("--node cannot be --read-only");
+        await serveManagerNode();
+        return;
+      }
       // Before anything is served: a command without the run in it would watch nothing.
       if (opts.waitCommand !== undefined && !opts.waitCommand.includes("{run}")) {
         throw new UserError("--wait-command needs {run} where the run id goes");
@@ -1934,6 +2064,30 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               webs,
             }),
           startWeb: async (node) => {
+            // The conversations with a manager of the node: built once, with the node. Not on Windows, which has no sessions.
+            let managers: import("./manager-service").ManagerService | undefined;
+            if (platform !== "win32") {
+              const { createNodeManagers } = await import("./manager-engines");
+              const { execChild } = await import("./worker-launcher-session");
+              const { randomUUID } = await import("node:crypto");
+              const self = env.sessionLauncher ?? {
+                exec: process.execPath,
+                args: [process.argv[1] ?? "kodel"],
+              };
+              managers = createNodeManagers({
+                base,
+                environment,
+                self,
+                sessions: pipesAdapter({
+                  root: managerPlaceInput(base).root,
+                  environment,
+                  launcher: self,
+                }),
+                registry: () => readRegistry(base),
+                exec: execChild,
+                uuid: randomUUID,
+              });
+            }
             const { createNodeAdmin } = await import("./node/project-admin");
             const opened = await startNodeWeb(io, {
               ...listen,
@@ -1960,6 +2114,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   mcp: opts.mcp === true,
                   ask: opts.ask === true,
                 }),
+                managers: () => managers,
               },
             });
             url = opened.url;
@@ -2014,6 +2169,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         platform: (env.platform ?? process.platform) as NodeJS.Platform,
         out: env.out,
         confirm: (question) => env.confirm(question),
+        liveManagers: async () => {
+          if ((env.platform ?? process.platform) === "win32") return 0;
+          const base = resolveBase(env.environment ?? process.env);
+          const rows = await pipesAdapter({
+            root: managerPlaceInput(base).root,
+            environment: env.environment ?? process.env,
+            launcher: env.sessionLauncher ?? {
+              exec: process.execPath,
+              args: [process.argv[1] ?? "kodel"],
+            },
+          }).list();
+          return rows.filter((row) => row.status.state === "running").length;
+        },
       }).catch((error: unknown) => {
         throw new UserError(error instanceof Error ? error.message : String(error));
       });

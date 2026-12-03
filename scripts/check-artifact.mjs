@@ -772,6 +772,34 @@ async function checkSseClient() {
   }
 }
 
+// The server of a manager session of the node (stage 4) runs on plain Node and, with no holder of a manager session
+// above it, serves a list of tools that all refuse, saying why: the answer is closed, never an empty success.
+{
+  const base = tempDir("kodel-artifact-manager-");
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [artifact, "mcp", "--role", "manager", "--node", "--session-required"],
+    cwd: base,
+    env: { ...outsideEngine(), KODEL_STATE_DIR: base },
+    stderr: "ignore",
+  });
+  const client = new Client({ name: "check-artifact", version: "0" });
+  try {
+    await client.connect(transport);
+    const listed = (await client.listTools()).tools.map((tool) => tool.name);
+    for (const name of ["manager_projects", "manager_inbox", "manager_start_task"]) {
+      if (!listed.includes(name)) fail(`the node's manager server does not serve ${name}`);
+    }
+    const answer = await client.callTool({ name: "manager_projects", arguments: {} });
+    const body = JSON.parse(answer.content[0].text);
+    if (body.ok !== false || !/manager session|holder/.test(String(body.message))) {
+      fail(`the node's manager server answered without a holder: ${JSON.stringify(body)}`);
+    }
+  } finally {
+    await client.close().catch(() => {});
+    rmSync(base, { recursive: true, force: true });
+  }
+}
 // The node's local sign-in (`<state base>/run/node.sock`) on the built file, under plain Node; skipped, with its
 // reason, where a unix socket cannot be bound or `kodel daemon run` refuses (`KODEL_REQUIRE_SOCKET=1` fails then).
 await checkLocalSignin(artifact, { fail });

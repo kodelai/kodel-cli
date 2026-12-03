@@ -511,6 +511,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         "another registered checkout keeps its history under the same project_id (storage: home): remove it first or give this clone another project_id",
       );
     }
+    if (reason === "restart_node") return fail(409, "restart_node", said);
     if (is("no_id_from_name", /^no id can be made/)) {
       return fail(422, "bad_id", "no id can be made from the folder name; give one with id");
     }

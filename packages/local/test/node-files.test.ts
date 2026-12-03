@@ -343,3 +343,65 @@ describe("jegn the record of the node", () => {
     expect(taken.current().pid).toBe(7171);
   });
 });
+
+describe("jegn the registry write guard of the manager block (stage 4)", () => {
+  const BLOCK = "version: 2\nmanager:\n  engines:\n    claude: { model: opus }\nprojects: []\n";
+  const writeBlock = async () => {
+    await mkdir(base, { recursive: true });
+    await writeFile(registryFile(base), BLOCK);
+  };
+  const node = async (extra: Partial<AcquireNodeInput> = {}, isSame = () => true) => {
+    const handle = await acquireNodeRecord(nodePlace({ base }), input(4242, { isSame, ...extra }));
+    return handle;
+  };
+  const add = (isSame: () => boolean) =>
+    updateRegistry(base, (registry) => registry, { node: { isSame, platform: "darwin" } });
+
+  test("jegn_registry_write_refused_while_an_old_node_runs_and_kept_block", async () => {
+    await writeBlock();
+    // no node record: nothing to protect
+    await add(() => true);
+    const written = await readFile(registryFile(base), "utf8");
+    await node({}, () => true); // no `registry` field: a node of an older build
+    const refused = await refusalOf(
+      add(() => true),
+      KodelError,
+    );
+    expect(refused.message).toContain(
+      "restart the node first: kodel daemon stop, then kodel daemon run",
+    );
+    // the file is untouched by the refusal
+    expect(await readFile(registryFile(base), "utf8")).toBe(written);
+  });
+
+  test("jegn_registry_write_allowed_when_the_node_reads_version_2_or_is_gone", async () => {
+    await writeBlock();
+    const handle = await node({ registry: 2 }, () => true);
+    await add(() => true);
+    await handle.release();
+    await node({}, () => false); // an old record whose process is gone
+    await add(() => false);
+  });
+
+  test("jegn_registry_write_refused_when_liveness_cannot_be_checked", async () => {
+    await writeBlock();
+    // a record with no identity, on a platform that reads one: the check cannot be made
+    await acquireNodeRecord(nodePlace({ base }), {
+      ...input(4242),
+      identity: undefined,
+      isSame: () => false,
+    });
+    const refused = await refusalOf(
+      updateRegistry(base, (r) => r, { node: { platform: "darwin" } }),
+      KodelError,
+    );
+    expect(refused.message).toContain("restart the node first");
+  });
+
+  test("jegn_registry_without_a_block_is_never_guarded", async () => {
+    await mkdir(base, { recursive: true });
+    await writeFile(registryFile(base), "version: 1\nprojects: []\n");
+    await node({}, () => true);
+    await add(() => true);
+  });
+});

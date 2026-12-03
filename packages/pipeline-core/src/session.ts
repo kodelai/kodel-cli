@@ -148,6 +148,11 @@ export interface SessionSdk {
   model?: string;
   /** The text of the first turn. */
   prompt: string;
+  /**
+   * What the person said in the first turn, when the prompt is more than that (a manager's rules and recap come first):
+   * the feed's `message.person` of that turn is this, not the prompt. Never stored beside the spec.
+   */
+  personText?: string;
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -155,7 +160,16 @@ export interface SessionSdk {
    * The watcher (`kodel wait <run> --json --timeout 600`): started by the holder, again and again, to tell the
    * agent of a person's decision. Absent: nobody is told.
    */
-  wake?: { argv: string[]; env: Record<string, string> };
+  wake?: {
+    argv: string[];
+    env: Record<string, string>;
+    /**
+     * `children`: the watcher of a manager session of the node, which tells it of the agents it started (the look is
+     * `argv`, the audit line names `name`). Absent: the watcher of a run's agent, `kodel wait`.
+     */
+    kind?: "children";
+    name?: string;
+  };
   /**
    * The prompt is the words of a person (a session started by hand): the holder shows it in the feed as the
    * person's message and begins the turn as theirs. An input of the holder, never stored.
@@ -165,8 +179,18 @@ export interface SessionSdk {
 
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
-  const { engine, permissions, model, prompt, session, resume, wake, person_first, ...rest } =
-    sdk as Record<string, unknown>;
+  const {
+    engine,
+    permissions,
+    model,
+    prompt,
+    personText,
+    session,
+    resume,
+    wake,
+    person_first,
+    ...rest
+  } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `sdk.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -177,6 +201,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     return "sdk.model is not valid";
   }
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
+  if (personText !== undefined && typeof personText !== "string") {
+    return "sdk.personText is not a string";
+  }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";
   }
@@ -192,7 +219,16 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     return "give at most one of sdk.session or sdk.resume";
   if (wake !== undefined) {
     if (typeof wake !== "object" || wake === null) return "sdk.wake is not an object";
-    const { argv, env } = wake as { argv?: unknown; env?: unknown };
+    const { argv, env, kind, name } = wake as {
+      argv?: unknown;
+      env?: unknown;
+      kind?: unknown;
+      name?: unknown;
+    };
+    if (kind !== undefined && kind !== "children") return "sdk.wake.kind is not known";
+    if (name !== undefined && (typeof name !== "string" || name.length > 64)) {
+      return "sdk.wake.name is not valid";
+    }
     if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) {
       return "sdk.wake.argv is not valid";
     }
@@ -269,7 +305,8 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
   }
   if (spec.input !== undefined && typeof spec.input !== "boolean") return "input must be a boolean";
   if (spec.name !== undefined && !isSessionName(spec.name)) return "name is not valid";
-  if (spec.parent !== undefined && !isSessionId(spec.parent)) return "parent is not a session id";
+  if (spec.parent !== undefined && !isLocalSessionId(spec.parent))
+    return "parent is not a session id";
   if (spec.startedBy !== undefined && !isStarted(spec.startedBy)) return "startedBy is not valid";
   if (spec.agent !== undefined) {
     const problem = agentProblem(spec.agent);
@@ -587,6 +624,8 @@ export interface SessionListEntry {
   cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
+  /** The id of the session that started this one (`spec.parent`): a link, never a cascade. */
+  parent?: string;
   /** The session's `worker` record: a session a person started by hand, with no run. Absent for every other session. */
   worker?: SessionWorker;
   /** The entry could not be read (`CANNOT_READ`), was written by a newer kodel (`NEWER_FORMAT`) or by another machine (`FOREIGN`); its status is not real. */

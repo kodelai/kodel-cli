@@ -75,6 +75,8 @@ export interface WorkerStatus {
   since?: number;
   /** The id of the agent's own conversation, when the records name it. */
   sessionId?: string;
+  /** The session that started the latest record (a manager of the node), when it says so; a resume keeps it. */
+  parent?: string;
   /** The decisions that have a record, in any state. */
   resumed: number[];
   /** How many `-d` records the run has. */
@@ -153,6 +155,8 @@ export interface StartInput {
   title: string;
   /** Who started the run, as a kind; kept in the session record (`startedBy`), never with any text. */
   startedBy?: Started;
+  /** The manager session that started the run (`spec.parent` of the agent's record): an id, never a name. */
+  parent?: string;
   /**
    * The engine of the run's agent; the default (claude) without it. It is the run's from then on: a resume takes the
    * one its record names.
