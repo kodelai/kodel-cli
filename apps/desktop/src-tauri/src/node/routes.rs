@@ -84,6 +84,29 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/managers/{manager}/stop"),
 ];
 
+/// The person's commands about the projects of the node's machine (`LOCAL_ONLY_ROUTES` of `scope.ts`): a remote node
+/// refuses them (`403 local_only`), so the window never sends them to one, whether or not the allow-list holds them.
+pub const LOCAL_ONLY: &[(&str, &str)] = &[
+    ("GET", "/v1/engines"),
+    ("POST", "/v1/projects/check"),
+    ("POST", "/v1/projects"),
+    ("DELETE", "/v1/projects/{id}"),
+    ("POST", "/v1/projects/{id}/serve"),
+    ("POST", "/v1/projects/{id}/settings"),
+];
+
+/// [`check`] for a node on another machine: the same routes but [`LOCAL_ONLY`].
+pub fn check_remote(method: &str, target: &str) -> Result<&'static Route, Refusal> {
+    let route = check(method, target)?;
+    if LOCAL_ONLY
+        .iter()
+        .any(|(m, p)| *m == route.method && *p == route.path)
+    {
+        return Err(Refusal::NotAllowed);
+    }
+    Ok(route)
+}
+
 /// Why a request is not sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -322,6 +345,38 @@ mod tests {
         "POST /v1/projects/{id}/serve",
         "POST /v1/projects/{id}/settings",
     ];
+
+    #[test]
+    fn the_local_commands_are_the_ones_of_the_node_and_never_go_to_a_remote_node() {
+        let ours: Vec<String> = LOCAL_ONLY.iter().map(|(m, p)| format!("{m} {p}")).collect();
+        assert_eq!(ours, LOCAL_ONLY_NOT_IN_THE_WINDOW_YET);
+        let scope = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts"),
+        )
+        .expect("scope.ts");
+        let from = scope
+            .find("export const LOCAL_ONLY_ROUTES")
+            .expect("LOCAL_ONLY_ROUTES in scope.ts");
+        let block = scope[from..from + scope[from..].find(']').expect("its end")]
+            .replace("${P}", "/v1/projects/{id}");
+        for (method, path) in LOCAL_ONLY {
+            assert!(
+                block.contains(&format!("{method} {path}")),
+                "{method} {path}"
+            );
+        }
+        // Every other route of the window goes to a remote node as to the local one.
+        for route in ROUTES {
+            let target = route.path.replace('{', "x").replace('}', "");
+            assert_eq!(
+                check_remote(route.method, &target).map(|r| r.path),
+                Ok(route.path)
+            );
+        }
+        for target in ["/v1/projects/check", "/v1/engines"] {
+            assert!(check_remote("GET", target).is_err());
+        }
+    }
 
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {

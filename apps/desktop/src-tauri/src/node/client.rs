@@ -1,5 +1,7 @@
 //! One HTTP/1.1 request to the node over its unix socket. A connection per request: the node is on this
-//! machine, a connect costs microseconds, and a stream that is closed takes its connection with it.
+//! machine, a connect costs microseconds, and a stream that is closed takes its connection with it. The checks of a
+//! request ([`build`]'s headers and size) and the answer's shape ([`Open`], [`Body`]) are shared with a remote node
+//! ([`super::remote`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -43,12 +45,43 @@ pub struct Head {
 /// An answer whose body is still to be read, with the connection it comes on. Dropping it closes the connection.
 pub struct Open {
     pub head: Head,
-    pub body: Incoming,
-    _connection: Connection,
+    pub body: Body,
+}
+
+/// The body of an answer: from the socket, or from a remote node over HTTP(S).
+pub enum Body {
+    Local {
+        body: Incoming,
+        _connection: Connection,
+    },
+    Remote(reqwest::Response),
+}
+
+impl Body {
+    /// The next bytes of the body; `None` at its end, an error when it broke off.
+    pub async fn chunk(&mut self) -> Option<Result<Bytes, String>> {
+        match self {
+            Body::Local { body, .. } => loop {
+                match body.frame().await? {
+                    Err(e) => return Some(Err(e.to_string())),
+                    Ok(frame) => {
+                        if let Ok(data) = frame.into_data() {
+                            return Some(Ok(data));
+                        }
+                    }
+                }
+            },
+            Body::Remote(response) => match response.chunk().await {
+                Ok(Some(data)) => Some(Ok(data)),
+                Ok(None) => None,
+                Err(e) => Some(Err(super::remote::describe(&e))),
+            },
+        }
+    }
 }
 
 /// Stops the task that drives a connection when the request is done with it, or given up on.
-struct Connection(AbortHandle);
+pub struct Connection(AbortHandle);
 
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -107,7 +140,10 @@ pub async fn fetch(
     }
 }
 
-fn build(request: Outgoing<'_>) -> Result<Request<Full<Bytes>>, CommandError> {
+/// The headers of the window that go to the node ([`FORWARDED_HEADERS`] only), checked, and the body, bounded.
+pub fn checked(
+    request: Outgoing<'_>,
+) -> Result<(Vec<(HeaderName, HeaderValue)>, String), CommandError> {
     let invalid = |why: String| CommandError::new(NODE_REQUEST_INVALID, why);
     let body = request.body.unwrap_or_default();
     if body.len() > MAX_REQUEST_BODY {
@@ -116,11 +152,7 @@ fn build(request: Outgoing<'_>) -> Result<Request<Full<Bytes>>, CommandError> {
             body.len()
         )));
     }
-    let mut builder = Request::builder()
-        .method(request.method)
-        .uri(request.target)
-        // HTTP/1.1 wants a host; on the socket there is none to name.
-        .header(HOST, "localhost");
+    let mut headers = Vec::new();
     for (name, value) in request.headers {
         let name = name.to_ascii_lowercase();
         if !FORWARDED_HEADERS.contains(&name.as_str()) {
@@ -130,11 +162,70 @@ fn build(request: Outgoing<'_>) -> Result<Request<Full<Bytes>>, CommandError> {
             .map_err(|_| invalid(format!("not a header name: {name:?}")))?;
         let value = HeaderValue::from_str(value)
             .map_err(|_| invalid(format!("not a value of the header {name}")))?;
+        headers.push((name, value));
+    }
+    Ok((headers, body))
+}
+
+/// [`send`] to where `target` says: the socket, or a remote node with its credential.
+pub async fn send_to(
+    target: &super::Target,
+    request: Outgoing<'_>,
+    within: Duration,
+) -> Result<Open, CommandError> {
+    match target {
+        super::Target::Local(socket) => send(socket, request, within).await,
+        super::Target::Remote {
+            address,
+            credential,
+        } => super::remote::send(address, credential, request, within).await,
+    }
+}
+
+/// [`fetch`] from where `target` says.
+pub async fn fetch_from(
+    target: &super::Target,
+    request: Outgoing<'_>,
+    within: Duration,
+) -> Result<(Head, String), CommandError> {
+    match target {
+        super::Target::Local(socket) => fetch(socket, request, within).await,
+        super::Target::Remote {
+            address,
+            credential,
+        } => super::remote::fetch(address, credential, request, within).await,
+    }
+}
+
+fn build(request: Outgoing<'_>) -> Result<Request<Full<Bytes>>, CommandError> {
+    let (method, target) = (request.method, request.target);
+    let (headers, body) = checked(request)?;
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(target)
+        // HTTP/1.1 wants a host; on the socket there is none to name.
+        .header(HOST, "localhost");
+    for (name, value) in headers {
         builder = builder.header(name, value);
     }
     builder
         .body(Full::new(Bytes::from(body)))
-        .map_err(|e| invalid(format!("not a request: {e}")))
+        .map_err(|e| CommandError::new(NODE_REQUEST_INVALID, format!("not a request: {e}")))
+}
+
+/// The status and headers of an answer, without `Set-Cookie`: the window keeps nothing of the node's.
+pub fn head_of(status: u16, headers: &hyper::HeaderMap) -> Head {
+    let headers = headers
+        .iter()
+        .filter(|(name, _)| *name != hyper::header::SET_COOKIE)
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    Head { status, headers }
 }
 
 async fn exchange(socket: &Path, request: Request<Full<Bytes>>) -> Result<Open, CommandError> {
@@ -154,40 +245,30 @@ async fn exchange(socket: &Path, request: Request<Full<Bytes>>) -> Result<Open, 
             format!("the node at {} broke off: {e}", socket.display()),
         )
     })?;
-    let status = response.status().as_u16();
-    let headers = response
-        .headers()
-        .iter()
-        .filter(|(name, _)| *name != hyper::header::SET_COOKIE)
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
+    let head = head_of(response.status().as_u16(), response.headers());
     Ok(Open {
-        head: Head { status, headers },
-        body: response.into_body(),
-        _connection: connection,
+        head,
+        body: Body::Local {
+            body: response.into_body(),
+            _connection: connection,
+        },
     })
 }
 
-async fn read_all(mut body: Incoming, limit: usize) -> Result<String, CommandError> {
+/// Reads a whole body as text, refusing one larger than `limit`.
+pub async fn read_all(mut body: Body, limit: usize) -> Result<String, CommandError> {
     let mut out: Vec<u8> = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| {
+    while let Some(data) = body.chunk().await {
+        let data = data.map_err(|e| {
             CommandError::new(NODE_BAD_ANSWER, format!("the answer broke off: {e}"))
         })?;
-        if let Ok(data) = frame.into_data() {
-            if out.len() + data.len() > limit {
-                return Err(CommandError::new(
-                    NODE_BAD_ANSWER,
-                    format!("the answer is larger than {limit} bytes"),
-                ));
-            }
-            out.extend_from_slice(&data);
+        if out.len() + data.len() > limit {
+            return Err(CommandError::new(
+                NODE_BAD_ANSWER,
+                format!("the answer is larger than {limit} bytes"),
+            ));
         }
+        out.extend_from_slice(&data);
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
