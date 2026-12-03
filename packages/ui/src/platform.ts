@@ -8,6 +8,8 @@ import type { ComponentChildren } from "preact";
 export interface Platform {
   /** Tells the person something waits, outside the page (a system notification). */
   notify?(note: { title: string; body: string; runId?: string }): void;
+  /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */
+  pickFolder?(title: string): Promise<string | undefined>;
   /** Opens a person's terminal on the run's agent, as `kodel agent attach` does. */
   openInTerminal?(target: { runId: string; agent: string }): void;
   /**

@@ -297,8 +297,23 @@ So a notification is only a hint: the tray and the window show what waits whatev
 build notifies as Terminal (it has no bundle of its own); a bundle notifies as `ai.kodel.desktop`.
 
 The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform.ts`: `notify` sends through the
-command above (the `runId` of a note is not used yet), and
+command above (the `runId` of a note is not used yet), `pickFolder` through `pick_folder` (below), and
 `openInTerminal` is not offered yet, so the screens show no control for it.
+
+## Adding a project
+
+The window adds a project from the project menu (`+ Add project`, `#/onboarding`), and on a node with none yet in
+place of the board: open a folder of this machine, or clone a repository into one (`packages/ui/src/add-project.tsx`).
+The node does the work with its local-only calls (`docs/web.md`, "Projects of this machine"): check, clone, add; the
+window's allow-list (`src-tauri/src/node/routes.rs`) takes those three in. A clone may take two minutes, longer than
+the 30 seconds a call is given by default: the client asks for 120 (the most `node_fetch` waits) with the request
+header `x-kodel-wait-ms`, which `src/node/ipc-fetch.ts` turns into the call's `timeoutMs` and does not send on.
+
+- **`pick_folder(title)`**: the system's folder chooser, through the `tauri-plugin-dialog` crate called from Rust.
+  As with notifications, the window is granted no permission of the plugin (its `open` takes every option
+  unchecked); the app's command takes a title (`PICK_INVALID` for an empty one, one over 120 characters or one with
+  a control character) and answers `{ path }`, `null` when the person cancelled. The web UI has no chooser: there
+  the folder is typed in.
 
 **A click on a notification** does nothing yet. The plugin (2.8.1) does report a click on desktop (`on_action`, the
 action `tap`), but opening a run of a given project from outside needs an entry of the shared `App` that it does not
@@ -310,6 +325,9 @@ have (it opens a run of the project it shows, by `#/run/<id>`).
   on macOS `mac-notification-sys`, on Linux `zbus` 5 (MIT, D-Bus in pure Rust). `notify-rust` is held at 4.18 in
   `Cargo.lock`: 4.19 moved to `zbus` 6, a second copy of the D-Bus stack.
 - `zbus` 5 on Linux, named directly for the tray host check; already in the tree through the plugin.
+- `tauri-plugin-dialog` 2.8.4 (Apache-2.0 OR MIT), the official plugin, for the folder chooser: `rfd` 0.17 (MIT, the
+  native dialogs: AppKit on macOS, GTK 3 on Linux, already linked by tauri) and `tauri-plugin-fs` (Apache-2.0 OR MIT), which
+  it depends on. 2.9 needs Rust 1.94; it stays on the tauri 2.12 line the e2e plugin holds.
 - The `tray-icon` feature of `tauri` (`tray-icon`, `libappindicator`: MIT OR Apache-2.0). It needs
   `libayatana-appindicator3` on Linux at run time and its headers to build.
 - `libc` (MIT OR Apache-2.0, already in the tree through tokio): the user's id names the node's record, and signal 0

@@ -57,3 +57,7 @@ pub const NODE_NOT_ANSWERING: &str = "NODE_NOT_ANSWERING";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";
+/// `pick_folder` was called with a title it does not show.
+pub const PICK_INVALID: &str = "PICK_INVALID";
+/// The system's folder chooser could not be shown, or gave no usable path.
+pub const PICK_FAILED: &str = "PICK_FAILED";

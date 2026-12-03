@@ -7,8 +7,8 @@
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
  * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
- * terminal. The six routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
- * add|rm|serve`, `kodel agent doctor`, and the one project setting the window may change): only a call from this
+ * terminal. The seven routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
+ * add|rm|serve`, `kodel agent doctor`, a `git clone` of a project, and the one project setting the window may change): only a call from this
  * machine reaches them (the node's socket, or the page at its own loopback address; `docs/web.md`).
  */
 
@@ -50,6 +50,7 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   { method: "GET", path: "/v1/engines", auth: "device" },
   { method: "POST", path: "/v1/projects/check", auth: "device" },
+  { method: "POST", path: "/v1/projects/clone", auth: "device" },
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
   { method: "POST", path: `${P}/serve`, auth: "device" },
@@ -112,6 +113,7 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
   "POST /v1/projects/check",
+  "POST /v1/projects/clone",
   "POST /v1/projects",
   `DELETE ${P}`,
   `POST ${P}/serve`,

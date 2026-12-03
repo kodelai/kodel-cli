@@ -36,6 +36,7 @@ pub fn configure<R: Runtime>(
         .manage(Notifications::default())
         .manage(Waiting::default())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(commands::handler())
         .on_page_load(page_loaded)
         .on_window_event(window_event);

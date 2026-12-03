@@ -142,6 +142,7 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     engines: () => (ready() ? admin.engines() : Promise.resolve(NOT_YET)),
     check: (path) => (ready() ? admin.check(path) : Promise.resolve(NOT_YET)),
     add: (input) => (ready() ? admin.add(input) : Promise.resolve(NOT_YET)),
+    clone: (input) => (ready() ? admin.clone(input) : Promise.resolve(NOT_YET)),
     remove: (id) => (ready() ? admin.remove(id) : Promise.resolve(NOT_YET)),
     serve: (id, on) => (ready() ? admin.serve(id, on) : Promise.resolve(NOT_YET)),
     settings: (id, patch) => (ready() ? admin.settings(id, patch) : Promise.resolve(NOT_YET)),

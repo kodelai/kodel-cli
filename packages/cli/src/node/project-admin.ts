@@ -55,8 +55,16 @@ export type GitAnswer =
   | { kind: "timeout" }
   | { kind: "error"; message: string };
 
-/** Runs git in `cwd` in a clean environment (no `GIT_DIR` and the like, `LC_ALL=C`), killed after `timeoutMs`. */
-export type GitRun = (args: string[], cwd: string, timeoutMs: number) => Promise<GitAnswer>;
+/**
+ * Runs git in `cwd` in a clean environment (no `GIT_DIR` and the like, `LC_ALL=C`), killed after `timeoutMs`;
+ * `env` adds variables to that environment.
+ */
+export type GitRun = (
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  env?: Record<string, string>,
+) => Promise<GitAnswer>;
 
 /** What `lstat` and `stat` give that this module looks at. */
 export interface FileInfo {
@@ -91,6 +99,8 @@ export interface AdminOptions {
   git?: GitRun;
   /** How long one git command may take; 10 s by default. */
   gitTimeoutMs?: number;
+  /** How long a `git clone` may take; 110 s by default, under the window's longest wait for an answer. */
+  cloneTimeoutMs?: number;
   fs?: Partial<AdminFs>;
   /** Called by `settings` after the file was read again and before the rename; for tests of a race. */
   beforeRename?: (file: string) => Promise<void>;
@@ -107,6 +117,10 @@ export interface AdminOptions {
 
 const MAX_PATH = 4096;
 const GIT_TIMEOUT_MS = 10_000;
+const CLONE_TIMEOUT_MS = 110_000;
+const MAX_URL = 2048;
+/** The name of the folder a clone makes: one plain segment. */
+const FOLDER_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
 /** A temp file of a settings edit older than this was left by a crash and is removed. */
 const STALE_TEMP_MS = 60 * 60 * 1000;
 export const SETTINGS_TEMP_PREFIX = `.${CONFIG_FILE}.kodel-tmp-`;
@@ -153,14 +167,14 @@ export function gitEnvironment(
 /** The git runner of the node: `git` on its PATH, in the clean environment of `gitEnvironment`. */
 export function gitRunner(environment: Record<string, string | undefined>): GitRun {
   const env = gitEnvironment(environment);
-  return (args, cwd, timeoutMs) =>
+  return (args, cwd, timeoutMs, extra) =>
     new Promise((resolveAnswer) => {
       const child = execFile(
         "git",
         [...SAFE_CONFIG, ...args],
         {
           cwd,
-          env,
+          env: extra === undefined ? env : { ...env, ...extra },
           encoding: "utf8",
           windowsHide: true,
           timeout: timeoutMs,
@@ -217,6 +231,69 @@ const settingsSchema = z.object({ tasks: z.boolean() }).strict();
 const addSchema = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
   .strict();
+
+const cloneSchema = z
+  .object({ url: z.string(), path: z.string(), name: z.string().optional() })
+  .strict();
+
+/**
+ * Why a repository address is refused, if it is: only a network address git reads as one (`https://`, `http://`,
+ * `ssh://`, `git://`, or `user@host:path`), so no local path, no `file://` and no `ext::` command reaches git.
+ */
+export function repositoryUrlProblem(url: string): string | undefined {
+  if (url === "") return "the address of the repository is empty";
+  if (url.length > MAX_URL) return `the address is longer than ${MAX_URL} characters`;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) return "the address has a space or a control character";
+  if (url.startsWith("-")) return "the address starts with -";
+  if (url.includes("::")) return "the address names a git transport (::), which is not cloned here";
+  if (/^(https?|ssh|git):\/\/[^/]+\/.+/i.test(url)) return undefined;
+  if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/].*/.test(url)) return undefined;
+  return "give the address as https://host/owner/repo, ssh://host/owner/repo or git@host:owner/repo";
+}
+
+/** The folder name a clone of `url` takes by default, as `git clone` itself names it; undefined when none fits. */
+export function cloneFolderName(url: string): string | undefined {
+  const tail = url
+    .replace(/[/\\]+$/, "")
+    .split(/[/:]/)
+    .pop()
+    ?.replace(/\.git$/i, "");
+  return tail !== undefined && FOLDER_NAME.test(tail) ? tail : undefined;
+}
+
+/** What git said when a clone failed, in kodel's words: its own text may hold the address and a secret in it. */
+export function cloneFailure(stderr: string): { code: string; message: string } {
+  if (
+    /Authentication failed|could not read (Username|Password)|terminal prompts disabled|Permission denied \(publickey|Host key verification failed|HTTP Basic: Access denied/i.test(
+      stderr,
+    )
+  ) {
+    return {
+      code: "clone_auth",
+      message:
+        "git could not sign in to the repository: the node asks for no password, so set up access for git on this machine (a credential helper, or an SSH key in the agent) and try again",
+    };
+  }
+  if (
+    /Could not resolve host|unable to access|Connection (refused|timed out)|Network is unreachable/i.test(
+      stderr,
+    )
+  ) {
+    return { code: "clone_unreachable", message: "git could not reach the host of the repository" };
+  }
+  if (
+    /not found|does not exist|Could not read from remote repository|does not appear to be a git repository/i.test(
+      stderr,
+    )
+  ) {
+    return {
+      code: "clone_not_found",
+      message: "there is no repository at this address, or this machine may not read it",
+    };
+  }
+  return { code: "clone_failed", message: "git clone did not succeed; nothing was cloned" };
+}
 
 export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   const platform = options.platform ?? process.platform;
@@ -707,6 +784,111 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return registryRefusal(error, id);
       }
       return { ok: true, project: viewOf(entry, NOT_SEEN), init: done };
+    },
+
+    async clone(input) {
+      const parsed = cloneSchema.safeParse(input);
+      if (!parsed.success) {
+        return fail(
+          400,
+          "bad_request",
+          "give the repository as url, the folder to clone into as path, and name only as the API says",
+        );
+      }
+      const { url, path, name: givenName } = parsed.data;
+      const urlProblem = repositoryUrlProblem(url);
+      if (urlProblem !== undefined) return fail(422, "bad_url", urlProblem);
+      const name = givenName ?? cloneFolderName(url);
+      if (name === undefined || !FOLDER_NAME.test(name)) {
+        return fail(
+          422,
+          "bad_name",
+          "no folder name can be made from the address: give one with name (letters, digits, ., _ and -)",
+        );
+      }
+      const syntax = syntaxProblem(path);
+      if (syntax !== undefined) return fail(422, "path_not_usable", syntax);
+      let parent: string;
+      try {
+        parent = await fs.realPath(paths.resolve(path));
+        if (!(await fs.stat(parent)).isDirectory()) {
+          return fail(422, "path_not_usable", "the path is a file, not a folder");
+        }
+        await fs.readdir(parent);
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          return fail(422, "path_not_usable", "there is no folder at this path");
+        }
+        return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
+      }
+      for (const base of await stateBases()) {
+        if (isInside(base, parent)) {
+          return fail(
+            422,
+            "path_not_usable",
+            "this is where the node keeps its own state, not a place for a project",
+          );
+        }
+      }
+      if (parent.split(paths.sep).includes(".git")) {
+        return fail(
+          422,
+          "path_not_usable",
+          "this folder is inside the .git folder of a repository",
+        );
+      }
+      const target = join(parent, name);
+      try {
+        if ((await exists(target)) !== undefined) {
+          return fail(
+            409,
+            "path_exists",
+            `${name} already exists in this folder: choose another name`,
+          );
+        }
+      } catch (error) {
+        return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
+      }
+      const answer = await runGit(
+        [
+          "-c",
+          "protocol.ext.allow=never",
+          "-c",
+          "protocol.file.allow=never",
+          "clone",
+          "--quiet",
+          "--",
+          url,
+          name,
+        ],
+        parent,
+        options.cloneTimeoutMs ?? CLONE_TIMEOUT_MS,
+        // The node has no terminal: a prompt for a password or a host key would wait until the timeout.
+        {
+          GIT_TERMINAL_PROMPT: "0",
+          GCM_INTERACTIVE: "never",
+          ...(environment.GIT_SSH_COMMAND === undefined && environment.GIT_SSH === undefined
+            ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }
+            : {}),
+        },
+      );
+      if (answer.kind === "missing") {
+        return fail(422, "git_missing", "git is not on the PATH of the node; install git first");
+      }
+      if (answer.kind === "timeout") {
+        return fail(
+          504,
+          "clone_timeout",
+          "the clone took too long: clone it in a terminal, then open the folder",
+        );
+      }
+      if (answer.kind === "error") return fail(422, "clone_failed", "git could not be run");
+      if (answer.code !== 0) {
+        const failure = cloneFailure(answer.stderr);
+        return fail(422, failure.code, failure.message);
+      }
+      return { ok: true, path: await realOrSelf(target) };
     },
 
     async remove(id) {

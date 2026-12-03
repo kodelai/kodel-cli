@@ -167,6 +167,14 @@ export function notify(title: string, body: string): Promise<void> {
   return call<void>("notify", { title, body });
 }
 
+/**
+ * The system's folder chooser (`src-tauri/src/commands/pick_folder.rs`): the folder, or `null` when the person
+ * cancelled. Rejects with `PICK_INVALID` for an empty, too long or multi-line title, `PICK_FAILED` otherwise.
+ */
+export function pickFolder(title: string): Promise<{ path: string | null }> {
+  return call<{ path: string | null }>("pick_folder", { title });
+}
+
 /** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
 export function traySetWaiting(count: number): Promise<void> {
   return call<void>("tray_set_waiting", { count });

@@ -1,6 +1,7 @@
 /** @jsxImportSource preact */
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { AddProject } from "./add-project";
 import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
@@ -187,10 +188,11 @@ export function App() {
         </p>
       </div>
     ) : noProject ? (
-      <div class="pair">
-        <h1>No project yet</h1>
-        <p class="muted">
-          On the computer, run <code>kodel project add</code> in a project: the node serves it here.
+      <div class="ws-solo" id="no-project">
+        <h1>Add your first project</h1>
+        <AddProject />
+        <p class="ws-faint ws-solo-foot">
+          Or run <code>kodel project add</code> in a project on the node's computer.
         </p>
       </div>
     ) : (

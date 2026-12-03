@@ -39,6 +39,10 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects"),
     json("GET", "/v1/inbox"),
     stream("/v1/events"),
+    // Adding a project from the window: the node answers these to its socket only (`local_only`).
+    json("POST", "/v1/projects/check"),
+    json("POST", "/v1/projects/clone"),
+    json("POST", "/v1/projects"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
@@ -310,12 +314,10 @@ mod tests {
         Some((device, streams))
     }
 
-    /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts: engines, check, add, remove, serve, settings).
-    /// They are in the node's table, but the window's allow-list takes them in with TASK-WAMV.
+    /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts) the window does not make yet: it checks,
+    /// clones and adds a project, and takes the others in with TASK-WAMV.
     const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
         "GET /v1/engines",
-        "POST /v1/projects/check",
-        "POST /v1/projects",
         "DELETE /v1/projects/{id}",
         "POST /v1/projects/{id}/serve",
         "POST /v1/projects/{id}/settings",

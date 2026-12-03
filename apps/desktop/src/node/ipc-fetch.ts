@@ -8,7 +8,7 @@
  * `fetchEvents` reads it like any `fetch` body and keeps `Last-Event-ID` and the reconnect, so this file holds no
  * event logic of its own. Any other call is read whole (`node_fetch`).
  */
-import type { Fetch } from "@kodel-ai/node-client";
+import { type Fetch, WAIT_HEADER } from "@kodel-ai/node-client";
 import { Channel } from "@tauri-apps/api/core";
 import {
   type CommandError,
@@ -84,6 +84,8 @@ export function ipcFetch(bridge: Bridge = BRIDGE): Fetch {
     const path = `${url.pathname}${url.search}`;
     const method = (init.method ?? "GET").toUpperCase();
     const given = new Headers(init.headers);
+    const wait = Number(given.get(WAIT_HEADER) ?? "");
+    given.delete(WAIT_HEADER);
     const headers: HeaderPair[] = [...given.entries()];
     if (init.signal?.aborted) throw abortError();
     if ((given.get("accept") ?? "").includes("text/event-stream")) {
@@ -98,7 +100,13 @@ export function ipcFetch(bridge: Bridge = BRIDGE): Fetch {
     }
     const answer = await untilAborted(
       bridge
-        .nodeFetch({ method, path, headers, ...(body === undefined ? {} : { body }) })
+        .nodeFetch({
+          method,
+          path,
+          headers,
+          ...(body === undefined ? {} : { body }),
+          ...(Number.isInteger(wait) && wait > 0 ? { timeoutMs: wait } : {}),
+        })
         .catch((e: unknown) => {
           throw asTransportError(e);
         }),

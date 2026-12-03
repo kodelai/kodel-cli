@@ -76,6 +76,14 @@ export interface NodeClientOptions {
   EventSource?: EventSourceLike;
 }
 
+/**
+ * A request header a transport with a limit of its own (the desktop app's IPC) reads as how long to wait for the
+ * answer, in milliseconds, and does not send on; a browser sends it and the node ignores it.
+ */
+export const WAIT_HEADER = "x-kodel-wait-ms";
+/** A clone is given two minutes, a little more than the node lets git take. */
+const CLONE_WAIT_MS = 120_000;
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -114,7 +122,13 @@ export function createNodeClient(options: NodeClientOptions) {
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** `waitMs`: how long a transport that has a limit of its own waits for the answer (`WAIT_HEADER`). */
+  async function call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    waitMs?: number,
+  ): Promise<T> {
     const res = await doFetch(url(path), {
       method,
       // The cookie goes along only to the page's own origin; a token needs no cookie at all.
@@ -122,6 +136,7 @@ export function createNodeClient(options: NodeClientOptions) {
       headers: {
         ...authHeaders(),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(waitMs === undefined ? {} : { [WAIT_HEADER]: String(waitMs) }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -179,6 +194,17 @@ export function createNodeClient(options: NodeClientOptions) {
     /** What the folder is and what adding it would do; writes nothing. */
     checkProject: (path: string) =>
       call<{ check: ProjectCheck }>("POST", "/v1/projects/check", { path }).then((r) => r.check),
+    /**
+     * `git clone` of `url` into a new folder in `path` (`name`, or the repository's own name), on the node's machine;
+     * answers the folder, which is not registered yet: add it with `addProject`. It may take up to two minutes.
+     */
+    cloneProject: (url: string, path: string, name?: string) =>
+      call<{ path: string }>(
+        "POST",
+        "/v1/projects/clone",
+        { url, path, ...(name === undefined ? {} : { name }) },
+        CLONE_WAIT_MS,
+      ).then((r) => r.path),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
     addProject: (path: string, serve?: boolean, id?: string) =>
       call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(

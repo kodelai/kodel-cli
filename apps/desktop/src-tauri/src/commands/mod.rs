@@ -8,6 +8,7 @@ pub mod node_fetch;
 pub mod node_start;
 pub mod node_stream;
 pub mod notify;
+pub mod pick_folder;
 pub mod tray_set_waiting;
 
 use tauri::Runtime;
@@ -24,6 +25,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         cli_command::cli_command_status,
         cli_command::install_cli_command,
         notify::notify,
+        pick_folder::pick_folder,
         tray_set_waiting::tray_set_waiting,
     ]
 }

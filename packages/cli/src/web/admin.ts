@@ -24,6 +24,12 @@ export interface NodeAdmin {
     serve?: boolean;
     id?: string;
   }): Promise<AdminResult<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>>;
+  /** `git clone` of a repository into a new folder `name` in `path`; it registers nothing. */
+  clone(input: {
+    url: string;
+    path: string;
+    name?: string;
+  }): Promise<AdminResult<{ path: string }>>;
   remove(id: string): Promise<AdminResult<Record<never, never>>>;
   serve(id: string, on: boolean): Promise<AdminResult<{ project: ProjectView }>>;
   settings(

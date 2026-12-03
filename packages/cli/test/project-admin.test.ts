@@ -22,10 +22,13 @@ import type { BasicConfigOptions } from "../src/init/basic";
 import {
   type AdminFs,
   type AdminOptions,
+  cloneFailure,
+  cloneFolderName,
   createNodeAdmin,
   type GitRun,
   gitEnvironment,
   gitRunner,
+  repositoryUrlProblem,
   SETTINGS_TEMP_PREFIX,
   warningsOf,
 } from "../src/node/project-admin";
@@ -1096,5 +1099,120 @@ describe("add of a linked worktree", () => {
     expect(added).toMatchObject({ ok: false, status: 422, code: "not_project_root" });
     expect(await readdir(linked)).not.toContain(".kodel");
     expect((await readRegistry(base)).projects).toEqual([]);
+  });
+});
+
+describe("clone", () => {
+  /** A git that "clones" by making the folder it names last, and keeps what it was given. */
+  const cloningGit =
+    (seen: { args: string[]; cwd: string; env?: Record<string, string> }[]): GitRun =>
+    async (args, cwd, _timeout, env) => {
+      seen.push({ args, cwd, ...(env === undefined ? {} : { env }) });
+      if (args.includes("clone")) await mkdir(join(cwd, args[args.length - 1] ?? "x"));
+      return { kind: "exit", code: 0, stdout: "", stderr: "" };
+    };
+
+  test("clone_takes_only_a_network_address_git_reads_as_one", () => {
+    for (const ok of [
+      "https://github.com/owner/repo",
+      "https://github.com/owner/repo.git",
+      "http://git.local/a/b",
+      "ssh://git@github.com/owner/repo.git",
+      "git://host/repo",
+      "git@github.com:owner/repo.git",
+    ]) {
+      expect([ok, repositoryUrlProblem(ok)]).toEqual([ok, undefined]);
+    }
+    for (const bad of [
+      "",
+      "-uhttps://x/y",
+      "ext::sh -c touch% /tmp/pwned",
+      "file:///etc",
+      "/Users/me/repo",
+      "../repo",
+      "https://github.com/owner/repo\nx",
+      "https://host",
+      "https://github.com/a b",
+      `https://h/${"x".repeat(3000)}`,
+    ]) {
+      expect([bad, repositoryUrlProblem(bad) === undefined]).toEqual([bad, false]);
+    }
+  });
+
+  test("clone_names_the_folder_as_git_does", () => {
+    expect(cloneFolderName("https://github.com/owner/repo.git")).toBe("repo");
+    expect(cloneFolderName("git@github.com:owner/my-app.git")).toBe("my-app");
+    expect(cloneFolderName("https://github.com/owner/repo/")).toBe("repo");
+    expect(cloneFolderName("https://github.com/owner/.git")).toBeUndefined();
+  });
+
+  test("clone_runs_git_with_no_prompt_into_a_new_folder_and_registers_nothing", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+    });
+    expect(answer).toEqual({ ok: true, path: join(work, "repo") });
+    const call = seen.find((c) => c.args.includes("clone"));
+    expect(call?.cwd).toBe(work);
+    expect(call?.args.slice(-3)).toEqual(["--", "https://github.com/owner/repo.git", "repo"]);
+    expect(call?.args).toContain("protocol.ext.allow=never");
+    expect(call?.env).toMatchObject({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+    });
+    expect(await registryText()).toBe("");
+    const named = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+      name: "other",
+    });
+    expect(named).toEqual({ ok: true, path: join(work, "other") });
+  });
+
+  test("clone_refuses_before_git_runs", async () => {
+    await mkdir(join(work, "taken"));
+    await writeFile(join(work, "file"), "x");
+    const cases: [Record<string, unknown>, number, string][] = [
+      [{ url: "https://h/o/taken", path: work }, 409, "path_exists"],
+      [{ url: "file:///x/y", path: work }, 422, "bad_url"],
+      [{ url: "https://h/o/r", path: work, name: "../up" }, 422, "bad_name"],
+      [{ url: "https://h/o/r", path: "relative/dir" }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: join(work, "nope") }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: join(work, "file") }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: base }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r" }, 400, "bad_request"],
+    ];
+    for (const [input, status, code] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status, code }]);
+      expect([input, seen]).toEqual([input, []]);
+    }
+  });
+
+  test("clone_says_why_git_failed_in_its_own_words_never_the_address", async () => {
+    const secret = "https://user:ghp_SECRET123@github.com/o/r.git";
+    const failing =
+      (stderr: string): GitRun =>
+      async () => ({ kind: "exit", code: 128, stdout: "", stderr });
+    for (const [stderr, code] of [
+      [`fatal: Authentication failed for '${secret}'`, "clone_auth"],
+      ["git@github.com: Permission denied (publickey).", "clone_auth"],
+      [`fatal: repository '${secret}' not found`, "clone_not_found"],
+      ["fatal: unable to access 'x': Could not resolve host: github.com", "clone_unreachable"],
+      ["fatal: something else", "clone_failed"],
+    ] as const) {
+      const answer = await admin({ git: failing(stderr) }).clone({ url: secret, path: work });
+      expect([stderr, answer]).toMatchObject([stderr, { ok: false, status: 422, code }]);
+      expect(JSON.stringify(answer)).not.toContain("SECRET");
+      expect(cloneFailure(stderr).code).toBe(code);
+    }
+    const slow: GitRun = async () => ({ kind: "timeout" });
+    expect(await admin({ git: slow }).clone({ url: secret, path: work })).toMatchObject({
+      ok: false,
+      status: 504,
+      code: "clone_timeout",
+    });
   });
 });

@@ -60,3 +60,26 @@ test("clip counts characters, not UTF-16 units", () => {
   expect(clip("😀😀😀😀", 3)).toBe("😀😀…");
   expect(clean("a\r\nb\u0007", true)).toBe("a \nb");
 });
+
+test("pickFolder asks the pick_folder command and answers its folder, or nothing when cancelled", async () => {
+  const calls: unknown[] = [];
+  let answer: { path: string | null } = { path: "/Users/me/code/app" };
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args });
+    return answer;
+  });
+  const platform = desktopPlatform(() => undefined);
+  expect(await platform.pickFolder?.("Choose\nthe folder")).toBe("/Users/me/code/app");
+  expect(calls).toEqual([{ cmd: "pick_folder", args: { title: "Choose the folder" } }]);
+  answer = { path: null };
+  expect(await platform.pickFolder?.("Choose")).toBeUndefined();
+});
+
+test("a chooser that fails is warned about and answers nothing", async () => {
+  const warnings: string[] = [];
+  mockIPC(() => {
+    throw { code: "PICK_FAILED", message: "no display" };
+  });
+  expect(await desktopPlatform((m) => warnings.push(m)).pickFolder?.("Choose")).toBeUndefined();
+  expect(warnings).toEqual(["pickFolder: PICK_FAILED: no display"]);
+});

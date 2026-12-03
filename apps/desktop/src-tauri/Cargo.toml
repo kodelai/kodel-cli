@@ -34,6 +34,9 @@ http-body-util = "0.1.5"
 tauri-plugin-notification = "2.8.1"
 # The embedded WebDriver server for the end-to-end tests; only in builds with `--features e2e`.
 tauri-plugin-wdio-webdriver = { version = "1.5", optional = true }
+# The system's folder chooser, for adding a project. As with notifications, the window is granted none of its
+# permissions: only the app's own `pick_folder` command calls it. Apache-2.0 OR MIT (rfd under it: MIT).
+tauri-plugin-dialog = "2.8.4"
 
 # Whether the session has a tray (a StatusNotifierWatcher on D-Bus) before the window is hidden to it. Already
 # in the tree through the notification plugin.

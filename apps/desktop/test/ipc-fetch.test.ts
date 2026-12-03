@@ -249,3 +249,25 @@ test("node-client reads the node's stream over the IPC and reconnects with the l
     ["last-event-id", "1"],
   ]);
 });
+
+test("the wait a client asks for goes to node_fetch as its timeout, not to the node as a header", async () => {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    return { status: 200, headers: [], body: '{"ok":true,"path":"/Users/me/repo"}' };
+  });
+  const client = createNodeClient({
+    baseUrl: NODE_ORIGIN,
+    auth: { kind: "transport" },
+    fetch: ipcFetch(),
+  });
+  expect(await client.cloneProject("https://h/o/repo.git", "/Users/me")).toBe("/Users/me/repo");
+  const request = calls[0]?.args.request as {
+    path: string;
+    headers: [string, string][];
+    timeoutMs?: number;
+  };
+  expect(request.path).toBe("/v1/projects/clone");
+  expect(request.timeoutMs).toBe(120_000);
+  expect(request.headers.map(([name]) => name)).toEqual(["content-type"]);
+});

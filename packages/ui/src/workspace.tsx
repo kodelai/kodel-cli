@@ -6,6 +6,7 @@
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { AddProject } from "./add-project";
 import { usePlatform } from "./context";
 import { Home } from "./home";
 import { ManagerScreen } from "./manager";
@@ -98,6 +99,17 @@ function ProjectSwitch(props: {
               ) : null}
             </button>
           ))}
+          <button
+            type="button"
+            class="ws-projadd"
+            id="ws-project-add"
+            onClick={() => {
+              setOpen(false);
+              location.hash = "#/onboarding";
+            }}
+          >
+            <span class="ws-lbl">+ Add project</span>
+          </button>
         </div>
       ) : null}
     </div>
@@ -294,9 +306,12 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
       );
     case "onboarding":
       return (
-        <Soon id="ws-onboarding" title="Connect a project">
-          <p>Adding a project to the node comes here.</p>
-        </Soon>
+        <div class="ws-view" id="ws-onboarding">
+          <header class="ws-head" data-tauri-drag-region>
+            <h1>Add a project</h1>
+          </header>
+          <AddProject />
+        </div>
       );
   }
 }

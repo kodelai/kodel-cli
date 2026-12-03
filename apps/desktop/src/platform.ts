@@ -1,6 +1,6 @@
 // The desktop's `Platform` for the shared screens (`@kodel-ai/ui`): what they may ask of the app beyond the node.
 import type { Platform } from "@kodel-ai/ui";
-import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, notify } from "./bridge.ts";
+import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, notify, pickFolder } from "./bridge.ts";
 
 /** At most `max` characters (code points, as the Rust side counts them), ending in "…" when cut. */
 export function clip(text: string, max: number): string {
@@ -38,6 +38,15 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
       notify(title, body).catch((e: { code: string; message: string }) =>
         warn(`notify: ${e.code}: ${e.message}`),
       );
+    },
+    async pickFolder(title) {
+      try {
+        return (await pickFolder(clip(clean(title, false), NOTIFY_TITLE_MAX))).path ?? undefined;
+      } catch (e) {
+        const error = e as { code: string; message: string };
+        warn(`pickFolder: ${error.code}: ${error.message}`);
+        return undefined;
+      }
     },
     // `openInTerminal` is not offered yet, so the screens show no control for it.
   };

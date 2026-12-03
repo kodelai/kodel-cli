@@ -13,8 +13,8 @@
  * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
  * never local, and the marker is set by the server alone, never read from a header.
  *
- * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, adding and removing a
- * project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
+ * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, a clone, adding and
+ * removing a project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
  * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
@@ -330,6 +330,9 @@ const startWorkerBody = z.object({
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 
 const folderBody = z.object({ path: z.string() }).strict();
+const cloneBody = z
+  .object({ url: z.string(), path: z.string(), name: z.string().optional() })
+  .strict();
 const addBody = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
   .strict();
@@ -1166,6 +1169,8 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return "list engines";
     case "POST /v1/projects/check":
       return "check a folder";
+    case "POST /v1/projects/clone":
+      return "clone a repository";
     case "POST /v1/projects":
       return "add a project";
     case "DELETE /v1/projects/{id}":
@@ -1528,6 +1533,17 @@ export function createHandler(options: HandlerOptions): Handler {
           if (!body) return bad();
           const r = await admin.check(body.path);
           return r.ok ? done("checked a folder", { check: r.check }) : refused(r);
+        }
+        case "POST /v1/projects/clone": {
+          const body = parseStrict(cloneBody, request.body);
+          if (!body) return bad();
+          const r = await admin.clone({
+            url: body.url,
+            path: body.path,
+            ...(body.name === undefined ? {} : { name: body.name }),
+          });
+          // The line names neither the address nor the folder: an address may carry a secret.
+          return r.ok ? done("cloned a repository", { path: r.path }) : refused(r);
         }
         case "POST /v1/projects": {
           const body = parseStrict(addBody, request.body);

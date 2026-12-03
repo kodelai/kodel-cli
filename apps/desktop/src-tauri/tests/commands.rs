@@ -245,3 +245,40 @@ fn the_main_window_is_granted_none_of_the_notification_plugin() {
         );
     }
 }
+
+#[test]
+fn the_main_window_is_granted_none_of_the_dialog_plugin() {
+    let app = quiet_app();
+    for cmd in [
+        "plugin:dialog|open",
+        "plugin:dialog|save",
+        "plugin:dialog|message",
+        "plugin:dialog|ask",
+        "plugin:dialog|confirm",
+    ] {
+        let err = invoke_with(&app, "main", cmd, json!({ "options": {} })).expect_err("refused");
+        assert!(
+            err.as_str().unwrap_or_default().contains("not allowed"),
+            "{cmd}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_window_without_a_capability_cannot_pick_a_folder() {
+    let app = quiet_app();
+    let err =
+        invoke_with(&app, "other", "pick_folder", json!({ "title": "t" })).expect_err("refused");
+    assert!(
+        err.as_str().unwrap_or_default().contains("not allowed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn pick_folder_refuses_a_title_it_does_not_show() {
+    let app = quiet_app();
+    let err =
+        invoke_with(&app, "main", "pick_folder", json!({ "title": "a\nb" })).expect_err("refused");
+    assert_eq!(err["code"], "PICK_INVALID", "{err}");
+}

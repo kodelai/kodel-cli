@@ -85,6 +85,10 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       registry.set(id, input.serve === true);
       return { ok: true, project: view(id), init: { git: true, kodel: true } };
     },
+    clone: async (input) => {
+      writes.push(`clone ${input.name ?? "repo"}`);
+      return { ok: true, path: `${input.path}/${input.name ?? "repo"}` };
+    },
     remove: async (id) => {
       writes.push(`remove ${id}`);
       registry.delete(id);
@@ -167,6 +171,11 @@ function req(method: string, path: string, options: Call = {}): WebRequest {
 const SIX = [
   { method: "GET", path: "/v1/engines", body: undefined },
   { method: "POST", path: "/v1/projects/check", body: { path: "/Users/me/new-app" } },
+  {
+    method: "POST",
+    path: "/v1/projects/clone",
+    body: { url: "https://github.com/me/new-app.git", path: "/Users/me" },
+  },
   { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app", serve: true } },
   { method: "DELETE", path: "/v1/projects/a", body: undefined },
   { method: "POST", path: "/v1/projects/a/serve", body: { on: true } },
@@ -178,6 +187,7 @@ describe("onboard the routes", () => {
     const six = [
       "GET /v1/engines",
       "POST /v1/projects/check",
+      "POST /v1/projects/clone",
       "POST /v1/projects",
       "DELETE /v1/projects/{id}",
       "POST /v1/projects/{id}/serve",
@@ -204,6 +214,7 @@ describe("onboard the routes", () => {
     > = {
       "GET /v1/engines": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
       "POST /v1/projects/check": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      "POST /v1/projects/clone": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
       "POST /v1/projects": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
       // No body: Origin is asked as of any write, JSON is not.
       "DELETE /v1/projects/a": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 200 },
@@ -307,8 +318,12 @@ describe("onboard the routes", () => {
           has: refuse,
         },
       });
+      // The engines, a check and a clone read no registry.
       for (const call of SIX.filter(
-        (c) => c.path !== "/v1/engines" && c.path !== "/v1/projects/check",
+        (c) =>
+          c.path !== "/v1/engines" &&
+          c.path !== "/v1/projects/check" &&
+          c.path !== "/v1/projects/clone",
       )) {
         const answer = await broken.handler.handle(
           req(call.method, call.path, { body: call.body, local: true }),
@@ -379,6 +394,7 @@ describe("onboard who reaches the six", () => {
             {
               "GET /v1/engines": "list engines",
               "POST /v1/projects/check": "check a folder",
+              "POST /v1/projects/clone": "clone a repository",
               "POST /v1/projects": "add a project",
               "DELETE /v1/projects/a": "remove project a",
               "POST /v1/projects/a/serve": "turn serve for a",
@@ -514,6 +530,15 @@ describe("onboard what the calls answer and audit", () => {
         "local was refused: bad_request (check a folder)",
       ],
     ];
+    // A clone's line names neither the address, which may hold a secret, nor the folder.
+    const cloned = await n.handler.handle(
+      req("POST", "/v1/projects/clone", {
+        body: { url: "https://u:UNIQUE-MARK@h/o/r.git", path: marker, name: "r" },
+        local: true,
+      }),
+    );
+    expect(cloned.status).toBe(200);
+    expect(n.audit.splice(0)).toEqual(["local cloned a repository"]);
     for (const [r, line] of refusedOnes) {
       await n.handler.handle(r);
       expect(n.audit.splice(0)).toEqual([line]);

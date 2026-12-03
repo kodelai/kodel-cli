@@ -336,11 +336,11 @@ agent prints), and `event: node` with the projects when they change. `/v1/inbox`
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
 pairing code: those are a person's commands at a terminal. A project is added, removed, switched or set up only by
-the six calls below, and only from this machine.
+the seven calls below, and only from this machine.
 
 ### Projects of this machine (`local only`)
 
-The desktop app's first start walks from the node to its engines, to a project, to its settings. Six calls are for it;
+The desktop app's first start walks from the node to its engines, to a project, to its settings. Seven calls are for it;
 they are a person's commands like `kodel project add|rm|serve`, never an agent's (no MCP tool has them, and a token
 opens none of them). Each asks for a device like the paths above, and then for a **local call** (below): from any
 other place the answer is `403 local_only`.
@@ -349,6 +349,7 @@ other place the answer is `403 local_only`.
 | --- | --- | --- |
 | GET | `/v1/engines` | which of claude, codex and opencode the node can start |
 | POST | `/v1/projects/check` | looks at a folder and says what adding it would do; changes nothing |
+| POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
 | POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
@@ -374,6 +375,18 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   that cannot be used is `200` with `problem` and no `root`; no `path` is `400 bad_request`. It writes nothing:
   not a `.git`, not a `.kodel`, not the registry. Example for an empty folder:
   `{"ok":true,"check":{"path":"/Users/me/new-app","root":"/Users/me/new-app","git":false,"kodel":false,"pipelines":[],"init":{"git":true,"kodel":true,"storage":"home"}}}`.
+- **`POST /v1/projects/clone`** takes `{"url","path","name"?}` and answers `{"ok":true,"path"}`: the node runs
+  `git clone` of `url` into the new folder `name` (by default the last part of the address, without `.git`, as git
+  names it) inside the folder `path`, and registers nothing; the window adds the folder with the next call. Only a
+  network address is taken (`https://`, `http://`, `ssh://`, `git://`, or `user@host:path`): no local path, no
+  `file://`, no `ext::`. The node has no terminal, so git asks for nothing (`GIT_TERMINAL_PROMPT=0`, ssh in batch
+  mode): a repository that needs a sign-in is cloned only when git on this machine already has one (a credential
+  helper, a key in the SSH agent). It takes at most 110 seconds; a larger repository is cloned in a terminal and
+  opened as a folder. Codes: `bad_request` 400, `bad_url`, `bad_name`, `path_not_usable`, `git_missing`,
+  `clone_auth`, `clone_not_found`, `clone_unreachable` and `clone_failed` 422, `path_exists` 409, `clone_timeout`
+  504, `local_only` 403. A message is kodel's own words, never git's: git's text may hold the address, and an address
+  may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
+  folder.
 - **`POST /v1/projects`** takes `{"path","serve"?,"id"?}` and answers `{"ok":true,"project":<the project as in
   /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
@@ -406,7 +419,7 @@ at its own address"). The order of the checks is: the device (an unpaired call i
 project, so a paired phone gets `local_only` for an id that does not exist, too.
 
 - **A paired phone may not add a project.** A device that reaches the node over the network (Tailscale, a LAN, a
-  public address) sees the projects and decides gates as before, but each of the six calls answers `403 local_only`
+  public address) sees the projects and decides gates as before, but each of the seven calls answers `403 local_only`
   for it. The person adds a project at the machine: with the desktop app, with the page opened at `127.0.0.1`, or
   with `kodel project add`.
 - **Where onboarding works.** Over the socket always, also on a node started with `--url`. By TCP only on a node
@@ -414,7 +427,7 @@ project, so a paired phone gets `local_only` for an id that does not exist, too.
   there onboarding goes by the socket alone. A reverse proxy on this machine arrives from loopback but with
   forwarding headers, so it is refused.
 - **A known gap.** A TCP proxy that adds no forwarding header (`ssh -L`, a plain port forward) looks local to the
-  node: whoever is paired and reaches the node through it can make the six calls. A test pins this
+  node: whoever is paired and reaches the node through it can make the seven calls. A test pins this
   (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed. The socket does
   not depend on it; use `--url` to turn the TCP calls off, and do not forward the socket (`docs/daemon.md`).
 - Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
@@ -469,7 +482,7 @@ client of that socket (the desktop app, a script of yours) needs no pairing and 
 write is still JSON. Every path of the table above that asks for a device is open on it, the answers are the same
 and `GET /v1/projects/<project>/me` names the device `local`. `POST /v1/pair` and every MCP path answer 404 and
 401 there. What a client does over it is written as `local` in the audit, and in the history of the run. Whoever
-can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The six
+can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The seven
 calls of "Projects of this machine" are open on it, and it is the one way to them on a node started with `--url`.
 
 ## What protects it
