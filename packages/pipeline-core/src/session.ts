@@ -118,6 +118,11 @@ export interface SessionSdk {
   model?: string;
   /** The text of the first turn. */
   prompt: string;
+  /**
+   * What the person said in the first turn, when the prompt is more than that (a manager's rules and recap come first):
+   * the feed's `message.person` of that turn is this, not the prompt. Never stored beside the spec.
+   */
+  personText?: string;
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -130,7 +135,8 @@ export interface SessionSdk {
 
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
-  const { engine, permissions, model, prompt, session, resume, wake, ...rest } = sdk as Record<
+  const { engine, permissions, model, prompt, personText, session, resume, wake, ...rest } =
+    sdk as Record<
     string,
     unknown
   >;
@@ -144,6 +150,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     return "sdk.model is not valid";
   }
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
+  if (personText !== undefined && typeof personText !== "string") {
+    return "sdk.personText is not a string";
+  }
   for (const [key, id] of [
     ["session", session],
     ["resume", resume],

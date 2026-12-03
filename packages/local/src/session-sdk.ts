@@ -880,6 +880,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
     if (origin === "person") personSaid(text);
+    // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
+    else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
     out({ ...head(), type: "session.status", status: "working" });
     try {
       engine.send(text);
