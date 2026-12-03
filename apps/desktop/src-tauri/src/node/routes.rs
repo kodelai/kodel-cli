@@ -56,6 +56,14 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/interrupt"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/send"),
+    json("GET", "/v1/projects/{id}/workers"),
+    json("POST", "/v1/projects/{id}/workers"),
+    json("GET", "/v1/projects/{id}/workers/{wid}"),
+    stream("/v1/projects/{id}/workers/{wid}/events"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/send"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
+    json("GET", "/v1/projects/{id}/engines"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),
@@ -261,9 +269,11 @@ mod tests {
         };
         let p = constant("P");
         let r = constant("R").replace("${P}", &p);
+        let w = constant("W").replace("${P}", &p);
         let expand = |s: &str| {
             s.trim_matches(|c| c == '"' || c == '`')
                 .replace("${R}", &r)
+                .replace("${W}", &w)
                 .replace("${P}", &p)
         };
         let field = |line: &str, name: &str| -> Option<String> {

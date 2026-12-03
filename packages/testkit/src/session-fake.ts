@@ -192,6 +192,7 @@ export class FakeSessionAdapter implements SessionAdapter {
       .map(([id, e]) => ({
         id,
         ...(e.name !== undefined ? { name: e.name } : {}),
+        ...(e.spec.worker === undefined ? {} : { worker: e.spec.worker }),
         status: this.derive(e),
       }));
   }

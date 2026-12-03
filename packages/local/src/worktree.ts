@@ -102,6 +102,17 @@ async function isRepo(cwd: string): Promise<boolean> {
   }
 }
 
+/** The branch a worktree is on, or `(detached)` for a detached head. */
+export async function branchOf(cwd: string): Promise<string> {
+  try {
+    const { stdout } = await git(["symbolic-ref", "--short", "-q", "HEAD"], cwd);
+    const name = stdout.trim();
+    return name === "" ? "(detached)" : name;
+  } catch {
+    return "(detached)";
+  }
+}
+
 export class GitWorktreeProvider implements WorkdirProvider {
   constructor(
     private readonly root: string,
@@ -200,6 +211,27 @@ export class GitWorktreeProvider implements WorkdirProvider {
     } finally {
       await rm(hooks, { recursive: true, force: true });
     }
+  }
+
+  /**
+   * The directory of a session a person started by hand (no run). `shared`: the worktree of the one open run, when
+   * it is one `reusable` accepts (a linked worktree inside `worktree.dir`); nothing is made and `discard` leaves it be.
+   * Otherwise a worktree of its own, `kodel/<wid>` from the HEAD of the root. `undefined`: the feature is off or there
+   * is no git, so no directory can be given. Throws `WORKDIR_CREATE_FAILED` when one was due and could not be made.
+   */
+  async prepareSession(input: {
+    wid: string;
+    /** The workdir of the single open run of the task, when there is one. */
+    sharedWith?: string;
+  }): Promise<(Workdir & { shared: boolean; branch: string }) | undefined> {
+    if (this.config.mode === "off") return undefined;
+    if (!(await isRepo(this.root))) return undefined;
+    if (input.sharedWith !== undefined) {
+      const reused = await this.reusable(input.sharedWith);
+      if (reused) return { ...reused, shared: true, branch: await branchOf(reused.path) };
+    }
+    const made = await this.create(input.wid);
+    return { ...made, shared: false, branch: made.branch ?? `kodel/${input.wid}` };
   }
 
   private async rootIsDirty(): Promise<boolean> {

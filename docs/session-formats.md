@@ -222,6 +222,26 @@ matches. A session of another machine (a shared state folder) is listed but neve
 that reaches one stream in pieces with the other stream writing in between can escape it there. `stdout.txt` and
 `stderr.txt` hold each stream whole and are redacted whole.
 
+## The record of a session started by hand (`worker.json`)
+
+A session a person starts from the web page's Worker mode (`docs/web.md`) has no run. Its `session.json` is that of any sdk
+session, its name is `kx-<wid>`, and a file of its own, `worker.json`, says what it is about:
+`{"v":1,"task":"<key>","title":"…","branch":"kodel/<wid>","shared":false}` (`task` only when it has one). `title` is the
+first line of the first message, redacted before it is written; `branch` is the branch of its worktree when it started
+(`(detached)` for a detached head); `shared` says it works in the worktree of an open run, which it did not make. The path
+of the folder is the session's `cwd`. The file is written with the folder (in the temporary directory that is renamed in,
+beside `agent.json` and before `session.json`), so no session exists with one and not the other.
+
+It is a compatible addition and the `v` stays 1: the format is not released, and a build that does not know the file never
+reads it and derives the same status. Such a build does list the session, and its `kodel agent prune` removes the record of
+a stopped one, which leaves the worktree with nothing that points at it; this build's `prune` keeps the record while the
+folder is there. A `decode` ignores the fields of a known `v` it does not know, refuses a newer `v` with "upgrade kodel",
+and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v1/worker.json` (written by hand in the
+shape the holder writes; `scripts/take-session-fixtures.mjs` takes it from a real holder where the process table can be
+read). The holder is given the first message as `sdk.prompt` with `sdk.person_first: true`, which makes the turn the
+person's and shows the message in the feed (`message.person`); it is an input of the holder and is stored nowhere.
+`kodel agent start --resume` does not continue such a session.
+
 ## Terminal sessions (`mode: pty`)
 
 `kodel agent start [prompt]` (for a person) runs the coding agent of the `claude` profile in a terminal of its

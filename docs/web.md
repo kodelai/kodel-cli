@@ -176,6 +176,54 @@ Every string of the stream is redacted again with the project's rules before it 
 ("Engine: as the project says" uses the engine of the matching `serve` rule, else claude); an engine that was not
 offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/engines.md`).
 
+## A session of your own: the Worker mode (`worker: sdk`)
+
+A person can start a coding agent by hand, with no run, no pipeline and no gate: the page's **Worker** mode. It asks for a
+first message and, as it likes, a task, an engine and a branch (`same` or `own`); the agent works in a worktree and the page
+shows its stream, takes messages, interrupts a turn and stops it, as for the agent of a run. The session is the record
+`kx-<wid>` of `kodel agent ls` (`<wid>` is `w` and eight characters of `[0-9a-z]`, also the branch `kodel/<wid>` and the
+folder of its worktree), and it holds no place of the daemon: `serve.max_runs` and `serve.max_workers` count runs only, and
+the daemon neither starts nor wakes it. There is no ceiling on how many a person has alive.
+
+- **Which worktree.** With a task and `same`, the session works in the worktree of the task's one open run (even while
+  that run's own agent works: nothing here forbids it, and the two share files); two open runs refuse (`409
+  run_ambiguous`). With no task, with `own`, with no open run or when the run works in the project root, it gets a branch
+  and a worktree of its own, `kodel/<wid>`, from the same commit a run starts from. A project with no worktrees
+  (`worktree.mode: off`, or no git) refuses (`409 no_worktree`). A worktree the session made stays after it ends:
+  `kodel agent stop|rm` name its path, and say so when an open run works in it; `kodel agent prune` leaves the record of a
+  session that has a worktree of its own while the folder is there (the record is what points at it); a person removes
+  the folder (`git worktree remove`). Stopping, `rm` and `prune` never remove the worktree of a run.
+- **Its tools.** The agent has what the worker role has (`docs/mcp-roles.md`) and the deny rules of its engine, as every
+  background agent: no tool decides for the person, and `kodel gate`, `ack`, `seal` and the other commands of a person
+  refuse inside its session. It may call `pipeline_start`; a run it starts is not watched by it (nobody wakes the session
+  after a gate). It is never woken: it has no run to watch. A request of the engine for a permission it was not given is
+  refused (as for every `worker: sdk` agent), so it cannot ask the person at the page yet. A session lives 7 days at most.
+- **The engine's settings.** They come from the working copy of `.kodel/config.yaml` (`worker: sdk` for the engine), not
+  only as committed. When the block of the chosen engine is not the committed one (it differs, git does not track the
+  file, the committed one cannot be read), `POST /workers` answers `step: "confirm"` with what differs, key by key as
+  `kodel agent start` prints it (the value of `env` is never shown), and starts only when the same request comes back with
+  the `flow`. The agent starts with exactly the block that was compared; if the file changed in between, the page is asked
+  again. A working copy that does not load is a refusal. The daemon, the TUI's `s` and the Start button of a task still
+  take the block only as committed.
+- **A repeat.** A `request_id` (at most 64 characters) makes a repeat of a request return the same session, also while it
+  starts; the same id with another request is `409 request_id_reused`. A confirmation step and a failed start do not take
+  the id. It is kept in memory for ten minutes: after the node restarts a repeat starts another session.
+
+| Route (a paired device only) | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/workers` | `{"ok":true,"workers":[WorkerView]}`: the live sessions, then the last twenty that ended |
+| `POST /v1/projects/<project>/workers` `{text, task?, engine?, branch?, flow?, request_id?}` | `{"ok":true,"worker":WorkerView}`, or `{"ok":true,"step":"confirm","flow","diffs":[EngineDiff]}`; `400 bad_request`; `404 not_found` (the task); `409 run_ambiguous`, `no_worktree`, `refused`, `flow_stale`, `request_id_reused`; `403 read_only` |
+| `GET /v1/projects/<project>/workers/<wid>` | `{"ok":true,"worker"}`; `404 not_found` for an unknown one and for a session of a run |
+| `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
+| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` |
+| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
+
+`WorkerView` is the agent's view (`id` is the record, `name` is `kx-<wid>`) with `wid`, `task`, `title` (the first line of
+the first message, redacted, 80 characters), `branch` (read at the start and kept in the record), `shared`, `started_at`
+and `last_at`. `/v1/events` sends `event: workers` with `{"project","workers"}` when the list or the state of a session
+changes, not when an agent prints. The log keeps who started, stopped or wrote to which session and how long the message
+was, never the words. **A message to the agent is a way to run commands on this machine**, as for the agent of a run.
+
 ## Asking the agent about a run
 
 Off by default. Started with
@@ -271,10 +319,13 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
-`event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+`event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
+agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
 pairing code: those are a person's commands at a terminal. A project is added, removed, switched or set up only by

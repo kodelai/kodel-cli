@@ -246,7 +246,8 @@ describe("lsok the handler on the local socket", () => {
     }
     expect(compared).toBeGreaterThanOrEqual(24);
     // Nothing the socket reaches is a route of the table that a device may not call.
-    expect(STREAM_ROUTES.size).toBe(2);
+    // The streams: events, a run's agent and a session started by hand.
+    expect(STREAM_ROUTES.size).toBe(3);
   });
 
   test("lsok_write_needs_json_ignores_origin", async () => {

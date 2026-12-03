@@ -23,6 +23,7 @@ import type {
   SessionAdapter,
   SessionListEntry,
   SessionState,
+  SessionWorker,
   Started,
   StopAsker,
   StopVia,
@@ -55,6 +56,7 @@ import {
   type PreflightResult,
   type ResumeInput,
   type StartInput,
+  type StartSessionInput,
   WORKER_TERMINAL_TIMEOUT_MS,
   WORKER_TIMEOUT_MS,
   type WorkerLauncher,
@@ -62,6 +64,7 @@ import {
   type WorkerStatus,
   workerNameOf,
   workerRunOf,
+  workerSessionNameOf,
 } from "./worker-launcher";
 
 /** How long a read of the records (a child of this process) may take. */
@@ -540,7 +543,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
 
   const launch = async (input: {
     profile: AgentProfile;
-    runId: string;
+    /** The run the agent works; none for a session a person started by hand (it is watched by no one: no wake). */
+    runId?: string;
     name: string;
     workdir: string;
     prompt: string;
@@ -550,6 +554,9 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     /** A new conversation (with the id the launcher chose, or none for an engine that names its own), or one to continue. */
     conversation: { sessionId?: string } | { resume: string; resumes: string };
     startedBy?: Started;
+    /** The prompt is a person's own message (a session started by hand). */
+    personFirst?: boolean;
+    worker?: SessionWorker;
   }) => {
     const { profile: p, mechanism, settings, allowed, conversation } = input;
     const refused = cannotRun(p, mechanism);
@@ -581,12 +588,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const env = p.env(deps.environment);
-    await deps.adapter.start({
+    const started = await deps.adapter.start({
       argv,
       cwd: input.workdir,
       name: input.name,
       origin: "cli",
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+      ...(input.worker === undefined ? {} : { worker: input.worker }),
       // A worker that stays alive at a wait lives as long as its wait may last.
       timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
       inheritEnv: false,
@@ -609,10 +617,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                 : "resume" in conversation
                   ? { resume: id }
                   : { session: id }),
-              wake: {
-                argv: workerWatchArgv(server, input.runId),
-                env: workerWatchEnv(env, stateDir),
-              },
+              ...(input.personFirst === true ? { person_first: true } : {}),
+              // A session with no run watches nothing: no one is told of a decision.
+              ...(input.runId === undefined
+                ? {}
+                : {
+                    wake: {
+                      argv: workerWatchArgv(server, input.runId),
+                      env: workerWatchEnv(env, stateDir),
+                    },
+                  }),
             },
           }
         : {}),
@@ -624,7 +638,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
       },
     });
-    return { name: input.name };
+    return { name: input.name, id: started.id };
   };
 
   const start = async (input: StartInput) => {
@@ -700,6 +714,52 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       settings: found.settings,
       allowed,
       conversation: { resume: latest.sessionId, resumes: latest.id },
+    });
+  };
+
+  /**
+   * The agent of a session a person asked for by hand (the web UI's Worker mode): no run, so no wake and no watcher.
+   * Its settings are the ones the caller compared with the commit and had confirmed, and nothing here reads the file
+   * again. The checks are the ones the agent of a run meets (the platform, the program on PATH, the engine's login,
+   * a redaction rule with a function), and a refusal is thrown before anything is spawned.
+   */
+  const startSession = async (input: StartSessionInput): Promise<{ id: string; name: string }> => {
+    if (deps.platform === "win32") throw new Error("agents are not supported on Windows yet");
+    const p = chosenProfile(input.engine);
+    // Asked now, as for a run: a config whose `mcp` block does not resolve gives the agent no kodel server at all.
+    const allowed = p.allowlist(await served());
+    const mechanism = workerMechanismOf(input.settings);
+    if (mechanism !== "sdk") {
+      throw new Error(`${p.name} is not set to worker: sdk in the engines block of the config`);
+    }
+    const refused = cannotRun(p, mechanism);
+    if (refused !== undefined) throw new Error(refused);
+    if (deps.rules.some((rule) => rule.replace !== undefined)) {
+      throw new Error("a project redaction rule cannot be given to a background agent");
+    }
+    const program = workerProgramOf(p, input.settings, mechanism);
+    if (!program.includes("/") && (await deps.which(program)) === undefined) {
+      throw new Error(`${program} was not found on PATH`);
+    }
+    const auth = await p.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
+    if (auth.known && !auth.loggedIn) {
+      throw new Error(`${p.name} is not signed in (${p.auth.status}): run ${p.auth.login}`);
+    }
+    return launch({
+      profile: p,
+      name: workerSessionNameOf(input.wid),
+      workdir: input.workdir,
+      prompt: input.text,
+      mechanism,
+      settings: input.settings,
+      allowed,
+      conversation:
+        p.namesConversation === true
+          ? {}
+          : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
+      startedBy: { by: "person", via: "web" },
+      personFirst: true,
+      worker: input.worker,
     });
   };
 
@@ -840,6 +900,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     preflight,
     start,
     resume,
+    startSession,
     statuses,
     progress,
     async logs(runId, bytes) {

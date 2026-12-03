@@ -18,6 +18,7 @@
  * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
+import { createHash } from "node:crypto";
 import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 import {
   type DecidedVia,
@@ -65,6 +66,7 @@ import {
   SCOPE,
   STREAM_ROUTES,
 } from "./scope";
+import type { WorkerSessions } from "./workers";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -161,6 +163,11 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
+   * the demo, on Windows and where the server starts nothing.
+   */
+  workers?: WorkerSessions;
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -294,6 +301,17 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+const startWorkerBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT),
+  task: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/)
+    .optional(),
+  engine: z.string().min(1).max(100).optional(),
+  branch: z.enum(["same", "own"]).optional(),
+  flow: z.number().int().min(1).optional(),
+  request_id: z.string().min(1).max(64).optional(),
+});
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 
@@ -515,8 +533,21 @@ function projectRoutes(
         engines?: string[];
         at: number;
       }
-    | { kind: "stop"; device: string; runId: string; at: number };
+    | { kind: "stop"; device: string; runId: string; at: number }
+    | {
+        /** The settings of a session started by hand that the person was shown: only that very block is started. */
+        kind: "worker";
+        device: string;
+        hash: string;
+        fingerprint: string;
+        at: number;
+      };
   const actions = new Map<number, Action>();
+  /** The starts of sessions by hand that a `request_id` names, for ten minutes: a repeat gets the same answer. */
+  const requested = new Map<
+    string,
+    { hash: string; at: number; answer: Promise<{ response: WebResponse; started: boolean }> }
+  >();
   let nextFlow = 1;
   const remember = (flow: number, action: Action) => {
     actions.set(flow, action);
@@ -536,6 +567,114 @@ function projectRoutes(
         };
   const redactStop = (r: ManualStopResult): ManualStopResult =>
     r.status === "stopped" ? { ...r, note: redact(r.note) } : { ...r, reason: redact(r.reason) };
+
+  const startWorker = async (request: WebRequest, device: Device): Promise<WebResponse> => {
+    const workers = api.workers;
+    if (!workers) return fail(403, "read_only", "Sessions cannot be started here.");
+    const body = parse(startWorkerBody, request.body);
+    if (!body) {
+      return fail(
+        400,
+        "bad_request",
+        `The request is not understood (the message is at most ${AGENT_TEXT_LIMIT} characters).`,
+      );
+    }
+    if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+    const input = {
+      text: body.text,
+      ...(body.task === undefined ? {} : { task: body.task }),
+      ...(body.engine === undefined ? {} : { engine: body.engine }),
+      branch: body.branch ?? ("own" as const),
+    };
+    // What was asked for, without the `flow` that confirms it and the id that repeats it.
+    const hash = createHash("sha256")
+      .update(JSON.stringify([input.text, input.task ?? null, input.engine ?? null, input.branch]))
+      .digest("hex");
+    const stale = () =>
+      fail(409, "flow_stale", "Nothing was asked for this start, or it is too old; look again.");
+
+    const attempt = async (): Promise<{ response: WebResponse; started: boolean }> => {
+      const checked = await workers.check(input);
+      if (!checked.ok) {
+        const status =
+          checked.code === "bad_request" ? 400 : checked.code === "not_found" ? 404 : 409;
+        return { response: fail(status, checked.code, redact(checked.message)), started: false };
+      }
+      const confirm = (): { response: WebResponse; started: boolean } => {
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "worker",
+          device: device.id,
+          hash,
+          fingerprint: checked.fingerprint,
+          at: clock(),
+        });
+        return {
+          response: json(200, {
+            ok: true,
+            step: "confirm",
+            flow,
+            diffs: redactAll(checked.diffs, redact),
+          }),
+          started: false,
+        };
+      };
+      if (body.flow !== undefined) {
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "worker" ||
+          asked.device !== device.id ||
+          asked.hash !== hash ||
+          clock() - asked.at > 30 * 60_000
+        ) {
+          return { response: stale(), started: false };
+        }
+        // The settings changed since they were shown: what was shown is not what would start.
+        if (asked.fingerprint !== checked.fingerprint) return confirm();
+      } else if (checked.diffs.length > 0) {
+        return confirm();
+      }
+      const result = await workers.start(input, checked);
+      if (!result.ok) {
+        audit(`device ${device.id} tried to start a session by hand: refused (${result.code})`);
+        const status = result.code === "not_found" ? 404 : 409;
+        return { response: fail(status, result.code, redact(result.message)), started: false };
+      }
+      // The words stay out of the log: who, which session, for which task, and how long.
+      audit(
+        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters)`,
+      );
+      return {
+        response: json(200, { ok: true, worker: redactAll(result.worker, redact) }),
+        started: true,
+      };
+    };
+
+    if (body.request_id === undefined) return (await attempt()).response;
+    const key = `${device.id}\u0000${body.request_id}`;
+    const now = clock();
+    for (const [k, v] of requested) if (now - v.at > 10 * 60_000) requested.delete(k);
+    const prior = requested.get(key);
+    if (prior !== undefined) {
+      if (prior.hash !== hash) {
+        return fail(409, "request_id_reused", "This request id was used with another request.");
+      }
+      return (await prior.answer).response;
+    }
+    // Registered before anything is awaited: a repeat that comes while the start goes joins it.
+    const answer = attempt();
+    requested.set(key, { hash, at: now, answer });
+    try {
+      const done = await answer;
+      // A confirmation and a failed start do not take the id: the person may ask again.
+      if (!done.started) requested.delete(key);
+      return done.response;
+    } catch (error) {
+      requested.delete(key);
+      throw error;
+    }
+  };
 
   const tasksOff = () => fail(404, "tasks_off", "This server reads no tasks.");
 
@@ -608,6 +747,7 @@ function projectRoutes(
   return async (key, request, device, params) => {
     const runId = params.run ?? "";
     const taskKey = params.key ?? "";
+    const wid = params.wid ?? "";
     switch (key) {
       case "GET /v1/projects/{id}/me":
         return json(200, {
@@ -625,6 +765,7 @@ function projectRoutes(
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
+          canWorkers: api.workers !== undefined,
         });
       case "GET /v1/projects/{id}/runs": {
         const loaded = await api.sessions();
@@ -829,6 +970,60 @@ function projectRoutes(
           `${whoOf(device)} sent a message to the agent of ${runId} (${body.text.length} characters)`,
         );
         return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workers": {
+        if (!api.workers) return fail(403, "read_only", "Sessions cannot be listed here.");
+        return json(200, { ok: true, workers: redactAll(await api.workers.list(), redact) });
+      }
+      case "POST /v1/projects/{id}/workers":
+        return await startWorker(request, device);
+      case "GET /v1/projects/{id}/workers/{wid}": {
+        const found = api.workers ? await api.workers.get(wid) : undefined;
+        return found
+          ? json(200, { ok: true, worker: redactAll(found, redact) })
+          : fail(404, "not_found", "There is no such session.");
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/send": {
+        if (!api.workers) return fail(403, "read_only", "Messages cannot be sent here.");
+        const body = parse(agentSendBody, request.body);
+        if (!body) {
+          return fail(
+            400,
+            "bad_request",
+            `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
+          );
+        }
+        if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+        const done = await api.workers.send(wid, body.text);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(
+          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters)`,
+        );
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/interrupt": {
+        if (!api.workers) return fail(403, "read_only", "The session cannot be interrupted here.");
+        const done = await api.workers.interrupt(wid);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} interrupted the session ${wid}`);
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/stop": {
+        if (!api.workers) return fail(403, "read_only", "The session cannot be stopped here.");
+        const done = await api.workers.stop(wid);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} stopped the session ${wid}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/engines": {
+        if (!api.workers) return fail(403, "read_only", "Sessions cannot be started here.");
+        const found = await api.workers.engines();
+        return found.ok
+          ? json(200, { ok: true, engines: found.engines })
+          : fail(409, "refused", redact(found.reason));
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/check": {
         if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
