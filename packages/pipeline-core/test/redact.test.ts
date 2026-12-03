@@ -119,14 +119,6 @@ describe("redactText: assignments, URLs and headers", () => {
 
 describe("redactText: stays fast on hostile input", () => {
   // Text from the agent is scanned in the server's own process; a quadratic rule froze it.
-  test("a long run of name characters is scanned in linear time", () => {
-    for (const text of ["a".repeat(200_000), "a-".repeat(100_000), `${"token".repeat(40_000)} x`]) {
-      const started = performance.now();
-      redactText(text);
-      expect(performance.now() - started).toBeLessThan(1_500);
-    }
-  });
-
   const fill = (unit: string, size: number): string =>
     unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
   const timed = (work: () => void): number => {
@@ -134,6 +126,20 @@ describe("redactText: stays fast on hostile input", () => {
     work();
     return performance.now() - began;
   };
+
+  // A bound on the time alone fails on a busy runner; the growth with the size of the text does not depend on it.
+  test("a long run of name characters is scanned in linear time", () => {
+    for (const make of [
+      (n: number) => "a".repeat(n),
+      (n: number) => fill("a-", n),
+      (n: number) => `${fill("token", n)} x`,
+    ]) {
+      const small = timed(() => redactText(make(25_000)));
+      const large = timed(() => redactText(make(200_000)));
+      // eight times the text: eight times the time when linear, sixty-four when quadratic
+      expect(large, `${small} ms for 25 000 characters`).toBeLessThan(24 * Math.max(small, 10));
+    }
+  }, 120_000);
   for (const [name, make] of [
     ["private key headers with no footer", (n: number) => fill("-----BEGIN PRIVATE KEY-----\n", n)],
     ["first parts of a token in one word", (n: number) => fill("-eyJaaaaaaaa", n)],
