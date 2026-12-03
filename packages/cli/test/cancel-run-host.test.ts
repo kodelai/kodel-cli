@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, META_VERSION } from "@kodel-ai/local";
 import { type CancelPorts, cancelRun } from "../src/cancel-run";
+import { commitGateDecision, prepareGateDecision } from "../src/gate-decision";
 
 const PIPELINE = [
   "name: demo",
@@ -113,5 +114,45 @@ describe("tne3n cancelRun over a real host", () => {
     const answer = await cancelRun(ports(calls), { runId: run.runId, reason: "not needed" });
     expect(answer).toMatchObject({ ok: true, status: "canceled", noop: false });
     expect(calls).toEqual([`finish ${run.runId}`]);
+  });
+
+  test("lsok_source_is_in_history", async () => {
+    const journalOf = async (runId: string) =>
+      (await readFile(join(dir, ".kodel", "runs", runId, "journal.jsonl"), "utf8"))
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    // A cancel over the node's socket: `run_finished` says so, and names no agent.
+    const local = await host().start({ pipeline: "demo", task: "t", restart: false });
+    const over = await cancelRun(ports([]), {
+      runId: local.run.runId,
+      reason: "a duplicate",
+      source: "local",
+    });
+    expect(over).toMatchObject({ ok: true, status: "canceled" });
+    const finished = (await journalOf(local.run.runId)).find((r) => r.event === "run_finished");
+    expect(finished).toMatchObject({ status: "canceled", decided_via: "local" });
+    expect(finished).not.toHaveProperty("decided_by");
+    // The same cancel from a terminal or a paired device carries no mark.
+    const plain = await host().start({ pipeline: "demo", task: "u", restart: false });
+    await cancelRun(ports([]), { runId: plain.run.runId, reason: "a duplicate" });
+    const plainFinished = (await journalOf(plain.run.runId)).find(
+      (r) => r.event === "run_finished",
+    );
+    expect(plainFinished).not.toHaveProperty("decided_via");
+    // A gate decided over the socket, through the shared commit of the commands and the screen.
+    const gated = await host().start({ pipeline: "demo", task: "v", restart: false });
+    const run = await host().open(gated.run.runId);
+    if (!run) throw new Error("the run does not open");
+    expect(
+      (await run.completeStep("write", 1, "done", undefined, { name: "a", version: "1" })).ok,
+    ).toBe(true);
+    await run.settle();
+    const prepared = await prepareGateDecision(run, { decision: "approve", node: "approve" });
+    const decided = await commitGateDecision(run, prepared, undefined, { source: "local" });
+    expect(decided.ok).toBe(true);
+    const gate = (await journalOf(gated.run.runId)).find((r) => r.event === "gate_decided");
+    expect(gate).toMatchObject({ decision: "approved", decided_via: "local" });
+    expect(gate).not.toHaveProperty("decided_by");
   });
 });

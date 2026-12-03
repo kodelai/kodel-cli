@@ -1326,7 +1326,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           capabilities: adapter.capabilities,
         });
         started = true;
-        if (sdk.prompt !== "") beginTurn(sdk.prompt, "start");
+        if (sdk.prompt !== "")
+          beginTurn(sdk.prompt, sdk.person_first === true ? "person" : "start");
         else {
           const next = queue.shift();
           if (next !== undefined) beginTurn(next, "person");

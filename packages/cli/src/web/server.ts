@@ -18,6 +18,7 @@ import {
   MAX_BODY,
   projectViews,
   redactAll,
+  type ServedProject,
   type WebRequest,
 } from "./handler";
 import { createMcpEndpoint, createMcpGate, type McpEndpoint } from "./mcp-http";
@@ -48,6 +49,11 @@ export interface WebServerOptions {
 
 export interface WebServer {
   server: Server;
+  /**
+   * The server of the node's unix socket: the same answers, with every request marked `local` (`handler.ts`). It
+   * listens only where the caller makes it (`bindNodeSocket`); closed with the main one.
+   */
+  localServer: Server;
   /** A project was rebuilt or removed: its MCP sessions end once their calls are answered, its streams close. */
   retireProject(id: string, drainMs: number): Promise<void>;
   /** Tells the pages that listen that a project's state changed (`event: node`). */
@@ -107,15 +113,21 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const { handler, source } = options;
   const pollMs = options.pollMs ?? 2_000;
   const keepAliveMs = options.keepAliveMs ?? 25_000;
-  /** Each open stream of the node's events, with the headers that opened it: the device is checked again at every tick. */
-  const streams = new Map<ServerResponse, WebRequest["headers"]>();
-  /** Each open stream of a run's agent, with the headers that opened it and its project. */
+  /** Each open stream of the node's events, with the headers that opened it and whether it came by the socket: the device is checked again at every tick. */
+  const streams = new Map<ServerResponse, { headers: WebRequest["headers"]; local: boolean }>();
+  /** Each open stream of a run's agent, with the headers that opened it, its door and its project. */
   const agentStreams = new Map<
     ServerResponse,
-    { headers: WebRequest["headers"]; stream: AgentStream; project: string }
+    { headers: WebRequest["headers"]; local: boolean; stream: AgentStream; project: string }
   >();
   /** The last list of runs each project's pages were sent, as sent. */
   const last = new Map<string, string>();
+  /**
+   * The sessions started by hand, by project: what was last sent, and the text of what changed last. A change is the
+   * list or the state of a session; its output and the time of its last message are not (they would be a change every
+   * moment), so `last_at` is left out of what is compared and a page reads the stream for the rest.
+   */
+  const lastWorkers = new Map<string, { key: string; text: string }>();
   let lastNode: string | undefined;
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
@@ -143,8 +155,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
     polling = true;
     try {
       // A device revoked, or signed out, while its page listens is cut off at the next tick.
-      for (const [res, headers] of [...streams]) {
-        const still = await handler.authenticate(headers).catch(() => undefined);
+      for (const [res, open] of [...streams]) {
+        const still = await handler.authenticate(open.headers, open.local).catch(() => undefined);
         if (!still) {
           streams.delete(res);
           res.end();
@@ -176,9 +188,25 @@ export function startWebServer(options: WebServerOptions): WebServer {
         } catch {
           // A failed read is tried again at the next tick; the pages keep what they have.
         }
+        const workers = project.api.workers;
+        if (workers === undefined) continue;
+        try {
+          const found = await workers.list();
+          const key = JSON.stringify(found.map(({ last_at: _at, ...rest }) => rest));
+          if (key !== lastWorkers.get(view.id)?.key) {
+            const text = JSON.stringify(
+              redactAll({ project: view.id, workers: found }, project.redact),
+            );
+            lastWorkers.set(view.id, { key, text });
+            broadcast("workers", text);
+          }
+        } catch {
+          // The same: the next tick reads the sessions again.
+        }
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
+      for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
@@ -215,7 +243,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     for (const [res, open] of [...agentStreams]) {
       // A device revoked while its page reads the agent is cut off here, as on the node's stream.
       void handler
-        .authenticate(open.headers)
+        .authenticate(open.headers, open.local)
         .catch(() => undefined)
         .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
     }
@@ -223,28 +251,33 @@ export function startWebServer(options: WebServerOptions): WebServer {
   timer.unref?.();
   ping.unref?.();
 
-  const requestOf = (req: IncomingMessage, url: URL): WebRequest => ({
+  // On the socket there is no peer address and no header that means anything: the request is `local` because of
+  // the server it came in at, and nothing a client sends can make a TCP request local. A TCP request carries its raw
+  // peer besides the forwarded address: the rule of a local call (`handler.ts`) believes no forwarded one.
+  const requestOf = (req: IncomingMessage, url: URL, local: boolean): WebRequest => ({
     method: req.method ?? "GET",
     path: url.pathname,
     query: url.searchParams,
     headers: headersOf(req),
-    ip: clientAddress(req),
+    ip: local ? "" : clientAddress(req),
+    ...(local ? { local: true as const } : { peer: req.socket.remoteAddress ?? "" }),
   });
 
-  const events = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
-    const passed = await handler.gate(requestOf(req, url));
+  const events = async (req: IncomingMessage, res: ServerResponse, url: URL, local: boolean) => {
+    const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
       return;
     }
     res.writeHead(200, STREAM_HEADERS);
     res.write("retry: 3000\n\n");
-    streams.set(res, headersOf(req));
+    streams.set(res, { headers: headersOf(req), local });
     req.on("close", () => streams.delete(res));
     lastNode ??= nodeText();
     send(res, "node", lastNode);
     for (const text of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
+    for (const { text } of lastWorkers.values()) send(res, "workers", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();
   };
 
@@ -253,8 +286,52 @@ export function startWebServer(options: WebServerOptions): WebServer {
    * `from=<session>:<seq>`), every event with `id: <session>:<seq>`; the engine's native channel only with
    * `native=1`. A paired device only: a token of the MCP endpoint is no device.
    */
-  const agentEvents = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
-    const passed = await handler.gate(requestOf(req, url));
+  const agentEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    await agentStream(req, res, url, local, (project, params, from, native) =>
+      project.api.agentEvents
+        ? project.api.agentEvents(params.run ?? "", {
+            ...(from === undefined ? {} : { from }),
+            native,
+          })
+        : Promise.resolve(undefined),
+    );
+  };
+
+  /** The stream of a session started by hand: the same frames, found by its `wid`. */
+  const workerEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    await agentStream(req, res, url, local, (project, params, from, native) =>
+      project.api.workers
+        ? project.api.workers.events(params.wid ?? "", {
+            ...(from === undefined ? {} : { from }),
+            native,
+          })
+        : Promise.resolve(undefined),
+    );
+  };
+
+  const agentStream = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+    open: (
+      project: ServedProject,
+      params: Record<string, string>,
+      from: ReturnType<typeof parseCursor>,
+      native: boolean,
+    ) => Promise<AgentStream | undefined>,
+  ) => {
+    const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
       return;
@@ -264,23 +341,27 @@ export function startWebServer(options: WebServerOptions): WebServer {
       refuse(res, 404, "unknown_project", "No project is served under this id.");
       return;
     }
-    const runId = params.run ?? "";
     const headers = headersOf(req);
     const query = url.searchParams;
     const native = query.get("native") === "1";
     const from = parseCursor(headers["last-event-id"]) ?? parseCursor(query.get("from"));
-    const { api, redact } = project;
-    const stream = api.agentEvents
-      ? await api.agentEvents(runId, { ...(from === undefined ? {} : { from }), native })
-      : undefined;
+    const { redact } = project;
+    const stream = await open(project, params, from, native);
     if (stream === undefined) {
-      refuse(res, 404, "no_agent", "This run has no agent driven over its engine's protocol.");
+      refuse(
+        res,
+        404,
+        params.wid === undefined ? "no_agent" : "not_found",
+        params.wid === undefined
+          ? "This run has no agent driven over its engine's protocol."
+          : "There is no such session.",
+      );
       return;
     }
     res.writeHead(200, STREAM_HEADERS);
     res.write("retry: 3000\n\n");
     res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.agent, redact))}\n\n`);
-    agentStreams.set(res, { headers, stream, project: project.id });
+    agentStreams.set(res, { headers, local, stream, project: project.id });
     req.on("close", () => endAgent(res));
     const session = stream.agent.id;
     stream.onEvent((event) => {
@@ -297,8 +378,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
   };
 
   /** The stream of a conversation with a manager: every session of its chain in order, `id: <session>:<seq>`. */
-  const managerEvents = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
-    const passed = await handler.gate(requestOf(req, url));
+  const managerEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
       return;
@@ -391,7 +477,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     await endpointOf(id, project.mcp).handle(req, res, token);
   };
 
-  const server = createServer((req, res) => {
+  const listener = (local: boolean) => (req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
       if (closing) {
         refuse(res, 503, "stopping", "The node is stopping.");
@@ -400,19 +486,28 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const url = new URL(req.url ?? "/", "http://local");
       const match = matchRoute(req.method ?? "GET", url.pathname);
       if (match.found && isMcpRoute(match.key)) {
+        if (local) {
+          // The manager's endpoint takes a token and the socket takes none: closed here, with the endpoint on or off.
+          refuse(res, 401, "not_paired", "A token is not taken on the local socket.");
+          return;
+        }
         await mcpCall(req, res, match.params);
         return;
       }
       if (match.found && match.key === "GET /v1/events") {
-        await events(req, res, url);
+        await events(req, res, url, local);
+        return;
+      }
+      if (match.found && match.key.endsWith("/workers/{wid}/events")) {
+        await workerEvents(req, res, url, local);
         return;
       }
       if (match.found && match.key === "GET /v1/managers/{manager}/events") {
-        await managerEvents(req, res, url);
+        await managerEvents(req, res, url, local);
         return;
       }
       if (match.found && STREAM_ROUTES.has(match.key)) {
-        await agentEvents(req, res, url);
+        await agentEvents(req, res, url, local);
         return;
       }
       inflight.add(res);
@@ -425,7 +520,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
         return;
       }
       const answer = await handler.handle({
-        ...requestOf(req, url),
+        ...requestOf(req, url, local),
         ...(body === undefined ? {} : { body }),
       });
       // A call a stop already cut has had its answer.
@@ -436,20 +531,27 @@ export function startWebServer(options: WebServerOptions): WebServer {
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });
-  });
+  };
   // Every open socket, so a stop can end the ones `closeAllConnections` leaves (under Bun, a stream whose
   // client went away keeps its socket, and `server.close` never calls back).
   const sockets = new Set<Socket>();
-  server.on("connection", (socket: Socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
-  server.headersTimeout = 20_000;
-  server.requestTimeout = 60_000;
+  const made = (local: boolean): Server => {
+    const one = createServer(listener(local));
+    one.on("connection", (socket: Socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    one.headersTimeout = 20_000;
+    one.requestTimeout = 60_000;
+    return one;
+  };
+  const server = made(false);
+  const localServer = made(true);
 
   const retireProject = async (id: string, drainMs: number) => {
     handler.forget(id);
     last.delete(id);
+    lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
     const kept = endpoints.get(id);
     endpoints.delete(id);
@@ -458,9 +560,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
 
   return {
     server,
+    localServer,
     retireProject,
     projectChanged(id) {
       last.delete(id);
+      lastWorkers.delete(id);
       lastNode = nodeText();
       broadcast("node", lastNode);
       void poll();
@@ -470,6 +574,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
       clearInterval(timer);
       clearInterval(ping);
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      // A server that never listened has nothing to close and calls back with an error: that is closed too.
+      const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
       for (const res of [...agentStreams.keys()]) endAgent(res);
@@ -501,11 +607,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
           );
       }
       server.closeIdleConnections?.();
+      localServer.closeIdleConnections?.();
       await sleep(20);
       server.closeAllConnections();
+      localServer.closeAllConnections();
       for (const socket of sockets) socket.destroy();
       // The port is let go of already; a close that never calls back does not hold the stop.
-      await Promise.race([closed, sleep(1_000)]);
+      await Promise.race([Promise.all([closed, localClosed]), sleep(1_000)]);
     },
   };
 }

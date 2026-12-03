@@ -279,6 +279,15 @@ saw stay listed there.
   starts each command and MCP server in a group of its own: a SIGKILL of its group alone would leave a running
   command behind).
 
+### A session started by hand
+
+The web page's Worker mode (`docs/web.md`) starts an agent of `worker: sdk` with no run. Its engine settings are read from
+the working copy of the config, not only as committed: where the engine's block is not the committed one, the person is
+shown the difference and the start waits for their word, and the agent then starts with exactly the block that was
+compared. This is the one start that takes the block as it is in the working copy; the daemon, the TUI's `s` and the Start
+button of a task keep to the committed one. Only an engine whose `worker` is `sdk` in the working copy can be started this
+way.
+
 ### The versions of an engine
 
 No version of an engine is required, refused or warned about (D-8): `kodel agent doctor` prints the version it

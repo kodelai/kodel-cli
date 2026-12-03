@@ -13,6 +13,9 @@ dispatchers search, so a call that names it is refused whether the client listed
 instructions, the descriptions of its tools and its answers name only tools it serves. The server says on stderr
 which role it took and how many tools it serves.
 
+Projects and their settings (adding, removing, serve, the task tracker) are changed only by the person, with
+`kodel project ...` or the desktop app's calls (`docs/web.md`); no tool of any role does it.
+
 ## The two roles
 
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
@@ -61,6 +64,9 @@ read without serving anything: no step is handed to the manager, and nothing is 
 is journaled as made by an agent through a manager (`decided_by: agent`, `decided_via: manager`), and `kodel
 serve` resumes the run's worker after it as after a person's decision. (A decision an agent makes where the run
 is worked is followed by that agent itself, so the daemon does not resume a worker for it; that did not change.)
+
+The manager's endpoint over HTTP (`--mcp`, `docs/web.md`) is not served on the node's unix socket: a token is not taken there, and every
+MCP path answers 401 (`docs/daemon.md`, "Local sign-in"). An agent is told never to use that socket.
 
 A gate of a run that keeps attachments is approved only with the `attachments_fingerprint` of what the person was
 told about (`docs/attachments.md`). Where the run is worked that is the waiting answer's; a manager takes it from
@@ -164,6 +170,16 @@ One case is accepted: the config is broken in the seconds between that check and
 The worker then has `Bash` and `Edit` and no kodel tool. Its prompt tells it to stop if the kodel tools are
 missing; the session ends as a dead worker that `kodel daemon` and the TUI report, and the run and its task are
 as they were. The resume prompt also says that the tools may have changed since the session began.
+
+## The agent of a session started by hand
+
+A session a person starts from the web page (`docs/web.md`, "A session of your own") has the worker's server too:
+`kodel mcp --role worker --no-decisions`, started with no run. It is the same set as the agent of a run, so it works without
+a run what needs none (`pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`, `pipeline_propose_change`
+without a `run_id`, the task tools, and `pipeline_start`), and the tools that need a `run_id` answer with the usual
+refusal. It has no decision tool and none of the manager's. No tool starts, stops or writes to such a session: it is the
+person's, from the page. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
+worker, and is read when the session starts.
 
 ## `kodel init`
 

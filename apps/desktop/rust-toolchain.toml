@@ -1,0 +1,6 @@
+# The toolchain CI and every developer build the shell with (here, not in src-tauri, so that the tauri CLI,
+# which runs `rustc` from this directory, gets it too). Raise it on purpose, in its own change.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

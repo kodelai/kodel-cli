@@ -182,7 +182,11 @@ const REASON_WORDS: Record<string, string> = {
   no_status: "no answer",
 };
 /** How a stop that came through a manager's server or the web page reads beside the state. */
-const VIA_WORDS = { manager: "by a manager", web: "from the web page" } as const;
+const VIA_WORDS = {
+  manager: "by a manager",
+  web: "from the web page",
+  local: "over the local socket",
+} as const;
 const reasonWords = (reason: string): string => REASON_WORDS[reason] ?? reason.replace(/_/g, " ");
 
 /**
@@ -312,6 +316,8 @@ export interface StartFlags {
 }
 
 const WORKER_NAME = /^kw-r_[0-9a-z]+_[0-9a-z]+(?:-d[1-9][0-9]*)?$/;
+/** A session a person started by hand from the web page, with no run (`kx-<wid>`). */
+const HAND_SESSION_NAME = /^kx-w[0-9a-z]{8}$/;
 const ENGINE_STEP_NAME = /^ke-/;
 
 /** The engines whose conversation `kodel agent start --resume` can continue. */
@@ -362,6 +368,38 @@ function runAgentProblem(entry: SessionListEntry, ref: string): string {
 }
 
 /**
+ * What a person stopping or removing a session started by hand is told of its worktree: the path (kodel never
+ * removes one), the branch, and the open run that works in it, when there is one. Nothing for another session.
+ */
+export async function worktreeNotes(
+  entry: SessionListEntry | undefined,
+  project: (() => Promise<AgentProject>) | undefined,
+): Promise<string[]> {
+  if (entry?.worker === undefined || entry.cwd === undefined) return [];
+  const { worker, cwd } = entry;
+  const lines = [
+    worker.shared
+      ? `its worktree ${cwd} (branch ${worker.branch}) belongs to a run, not to this session`
+      : `its worktree ${cwd} (branch ${worker.branch}) stays: kodel does not remove it`,
+  ];
+  if (project !== undefined) {
+    try {
+      const open = (await (await project()).host().then((h) => h.runSummaries())).filter(
+        (s) =>
+          s.state?.workdir === cwd &&
+          s.state.status !== "completed" &&
+          s.state.status !== "failed" &&
+          s.state.status !== "canceled",
+      );
+      for (const run of open) lines.push(`the open run ${run.meta.runId} works in it`);
+    } catch {
+      // the runs could not be read: the path is said all the same
+    }
+  }
+  return lines;
+}
+
+/**
  * Why `kodel agent start --resume` does not continue the conversation of this session, or nothing. One
  * rule for the command and for the hint of `agent ls`.
  */
@@ -370,6 +408,9 @@ export function resumeProblem(entry: SessionListEntry): string | undefined {
   if (entry.problem !== undefined) return `the records of agent ${ref} cannot be read`;
   if (entry.name !== undefined && WORKER_NAME.test(entry.name)) {
     return runAgentProblem(entry, ref);
+  }
+  if (entry.name !== undefined && HAND_SESSION_NAME.test(entry.name)) {
+    return `${ref} is a session started by hand from the web page: a command does not continue it`;
   }
   if (entry.name !== undefined && ENGINE_STEP_NAME.test(entry.name)) {
     return `${ref} is the session of an engine step: the engine starts those`;
@@ -739,6 +780,12 @@ export function registerAgentCommands(
       // Before the question: an unknown name fails at once, and the question names the session found.
       const target = await guard(() => resolveTarget(all, ref));
       const id = target.id;
+      for (const line of await worktreeNotes(
+        (await all.list()).find((r) => r.id === id),
+        ctx.project,
+      )) {
+        ctx.out(`${plain(line)}\n`);
+      }
       await ctx.mustConfirm(`Stop agent ${plain(targetLabel(target))}?`);
       const status = await guard(() => all.stop(id));
       // A session whose holder had recorded another end, and whose leftover this stop ended, is stopped too.
@@ -791,6 +838,12 @@ export function registerAgentCommands(
         }
       });
       const id = target.id;
+      for (const line of await worktreeNotes(
+        (await all.list()).find((r) => r.id === id),
+        ctx.project,
+      )) {
+        ctx.out(`${plain(line)}\n`);
+      }
       await ctx.mustConfirm(`Remove agent ${plain(targetLabel(target))}?`);
       await guard(() => all.remove(id));
       ctx.out(`${plain(id)}: removed\n`);

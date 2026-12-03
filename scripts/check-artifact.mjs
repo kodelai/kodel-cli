@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkForkRun } from "./check-artifact-fork.mjs";
+import { checkLocalSignin } from "./check-artifact-local.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const artifact = join(root, "packages/cli/dist/kodel.js");
@@ -799,6 +800,9 @@ async function checkSseClient() {
     rmSync(base, { recursive: true, force: true });
   }
 }
+// The node's local sign-in (`<state base>/run/node.sock`) on the built file, under plain Node; skipped, with its
+// reason, where a unix socket cannot be bound or `kodel daemon run` refuses (`KODEL_REQUIRE_SOCKET=1` fails then).
+await checkLocalSignin(artifact, { fail });
 
 console.log(`artifact ok under node ${process.version}: ${size} bytes, version ${version}`);
 

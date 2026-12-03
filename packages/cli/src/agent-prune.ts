@@ -5,6 +5,7 @@
  * by its id, right before it is removed, and the adapter's own `remove` refuses a live one. The question
  * says so when a record that goes holds a conversation `kodel agent start --resume` could continue.
  */
+import { existsSync } from "node:fs";
 import { isTerminalState, SessionError, type SessionListEntry } from "@kodel-ai/pipeline-core";
 import type { AgentContext, AgentProject, AgentSessions } from "./agent-commands";
 import { resumeProblem, stateLabel } from "./agent-commands";
@@ -28,7 +29,13 @@ export type RunEnd = "ended" | "open" | "unknown";
 /** Why a record stays, or nothing when it may go. `runEnd` is asked only for a record that names a run. */
 export function pruneKeeps(
   entry: SessionListEntry,
-  input: { now: number; olderThanMs: number; runEnd: (runId: string) => RunEnd },
+  input: {
+    now: number;
+    olderThanMs: number;
+    runEnd: (runId: string) => RunEnd;
+    /** Whether a folder is still there: the worktree a session started by hand made for itself. */
+    folderLives?: (path: string) => boolean;
+  },
 ): string | undefined {
   if (entry.problem !== undefined) return "cannot be read";
   if (!isTerminalState(entry.status.state)) return "runs";
@@ -40,6 +47,15 @@ export function pruneKeeps(
   if (input.olderThanMs > 0) {
     const ended = entry.status.since ?? startedOf(entry.id);
     if (input.now - ended < input.olderThanMs) return "ended too recently";
+  }
+  // The record of a session with a worktree of its own is the only thing that points at it: it stays while it is there.
+  if (
+    entry.worker !== undefined &&
+    !entry.worker.shared &&
+    entry.cwd !== undefined &&
+    input.folderLives?.(entry.cwd) === true
+  ) {
+    return `its worktree ${entry.cwd} is still there; remove it (git worktree remove) and prune again`;
   }
   const run = runOfRecord(entry.name);
   if (run !== undefined) {
@@ -89,6 +105,7 @@ export async function runAgentPrune(
     now,
     olderThanMs: days * DAY_MS,
     runEnd: (runId: string): RunEnd => runs?.get(runId) ?? "unknown",
+    folderLives: existsSync,
   };
   const goes = listed.filter((entry) => pruneKeeps(entry, rule) === undefined);
   if (goes.length === 0) {

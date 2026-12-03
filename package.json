@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "engines": {
     "node": ">=22.19"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/ui",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/ui && tsc --noEmit -p apps/desktop",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "node scripts/test.mjs",

@@ -179,6 +179,119 @@ same state base) is shown with `error` and nothing is done in it until the recor
 | 75 | the kodel build on disk changed; it stops the same way as for a signal | start it again |
 | 78 | what a restart does not fix: another node for this user and state base (`kodel daemon is already running (pid 4242, since …, http://127.0.0.1:4317)`), a registry it refuses, a node record that cannot be written, the port taken (the message names `--port`), `KODEL_ENGINE` set or inside a session | not start it again |
 
+## Local sign-in: the node's unix socket
+
+Besides its TCP address the node listens on a unix socket, `<state base>/run/node.sock`, for the desktop app and
+other clients on the same machine (macOS and Linux; there is none on Windows and none with `--demo`). The state
+base is the one `kodel daemon status` prints as `state base:` (`KODEL_STATE_DIR` changes it, `~/.kodel` by
+default), so with the default it is `~/.kodel/run/node.sock`. A client connects to that path and speaks the API of
+`docs/web.md` over it, with no cookie and no pairing. The sign-in is **on by default**: a node that is updated
+listens there at its next start. There is no switch for it yet.
+
+```
+$ kodel daemon run
+…
+local sign-in: /home/me/.kodel/run/node.sock
+```
+
+- **What it opens.** Everything a paired device may do: read the runs, decide gates and pauses, cancel a run,
+  create and start tasks (as the page's Start does, which needs no `kodel task approve`), comment, stop an agent,
+  ask it and write to it. There is no path for devices or tokens, `POST /v1/pair` answers 404 on the socket, and
+  the manager's endpoint (`/mcp`) answers 401 on it, with `--mcp` or without, token or not. The page's `Origin`
+  check does not apply (a client of the socket is no browser page); a write must still be JSON. Nothing changes at
+  the TCP address: a request there is never local, whatever headers it carries.
+- **Who is "the person".** Whoever can open the file. The folder `<state base>/run` must be a real directory of
+  your user with mode 0700, and the socket is 0600; a folder that is not yours, or is open to others, is **not
+  changed** and the sign-in is off, with the reason in the output of the node (`local sign-in is off: …`). The
+  same holds for a path that is too long for a unix socket, a read-only disk, a socket of another process that
+  answers, and a file in the way: the node goes on, TCP works, only the socket is missing. A leftover socket
+  nobody listens on is replaced. `kodel daemon status` shows `local sign-in: <path>` when something answers
+  there, and `local sign-in: off` when nothing does.
+- **What is written down.** Every action over the socket is a line of the audit (`local approve …`,
+  `local created task …`; a device's lines say `device <id> …`) and of the node's output. In the history of a run
+  of format 2 the decision of a gate or a pause, a cancel, the origin of a start and the note on a stop say
+  `local` (`decided_via`, `origin.via`, `stoppedVia`); a run of format 1 has no place for it, and only the audit
+  has the line. The page and the terminal screen show such an action like a person's own: `local` is how to tell
+  it from a device's. A start over the socket is a start nobody watches, like a start from the page: it takes only
+  a pipeline that is committed.
+- **One person to the node.** Two clients of the socket are the same device to the node: the check one made can
+  be finished by the other. That is the price of having no pairing.
+- **A bridge hands it over.** `socat`, `ssh -L`, a socket path shared into a container or a VM give whoever reaches
+  the other end the rights of the person, with no sign-in at all. Do not forward this socket.
+
+`kodel daemon status` and `stop` are below.
+
+## Projects from the window
+
+The desktop app adds a project without a terminal. Six calls of the API (`docs/web.md`, "Projects of this machine")
+do it, and they are open only to a **local call**: the socket above, or the page opened at `127.0.0.1` on this
+machine. A phone or a browser that reaches the node over the network gets `403 local_only`; there the person
+adds a project with `kodel project add`, at the machine.
+
+- **Engines** (`GET /v1/engines`) lists claude, codex and opencode and says for each whether the node finds its
+  program on the node's own `PATH`, with its version. Nothing is started but `<program> --version`, and the
+  `engines` block of the project is not read.
+- **Check** (`POST /v1/projects/check`) looks at a folder and writes nothing. It says whether the folder is in a git
+  repository (and where it starts, when above the folder), whether kodel is set up there, whether the task tracker
+  is on, which pipelines the folder has, whether it is registered, and what `add` would do. The window must show
+  that before it adds.
+- **Add** (`POST /v1/projects`) does what `kodel project add` does, and first the basic setup of a folder that is
+  not ready. The folder must exist; the call never creates it. If it is not in a git repository the node runs
+  `git init` (an empty repository, no commit; a folder inside a repository, even a parent one, is not given another).
+  If it has no `.kodel/config.yaml` the node writes the basic config, the same lines `kodel init --yes` writes:
+  `version`, `storage: home` with a new `project_id`, and the task tracker **off**. Nothing else: no `.mcp.json`, no
+  skills, no hooks, no `.gitignore`, no commit. When `.kodel` already holds a history (runs, proposals, tasks,
+  `sessions.jsonl`) and there is no config, the config is written with `storage` `project` (no `storage` and no
+  `project_id` keys), so the history stays where it is and stays visible; that is the one difference from
+  `kodel init --yes`. A config that exists is never replaced, and an `add` repeated changes nothing.
+- **Refusals** come before anything is written: a path that is not an absolute, readable folder; the root of the file
+  system, your home folder, the state base and everything inside it, and the inside of a `.git`; a `.kodel` or a
+  `config.yaml` that is a link; a folder below the root of a project that is already set up (`not_project_root`
+  names the root); git missing, unable to open the folder (a repository of another owner, a bare one) or hanging;
+  a folder or an id that is registered already; two clones with one history (`same_history`). If the write
+  went through and only the registry was busy, the same call again finishes the job.
+- **The config is not committed by kodel.** Commit `.kodel/config.yaml` yourself: a worktree of a run reads the
+  config committed there, and without the commit the tasks stay off in it.
+- **Remove** (`DELETE /v1/projects/<project>`) takes the project out of the registry as `kodel project rm` does, with no
+  confirmation (the window asks you; the API answers one request). Files, `.git`, `.kodel` and the history stay;
+  the agents that work go on.
+- **Serve** (`POST /v1/projects/<project>/serve`) turns the registry's `serve` of a project on or off as
+  `kodel project serve on|off` does. It only records your wish: until the project's config has
+  `serve.enabled: true`, a block that is yours alone, the node starts nothing (`docs/serve.md`).
+- **The node sees it within 5 seconds.** The calls write the registry (or the config) and do not make the node look;
+  the project's pages answer `404 unknown_project` until the node has opened it. The node announces the entry with
+  `event: node` when it lists it, before the project is open, and sends nothing when it is: a client asks again.
+
+## Settings of a project
+
+`POST /v1/projects/<project>/settings` changes one setting of the project config, `.kodel/config.yaml`. The list
+of what it may change is closed, and today it holds one thing: `tasks` (true or false), the value of `tasks.enabled`.
+Widening the list is TASK-WAMV.
+
+- **A single edit, byte for byte.** The file is read as strict UTF-8 and only the value of `tasks.enabled` is
+  replaced (or one line `enabled` is put into an existing `tasks` block, or a `tasks` block is added at the end).
+  Every other byte stays: comments, order, line endings, a BOM. A form that cannot be edited this way (a key twice,
+  an anchor or alias inside `tasks`, `tasks` not a mapping, several documents, a file that is not valid kodel config)
+  is `config_unusable` and nothing is written. Before it writes, the node parses the old and the new text and
+  requires them to be equal in everything but `tasks.enabled`; the write goes through a temporary file beside it
+  and a rename after the file was read once more, so a file you saved meanwhile is `settings_busy`, not lost. A value
+  that is the one asked for writes nothing.
+- **What it never touches:** `decisions`, `storage`, `project_id`, `serve`, `mcp`, `engines`, and any key not in
+  the list. It commits nothing and starts no git.
+- **It is the only place where kodel edits a config you wrote.** `kodel init` leaves an existing config alone;
+  this call does not, within the one key.
+- **Turning tasks on wakes up what you set before.** The task tools reach an agent after it reconnects (a session
+  that runs keeps what it had); the tasks are kept in `<root>/.kodel/tasks/`, not only under `~/.kodel`; and
+  settings of yours that waited for a tracker (dormant ones) start to act: `decisions.agent.start_task` (a manager starts tasks with no
+  `kodel task approve`) and a `serve.start` rule with `approval: any` where serve is on (`docs/tasks.md`). The
+  answer carries a `warnings` entry for each (`manager_may_start_tasks`, `serve_may_start_tasks`), and the window should
+  say so before it asks.
+- **The node rebuilds the project on its own.** It notices the changed config at its next look, within 5 seconds, and
+  for a project whose serve cycle is running after the cycle ends (up to minutes). It sends no event, so a client
+  asks the tasks screen until its `tasks.status` is `ready` (it says `off` before). The rebuild closes the project's HTTP MCP sessions (the agent connects
+  again) and the streams of its agents. Turning tasks off while runs tied to tasks go on cuts those links.
+
+
 ## `kodel daemon status` and `stop`
 
 `kodel daemon status` reads the node's record and the registry: no login and no network. It says whether the
@@ -315,6 +428,17 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
 
 ## Accepted risks
 
+- **Any process of your OS user that opens `node.sock` acts with your rights** (the local sign-in, accepted).
+  Approving a gate, resuming a pause, cancelling a run, creating and starting a task without `kodel task approve`,
+  writing to another agent: all of it is open to a program that runs as you, **an agent with a shell included**,
+  though Principle 6 keeps those decisions out of the agent's tools. The page and the terminal screen show such an
+  action like yours; it can be told apart in the audit, and by `local` in the history of a run of format 2. What
+  stands against it: the socket and its folder are yours alone (0700, 0600), the instructions of the MCP server and
+  `AGENTS.md` forbid an agent to touch it, and the deny lists of a background agent (claude, opencode) refuse a
+  command that names `node.sock`. That stops a plain `curl --unix-socket`, not a script that builds the path, and
+  codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
+  the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
+  the network.
 - **Anything that can write the registry or a config can turn the node's work on** (Q-11, accepted as A). The
   registry and the config are plain files. The deny rule of background workers keeps them from editing the
   state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent
@@ -323,4 +447,14 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   the file. What stands against it: both switches are off for a new project, the commands are a person's, the
   instructions of the MCP server and `AGENTS.md` forbid it, and every turn-on is announced where you see it (log,
   audit, page, `kodel daemon status`) — you learn of it at once, but after the fact.
+- **The socket now also writes in your folders and your config.** Beyond the decisions above, any process of your
+  OS user that opens `node.sock`, **an agent in a sandbox that can reach the socket included**, can have the node
+  (which runs outside any sandbox) create a `.git` and a `.kodel/config.yaml` in any folder, register that folder,
+  turn serve on for a registered project, and switch the task tracker of a registered project (a single edit of one
+  boolean, above). That is wider than the first risk, and it is accepted for the same reason: the desktop app has no
+  pairing to wait for. An agent could edit `tasks.enabled` with a plain file write anyway, but not outside its
+  sandbox. What stands against it: the same as above (the socket is yours alone, the instructions and `AGENTS.md`
+  forbid it, the deny lists refuse a command that names the socket), the audit line of every call (the path is
+  not in it), `serve.enabled` that stays in a block no call writes, and that settings change nothing but the one
+  boolean. Closing `serve` or the settings on the socket is a separate decision of yours.
 - The other risks of the serve work are the ones of `docs/serve.md`.

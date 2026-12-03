@@ -9,6 +9,7 @@ import type {
   JournalRecord,
   SessionMode,
   SessionState,
+  SessionWorker,
   Started,
   StopVia,
 } from "@kodel-ai/pipeline-core";
@@ -40,6 +41,19 @@ export function workerRunOf(name: string): { runId: string; decisionSeq?: number
   if (!match || match[1] === undefined) return undefined;
   const seq = match[2];
   return seq === undefined ? { runId: match[1] } : { runId: match[1], decisionSeq: Number(seq) };
+}
+
+const SESSION_PREFIX = "kx-";
+/** The id of a session a person started by hand: `w` and eight characters, also its branch and its folder. */
+export const WORKER_ID_PATTERN = /^w[0-9a-z]{8}$/;
+const SESSION_NAME = /^kx-(w[0-9a-z]{8})$/;
+
+/** `kx-<wid>`: the record of a session a person started by hand, with no run (the web UI's Worker mode). */
+export const workerSessionNameOf = (wid: string): string => `${SESSION_PREFIX}${wid}`;
+
+/** The id a record name stands for; nothing for a name that is not a hand-started session's (`workerRunOf` takes only `kw-`). */
+export function workerSessionWidOf(name: string): string | undefined {
+  return SESSION_NAME.exec(name)?.[1];
 }
 
 /** A decision the person made, as the journal records it: what the resume prompt and the question name. */
@@ -152,6 +166,23 @@ export interface StartInput {
   rule?: number;
 }
 
+/** What starts a session a person asked for by hand: no run, no wake, the person's own words as the first message. */
+export interface StartSessionInput {
+  wid: string;
+  workdir: string;
+  /** The first message, as the person wrote it. */
+  text: string;
+  /** The engine's profile name. */
+  engine: string;
+  /**
+   * The settings of the engine as they were compared with the commit (and confirmed, where they differed): the agent
+   * starts with exactly these, and the file is not read again.
+   */
+  settings: import("@kodel-ai/local").WorkerSettings | undefined;
+  /** What the record `worker.json` says; `title` is already redacted. */
+  worker: SessionWorker;
+}
+
 export interface ResumeInput {
   runId: string;
   workdir: string;
@@ -169,6 +200,11 @@ export interface WorkerLauncher {
    * did it already; any other `SessionError` is the reason the resume did not happen.
    */
   resume(input: ResumeInput): Promise<{ name: string }>;
+  /**
+   * Starts the session of a person's own, `kx-<wid>`, with no run: the agent has the tools of a worker and no wake.
+   * Throws `SessionError` or a plain `Error` with the reason (refused before anything is spawned, or the start failed).
+   */
+  startSession?(input: StartSessionInput): Promise<{ id: string; name: string }>;
   /** The worker of every run named, by run id; a run without a record is absent. Throws when the records cannot be read. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;

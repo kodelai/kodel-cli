@@ -134,7 +134,18 @@ export async function updateRegistry(
   });
 }
 
-const refused = (message: string) => new KodelError("INVALID_ARGUMENTS", message);
+/** Why a change of the registry was refused, for a caller that answers with a code of its own. */
+export type RegistryRefusal =
+  | "already_registered"
+  | "id_taken"
+  | "same_history"
+  | "bad_id"
+  | "no_id_from_name"
+  | "unknown_project"
+  | "restart_node";
+
+const refused = (reason: RegistryRefusal, message: string) =>
+  new KodelError("INVALID_ARGUMENTS", message, undefined, { reason });
 
 export const RESTART_NODE_FIRST =
   "restart the node first: kodel daemon stop, then kodel daemon run";
@@ -154,7 +165,10 @@ async function guardManagerBlock(
   const read = await readNodeRecord(nodePlace({ base }), node ?? {});
   if (read === undefined) return;
   if (read.kind === "unreadable") {
-    throw refused(`${RESTART_NODE_FIRST} (the record of the node cannot be read: ${read.why})`);
+    throw refused(
+      "restart_node",
+      `${RESTART_NODE_FIRST} (the record of the node cannot be read: ${read.why})`,
+    );
   }
   if ((read.record.registry ?? 1) >= REGISTRY_VERSION) return;
   const windows = (node?.platform ?? process.platform) === "win32";
@@ -164,6 +178,7 @@ async function guardManagerBlock(
     (read.record.identity !== undefined && processIdentity(process.pid) !== undefined);
   if (read.alive || !known) {
     throw refused(
+      "restart_node",
       `${RESTART_NODE_FIRST}: the node (build ${read.record.build}, pid ${read.record.pid}) cannot read a registry with a manager: block`,
     );
   }
@@ -198,10 +213,14 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
   if (id === undefined) {
     id = defaultProjectId(basename(path));
     if (id === undefined) {
-      throw refused(`no id can be made from the folder name of ${path}; give one with --id`);
+      throw refused(
+        "no_id_from_name",
+        `no id can be made from the folder name of ${path}; give one with --id`,
+      );
     }
   } else if (!PROJECT_ID_PATTERN.test(id)) {
     throw refused(
+      "bad_id",
       `id "${id}" must be lowercase letters, digits and -, at most 40, not starting with -`,
     );
   }
@@ -216,15 +235,19 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
   await updateRegistry(base, async (registry) => {
     const same = registry.projects.find((other) => other.path === path);
     if (same !== undefined) {
-      throw refused(`${path} is already registered as ${same.id}; ${LIST_HINT}`);
+      throw refused(
+        "already_registered",
+        `${path} is already registered as ${same.id}; ${LIST_HINT}`,
+      );
     }
     if (registry.projects.some((other) => other.id === chosen)) {
-      throw refused(`the id ${chosen} is taken; give another with --id (${LIST_HINT})`);
+      throw refused("id_taken", `the id ${chosen} is taken; give another with --id (${LIST_HINT})`);
     }
     if (projectId !== undefined) {
       for (const other of registry.projects) {
         if ((await homeProjectId(other.path)) === projectId) {
           throw refused(
+            "same_history",
             `${other.id} (${other.path}) keeps its history under the same project_id ${projectId} (storage: home): one checkout of it is served; remove it first or give this clone another project_id`,
           );
         }
@@ -235,7 +258,8 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
   return entry;
 }
 
-const unknownId = (id: string) => refused(`no project ${id} is registered; ${LIST_HINT}`);
+const unknownId = (id: string) =>
+  refused("unknown_project", `no project ${id} is registered; ${LIST_HINT}`);
 
 /** Unregister a project; returns the entry it removed. */
 export async function removeProject(base: string, id: string): Promise<RegistryEntry> {

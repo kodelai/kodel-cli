@@ -387,3 +387,18 @@ path of the call (the `origin` a TUI key or a manager's tool gives), the agent a
 - `r_0mwx8a4z5_uhx1` (finished): started by a person at the TUI (`by: person`, `via: tui`), worked to its end.
 
 The tests open both (`status`, `report`), write them back as they were read, and continue the open one in format 2.
+
+## `v2-local/`
+
+Two runs of run-state format 2 that carry the mark of the node's local socket (`docs/daemon.md`, "Local sign-in";
+`docs/run-formats.md`, "The local socket"). Format 2 is amended in place for it (capability `decisionSource`); the state has
+no new field. They were made by `bun scripts/take-v2-local-fixture.mjs`, which drives `LocalPipelineHost` in a scratch git
+repository with the pipeline `gated` (`write`, a gate `review`, `ship`) and plays the path of the call (the `origin` and the
+source a request at the socket gives), the agent and the person; no agent process ran and no `CLAUDE*` variable reached the
+host. They were taken with `node scripts/take-format-fixture.mjs v2-local <run dir> <run dir>`.
+
+- `r_0mx5ybxva_3npn` (open): started over the socket (`origin: {by: person, via: local}`), the gate `review` approved over it
+  (`gate_decided` with `decided_via: local`, no `decided_by`); left served at `ship` #1.
+- `r_0mx5ybyjy_isk4` (canceled): started at the TUI and canceled over the socket (`run_finished` with `decided_via: local`).
+
+The tests open both (`status`, `report`), write them back as they were read, and continue the open one in format 2.

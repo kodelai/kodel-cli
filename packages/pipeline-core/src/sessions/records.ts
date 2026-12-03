@@ -128,14 +128,33 @@ export const agentRecordSchema = z
   })
   .strict();
 
+/**
+ * `worker.json`: what a session a person started by hand, with no run, is about (the web UI's Worker mode). A file
+ * of its own beside `agent.json`, written with the folder, so a build that does not know it reads the same status
+ * without it. Never a prompt: `title` is the first line of the first message, redacted before it is written.
+ */
+export const workerRecordSchema = z
+  .object({
+    v: z.number().int(),
+    /** The task the session works on, by its key; none for a session without one. */
+    task: z.string().min(1).max(100).optional(),
+    title: z.string().max(200),
+    /** The branch of the worktree at the start (`(detached)` for a detached head). */
+    branch: z.string().min(1).max(300),
+    /** The session works in the worktree of an open run (it did not make its own). */
+    shared: z.boolean(),
+  })
+  .strict();
+
 export type SessionRecord = z.infer<typeof sessionRecordSchema>;
 export type StatusRecord = z.infer<typeof statusRecordSchema>;
 export type StopRecord = z.infer<typeof stopRecordSchema>;
 export type NameMarker = z.infer<typeof nameMarkerSchema>;
 export type AgentRecord = z.infer<typeof agentRecordSchema>;
+export type SessionWorkerRecord = z.infer<typeof workerRecordSchema>;
 export type ProcessIdentity = z.infer<typeof identity>;
 
-export type RecordKind = "session" | "status" | "stop" | "name" | "agent";
+export type RecordKind = "session" | "status" | "stop" | "name" | "agent" | "worker";
 
 const schemas = {
   session: sessionRecordSchema,
@@ -143,6 +162,7 @@ const schemas = {
   stop: stopRecordSchema,
   name: nameMarkerSchema,
   agent: agentRecordSchema,
+  worker: workerRecordSchema,
 } as const;
 
 type ModelOf = {
@@ -151,6 +171,7 @@ type ModelOf = {
   stop: StopRecord;
   name: NameMarker;
   agent: AgentRecord;
+  worker: SessionWorkerRecord;
 };
 
 export type DecodeResult<K extends RecordKind> =
@@ -160,9 +181,11 @@ export type DecodeResult<K extends RecordKind> =
 /** What a stored `v` can hold; a field outside it needs a new `v`. */
 export const SESSION_RECORD_CAPABILITIES = {
   1: {
-    kinds: ["session", "status", "stop", "name", "agent"] as RecordKind[],
+    kinds: ["session", "status", "stop", "name", "agent", "worker"] as RecordKind[],
     /** `agent.json`: a file a build that does not know it never reads; it derives the same status without it. */
     agent: true,
+    /** `worker.json`: a session started by hand with no run; a build that does not know the file never reads it and derives the same status. */
+    worker: true,
     pty: true,
     /**
      * `mode: sdk` (TASK-FHXB, D-14): a value an older build of `v` 1 reads as `CANNOT_READ`, so it lists one

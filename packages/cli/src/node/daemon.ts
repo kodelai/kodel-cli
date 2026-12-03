@@ -82,6 +82,11 @@ export interface NodeDaemonDeps {
    * node, so the whole stop keeps one limit (AC-11).
    */
   stopping?(): void;
+  /**
+   * The first look is done: every registered project is open, or says why not. What tells a client the
+   * node's addresses waits for this, so a client that follows them finds its project.
+   */
+  ready?(): void | Promise<void>;
 }
 
 export interface NodeDaemon {
@@ -522,10 +527,17 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     runtime: (id) => slots.get(id)?.runtime,
     async run(signal) {
       await buildChanged();
+      let announced = false;
       try {
         for (;;) {
           if (signal.aborted) return { exit: 0 };
           await tick();
+          if (!announced) {
+            announced = true;
+            await Promise.resolve(deps.ready?.()).catch((error: unknown) => {
+              deps.log(`the addresses could not be printed: ${messageOf(error)}`);
+            });
+          }
           if (takenOver !== undefined) {
             deps.log(`${takenOver}; this kodel daemon stops`);
             return { exit: NODE_EXIT_REFUSED, reason: takenOver };

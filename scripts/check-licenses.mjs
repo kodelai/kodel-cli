@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const store = join(root, "node_modules/.bun");
+// `--dir <path>`: check a project installed apart from the workspace (its own lockfile, a hoisted
+// node_modules), such as the end-to-end tests of the desktop app, instead of the workspace.
+const dirAt = process.argv.indexOf("--dir");
+const apart = dirAt > 0 ? join(process.cwd(), process.argv[dirAt + 1] ?? "") : undefined;
 
 const ALLOWED = new Set([
   "MIT",
@@ -22,15 +26,38 @@ const ALLOWED = new Set([
 // A package that must be let through without an allowed license, with the reason. Empty on purpose.
 const EXCEPTIONS = new Map([]);
 
+// Test tooling installed apart (`--dir`) is never shipped or distributed, so these permissive licenses,
+// compatible with Apache-2.0 but not on the list above, are let through there and only there.
+const TOOLING_ALLOWED = new Set(["Zlib", "Python-2.0", "CC-BY-3.0", "CC-BY-4.0"]);
+const TOOLING_EXCEPTIONS = new Map([
+  ["css-value", "no license field in 0.0.1; its Readme carries the MIT License"],
+]);
+
 const fail = (msg) => {
   console.error(`license check failed: ${msg}`);
   process.exit(1);
 };
 
-if (!existsSync(store)) fail("node_modules/.bun not found: run `bun install` first");
-
 const packageDirs = [];
-for (const entry of readdirSync(store)) {
+if (apart !== undefined) {
+  if (!existsSync(join(apart, "node_modules")))
+    fail(`${apart}/node_modules not found: run \`bun install\` there first`);
+  const walk = (modules) => {
+    for (const name of readdirSync(modules)) {
+      if (name.startsWith(".")) continue;
+      const scoped = name.startsWith("@")
+        ? readdirSync(join(modules, name)).map((child) => join(modules, name, child))
+        : [join(modules, name)];
+      for (const dir of scoped) {
+        packageDirs.push(dir);
+        if (existsSync(join(dir, "node_modules"))) walk(join(dir, "node_modules"));
+      }
+    }
+  };
+  walk(join(apart, "node_modules"));
+} else if (!existsSync(store)) fail("node_modules/.bun not found: run `bun install` first");
+
+for (const entry of apart === undefined ? readdirSync(store) : []) {
   if (entry === "node_modules") continue;
   const modules = join(store, entry, "node_modules");
   if (!existsSync(modules)) continue;
@@ -50,7 +77,9 @@ const accepted = (expression) =>
     part
       .replace(/[()]/g, "")
       .split(/\s+OR\s+/)
-      .some((id) => ALLOWED.has(id.trim())),
+      .some(
+        (id) => ALLOWED.has(id.trim()) || (apart !== undefined && TOOLING_ALLOWED.has(id.trim())),
+      ),
   );
 
 const declared = (pkg) => {
@@ -74,12 +103,17 @@ for (const dir of packageDirs) {
   counts.set(license || "(none)", (counts.get(license || "(none)") ?? 0) + 1);
   if (license && accepted(license)) continue;
   if (EXCEPTIONS.has(pkg.name)) continue;
+  if (apart !== undefined && TOOLING_EXCEPTIONS.has(pkg.name)) continue;
   problems.push(`${id}: ${license || "no license field"}`);
 }
 
 if (seen.size === 0)
   fail("no installed packages found: the layout of node_modules may have changed");
 if (problems.length > 0) fail(`not allowed:\n  ${problems.join("\n  ")}`);
+if (apart !== undefined) {
+  console.log(`licenses ok: ${seen.size} packages in ${apart}`);
+  process.exit(0);
+}
 
 // The PTY module ships one binary package per platform and an install brings only the one of its machine, so
 // the walk above never sees the others. Each entry of the lockfile must be in this table (name, version and

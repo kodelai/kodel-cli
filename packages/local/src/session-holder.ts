@@ -70,6 +70,8 @@ const holderInputSchema = z.object({
         })
         .strict()
         .optional(),
+      /** The prompt is a person's own words: shown in the feed as their message. */
+      person_first: z.boolean().optional(),
     })
     .strict()
     .optional(),

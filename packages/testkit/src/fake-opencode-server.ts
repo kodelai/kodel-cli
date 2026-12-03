@@ -5,8 +5,9 @@
  * argv of the real profile. What it does is said at the top of that file; here: its script, and how a test reads its
  * log.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readEventLog } from "./event-log";
 
 export type FakeOpencodeStep =
   | { say: string }
@@ -99,13 +100,7 @@ export function writeFakeOpencodeServer(options: FakeOpencodeServerOptions): Fak
   for (const [shim, argv] of Object.entries(options.shims ?? {})) {
     executable(shim, [`exec ${argv.map(quote).join(" ")} "$@"`]);
   }
-  const events = (): Record<string, unknown>[] =>
-    existsSync(log)
-      ? readFileSync(log, "utf8")
-          .split("\n")
-          .filter((line) => line !== "")
-          .map((line) => JSON.parse(line) as Record<string, unknown>)
-      : [];
+  const events = (): Record<string, unknown>[] => readEventLog(log);
   return {
     bin: dir,
     program,

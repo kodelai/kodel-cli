@@ -82,6 +82,12 @@ const notRunning = (error: unknown): boolean =>
   error instanceof SessionError &&
   (error.code === "NOT_RUNNING" || error.code === "NOT_FOUND" || error.code === "NOT_ATTACHABLE");
 
+/**
+ * The session an agent call is about, as the stream and the actions need it: the record and what a person reads of its
+ * state. A run's agent is its latest `kw-` record; a session started by hand is its `kx-` record.
+ */
+export type AgentTarget = Pick<WorkerStatus, "id" | "name" | "state" | "label" | "engine">;
+
 export interface WebAgent {
   agentSession(runId: string): Promise<AgentView | undefined>;
   agentEvents(
@@ -92,12 +98,24 @@ export interface WebAgent {
   agentSend(runId: string, text: string): Promise<AgentAct>;
 }
 
+/** The chat with the agent of a run (`kw-<run>`): its latest record, found by the run's id. */
 export function webAgent(link: AgentLink): WebAgent {
-  const latest = async (runId: string): Promise<WorkerStatus | undefined> => {
+  return agentOver(link, async (runId) => {
     const found = (await link.statuses([runId])).get(runId);
     return found?.mode === "sdk" ? found : undefined;
-  };
+  });
+}
 
+/**
+ * The stream, the interrupt and the messages of an sdk session, over whatever finds the session a key names (a run's id,
+ * or the `wid` of a session started by hand). `missing` is what an action says when the key names none.
+ */
+export function agentOver(
+  link: Pick<AgentLink, "adapter" | "redact">,
+  latest: (key: string) => Promise<AgentTarget | undefined>,
+  missing: (key: string) => string = (key) =>
+    `run ${key} has no agent driven over its engine's protocol`,
+): WebAgent {
   /** What the feed kept; nothing for a feed that cannot be read (the page shows an empty chat). */
   const feedOf = async (id: string, from = 0): Promise<SessionEvent[]> => {
     if (link.adapter.feed === undefined) return [];
@@ -108,7 +126,7 @@ export function webAgent(link: AgentLink): WebAgent {
     }
   };
 
-  const viewOf = (s: WorkerStatus, capabilities: SdkCapabilities | undefined): AgentView => ({
+  const viewOf = (s: AgentTarget, capabilities: SdkCapabilities | undefined): AgentView => ({
     id: s.id,
     name: s.name,
     mode: "sdk",
@@ -123,9 +141,7 @@ export function webAgent(link: AgentLink): WebAgent {
 
   const act = async (runId: string, what: (id: string) => Promise<unknown>): Promise<AgentAct> => {
     const s = await latest(runId);
-    if (s === undefined) {
-      return { ok: false, reason: `run ${runId} has no agent driven over its engine's protocol` };
-    }
+    if (s === undefined) return { ok: false, reason: missing(runId) };
     if (s.state !== "running") return { ok: false, reason: `${s.name} is ${s.label}` };
     try {
       await what(s.id);

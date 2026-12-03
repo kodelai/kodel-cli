@@ -1,14 +1,15 @@
 /** @jsxImportSource preact */
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
-import { ApiError, type Me, type Session } from "@kodel-ai/node-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
-import { groupRuns, type InboxView, isWaiting, type ProjectView, pickProject } from "./projects";
+import { useNodeData } from "./node-data";
+import { groupRuns, isWaiting } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { TaskScreen, TasksTab } from "./tasks";
 import { Modal, Toast } from "./ui";
+import { useWide, Workspace } from "./workspace";
 
 type TabName = "runs" | "pipelines" | "tasks" | "stats";
 type Route =
@@ -17,16 +18,6 @@ type Route =
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "task"; key: string }
   | { kind: "pair"; code: string };
-
-/** The project this device opened last; a page that cannot keep it opens the first one. */
-const PROJECT_KEY = "kodel.project";
-function rememberedProject(): string | undefined {
-  try {
-    return localStorage.getItem(PROJECT_KEY) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const TABS: { tab: TabName; label: string; icon: IconName }[] = [
   { tab: "runs", label: "Runs", icon: "inbox" },
@@ -46,7 +37,7 @@ function routeOf(hash: string): Route {
       index: step[3] ? "journal" : Number(step[2]),
     };
   }
-  const task = /^#\/task\/([^/]+)$/.exec(hash);
+  const task = /^#\/task\/([^/?]+)(?:\?project=[^&]*)?$/.exec(hash);
   if (task?.[1]) return { kind: "task", key: decodeURIComponent(task[1]) };
   const run = /^#\/run\/([^/]+)$/.exec(hash);
   if (run?.[1]) return { kind: "run", id: decodeURIComponent(run[1]) };
@@ -158,33 +149,14 @@ const routeKey = (r: Route) =>
           : "pair";
 
 export function App() {
-  const api = useClient();
+  const data = useNodeData();
+  const { me, projects, project, runs, inbox, live, now, unreachable, noProject, toast } = data;
+  const { choose, whoami, notify } = data;
+  const wide = useWide();
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
-  const [me, setMe] = useState<Me | null | undefined>(undefined);
-  const [projects, setProjects] = useState<ProjectView[]>([]);
-  const [project, setCurrent] = useState<string | undefined>();
-  const [runs, setRuns] = useState<ReadonlyMap<string, { sessions: Session[]; proposals: number }>>(
-    new Map(),
-  );
-  const [inbox, setInbox] = useState<InboxView[]>([]);
-  const [live, setLive] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  const [toast, setToast] = useState<{ text: string; ok: boolean; at: number } | undefined>();
   const [more, setMore] = useState(false);
-  const [unreachable, setUnreachable] = useState(false);
-  const [noProject, setNoProject] = useState(false);
-
-  const notify = useCallback((text: string, ok: boolean) => {
-    setToast({ text, ok, at: Date.now() });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(undefined), toast.ok ? 3_000 : 6_000);
-    return () => clearTimeout(t);
-  }, [toast]);
 
   useEffect(() => {
     history.scrollRestoration = "manual";
@@ -194,118 +166,14 @@ export function App() {
       setRoute(routeOf(location.hash));
     };
     window.addEventListener("hashchange", onHash);
-    const tick = setInterval(() => setNow(Date.now()), 15_000);
-    return () => {
-      window.removeEventListener("hashchange", onHash);
-      clearInterval(tick);
-    };
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
-
-  /** Opens a project: the calls of the page go to it from now on, and the device remembers it. */
-  const choose = useCallback(
-    (id: string) => {
-      api.setProject(id);
-      setCurrent(id);
-      try {
-        localStorage.setItem(PROJECT_KEY, id);
-      } catch {
-        // Remembered for this page only.
-      }
-    },
-    [api],
-  );
-
-  const whoami = useCallback(() => {
-    api
-      .projects()
-      .then(async (list) => {
-        setProjects(list);
-        const id = pickProject(list, project ?? rememberedProject());
-        if (id === undefined) {
-          setUnreachable(false);
-          setMe(undefined);
-          setNoProject(true);
-          return;
-        }
-        setNoProject(false);
-        choose(id);
-        const m = await api.me();
-        setUnreachable(false);
-        setMe(m);
-      })
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 401) setMe(null);
-        else setUnreachable(true);
-      });
-  }, [api, project, choose]);
-  useEffect(whoami, []);
-
-  const refreshInbox = useCallback(() => {
-    api
-      .inbox()
-      .then(setInbox)
-      .catch(() => undefined);
-  }, []);
-
-  // Another project opened: its flags (what this device may do there) and its runs.
-  useEffect(() => {
-    if (project === undefined || !me) return;
-    api
-      .me()
-      .then(setMe)
-      .catch(() => undefined);
-    api
-      .sessions()
-      .then((r) => setRuns((old) => new Map(old).set(project, r)))
-      .catch(() => undefined);
-  }, [project]);
 
   useLayoutEffect(() => {
     const key = routeKey(route);
     shown.current = key;
     window.scrollTo(0, scrolls.current.get(key) ?? 0);
   }, [route]);
-
-  // A server that could not be reached is asked again until it answers.
-  useEffect(() => {
-    if (!unreachable) return;
-    const t = setInterval(whoami, 3_000);
-    return () => clearInterval(t);
-  }, [unreachable, whoami]);
-
-  const signedIn = me !== null && me !== undefined;
-  useEffect(() => {
-    if (!signedIn) return;
-    refreshInbox();
-    const events = api.nodeEvents({
-      open: () => setLive(true),
-      error: () => {
-        setLive(false);
-        // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
-        whoami();
-      },
-      events: {
-        runs: (raw) => {
-          const data = JSON.parse(raw) as {
-            project: string;
-            sessions: Session[];
-            proposals: number;
-          };
-          setRuns((old) =>
-            new Map(old).set(data.project, { sessions: data.sessions, proposals: data.proposals }),
-          );
-          setNow(Date.now());
-          refreshInbox();
-        },
-        node: (raw) => {
-          const data = JSON.parse(raw) as { projects: ProjectView[] };
-          setProjects(data.projects);
-          refreshInbox();
-        },
-      },
-    });
-    return () => events.close();
-  }, [signedIn]);
 
   if (route.kind === "pair" && !me) {
     return <PairScreen code={route.code} onPaired={whoami} />;
@@ -330,6 +198,7 @@ export function App() {
     );
   }
   if (me === null) return <PairScreen onPaired={whoami} />;
+  if (wide) return <Workspace data={{ ...data, me }} />;
 
   const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
   const waiting = inbox.filter(isWaiting).length;

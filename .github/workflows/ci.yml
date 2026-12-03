@@ -16,6 +16,15 @@ jobs:
       - run: bun install --frozen-lockfile
       # Every dependency must have a license compatible with Apache-2.0.
       - run: node scripts/check-licenses.mjs
+      # The end-to-end tools of the desktop app are installed apart from the workspace.
+      - run: bun install --frozen-lockfile
+        working-directory: apps/desktop/e2e
+      - run: node scripts/check-licenses.mjs --dir apps/desktop/e2e
+      # The Rust crates of the desktop shell: licenses, and nothing from outside crates.io.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: apps/desktop/src-tauri/Cargo.toml
+          command: check licenses bans sources
 
   # The PTY module is native: only an install of the packed CLI on a real system shows that it arrives and
   # works. A check that cannot open a terminal here fails instead of skipping.
@@ -70,6 +79,71 @@ jobs:
         env:
           # The real process-table tests (sessions, the engine-step guard of `kodel mcp`) must run, not skip.
           KODEL_REQUIRE_PROCTABLE: "1"
+          # The tests of the node's local socket must run, not skip.
+          KODEL_REQUIRE_SOCKET: "1"
+          # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
+          KODEL_REQUIRE_NODE: "1"
       - run: bun run build
       # The shipped artifact must work on plain Node, not only under Bun.
       - run: node scripts/check-artifact.mjs
+        env:
+          KODEL_REQUIRE_SOCKET: "1"
+
+  # The desktop app (docs/desktop.md): the Rust shell, its tests at every level, the release bundle and its
+  # smoke check, and the end-to-end tests in a real window. Only this job needs Rust.
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Linux packages (WebKitGTK, the tray, bundling, a virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils xvfb
+      # The version pinned in rust-toolchain.toml, with rustfmt and clippy.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: bun install --frozen-lockfile
+        working-directory: .
+      # The Rust build embeds the frontend, so it comes first.
+      - run: bun run build:web
+      - run: cargo fmt --check
+        working-directory: apps/desktop/src-tauri
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        working-directory: apps/desktop/src-tauri
+      - run: cargo test --locked
+        working-directory: apps/desktop/src-tauri
+      - run: bun run test
+      # What the bundle's kodel is made of (Node, node-pty): checked against kodel-bundle.json and bun.lock on
+      # every use, so the cache only saves the download.
+      - uses: actions/cache@v4
+        with:
+          path: apps/desktop/.cache/downloads
+          key: kodel-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/kodel-bundle.json', 'bun.lock') }}
+      - run: bun run build -- --ci
+        env:
+          # The AppImage tools are AppImages themselves, and runners have no FUSE: they unpack themselves instead.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+      - name: Smoke check of the bundles
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}bun run smoke
+      - run: cargo build --locked --features e2e
+        working-directory: apps/desktop/src-tauri
+      - run: bun install --frozen-lockfile
+        working-directory: apps/desktop/e2e
+      - name: End-to-end tests
+        working-directory: apps/desktop/e2e
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}bun run test

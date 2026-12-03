@@ -1,0 +1,152 @@
+//! `node_stream_open` and `node_stream_close`: a stream of the node (`GET /v1/events`, a run's agent events)
+//! over its unix socket, its body handed to the window through a `tauri::ipc::Channel` as it comes.
+//!
+//! Rust only carries the bytes. Parsing the events, `Last-Event-ID` and the reconnect stay in the frontend
+//! (`fetchEvents` of `@kodel-ai/node-client`), which reads this stream as the body of a `fetch` answer: the
+//! window sends `last-event-id` itself when it opens the stream again.
+//!
+//! `open` answers once the node sent the head of its answer: an id, the status and the headers. The body follows
+//! on the channel, `chunk` by `chunk`, then one `end` (the node closed it) or one `error` (it broke off). Messages
+//! may reach the window before the answer of `open` does. `close` stops the stream and its connection; the
+//! channel then gets nothing more.
+
+use std::time::Duration;
+
+use http_body_util::BodyExt;
+use serde::Serialize;
+use tauri::State;
+use tauri::ipc::Channel;
+
+use crate::commands::node_fetch::allowed;
+use crate::error::{CommandError, NODE_STREAM_BROKEN, NODE_TOO_MANY_STREAMS};
+use crate::node::client::{self, Utf8Chunks};
+use crate::node::routes::Kind;
+use crate::node::{MAX_STREAMS, Node};
+
+/// How long `open` waits for the head of the node's answer.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamMessage {
+    Chunk { text: String },
+    End,
+    Error { code: &'static str, message: String },
+}
+
+#[derive(Debug, Serialize)]
+pub struct StreamAnswer {
+    pub id: u32,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+#[tauri::command]
+pub async fn node_stream_open(
+    node: State<'_, Node>,
+    path: String,
+    headers: Option<Vec<(String, String)>>,
+    channel: Channel<StreamMessage>,
+) -> Result<StreamAnswer, CommandError> {
+    allowed("GET", &path, Kind::Stream)?;
+    let socket = node.socket()?;
+    let streams = node.streams().clone();
+    let Some(id) = streams.reserve() else {
+        return Err(CommandError::new(
+            NODE_TOO_MANY_STREAMS,
+            format!("the window holds {MAX_STREAMS} streams of the node already"),
+        ));
+    };
+    let headers = headers.unwrap_or_default();
+    let open = client::send(
+        socket,
+        client::Outgoing {
+            method: "GET",
+            target: &path,
+            headers: &headers,
+            body: None,
+        },
+        OPEN_TIMEOUT,
+    )
+    .await?;
+    let head = open.head.clone();
+    let (go, ready) = tokio::sync::oneshot::channel::<()>();
+    let (cut, cut_off) = tokio::sync::oneshot::channel::<()>();
+    let done = streams.clone();
+    let task = tokio::spawn(async move {
+        // Registered before it reads, so an end that comes at once is not left behind in the table.
+        if ready.await.is_err() {
+            return;
+        }
+        pump(open, &channel, cut_off).await;
+        done.ended(id);
+    });
+    streams.insert(id, task.abort_handle(), cut);
+    let _ = go.send(());
+    Ok(StreamAnswer {
+        id,
+        status: head.status,
+        headers: head.headers,
+    })
+}
+
+/// Hands the body to the channel until it ends, breaks off, the window is gone, or `cut_off` says the page changed.
+async fn pump(
+    open: client::Open,
+    channel: &Channel<StreamMessage>,
+    mut cut_off: tokio::sync::oneshot::Receiver<()>,
+) {
+    let mut body = open.body;
+    let mut text = Utf8Chunks::default();
+    loop {
+        let frame = tokio::select! {
+            biased;
+            cut = &mut cut_off => {
+                // Dropped unsent: `node_stream_close`, which aborts this task anyway.
+                if cut.is_ok() {
+                    let _ = channel.send(StreamMessage::Error {
+                        code: NODE_STREAM_BROKEN,
+                        message: "the stream was closed for a new page of the window".into(),
+                    });
+                }
+                return;
+            }
+            frame = body.frame() => frame,
+        };
+        let message = match frame {
+            None => {
+                let rest = text.finish();
+                if !rest.is_empty() && channel.send(StreamMessage::Chunk { text: rest }).is_err() {
+                    return;
+                }
+                let _ = channel.send(StreamMessage::End);
+                return;
+            }
+            Some(Err(e)) => {
+                let _ = channel.send(StreamMessage::Error {
+                    code: NODE_STREAM_BROKEN,
+                    message: format!("the stream broke off: {e}"),
+                });
+                return;
+            }
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) => StreamMessage::Chunk {
+                    text: text.push(&data),
+                },
+                Err(_) => continue,
+            },
+        };
+        if matches!(&message, StreamMessage::Chunk { text } if text.is_empty()) {
+            continue;
+        }
+        if channel.send(message).is_err() {
+            return;
+        }
+    }
+}
+
+/// Stops a stream. An id that is not open (already closed, or ended by the node) is no error.
+#[tauri::command]
+pub fn node_stream_close(node: State<'_, Node>, id: u32) {
+    node.streams().close(id);
+}

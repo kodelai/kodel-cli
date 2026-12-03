@@ -94,8 +94,10 @@ import {
   readMarker,
   readSession,
   readStatus,
+  readWorker,
   removeDir,
   type SessionRecord,
+  type SessionWorkerRecord,
   STATUS_FILE,
   type StatusRecord,
   snapshotOf,
@@ -437,7 +439,9 @@ export class PipesSessionAdapter implements SessionAdapter {
     // `env` holds secrets, and the size is the attached terminal's from the first resize on: neither is stored.
     // The agent goes into a record of its own, written before `session.json`. What drives an sdk session (its
     // prompt, its watcher and the watcher's environment) goes to the holder only.
-    const { env: _env, size, command, agent, startedBy, sdk, ...safeSpec } = spec;
+    const { env: _env, size, command, agent, startedBy, sdk, worker, ...safeSpec } = spec;
+    const workerRecord: SessionWorkerRecord | undefined =
+      worker === undefined ? undefined : { v: SESSION_FORMAT_VERSION, ...worker };
     const agentRecord: AgentRecord | undefined =
       agent === undefined
         ? undefined
@@ -468,7 +472,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       ...(machineId() ? { machine: machineId() as string } : {}),
     };
     try {
-      publishSession(dir, record, agentRecord);
+      publishSession(dir, record, agentRecord, workerRecord);
       published = true;
     } catch (error) {
       await rollback();
@@ -1324,6 +1328,14 @@ export class PipesSessionAdapter implements SessionAdapter {
     return { agent };
   }
 
+  /** The `worker` record as a listing shows it; nothing for a session without one, or one that cannot be read. */
+  private workerOf(dir: string): Pick<SessionListEntry, "worker"> {
+    const stored = readWorker(dir);
+    if (typeof stored === "string") return {};
+    const { v: _v, ...worker } = stored;
+    return { worker };
+  }
+
   async list(filter?: { name?: string }): Promise<SessionListEntry[]> {
     if (!existsSync(this.place.dir)) return [];
     const entries: SessionListEntry[] = [];
@@ -1363,6 +1375,7 @@ export class PipesSessionAdapter implements SessionAdapter {
           ...(record.mode === "sdk" ? { cwd: record.spec.cwd } : {}),
           ...(record.spec.parent === undefined ? {} : { parent: record.spec.parent }),
           ...this.agentOf(join(this.place.dir, entry)),
+          ...this.workerOf(join(this.place.dir, entry)),
           status: this.read(entry, view),
         });
       } catch (error) {

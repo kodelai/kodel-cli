@@ -68,6 +68,13 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 
+/**
+ * Any command that names the node's local socket (`<state base>/run/node.sock`): whoever opens it is signed in as
+ * the person (`docs/daemon.md`, "Local sign-in"). A refusal by name stops a plain `curl --unix-socket`, not a
+ * script that builds the path; the rule in AGENTS.md and in the server's instructions says the rest.
+ */
+export const NODE_SOCKET_PATTERN = "*node.sock*";
+
 /** How the binary is spelled in a command: the package's `kodel`, the source, the built file. */
 export const WORKER_BINARY_SPELLINGS = ["*kodel*", "*main.ts*", "*kodel.js*"] as const;
 
@@ -138,6 +145,7 @@ export function workerDenylist(
   for (const spelling of WORKER_BINARY_SPELLINGS) {
     for (const verb of verbs) out.push(`Bash(${spelling} ${verb})`);
   }
+  out.push(`Bash(${NODE_SOCKET_PATTERN})`);
   const tools = options.terminal ? ["Edit"] : ["Edit", "Write"];
   for (const path of WORKER_DENIED_PATHS) {
     for (const tool of tools) {

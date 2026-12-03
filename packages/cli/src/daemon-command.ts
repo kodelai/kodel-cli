@@ -14,8 +14,11 @@ import {
   type NodeRecordHandle,
   NodeRecordRefused,
   nodePlace,
+  nodeSocketPlace,
+  probeSocket,
   readNodeRecord,
   readRegistry,
+  type SocketConnect,
   servePlace,
 } from "@kodel-ai/local";
 import { redactText } from "@kodel-ai/pipeline-core";
@@ -38,6 +41,8 @@ export const STOP_WAIT_MS = 30_000;
 /** The parts of the web server the node drives (`web/node-web.ts`). */
 export interface NodeWebPort {
   url: string;
+  /** Prints the addresses; called once the first look has opened the projects, so they can be served. */
+  announce?(): Promise<void>;
   retireProject(id: string, drainMs: number): Promise<void>;
   projectChanged(id: string): void;
   close(drainMs: number): Promise<void>;
@@ -211,6 +216,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       retired: (id) => opened.retireProject(id, NODE_DRAIN_MS),
       changed: (id) => opened.projectChanged(id),
       stopping: () => void closeWeb(),
+      ready: () => opened.announce?.(),
     });
     const result = await node.run(controller.signal);
     if (result.exit !== 0)
@@ -237,6 +243,8 @@ export interface NodeStatusInput {
   project?: string;
   /** Prints the full serve status of one registered project (what `kodel serve --status` printed). */
   printProject?(entry: RegistryEntry): Promise<void>;
+  /** For tests: how the node's socket is connected to. */
+  connect?: SocketConnect;
 }
 
 /** `kodel daemon status`: from the node record and the registry; no login and no network. */
@@ -268,6 +276,12 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
       input.out(
         `this node (build ${plain(record.build)}) cannot read this registry (it has a manager: block); restart it: kodel daemon stop, then kodel daemon run\n`,
       );
+    }
+    // Not from the record (it does not name the socket): what answers there now. Why it is off is in the node's own output.
+    if (input.platform !== "win32") {
+      const { path } = nodeSocketPlace(input.base);
+      const answer = await probeSocket(path, input.connect);
+      input.out(`local sign-in: ${answer === "live" ? plain(path) : "off"}\n`);
     }
   }
   if (registry?.managerProblem !== undefined) {

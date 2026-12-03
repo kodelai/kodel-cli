@@ -180,6 +180,7 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
       "status-stopped-pty.json": "9ba58aa0c589e5aa5dbd378c6f58f500cafcdb3be4ce8bacc09a3ecdec0bd96a",
       "stop-manager.json": "2fb11ad2a3aa183c0b13a944cbd03e1d174de8f4c3e7ab10e5841e98af032257",
       "stop.json": "525d124846be46113236c65c25e0b79f602bea38ce225a580e9e0d916369cbd3",
+      "worker.json": "52d5270c50d8d8d06d1cac5ff52c0c489c53a75ecca9c0c31a803eba33aa84e4",
       "worker-print-before-t47/session.json":
         "1ccb97a36f40da7d9057a570b3a99dfd26edf1de8bd43191774961d6365a7074",
       "worker-print-before-t47/status.json":
@@ -188,7 +189,7 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     const older = readdirSync(v1).filter(
       (f) => f.endsWith(".json") && !f.includes("-sdk") && f !== "agent-observed.json",
     );
-    expect(older.length).toBe(16);
+    expect(older.length).toBe(17);
     expect(older.every((f) => f in pinned)).toBe(true);
     for (const [file, hash] of Object.entries(pinned)) {
       const text = readFileSync(join(v1, file), "utf8").replace(/\r\n/g, "\n");
