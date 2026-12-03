@@ -67,6 +67,12 @@ export const nodeRecordSchema = z
     /** `--ask`: paired devices may ask a read-only copy of a run's agent session questions. */
     ask: z.boolean(),
     projects: z.array(projectSchema),
+    /**
+     * The newest version of the registry (`projects.yaml`) this node reads. A node of an older build does not write
+     * it, which means 1: `kodel project add|rm|serve` refuse to write a registry with a `manager:` block while such a
+     * node runs, because it would stay on the last registry it read.
+     */
+    registry: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -79,7 +85,7 @@ export type NodeRecordDecode =
 
 /** What a stored `v` can hold; a field outside it needs a new `v`. */
 export const NODE_RECORD_CAPABILITIES = {
-  1: { identity: true, projects: true },
+  1: { identity: true, projects: true, registry: true },
 } as const;
 
 const at = (root: unknown, path: (string | number)[]): unknown => {

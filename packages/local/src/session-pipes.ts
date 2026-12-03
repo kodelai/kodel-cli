@@ -341,8 +341,8 @@ export class PipesSessionAdapter implements SessionAdapter {
       const usable = this.ptyUsable();
       if (!usable.ok) throw new SessionError("UNSUPPORTED", usable.reason);
     }
-    if (spec.lifetime === "with-starter" || spec.parent !== undefined) {
-      throw new SessionError("UNSUPPORTED", "lifetime with-starter and parent are not built yet");
+    if (spec.lifetime === "with-starter") {
+      throw new SessionError("UNSUPPORTED", "lifetime with-starter is not built yet");
     }
 
     const takeName = options.takeName;
@@ -1373,6 +1373,7 @@ export class PipesSessionAdapter implements SessionAdapter {
           command: commandOf(record),
           mode: record.mode,
           ...(record.mode === "sdk" ? { cwd: record.spec.cwd } : {}),
+          ...(record.spec.parent === undefined ? {} : { parent: record.spec.parent }),
           ...this.agentOf(join(this.place.dir, entry)),
           ...this.workerOf(join(this.place.dir, entry)),
           status: this.read(entry, view),

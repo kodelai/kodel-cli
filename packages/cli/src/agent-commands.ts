@@ -4,12 +4,15 @@ import { join } from "node:path";
 import {
   type EnginesAgainstHead,
   forgetName,
+  managerPlaceInput,
   PipesSessionAdapter,
+  type PlacedEntry,
   readMarker,
   resolveBase,
   type StartOptions,
   sessionDirOf,
   type UnattendedEngines,
+  withManagerSessions,
 } from "@kodel-ai/local";
 import {
   type Caller,
@@ -246,6 +249,12 @@ export const stateLabel = (entry: SessionListEntry): string => {
 };
 
 /** The `AGENT` column: the engine, as the `agent` record names it. */
+/** Who started a session: the manager's name when its record is there, else its id marked gone. */
+export const startedByOf = (parent: string, rows: readonly SessionListEntry[]): string => {
+  const found = rows.find((row) => row.id === parent);
+  return found === undefined ? `${parent} (gone)` : (found.name ?? found.id);
+};
+
 export const agentLabel = (entry: SessionListEntry): string => entry.agent?.engine ?? "-";
 
 const CONVERSATION_WIDTH = 36;
@@ -567,6 +576,12 @@ export async function sdkAttach(
   const entry = (await sessions.list()).find((row) => row.id === found.id);
   if (entry?.mode !== "sdk") return undefined;
   const name = plain(found.name ?? found.id);
+  if ((entry as PlacedEntry).manager) {
+    const engine = plain(entry.agent?.engine ?? "its engine");
+    return {
+      text: `${name} is driven by kodel over ${engine}'s own protocol: no terminal; read it in the window or \`kodel agent logs ${name}\``,
+    };
+  }
   // Loaded here: the profiles import this module's lists.
   const { agentProfile } = await import("./agent-profiles");
   const profile = entry.agent === undefined ? undefined : agentProfile(entry.agent.engine);
@@ -646,7 +661,18 @@ export function registerAgentCommands(
       ...(ctx.ptyProbe ? { ptyProbe: ctx.ptyProbe } : {}),
     });
 
-  const sessions = async (): Promise<AgentSessions> => (ctx.sessions ? ctx.sessions() : adapter());
+  /** The sessions of the managers of the node (`manager-home`), beside those of the project. */
+  const managerAdapter = (): PipesSessionAdapter =>
+    pipesAdapter({
+      root: managerPlaceInput(resolveBase(ctx.environment), undefined).root,
+      environment: ctx.environment,
+      launcher,
+      ...(ctx.ptyProbe ? { ptyProbe: ctx.ptyProbe } : {}),
+    });
+  const projectSessions = async (): Promise<AgentSessions> =>
+    ctx.sessions ? ctx.sessions() : adapter();
+  const sessions = async (): Promise<AgentSessions> =>
+    ctx.sessions ? ctx.sessions() : withManagerSessions(await adapter(), managerAdapter());
   const project = async (): Promise<AgentProject> => {
     if (ctx.project === undefined) ctx.fail("this command needs a project");
     return ctx.project();
@@ -705,30 +731,41 @@ export function registerAgentCommands(
     .option("--no-headers", "do not print the header row")
     .action(async (opts: { json?: boolean; headers?: boolean }) => {
       platform();
-      const rows = await guard(async () => (await sessions()).list());
+      const everyRow = await guard(async () => (await sessions()).list());
+      const managerRows = everyRow.filter((row) => (row as PlacedEntry).manager);
+      const rows = everyRow.filter((row) => !(row as PlacedEntry).manager);
       if (opts.json) {
-        ctx.out(`${JSON.stringify(rows, null, 2)}\n`);
+        ctx.out(`${JSON.stringify(everyRow, null, 2)}\n`);
         return;
       }
-      if (rows.length === 0) {
+      if (rows.length === 0 && managerRows.length === 0) {
         ctx.out("no agents\n");
         return;
       }
-      const table = rows.map((r) => [
-        plain(r.id),
-        plain(r.name ?? "-"),
-        plain(stateLabel(r)),
-        plain(r.mode ?? "-"),
-        plain(agentLabel(r)),
-        plain(conversationLabel(r)),
-      ]);
+      const tableOf = (list: SessionListEntry[]): string[][] =>
+        list.map((r) => [
+          plain(r.id),
+          plain(r.name ?? "-"),
+          plain(stateLabel(r)),
+          plain(r.mode ?? "-"),
+          plain(agentLabel(r)),
+          plain(conversationLabel(r)),
+        ]);
       // The command a session runs is in `--json`: in the table it was cut short and said little.
-      for (const line of formatTable(
-        ["ID", "NAME", "STATE", "MODE", "AGENT", "CONVERSATION"],
-        table,
-        opts.headers !== false,
-      )) {
-        ctx.out(`${line}\n`);
+      const printTable = (list: SessionListEntry[]): void => {
+        for (const line of formatTable(
+          ["ID", "NAME", "STATE", "MODE", "AGENT", "CONVERSATION"],
+          tableOf(list),
+          opts.headers !== false,
+        )) {
+          ctx.out(`${line}\n`);
+        }
+      };
+      if (rows.length > 0) printTable(rows);
+      else ctx.out("no agents\n");
+      if (managerRows.length > 0) {
+        ctx.out("\nmanager sessions of the node:\n");
+        printTable(managerRows);
       }
       for (const line of resumeHints(rows)) ctx.out(`${plain(line)}\n`);
     });
@@ -920,7 +957,7 @@ export function registerAgentCommands(
       ctx.requireHuman();
       const { runAgentPrune } = await import("./agent-prune");
       await guard(async () =>
-        runAgentPrune({ ctx, sessions: await sessions(), project: await project() }, opts),
+        runAgentPrune({ ctx, sessions: await projectSessions(), project: await project() }, opts),
       );
     });
 

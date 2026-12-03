@@ -11,13 +11,16 @@ import {
   defaultProjectId,
   PROJECT_ID_PATTERN,
   parseRegistry,
+  REGISTRY_VERSION,
   type Registry,
   type RegistryEntry,
   registryText,
 } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
 import { loadConfig } from "../config";
+import { processIdentity } from "../process-table";
 import { canonicalRoot, DATA_DIR } from "../project-locate";
+import { type NodeProcessCheck, nodePlace, readNodeRecord } from "./record-file";
 
 export const REGISTRY_FILE = "projects.yaml";
 
@@ -105,10 +108,13 @@ async function withLock<T>(base: string, work: () => Promise<T>): Promise<T> {
 export async function updateRegistry(
   base: string,
   change: (registry: Registry) => Registry | Promise<Registry>,
+  options: { node?: NodeProcessCheck } = {},
 ): Promise<Registry> {
   await mkdir(base, { recursive: true, mode: 0o700 });
   return withLock(base, async () => {
-    const next = await change(await readRegistry(base));
+    const current = await readRegistry(base);
+    await guardManagerBlock(base, current, options.node);
+    const next = await change(current);
     const text = registryText(next);
     const file = registryFile(base);
     const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -135,10 +141,48 @@ export type RegistryRefusal =
   | "same_history"
   | "bad_id"
   | "no_id_from_name"
-  | "unknown_project";
+  | "unknown_project"
+  | "restart_node";
 
 const refused = (reason: RegistryRefusal, message: string) =>
   new KodelError("INVALID_ARGUMENTS", message, undefined, { reason });
+
+export const RESTART_NODE_FIRST =
+  "restart the node first: kodel daemon stop, then kodel daemon run";
+
+/**
+ * A registry with a `manager:` block is not written while a node that cannot read it may be running: it would
+ * stay on the last registry it read (the old node keeps it when it refuses the file) and ignore what the person
+ * just changed. Closed when in doubt: a node whose liveness cannot be checked (no recorded identity, no process
+ * table) counts as running. No record of a node: nothing to protect. Q-1 A of the plan of stage 4.
+ */
+async function guardManagerBlock(
+  base: string,
+  registry: Registry,
+  node: NodeProcessCheck | undefined,
+): Promise<void> {
+  if (registry.managerRaw === undefined) return;
+  const read = await readNodeRecord(nodePlace({ base }), node ?? {});
+  if (read === undefined) return;
+  if (read.kind === "unreadable") {
+    throw refused(
+      "restart_node",
+      `${RESTART_NODE_FIRST} (the record of the node cannot be read: ${read.why})`,
+    );
+  }
+  if ((read.record.registry ?? 1) >= REGISTRY_VERSION) return;
+  const windows = (node?.platform ?? process.platform) === "win32";
+  const known =
+    windows ||
+    node?.isSame !== undefined ||
+    (read.record.identity !== undefined && processIdentity(process.pid) !== undefined);
+  if (read.alive || !known) {
+    throw refused(
+      "restart_node",
+      `${RESTART_NODE_FIRST}: the node (build ${read.record.build}, pid ${read.record.pid}) cannot read a registry with a manager: block`,
+    );
+  }
+}
 
 /** The `project_id` of a checkout kept with `storage: home`; nothing when the config cannot be read. */
 async function homeProjectId(root: string): Promise<string | undefined> {

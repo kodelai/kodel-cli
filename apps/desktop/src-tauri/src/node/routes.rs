@@ -70,13 +70,14 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/tasks/{key}/comments"),
     json("POST", "/v1/projects/{id}/tasks/{key}/start"),
     // Manager sessions of the node (TASK-W6WY).
+    json("GET", "/v1/managers/engines"),
     json("GET", "/v1/managers"),
     json("POST", "/v1/managers"),
-    json("GET", "/v1/managers/{mgr}"),
-    stream("/v1/managers/{mgr}/events"),
-    json("POST", "/v1/managers/{mgr}/send"),
-    json("POST", "/v1/managers/{mgr}/interrupt"),
-    json("POST", "/v1/managers/{mgr}/stop"),
+    json("GET", "/v1/managers/{manager}"),
+    stream("/v1/managers/{manager}/events"),
+    json("POST", "/v1/managers/{manager}/send"),
+    json("POST", "/v1/managers/{manager}/interrupt"),
+    json("POST", "/v1/managers/{manager}/stop"),
 ];
 
 /// Why a request is not sent.
@@ -191,7 +192,7 @@ mod tests {
         );
         assert_eq!(
             check("POST", "/v1/managers/km-1/send").unwrap().path,
-            "/v1/managers/{mgr}/send"
+            "/v1/managers/{manager}/send"
         );
     }
 
@@ -309,18 +310,6 @@ mod tests {
         Some((device, streams))
     }
 
-    /// Paths the window already asks for and the node serves only once TASK-W6WY lands: the manager sessions,
-    /// built in the window against the fake node. When scope.ts has them, the test below says to drop them here.
-    const NOT_IN_THE_NODE_YET: &[&str] = &[
-        "GET /v1/managers",
-        "POST /v1/managers",
-        "GET /v1/managers/{mgr}",
-        "GET /v1/managers/{mgr}/events",
-        "POST /v1/managers/{mgr}/send",
-        "POST /v1/managers/{mgr}/interrupt",
-        "POST /v1/managers/{mgr}/stop",
-    ];
-
     /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts: engines, check, add, remove, serve, settings).
     /// They are in the node's table, but the window's allow-list takes them in with TASK-WAMV.
     const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
@@ -348,26 +337,15 @@ mod tests {
             .into_iter()
             .filter(|r| !LOCAL_ONLY_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
             .collect();
-        for pending in NOT_IN_THE_NODE_YET {
-            assert!(
-                !device.contains(*pending),
-                "the node serves {pending} now: drop it from NOT_IN_THE_NODE_YET"
-            );
-        }
-        let pending = |r: &&Route| {
-            !NOT_IN_THE_NODE_YET.contains(&format!("{} {}", r.method, r.path).as_str())
-        };
         let ours: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.path != "/healthz")
-            .filter(pending)
             .map(|r| format!("{} {}", r.method, r.path))
             .collect();
         assert_eq!(ours, device, "the allow-list and scope.ts part");
         let our_streams: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.kind == Kind::Stream)
-            .filter(pending)
             .map(|r| format!("{} {}", r.method, r.path))
             .collect();
         assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");

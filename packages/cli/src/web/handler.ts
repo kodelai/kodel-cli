@@ -29,6 +29,7 @@ import {
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
+import { ManagerError, type ManagerService } from "../manager-service";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import type { DecisionRequest } from "../tui/decide";
@@ -301,6 +302,19 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+const managerRefs = z
+  .array(z.object({ project: z.string().min(1).max(100), task: z.string().min(1).max(100) }))
+  .max(20)
+  .optional();
+const managerStartBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT * 4),
+  refs: managerRefs,
+  engine: z.string().min(1).max(100).optional(),
+});
+const managerSendBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT * 4),
+  refs: managerRefs,
+});
 const startWorkerBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT),
   task: z
@@ -1306,6 +1320,80 @@ export function createHandler(options: HandlerOptions): Handler {
     return run;
   };
 
+  /**
+   * The conversations with a manager of the node (stage 4). They belong to the node and read every project, so the
+   * words go out through the node's redaction only; the audit line names who did what and how long, never the text.
+   */
+  const managers = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse | undefined> => {
+    if (!key.includes(" /v1/managers")) return undefined;
+    const service: ManagerService | undefined = source.managers?.();
+    const id = params.manager ?? "";
+    const clean = <T>(value: T): T => redactAll(value, redactText);
+    if (service === undefined) {
+      return key === "GET /v1/managers/engines" || key === "GET /v1/managers"
+        ? json(
+            200,
+            key === "GET /v1/managers" ? { ok: true, managers: [] } : { ok: true, engines: [] },
+          )
+        : fail(503, "no_manager_engine", "This node has no engine a manager can run on.");
+    }
+    try {
+      switch (key) {
+        case "GET /v1/managers/engines":
+          return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/managers":
+          return json(200, { ok: true, managers: clean(await service.list()) });
+        case "POST /v1/managers": {
+          const body = parse(managerStartBody, request.body);
+          if (!body) return fail(400, "bad_request", "The request is not understood.");
+          const manager = await service.start({
+            text: body.text,
+            ...(body.refs === undefined ? {} : { refs: body.refs }),
+            ...(body.engine === undefined ? {} : { engine: body.engine }),
+          });
+          options.audit(
+            `device ${device.id} started a conversation with a manager (${body.text.length} characters)`,
+          );
+          return json(200, { ok: true, manager: clean(manager) });
+        }
+        case "GET /v1/managers/{manager}":
+          return json(200, { ok: true, manager: clean(await service.get(id)) });
+        case "POST /v1/managers/{manager}/send": {
+          const body = parse(managerSendBody, request.body);
+          if (!body) return fail(400, "bad_request", "The request is not understood.");
+          await service.send(id, {
+            text: body.text,
+            ...(body.refs === undefined ? {} : { refs: body.refs }),
+          });
+          options.audit(
+            `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters)`,
+          );
+          return json(200, { ok: true });
+        }
+        case "POST /v1/managers/{manager}/interrupt":
+          await service.interrupt(id);
+          options.audit(`device ${device.id} interrupted the manager ${id}`);
+          return json(200, { ok: true });
+        case "POST /v1/managers/{manager}/stop":
+          await service.stop(id);
+          options.audit(`device ${device.id} stopped the manager ${id}`);
+          return json(200, { ok: true });
+        default:
+          return undefined;
+      }
+    } catch (error) {
+      if (error instanceof ManagerError) {
+        return fail(error.status, error.code, redactText(error.message));
+      }
+      throw error;
+    }
+  };
+
   const inbox = async (): Promise<WebResponse> => {
     const entries: Record<string, unknown>[] = [];
     for (const view of source.projects()) {
@@ -1515,6 +1603,8 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/inbox":
           return await inbox();
       }
+      const ofManager = await managers(key, request, device, params);
+      if (ofManager) return ofManager;
       if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;

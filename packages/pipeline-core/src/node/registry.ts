@@ -7,8 +7,26 @@
 import { stringify } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
+import { MANAGER_MODEL_ID } from "../model-id";
 
-export const REGISTRY_VERSION = 1;
+/** The newest version this build reads; a file without a `manager:` block stays at 1 (no build refuses it). */
+export const REGISTRY_VERSION = 2;
+export const REGISTRY_VERSIONS = [1, 2] as const;
+/** What a node of this build tells its record it reads (`registry` of the node record). */
+export const REGISTRY_READ_VERSION = REGISTRY_VERSION;
+
+/** The name of an engine in the `manager:` block: the shape of the names of `engines` profiles. */
+export const MANAGER_ENGINE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+const managerEngineSchema = z.object({ model: z.string().regex(MANAGER_MODEL_ID) }).strict();
+const managerSchema = z
+  .object({ engines: z.record(z.string().regex(MANAGER_ENGINE_NAME), managerEngineSchema) })
+  .strict();
+
+/** What the person set for the manager sessions of the node: the model of each engine. */
+export interface ManagerConfig {
+  engines: Record<string, { model: string }>;
+}
 
 export const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PROJECT_ID_MAX = 40;
@@ -38,7 +56,9 @@ const entrySchema = z
 
 const registrySchema = z
   .object({
-    version: z.literal(REGISTRY_VERSION),
+    version: z.number().int().min(1).max(REGISTRY_VERSION),
+    // read apart: a fault in the block switches the managers off, never the projects
+    manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
   })
   .strict();
@@ -54,11 +74,36 @@ export interface RegistryEntry {
 }
 
 export interface Registry {
-  version: typeof REGISTRY_VERSION;
+  /** The version as the file said it; a write never raises it. A new file is version 1. */
+  version: number;
   projects: RegistryEntry[];
+  /** The `manager:` block, when it is there and right. */
+  manager?: ManagerConfig;
+  /** Why the block is not used (the text names the key); the projects work all the same. */
+  managerProblem?: string;
+  /** The block as read, kept to be written back word for word, a wrong one too (a person's, never mended). */
+  managerRaw?: unknown;
 }
 
-export const emptyRegistry = (): Registry => ({ version: REGISTRY_VERSION, projects: [] });
+export const emptyRegistry = (): Registry => ({ version: 1, projects: [] });
+
+/** The block of a registry that cannot be used, or `undefined` when it is right. */
+const managerBlock = (
+  raw: unknown,
+  version: number,
+): { manager: ManagerConfig } | { problem: string } => {
+  if (version < 2) return { problem: 'manager: needs "version: 2" in projects.yaml' };
+  const parsed = managerSchema.safeParse(raw);
+  if (parsed.success) return { manager: { engines: parsed.data.engines } };
+  const first = parsed.error.issues[0];
+  if (first?.code === "unrecognized_keys") {
+    const at = where(["manager", ...first.path]);
+    return { problem: `${first.keys.map((key) => `${at}.${key}`).join(", ")}: unknown key` };
+  }
+  return {
+    problem: `${where(["manager", ...(first?.path ?? [])])}: ${first?.message ?? "invalid"}`,
+  };
+};
 
 const where = (path: (string | number)[]): string =>
   path.reduce<string>(
@@ -76,10 +121,10 @@ export function parseRegistry(raw: unknown): Registry {
   if (raw === null || raw === undefined) return emptyRegistry();
   if (typeof raw !== "object" || Array.isArray(raw)) throw invalid("not a mapping");
   const version = (raw as { version?: unknown }).version;
-  if (version === undefined) throw invalid(`version: missing; add "version: ${REGISTRY_VERSION}"`);
+  if (version === undefined) throw invalid(`version: missing; add "version: 1"`);
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
     throw invalid(
-      `version: ${JSON.stringify(version)} is not a version; write "version: ${REGISTRY_VERSION}"`,
+      `version: ${JSON.stringify(version)} is not a version; write "version: 1" (or 2 with a manager: block)`,
     );
   }
   if (version > REGISTRY_VERSION) {
@@ -119,7 +164,14 @@ export function parseRegistry(raw: unknown): Registry {
     }
     paths.set(entry.path, index);
   });
-  return { version: REGISTRY_VERSION, projects };
+  const registry: Registry = { version, projects };
+  if (parsed.data.manager !== undefined) {
+    registry.managerRaw = parsed.data.manager;
+    const block = managerBlock(parsed.data.manager, version);
+    if ("manager" in block) registry.manager = block.manager;
+    else registry.managerProblem = block.problem;
+  }
+  return registry;
 }
 
 /**
@@ -141,10 +193,12 @@ export function defaultProjectId(folderName: string): string | undefined {
 export function registryText(registry: Registry): string {
   const checked = parseRegistry({
     version: registry.version,
+    ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: registry.projects.map((entry) => ({ ...entry })),
   });
   return stringify({
     version: checked.version,
+    ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: checked.projects.map((entry) =>
       entry.serve
         ? {

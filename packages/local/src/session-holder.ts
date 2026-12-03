@@ -57,10 +57,17 @@ const holderInputSchema = z.object({
       permissions: z.enum(["dontAsk", "auto"]),
       model: z.string().min(1).max(256).optional(),
       prompt: z.string(),
+      /** What the person said in the first turn, when the prompt holds more (a manager's rules and recap). */
+      personText: z.string().optional(),
       session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       wake: z
-        .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
+        .object({
+          argv: z.array(z.string()).min(1),
+          env: z.record(z.string()),
+          kind: z.literal("children").optional(),
+          name: z.string().max(64).optional(),
+        })
         .strict()
         .optional(),
       /** The prompt is a person's own words: shown in the feed as their message. */

@@ -494,3 +494,21 @@ Engine steps run on macOS and Linux only.
 
 - The gate report reads `agent_completed` only, so it shows no summary of an engine step.
 - Engine runs get no workdir fallback.
+
+## Managers of the node, by engine
+
+A conversation with a manager (`docs/daemon.md`) runs on an engine you choose per conversation among those the node
+offers (`GET /v1/managers/engines`). An engine is offered only when its closure is built, **a real run of its scenario
+(start, a call of the node's manager tool, a stop, a continuation) is recorded here**, its program is on the node's PATH
+and its sign-in is not known to be missing. The model comes from the `manager:` block of `projects.yaml`.
+
+| Engine | Closure | Offered |
+| --- | --- | --- |
+| claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **ready**: a real run is recorded (Claude Code 2.1.335, 2026-12-03, macOS, outside the sandbox): a conversation started with a text that asks for `manager_projects`; the node's server found its holder and answered with the registry's project; a second message was answered; `stop` killed the session; the next message continued the conversation in a new session (`--resume`), and the feed showed the person's three messages through the chain. |
+| codex | not built in this build | no |
+| opencode | not built in this build | no |
+
+What the closure leaves, said plainly: the user's own claude settings are not turned off by a flag this build can rely on
+(`--setting-sources` was not checked against the installed claude), so hooks and `CLAUDE.md` of the user may reach a
+conversation that decides in every project; codex's shell and opencode's tools are not part of this build. The manager's
+folder is empty (`<state base>/manager-home`).

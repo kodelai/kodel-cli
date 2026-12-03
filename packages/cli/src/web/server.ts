@@ -8,6 +8,8 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { redactText } from "@kodel-ai/pipeline-core";
+import type { ManagerService } from "../manager-service";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor } from "./agent";
 import {
@@ -127,6 +129,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
    */
   const lastWorkers = new Map<string, { key: string; text: string }>();
   let lastNode: string | undefined;
+  /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
+  let lastManagersKey: string | undefined;
+  let lastManagers: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
   const inflight = new Set<ServerResponse>();
@@ -200,11 +205,29 @@ export function startWebServer(options: WebServerOptions): WebServer {
         }
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
+      await pollManagers();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
       polling = false;
+    }
+  };
+  /** `event: managers` when the list of conversations changed: state, title or the last word (to 5 s), once. */
+  const pollManagers = async () => {
+    const service = source.managers?.();
+    if (service === undefined) return;
+    try {
+      const managers = redactAll(await service.list(), redactText);
+      const key = JSON.stringify(
+        managers.map((m) => ({ ...m, last_at: Math.floor(m.last_at / 5_000) })),
+      );
+      if (key === lastManagersKey) return;
+      lastManagersKey = key;
+      lastManagers = JSON.stringify({ managers });
+      broadcast("managers", lastManagers);
+    } catch {
+      // tried again at the next tick
     }
   };
   const timer = setInterval(() => void poll(), pollMs);
@@ -253,8 +276,9 @@ export function startWebServer(options: WebServerOptions): WebServer {
     lastNode ??= nodeText();
     send(res, "node", lastNode);
     for (const text of last.values()) send(res, "runs", text);
+    if (lastManagers !== undefined) send(res, "managers", lastManagers);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
-    if (source.projects().some((p) => !last.has(p.id))) void poll();
+    if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();
   };
 
   /**
@@ -353,6 +377,51 @@ export function startWebServer(options: WebServerOptions): WebServer {
     });
   };
 
+  /** The stream of a conversation with a manager: every session of its chain in order, `id: <session>:<seq>`. */
+  const managerEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (!passed.ok) {
+      res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
+      return;
+    }
+    const service = source.managers?.();
+    const headers = headersOf(req);
+    const from = parseCursor(headers["last-event-id"]) ?? parseCursor(url.searchParams.get("from"));
+    let stream: Awaited<ReturnType<ManagerService["events"]>> | undefined;
+    try {
+      stream = await service?.events(passed.params.manager ?? "", from);
+    } catch {
+      stream = undefined;
+    }
+    if (stream === undefined) {
+      refuse(res, 404, "not_found", "There is no such conversation.");
+      return;
+    }
+    res.writeHead(200, STREAM_HEADERS);
+    res.write("retry: 3000\n\n");
+    res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.manager, redactText))}\n\n`);
+    const open = stream;
+    const close = () => {
+      open.close();
+      res.end();
+    };
+    req.on("close", () => open.close());
+    stream.onEvent((event, session) => {
+      res.write(
+        `id: ${session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redactText))}\n\n`,
+      );
+    });
+    stream.onEnd(() => {
+      res.write("event: end\ndata: {}\n\n");
+      close();
+    });
+  };
+
   const endpointOf = (id: string, mcp: NonNullable<NodeWebProject["mcp"]>): McpEndpoint => {
     const kept = endpoints.get(id);
     if (kept && kept.mcp === mcp) return kept.endpoint;
@@ -431,6 +500,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       if (match.found && match.key.endsWith("/workers/{wid}/events")) {
         await workerEvents(req, res, url, local);
+        return;
+      }
+      if (match.found && match.key === "GET /v1/managers/{manager}/events") {
+        await managerEvents(req, res, url, local);
         return;
       }
       if (match.found && STREAM_ROUTES.has(match.key)) {

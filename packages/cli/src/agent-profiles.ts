@@ -109,6 +109,12 @@ export interface AgentProfile {
   }[];
   /** How it waits for the person: it starts the wait command in the background and ends its turn. */
   readonly wait: "background";
+  /**
+   * A manager session of the node can run on this engine (stage 4): its closure is built and a real run of its
+   * scenario, with the resume, is recorded in `docs/engines.md`. Off until both are there; the list of engines of
+   * `GET /v1/managers/engines` never has an engine that is not ready.
+   */
+  readonly managerReady?: boolean;
 
   /** The argv of a worker of a run. Throws when `command` is not a `terminal.command` this profile takes. */
   workerArgv(input: ProfileWorkerArgv): string[];

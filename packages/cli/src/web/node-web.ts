@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { bindNodeSocket } from "@kodel-ai/local";
 import { type InboxItem, redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
 import type { AdminFailure, NodeAdmin } from "./admin";
 import { loadAssets } from "./assets";
@@ -68,6 +69,8 @@ export interface NodeWebSource {
   /** The runtime of a project; none for an id not registered, or one with no runtime (error, missing). */
   project(id: string): NodeWebProject | undefined;
   node(): NodeInfo;
+  /** The conversations with a manager of the node; absent where the node has none (a fixed source, a platform without sessions). */
+  managers?(): ManagerService | undefined;
 }
 
 export interface NodeWeb {

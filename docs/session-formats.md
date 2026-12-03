@@ -209,7 +209,9 @@ clock, so a clock set forward by more than the time between the boot and the ses
 writes, if a run in flight is refused, orphaned or changed by an update of kodel, or if `stop` ever signals a process
 that is not the one the record names.
 
-**Not built yet** (the first version of the family): the `parent` cascade, `lifetime: with-starter`, the check of a
+**`parent`** (`spec.parent`, fixture `session-with-parent-sdk.json`) is the id of the session that started this one: a link only, never a cascade (the cascade is `lifetime: with-starter` alone). An older build reads a record that has it as before and ignores the meaning; it cannot start a session with `parent`.
+
+**Not built yet** (the first version of the family): `lifetime: with-starter`, the check of a
 record written by another build, and Windows.
 
 **Limits worth knowing.** On macOS and without `/proc` a process identity is its start time at one-second resolution, so a
@@ -461,3 +463,12 @@ it with this build. The feed is a file such a build never opens.
 `events-sdk.jsonl`, and `agent-observed.json` for the one replacement of `agent.json`. The tests open each one,
 write it back byte for byte, refuse a newer `v` (`fhxb_sdk_record_and_events_round_trip`), and check that the
 golden files of the other modes are unchanged (`fhxb_older_session_goldens_are_unchanged`).
+
+## The manager of the node (stage 4)
+
+`spec.parent` of a manager's agent is the id of the **session of the manager** that started it (never the name `km-<n>`).
+A conversation with a manager is a chain of records linked by `agent.resumes`; the first session has none. The `message.person`
+event of a manager session is what the person said, with the lines about attached tasks, **not** the rules or the recap the
+engine is given beside it: they are in the prompt only, which is never stored. The record of a conversation is
+`origin: cli` (a session the person started through the window), which is what lets the existing move of a name
+(`takeName`) hand the name `km-<n>` to the next session and lock the continuation.

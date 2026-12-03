@@ -193,6 +193,8 @@ export const SESSION_RECORD_CAPABILITIES = {
      * is bumped when the format is frozen.
      */
     sdk: true,
+    /** `spec.parent`: the id of the session that started this one. A link only; the cascade is `lifetime: with-starter` alone. */
+    parent: true,
     /** `events.jsonl`, the feed of an sdk session: a file of its own with its own codec (`sessions/events.ts`). */
     events: true,
     /** `status.sock`: an optional field a build that does not know it drops without changing any status. */

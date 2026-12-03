@@ -27,6 +27,43 @@ function recorder(answer: (url: string) => Response = () => Response.json({ ok: 
 const headersOf = (s: Seen | undefined) => new Headers(s?.init?.headers);
 
 describe("the address of the node", () => {
+  test("jegn_manager_methods_go_to_the_node_level_paths_and_take_an_engine", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317/",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    client.setProject("my app");
+    await client.managerEngines().catch(() => undefined);
+    await client.managers().catch(() => undefined);
+    await client
+      .startManager("hi", [{ project: "p", task: "T-1" }], "codex")
+      .catch(() => undefined);
+    await client.startManager("hi").catch(() => undefined);
+    await client.manager("a_1").catch(() => undefined);
+    await client.managerSend("km/1", "more").catch(() => undefined);
+    await client.managerInterrupt("km/1").catch(() => undefined);
+    await client.managerStop("km/1").catch(() => undefined);
+    expect(seen.map((s) => s.url)).toEqual([
+      "http://127.0.0.1:4317/v1/managers/engines",
+      "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers/a_1",
+      "http://127.0.0.1:4317/v1/managers/km%2F1/send",
+      "http://127.0.0.1:4317/v1/managers/km%2F1/interrupt",
+      "http://127.0.0.1:4317/v1/managers/km%2F1/stop",
+    ]);
+    // `engine` is in the body only when given
+    expect(JSON.parse(String(seen[2]?.init?.body))).toEqual({
+      text: "hi",
+      refs: [{ project: "p", task: "T-1" }],
+      engine: "codex",
+    });
+    expect(JSON.parse(String(seen[3]?.init?.body))).toEqual({ text: "hi", refs: [] });
+  });
+
   test("a call goes to the node's origin, with the path of the API", async () => {
     const { seen, fetch } = recorder();
     const client = createNodeClient({

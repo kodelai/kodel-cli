@@ -22,7 +22,7 @@ import {
   servePlace,
 } from "@kodel-ai/local";
 import { redactText } from "@kodel-ai/pipeline-core";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { REGISTRY_READ_VERSION, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
@@ -114,6 +114,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       listen: { host: input.host, port: input.port },
       mcp: input.mcp,
       ask: input.ask,
+      registry: REGISTRY_READ_VERSION,
       platform: input.platform,
     });
   } catch (error) {
@@ -271,12 +272,20 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     if (record.cycle_at !== undefined && input.now - record.cycle_at > CYCLE_LATE_MS) {
       input.out(`no cycle finished since ${iso(record.cycle_at)}\n`);
     }
+    if (registry?.managerRaw !== undefined && (record.registry ?? 1) < REGISTRY_READ_VERSION) {
+      input.out(
+        `this node (build ${plain(record.build)}) cannot read this registry (it has a manager: block); restart it: kodel daemon stop, then kodel daemon run\n`,
+      );
+    }
     // Not from the record (it does not name the socket): what answers there now. Why it is off is in the node's own output.
     if (input.platform !== "win32") {
       const { path } = nodeSocketPlace(input.base);
       const answer = await probeSocket(path, input.connect);
       input.out(`local sign-in: ${answer === "live" ? plain(path) : "off"}\n`);
     }
+  }
+  if (registry?.managerProblem !== undefined) {
+    input.out(`manager sessions are off: ${plain(registry.managerProblem)}\n`);
   }
   const live = read?.kind === "record" && read.alive ? read.record : undefined;
   const shown =
@@ -326,6 +335,8 @@ export interface NodeStopInput {
   /** Sends the signal; `process.kill` by default. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** How many manager sessions of the node still run (they outlive the node); said after a stop. */
+  liveManagers?: () => Promise<number>;
   /** Whether a pid is still the process that wrote the record (`sameProcess` by default); for tests. */
   isSame?: (pid: number, identity: unknown) => boolean;
   waitMs?: number;
@@ -374,6 +385,10 @@ export async function stopNode(input: NodeStopInput): Promise<void> {
       (again.kind === "record" && (!again.alive || again.record.pid !== pid))
     ) {
       input.out(`kodel daemon (pid ${pid}) stopped; the agents go on\n`);
+      const live = await input.liveManagers?.().catch(() => 0);
+      if (live !== undefined && live > 0) {
+        input.out(`${live} manager sessions still live: kodel agent ls\n`);
+      }
       return;
     }
   }
