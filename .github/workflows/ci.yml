@@ -20,7 +20,7 @@ jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
-      oses: '["ubuntu-latest","macos-latest"]'
+      oses: ${{ github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]' }}
       code: ${{ steps.filter.outputs.code }}
       pty: ${{ steps.filter.outputs.pty }}
       desktop: ${{ steps.filter.outputs.desktop }}
