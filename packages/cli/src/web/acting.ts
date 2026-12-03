@@ -43,22 +43,22 @@ export function webActing(input: {
       ? {}
       : {
           startTask: {
-            check: async (key) => checkManualStart(await depsOf(), { key, via: "web" }),
-            start: async ({ key, pipeline, engine, force }) =>
+            check: async (key, via = "web") => checkManualStart(await depsOf(), { key, via }),
+            start: async ({ key, pipeline, engine, force, via = "web" }) =>
               startManual(await depsOf(), {
                 key,
                 ...(pipeline === undefined ? {} : { pipeline }),
                 ...(engine === undefined ? {} : { engine }),
                 by: "person",
-                via: "web",
+                via,
                 force,
               }),
           },
         }),
-    stopAgent: async (runId) =>
+    stopAgent: async (runId, via = "web") =>
       stopRunAgent(
         { host: acting.host, launcher: await acting.launcher() },
-        { runId, by: "person" },
+        { runId, by: "person", via },
       ),
   };
 }

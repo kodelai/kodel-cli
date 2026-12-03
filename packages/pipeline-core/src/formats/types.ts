@@ -37,6 +37,11 @@ export interface FormatCapabilities {
    * frozen as its published engine wrote it: a run of it goes on and records no role.
    */
   executorRole: boolean;
+  /**
+   * `decided_via: "local"` on the journal record of a person's decision made over the node's local socket
+   * (`gate_decided`, `run_finished` of a cancel, `run_resumed`). Format 1 is frozen as its published engine wrote it.
+   */
+  decisionSource: boolean;
   /** `run_started.origin`, how the run was started (a kind, no name). Format 1 never wrote it. */
   origin: boolean;
   /** The event that says an agent stopped the run's agent through a manager (`agent_stopped`). Format 1 never wrote it. */

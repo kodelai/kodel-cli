@@ -43,6 +43,7 @@ import { RECORDED_SENT_KEY, type StreamReplay } from "./claude-sdk";
 import { digest } from "./claude-stream";
 import {
   type AuthProbe,
+  NODE_SOCKET_PATTERN,
   resumePrompt,
   WORKER_BINARY_SPELLINGS,
   WORKER_DENIED,
@@ -200,6 +201,7 @@ export function opencodeDenylist(_root: string, stateBase: string): string[] {
   for (const spelling of WORKER_BINARY_SPELLINGS) {
     for (const verb of WORKER_DENIED_COMMANDS) out.push(ruleText("shell", `${spelling} ${verb}`));
   }
+  out.push(ruleText("shell", NODE_SOCKET_PATTERN));
   for (const tool of DECISION_TOOLS) out.push(ruleText(`${OPENCODE_KODEL_PREFIX}${tool}`, "*"));
   return out;
 }

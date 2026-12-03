@@ -411,7 +411,7 @@ async function startLocked(
       caller: deps.caller,
       origin,
       // What nobody watches never runs a version the person has not committed.
-      ...(input.via === "manager" || input.via === "web" ? { committed_only: true } : {}),
+      ...(unattendedFor(input.via) ? { committed_only: true } : {}),
     });
   } catch (error) {
     if (error instanceof PipelineNotCommitted) {

@@ -62,6 +62,9 @@ is journaled as made by an agent through a manager (`decided_by: agent`, `decide
 serve` resumes the run's worker after it as after a person's decision. (A decision an agent makes where the run
 is worked is followed by that agent itself, so the daemon does not resume a worker for it; that did not change.)
 
+The manager's endpoint over HTTP (`--mcp`, `docs/web.md`) is not served on the node's unix socket: a token is not taken there, and every
+MCP path answers 401 (`docs/daemon.md`, "Local sign-in"). An agent is told never to use that socket.
+
 A gate of a run that keeps attachments is approved only with the `attachments_fingerprint` of what the person was
 told about (`docs/attachments.md`). Where the run is worked that is the waiting answer's; a manager takes it from
 `manager_gate_changes`. An approval without it, or with one from before a version was written, is refused with

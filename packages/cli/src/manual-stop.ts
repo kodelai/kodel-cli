@@ -36,6 +36,8 @@ export interface ManualStopInput {
    * journal; `person` (the web button) leaves nothing there, the person's own click is the record.
    */
   by: "person" | "agent";
+  /** Which door a person's stop came through: the web page (default) or the node's local socket. */
+  via?: "web" | "local";
   /** What the agent says the person told it; kept in the journal event only, never in the session record. */
   instruction?: string;
 }
@@ -160,7 +162,7 @@ async function stopLocked(
   const live = isLive(latest);
   try {
     // The record is the person's either way; the note says which door the stop came through.
-    await deps.launcher.stop(runId, input.by === "agent" ? "manager" : "web");
+    await deps.launcher.stop(runId, input.by === "agent" ? "manager" : (input.via ?? "web"));
   } catch (error) {
     if (error instanceof SessionError && error.code === "IDENTITY_UNKNOWN") {
       return refuse("identity_unknown", `${latest.name} was not signalled: ${error.message}`);

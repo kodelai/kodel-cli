@@ -79,9 +79,13 @@ jobs:
         env:
           # The real process-table tests (sessions, the engine-step guard of `kodel mcp`) must run, not skip.
           KODEL_REQUIRE_PROCTABLE: "1"
+          # The tests of the node's local socket must run, not skip.
+          KODEL_REQUIRE_SOCKET: "1"
       - run: bun run build
       # The shipped artifact must work on plain Node, not only under Bun.
       - run: node scripts/check-artifact.mjs
+        env:
+          KODEL_REQUIRE_SOCKET: "1"
 
   # The desktop app (docs/desktop.md): the Rust shell, its tests at every level, the release bundle and its
   # smoke check, and the end-to-end tests in a real window. Only this job needs Rust.

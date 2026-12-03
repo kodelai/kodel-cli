@@ -29,6 +29,7 @@ export const V1_CAPABILITIES: FormatCapabilities = {
   sessionNames: false,
   workerNotes: false,
   executorRole: false,
+  decisionSource: false,
   origin: false,
   agentStops: false,
   attachments: false,

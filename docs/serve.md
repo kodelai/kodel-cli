@@ -338,6 +338,8 @@ nothing and is not one of the three: it is tried again every cycle until the con
 
 A decision an agent made through a manager's server (`decided_via: manager`, `docs/mcp-roles.md`) is resumed like
 yours: that agent works no step of the run. A decision an agent made where the run is worked is not, as before.
+A person's decision over the node's local socket (`decided_via: local`, no `decided_by`; `docs/daemon.md`) is a person's: it is
+resumed like any decision of a person.
 
 Removing a resume's record (`kodel agent rm`) frees its name, so that decision may be resumed again.
 Removing every record of a run takes the run away from the daemon: it is not resumed and nothing is launched

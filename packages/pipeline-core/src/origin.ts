@@ -7,8 +7,12 @@
 export const ORIGIN_BY = ["person", "agent"] as const;
 export type OriginBy = (typeof ORIGIN_BY)[number];
 
-/** The closed list of paths; a new path (Kodel Server) adds a value with its own change of the formats. */
-export const ORIGIN_VIA = ["tui", "web", "cli", "manager"] as const;
+/**
+ * The closed list of paths; a new path (Kodel Server) adds a value with its own change of the formats. `local` is the
+ * node's unix socket (`<state base>/run/node.sock`): a person at the page, as far as anything can tell, but not through a
+ * paired device, so every place that treats a start by the page as one nobody watches treats it the same.
+ */
+export const ORIGIN_VIA = ["tui", "web", "cli", "manager", "local"] as const;
 export type OriginVia = (typeof ORIGIN_VIA)[number];
 
 /** The warnings of an admission that a start may go ahead of (`force`). */
