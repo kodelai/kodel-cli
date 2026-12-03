@@ -35,6 +35,16 @@ export const SCOPE = [
   { method: "GET", path: "/v1/projects", auth: "device" },
   { method: "GET", path: "/v1/inbox", auth: "device" },
   { method: "GET", path: "/v1/events", auth: "device" },
+  // Conversations with a manager of the node (stage 4): the node's, not a project's. `engines` is a literal and
+  // comes before `{manager}`.
+  { method: "GET", path: "/v1/managers/engines", auth: "device" },
+  { method: "GET", path: "/v1/managers", auth: "device" },
+  { method: "POST", path: "/v1/managers", auth: "device" },
+  { method: "GET", path: "/v1/managers/{manager}", auth: "device" },
+  { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
@@ -77,6 +87,7 @@ export const routeKey = (r: ScopeRoute): RouteKey => `${r.method} ${r.path}` as 
 /** The routes the event streams and the MCP endpoints are: served on the socket, not by the handler. */
 export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
+  "GET /v1/managers/{manager}/events",
   `GET ${R}/agent/events`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
