@@ -1,5 +1,5 @@
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   type SessionAdapter,
   SessionError,
@@ -28,20 +28,32 @@ export const startsLikeManagerName = (name: string): boolean =>
 
 /** The input of `sessionPlace` for the manager sessions of the node whose state base is `base`. */
 export const managerPlaceInput = (base: string, uid?: number): SessionPlaceInput => {
-  const root = join(base, MANAGER_HOME_DIR);
   // The key of a place is made from the real path of its root, which differs from the spelling until the folder
-  // exists (macOS: /var vs /private/var): make it first, so every process computes the same key.
-  try {
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-  } catch {
-    // an unwritable base fails at the first start, with a message of its own
-  }
+  // exists (macOS: /var vs /private/var). The real path of the nearest folder that exists, with the rest as it is,
+  // is the same before and after the folder is made, and nothing is created by a mere look.
+  const root = join(realOfNearest(base), MANAGER_HOME_DIR);
   return { base, root, ...(uid === undefined ? {} : { uid }) };
+};
+
+const realOfNearest = (path: string): string => {
+  const rest: string[] = [];
+  let at = path;
+  for (let hops = 0; hops < 64; hops++) {
+    try {
+      return join(realpathSync.native(at), ...rest.reverse());
+    } catch {
+      const up = dirname(at);
+      if (up === at) break;
+      rest.push(basename(at));
+      at = up;
+    }
+  }
+  return path;
 };
 
 /** The folder a manager session runs in: empty, private, created on first use. */
 export const ensureManagerHome = (base: string): string => {
-  const root = join(base, MANAGER_HOME_DIR);
+  const root = managerPlaceInput(base).root;
   mkdirSync(base, { recursive: true, mode: 0o700 });
   ensurePrivateDir(root);
   return root;

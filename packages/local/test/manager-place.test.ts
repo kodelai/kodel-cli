@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -100,9 +100,15 @@ describe("jegn manager place key", () => {
   test("jegn_manager_place_key_is_the_same_before_and_after_the_folder_exists", () => {
     const fresh = mkdtempSync(join(tmpdir(), "kodel-place-key-"));
     try {
-      // the first call makes the folder, so a later process (the node's MCP server) computes the same key
-      const first = sessionPlace(managerPlaceInput(fresh)).key;
-      expect(sessionPlace(managerPlaceInput(fresh)).key).toBe(first);
+      // a base reached through a symlink (macOS: /var is /private/var) that does not exist yet
+      mkdirSync(join(fresh, "real"));
+      symlinkSync(join(fresh, "real"), join(fresh, "link"));
+      const base = join(fresh, "link", "state");
+      const before = sessionPlace(managerPlaceInput(base)).key;
+      // a look creates nothing
+      expect(existsSync(base)).toBe(false);
+      ensureManagerHome(base);
+      expect(sessionPlace(managerPlaceInput(base)).key).toBe(before);
     } finally {
       rmSync(fresh, { recursive: true, force: true });
     }
