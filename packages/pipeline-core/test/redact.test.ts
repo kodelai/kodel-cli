@@ -121,10 +121,15 @@ describe("redactText: stays fast on hostile input", () => {
   // Text from the agent is scanned in the server's own process; a quadratic rule froze it.
   const fill = (unit: string, size: number): string =>
     unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  // The fastest of three: a busy runner slows one measurement down, a quadratic rule slows every one.
   const timed = (work: () => void): number => {
-    const began = performance.now();
-    work();
-    return performance.now() - began;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < 3; i++) {
+      const began = performance.now();
+      work();
+      best = Math.min(best, performance.now() - began);
+    }
+    return best;
   };
 
   // A bound on the time alone fails on a busy runner; the growth with the size of the text does not depend on it.
@@ -134,8 +139,10 @@ describe("redactText: stays fast on hostile input", () => {
       (n: number) => fill("a-", n),
       (n: number) => `${fill("token", n)} x`,
     ]) {
-      const small = timed(() => redactText(make(25_000)));
-      const large = timed(() => redactText(make(200_000)));
+      const smallText = make(25_000);
+      const largeText = make(200_000);
+      const small = timed(() => redactText(smallText));
+      const large = timed(() => redactText(largeText));
       // eight times the text: eight times the time when linear, sixty-four when quadratic
       expect(large, `${small} ms for 25 000 characters`).toBeLessThan(24 * Math.max(small, 10));
     }
@@ -149,8 +156,10 @@ describe("redactText: stays fast on hostile input", () => {
     ],
   ] as const) {
     test(`${name} are scanned in linear time`, () => {
-      const small = timed(() => redactText(make(64 * 1024)));
-      const large = timed(() => redactText(make(512 * 1024)));
+      const smallText = make(64 * 1024);
+      const largeText = make(512 * 1024);
+      const small = timed(() => redactText(smallText));
+      const large = timed(() => redactText(largeText));
       // eight times the text: eight times the time when linear, sixty-four when quadratic
       expect(large, `${small} ms for 64 KiB`).toBeLessThan(24 * Math.max(small, 10));
     }, 120_000);
