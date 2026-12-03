@@ -16,6 +16,7 @@ import {
   MAX_BODY,
   projectViews,
   redactAll,
+  type ServedProject,
   type WebRequest,
 } from "./handler";
 import { createMcpEndpoint, createMcpGate, type McpEndpoint } from "./mcp-http";
@@ -119,6 +120,12 @@ export function startWebServer(options: WebServerOptions): WebServer {
   >();
   /** The last list of runs each project's pages were sent, as sent. */
   const last = new Map<string, string>();
+  /**
+   * The sessions started by hand, by project: what was last sent, and the text of what changed last. A change is the
+   * list or the state of a session; its output and the time of its last message are not (they would be a change every
+   * moment), so `last_at` is left out of what is compared and a page reads the stream for the rest.
+   */
+  const lastWorkers = new Map<string, { key: string; text: string }>();
   let lastNode: string | undefined;
   let polling = false;
   /** The calls being answered: a stop waits for them. */
@@ -176,8 +183,24 @@ export function startWebServer(options: WebServerOptions): WebServer {
         } catch {
           // A failed read is tried again at the next tick; the pages keep what they have.
         }
+        const workers = project.api.workers;
+        if (workers === undefined) continue;
+        try {
+          const found = await workers.list();
+          const key = JSON.stringify(found.map(({ last_at: _at, ...rest }) => rest));
+          if (key !== lastWorkers.get(view.id)?.key) {
+            const text = JSON.stringify(
+              redactAll({ project: view.id, workers: found }, project.redact),
+            );
+            lastWorkers.set(view.id, { key, text });
+            broadcast("workers", text);
+          }
+        } catch {
+          // The same: the next tick reads the sessions again.
+        }
       }
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
+      for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
@@ -229,6 +252,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     lastNode ??= nodeText();
     send(res, "node", lastNode);
     for (const text of last.values()) send(res, "runs", text);
+    for (const { text } of lastWorkers.values()) send(res, "workers", text);
     if (source.projects().some((p) => !last.has(p.id))) void poll();
   };
 
@@ -243,6 +267,45 @@ export function startWebServer(options: WebServerOptions): WebServer {
     url: URL,
     local: boolean,
   ) => {
+    await agentStream(req, res, url, local, (project, params, from, native) =>
+      project.api.agentEvents
+        ? project.api.agentEvents(params.run ?? "", {
+            ...(from === undefined ? {} : { from }),
+            native,
+          })
+        : Promise.resolve(undefined),
+    );
+  };
+
+  /** The stream of a session started by hand: the same frames, found by its `wid`. */
+  const workerEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    await agentStream(req, res, url, local, (project, params, from, native) =>
+      project.api.workers
+        ? project.api.workers.events(params.wid ?? "", {
+            ...(from === undefined ? {} : { from }),
+            native,
+          })
+        : Promise.resolve(undefined),
+    );
+  };
+
+  const agentStream = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+    open: (
+      project: ServedProject,
+      params: Record<string, string>,
+      from: ReturnType<typeof parseCursor>,
+      native: boolean,
+    ) => Promise<AgentStream | undefined>,
+  ) => {
     const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
@@ -253,17 +316,21 @@ export function startWebServer(options: WebServerOptions): WebServer {
       refuse(res, 404, "unknown_project", "No project is served under this id.");
       return;
     }
-    const runId = params.run ?? "";
     const headers = headersOf(req);
     const query = url.searchParams;
     const native = query.get("native") === "1";
     const from = parseCursor(headers["last-event-id"]) ?? parseCursor(query.get("from"));
-    const { api, redact } = project;
-    const stream = api.agentEvents
-      ? await api.agentEvents(runId, { ...(from === undefined ? {} : { from }), native })
-      : undefined;
+    const { redact } = project;
+    const stream = await open(project, params, from, native);
     if (stream === undefined) {
-      refuse(res, 404, "no_agent", "This run has no agent driven over its engine's protocol.");
+      refuse(
+        res,
+        404,
+        params.wid === undefined ? "no_agent" : "not_found",
+        params.wid === undefined
+          ? "This run has no agent driven over its engine's protocol."
+          : "There is no such session.",
+      );
       return;
     }
     res.writeHead(200, STREAM_HEADERS);
@@ -361,6 +428,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
         await events(req, res, url, local);
         return;
       }
+      if (match.found && match.key.endsWith("/workers/{wid}/events")) {
+        await workerEvents(req, res, url, local);
+        return;
+      }
       if (match.found && STREAM_ROUTES.has(match.key)) {
         await agentEvents(req, res, url, local);
         return;
@@ -406,6 +477,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const retireProject = async (id: string, drainMs: number) => {
     handler.forget(id);
     last.delete(id);
+    lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
     const kept = endpoints.get(id);
     endpoints.delete(id);
@@ -418,6 +490,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     retireProject,
     projectChanged(id) {
       last.delete(id);
+      lastWorkers.delete(id);
       lastNode = nodeText();
       broadcast("node", lastNode);
       void poll();

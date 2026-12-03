@@ -13,6 +13,7 @@ import {
   createManagerReads,
   enginesAgainstHead,
   findProjectRoot,
+  GitWorktreeProvider,
   hashSource,
   insideHostSession,
   interruptibleSleep,
@@ -1189,6 +1190,63 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               args: [process.argv[1] ?? "kodel"],
             },
           }),
+          redact: (text) => h.historyRedact(text),
+        }),
+      };
+    }
+    // The sessions a person starts by hand, with no run (the Worker mode): the launcher's start of one, a worktree of its
+    // own or the open run's, and the `engines` block of the working copy against the commit, read at each call.
+    if ((env.platform ?? process.platform) !== "win32") {
+      const { workerSessions } = await import("./web/workers");
+      const { readManualTask } = await import("./manager-ports");
+      const environment = env.environment ?? process.env;
+      const worktrees = async () =>
+        new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree);
+      api = {
+        ...api,
+        workers: workerSessions({
+          adapter: pipesAdapter({
+            root,
+            environment,
+            launcher: env.sessionLauncher ?? {
+              exec: process.execPath,
+              args: [process.argv[1] ?? "kodel"],
+            },
+          }),
+          startSession: async (input) => {
+            launcher ??= scope.openWorkerLauncher();
+            const ready = await launcher;
+            if (ready.startSession === undefined) {
+              throw new Error("this build cannot start a session by hand");
+            }
+            return ready.startSession(input);
+          },
+          worktrees: {
+            prepareSession: async (input) => (await worktrees()).prepareSession(input),
+            discard: async (workdir) => (await worktrees()).discard(workdir),
+          },
+          openRuns: async (task) => {
+            const open: { runId: string; workdir?: string }[] = [];
+            for (const summary of await h.runSummaries()) {
+              const state = summary.state;
+              if (state === undefined || state.taskKey !== task) continue;
+              if (["completed", "failed", "canceled"].includes(state.status)) continue;
+              if (h.foreignRootOf?.(summary.meta) !== undefined) continue;
+              open.push({
+                runId: summary.meta.runId,
+                ...(state.workdir === undefined ? {} : { workdir: state.workdir }),
+              });
+            }
+            return open;
+          },
+          taskExists: async (key) => {
+            if (opened === undefined) return "off";
+            const read = await readManualTask(opened.service, key);
+            if (read.status === "missing") return "missing";
+            if (read.status === "failed") throw new Error(read.message);
+            return "found";
+          },
+          engines: () => enginesAgainstHead({ root, storeRoot: dataDir }),
           redact: (text) => h.historyRedact(text),
         }),
       };
