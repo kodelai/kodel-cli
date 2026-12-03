@@ -341,7 +341,7 @@ describe("vakc the docs name the monitor", () => {
       "`vakc_run_events_named_losses`",
       // The exit codes, the contract, the config key, the decisions, the gaps of the tests.
       "| 3 | the project config changed or kodel was updated",
-      "The MCP contract version is 9",
+      "The MCP contract version is 10",
       "**Contract 9**",
       "`agent_hints: { wait: false }` turns it off together with the offer of `kodel wait`",
       "is **replaced by TASK-VAKC**",

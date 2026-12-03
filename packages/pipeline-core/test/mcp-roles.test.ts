@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AGENT_ACTION_KEYS,
   AGENT_ACTION_TOOLS,
   ATTACHMENT_TOOL_NAMES,
   DECISION_TOOLS,
@@ -206,6 +207,11 @@ describe("5m9d the role tables", () => {
         "manager_agents",
         "manager_agent_log",
         "manager_watch",
+        "manager_sessions",
+        "manager_session_log",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
       ]),
     );
     const worker = surface({ role: "worker", decisions: true, tasks: FULL, taskLink: "ask" });
@@ -219,17 +225,36 @@ describe("5m9d the role tables", () => {
     expect(manager.served).not.toContain("pipeline_report_result");
   });
 
-  test("wrk_no_mcp_tool_drives_worker_sessions", () => {
-    // A session a person starts by hand from the web page is the person's: no tool starts, stops, writes to or resumes
-    // one. The tools that act on agents are these two, and both work on a run (`manager_stop_agent` stops the agent of
-    // a run by its id); a new one has to be reviewed against the sessions of the web page first.
-    expect([...AGENT_ACTION_TOOLS].sort()).toEqual(["manager_start_task", "manager_stop_agent"]);
+  test("w6wy_session_tools_are_the_managers_under_the_existing_keys", () => {
+    // A session a person starts by hand is driven by a manager only under the keys of the runs' agents: start and send
+    // under `start_task`, stop under `stop_agent`. No new key, and no tool resumes one.
+    expect({ ...AGENT_ACTION_KEYS }).toEqual({
+      manager_start_task: "start_task",
+      manager_stop_agent: "stop_agent",
+      manager_session_start: "start_task",
+      manager_session_send: "start_task",
+      manager_session_stop: "stop_agent",
+    });
     const named = KNOWN_TOOL_NAMES.filter((name) => /worker|session|kx/i.test(name));
-    expect(named).toEqual([]);
-    // the worker role, which the agent of such a session has, serves nothing that decides or acts for the person
-    for (const tool of [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS]) {
+    expect(sorted(named)).toEqual(
+      sorted([
+        "manager_sessions",
+        "manager_session_log",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
+      ]),
+    );
+    // the worker role, which the agent of such a session has, serves none of them and nothing that decides or acts
+    for (const tool of [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS, ...named]) {
       expect(ROLE_TOOLS.worker).not.toContain(tool);
     }
+    // the acting ones are served only under their key
+    expect(servedUnderKeys("manager_session_start", { stopAgent: true })).toBe(false);
+    expect(servedUnderKeys("manager_session_send", { startTask: true })).toBe(true);
+    expect(servedUnderKeys("manager_session_stop", { startTask: true })).toBe(false);
+    expect(servedUnderKeys("manager_session_stop", { stopAgent: true })).toBe(true);
+    expect(servedUnderKeys("manager_sessions", undefined)).toBe(true);
   });
 
   test("5m9d_no_role_serves_the_union", () => {
@@ -374,6 +399,9 @@ describe("5m9d the marks", () => {
         "pipeline_attachment_write",
         "manager_start_task",
         "manager_stop_agent",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
         "task_create",
         "task_update",
       ]),
@@ -401,7 +429,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(9);
+    expect(CONTRACT_VERSION).toBe(10);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

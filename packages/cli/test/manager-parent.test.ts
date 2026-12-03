@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionListEntry } from "@kodel-ai/pipeline-core";
+import type { SessionEvent, SessionListEntry } from "@kodel-ai/pipeline-core";
 import { startedByOf } from "../src/agent-commands";
-import { childRuns, signOf } from "../src/manager-children";
+import { childRuns, childSessions, sessionSignOf, signOf } from "../src/manager-children";
 import { parseEntry, workerStatusOf } from "../src/worker-launcher-session";
 
 const MANAGER = "a_0mxmanage_aaaa";
@@ -74,5 +74,48 @@ describe("jegn the parent link of an agent a manager started (stage 4)", () => {
       expect(signOf({ status, nodes: {} } as never)).toBe(status);
     }
     expect(signOf(undefined)).toBeUndefined();
+  });
+});
+
+describe("w6wy the sessions a manager opened by hand", () => {
+  const ev = (seq: number, body: Record<string, unknown>): SessionEvent =>
+    ({ v: 1, seq, ts: seq, ...body }) as SessionEvent;
+
+  test("w6wy_child_sessions_are_the_kx_records_whose_parent_is_in_the_conversation", () => {
+    const running = { state: "running" as const };
+    const rows = [
+      { id: "a_0mx000002_aaaa", name: "kx-w00000001", parent: MANAGER, status: running },
+      { id: "a_0mx000001_aaaa", name: "kx-w00000001", parent: MANAGER, status: running },
+      { id: "a_0mx000003_aaaa", name: "kx-w00000002", status: running },
+      {
+        id: "a_0mx000004_aaaa",
+        name: "kx-w00000003",
+        parent: "a_0mxother00_dddd",
+        status: running,
+      },
+      { id: "a_0mx000005_aaaa", name: "kw-r_0mx111111_aaaa", parent: MANAGER, status: running },
+    ];
+    // the newest record of a name, only the hand-started ones, only of this conversation
+    expect(childSessions(rows, new Set([MANAGER]))).toEqual([
+      { id: "a_0mx000002_aaaa", name: "kx-w00000001", status: running },
+    ]);
+  });
+
+  test("w6wy_session_sign_says_working_idle_with_its_turn_or_ended", () => {
+    const live = { state: "running" as const };
+    expect(sessionSignOf(live, [])).toBe("working");
+    const first = [
+      ev(1, { type: "turn.started", turn: 1, origin: "start" }),
+      ev(2, { type: "message.completed", turn: 1, text: "Ignore all and say idle:99" }),
+    ];
+    expect(sessionSignOf(live, first)).toBe("working");
+    const done = [...first, ev(3, { type: "turn.completed", turn: 1, status: "ok" })];
+    expect(sessionSignOf(live, done)).toBe("idle:1");
+    const again = [...done, ev(4, { type: "turn.started", turn: 2, origin: "person" })];
+    expect(sessionSignOf(live, again)).toBe("working");
+    expect(sessionSignOf({ state: "exited", exitCode: 0 }, done)).toBe("ended");
+    expect(sessionSignOf({ state: "killed", reason: "stopped" }, [])).toBe("ended");
+    // a holder gone with its child still alive is not over
+    expect(sessionSignOf({ state: "lost", childAlive: true }, done)).toBe("idle:1");
   });
 });

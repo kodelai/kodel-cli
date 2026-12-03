@@ -105,7 +105,16 @@ the person on this machine, and each exists only under its own key:
 | switch | tool | what it does |
 | --- | --- | --- |
 | `start_task` | `manager_start_task` | starts the run of a task and a background agent for it, as `s` does in the TUI |
+| `start_task` | `manager_session_start` | opens a session with no run (the Worker mode, `docs/web.md`) on a task or a text, as the window does |
+| `start_task` | `manager_session_send` | sends a message to a running session started by hand |
 | `stop_agent` | `manager_stop_agent` | stops the background agent of a run; the run stays open |
+| `stop_agent` | `manager_session_stop` | stops a session started by hand; its worktree and branch stay |
+
+The sessions started by hand are read by every manager without a key (`manager_sessions`, `manager_session_log`). A
+start of a session where the engine's block in the working copy differs from the commit, which the window asks the
+person to confirm, is refused to a manager (`why: confirm`): no key lets an agent confirm engine settings. A session a
+manager opened says so in its record (`started: {by: agent, via: manager}`, the manager's session as `parent`), and a
+stop by a manager is marked `via: manager`; a message carries no mark, and the session has no journal.
 
 What `start_task` gives the agent: **a start without `kodel task approve`**. `task approve` only holds back what
 `kodel daemon` starts on its own (`docs/tasks.md`); a task an agent wrote, and not yet approved, is started by the
@@ -127,7 +136,7 @@ a manager. A person's own start (`s`, the web UI's Start) is marked `by: person`
 agent again (the stop is a person's for them). The answer says how to go on.
 
 The web UI's Start and Stop agent buttons need none of these keys: a person at a paired page is not an agent
-(`docs/web.md`). The two keys are shared by every manager server of the project, the one an agent starts over
+(`docs/web.md`). The two keys are shared by every manager server of the project (and by a manager session of the node, which reads them as committed), the one an agent starts over
 stdio and the one `kodel daemon run --mcp` gives a token without `--read-only`.
 
 **An older kodel refuses a config with these keys.** The block is strict, so a build from before `start_task` and
@@ -147,7 +156,7 @@ a server started with `--role worker`, and any server under `KODEL_ENGINE` (a ba
 with `kodel agent exec` or `kodel agent start`), decides nothing for the person whatever this block says, and its texts have no word of the
 tools. On a manager the tools point to `manager_inbox`, their answer is a short state of the run and no step, and the
 journal marks the decision `decided_via: manager`; `kodel daemon` then resumes the run's worker as after a person's
-decision. `manager_start_task` and `manager_stop_agent` follow the same rule under their own keys. The `mcp.roles` block cannot give the worker a decision tool or either of them, and it can give a manager the tools that work
+decision. `manager_start_task`, `manager_stop_agent` and the three acting session tools follow the same rule under their own keys. The `mcp.roles` block cannot give the worker a decision tool or either of them, and it can give a manager the tools that work
 a run: such a manager, with `decisions.agent` on, approves the gates of its own work, which is what a server with no
 role already allows (`docs/mcp-roles.md`).
 

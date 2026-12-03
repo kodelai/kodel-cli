@@ -766,7 +766,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         p.namesConversation === true
           ? {}
           : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
-      startedBy: { by: "person", via: "web" },
+      startedBy: input.startedBy ?? { by: "person", via: "web" },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
     });

@@ -94,6 +94,17 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   gives nothing): `manager_start_task` and `manager_stop_agent` need their key, and `force` the word of the person in
   the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
   there. One check reads the rights, at every call.
+- **Sessions started by hand.** The manager sees and drives the sessions of the Worker mode (`kx-<wid>`, `docs/web.md`)
+  of every project: `manager_sessions` lists them (the ones this conversation opened say `yours: true`) and
+  `manager_session_log` reads what one said and did, the readable lines of its feed as the window shows them, redacted
+  and marked `unverified`, with a cursor (`after`, `next`). Both always read. `manager_session_start` opens one on a task
+  (the first message is the window's: `Work on task KEY: title` and the task's text) or on a text, with `engine` and
+  `branch` (`own` or `same`) as the window offers them, and `manager_session_send` writes to a running one: both under
+  `decisions.agent.start_task`. `manager_session_stop` stops one, its worktree and branch staying, under
+  `decisions.agent.stop_agent`. Where the engine's block in the working copy is not the committed one, the window asks
+  the person to confirm; a manager is refused there (`why: confirm`) and never confirms. A session a manager opened
+  carries the conversation as its parent and `started: {by: agent, via: manager}`, a stop by it `via: manager`; the
+  window lists it like any other.
 - **A conversation** is one session or a chain of them, each continuing the one before; all carry one name
   `km-<n>` (`kodel agent ls` lists them under "manager sessions of the node"), and the window's `id` is the id of the
   first. A message to a conversation that is not running continues it with the same engine, after a stop, a death of
@@ -102,8 +113,10 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   messages at once make one new session. If the engine cannot run now (the program is gone, no sign-in, no model for
   opencode), `send` says `no_manager_engine` and the history stays readable.
 - **Wake-up.** The holder of a conversation looks at the agents it started every 10 s and, when a gate waits or a run
-  ended, gives the manager one fixed message (no text of the events), at most once in 30 s and 20 in an hour, never
-  during a turn, and writes a line to `web/audit.log`. A conversation that is not running is woken by nobody.
+  ended, or a session it opened by hand finished a turn and waits for a message (`session_waiting`) or ended
+  (`session_ended`), gives the manager one fixed message (the kinds only, no text of the events or the session), at most
+  once in 30 s and 20 in an hour, never during a turn, and writes a line to `web/audit.log`. Each turn end of a session
+  is told once, a turn that ended between two looks too. A conversation that is not running is woken by nobody.
 - **Limits.** The engine is listed only when its closure is built and a real run of its scenario is recorded
   (`docs/engines.md`). `kodel daemon stop` leaves the conversations running and says how many. After a continuation the
   wake-up announces the state of the agents once more, instead of starting from the last turn of the earlier session.

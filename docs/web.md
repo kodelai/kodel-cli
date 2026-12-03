@@ -198,6 +198,13 @@ the daemon neither starts nor wakes it. There is no ceiling on how many a person
   refuse inside its session. It may call `pipeline_start`; a run it starts is not watched by it (nobody wakes the session
   after a gate). It is never woken: it has no run to watch. A request of the engine for a permission it was not given is
   refused (as for every `worker: sdk` agent), so it cannot ask the person at the page yet. A session lives 7 days at most.
+- **Through a manager.** Where a project's committed config allows it, a manager opens, writes to and stops these
+  sessions with its tools (`manager_session_start`, `manager_session_send` under `decisions.agent.start_task`,
+  `manager_session_stop` under `decisions.agent.stop_agent`) and reads them (`manager_sessions`, `manager_session_log`);
+  `docs/mcp-roles.md` and `docs/daemon.md` ("Managers of the node"). Such a session is one like any other: this list
+  shows it, the page streams and stops it. Its record says `started: {by: agent, via: manager}` and names the manager's
+  session as its parent, which a manager of the node is woken by when the session finishes a turn or ends. Where the
+  page would ask for a confirmation of the engine's settings, a manager is refused.
 - **The engine's settings.** They come from the working copy of `.kodel/config.yaml` (`worker: sdk` for the engine), not
   only as committed. When the block of the chosen engine is not the committed one (it differs, git does not track the
   file, the committed one cannot be read), `POST /workers` answers `step: "confirm"` with what differs, key by key as

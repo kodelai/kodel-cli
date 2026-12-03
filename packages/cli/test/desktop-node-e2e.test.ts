@@ -2,7 +2,8 @@
  * The desktop window's path against a real node: `kodel daemon run` as a process, reached the way the desktop app
  * reaches it (over the node's unix socket, `transport` auth, no token), through `@kodel-ai/node-client` itself. An
  * empty folder becomes a project with tasks on; a task is created, read and commented on; its start asks first; a
- * session is opened on it; the board's reads (runs, inbox, workers) answer. Skipped with its reason where a socket
+ * session is opened on it; the board's reads (runs, inbox, workers) answer; a manager's tools open and stop a session that
+ * the window lists. Skipped with its reason where a socket
  * or a port cannot be bound or inside a kodel agent session; `KODEL_REQUIRE_NODE=1` makes a skip a failure.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -12,6 +13,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +21,8 @@ import {
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { ApiError, createNodeClient } from "@kodel-ai/node-client";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { daemonRunRefused } from "./web-source";
 
 const why: string | undefined = await new Promise<string | undefined>((resolve) => {
@@ -204,6 +208,45 @@ describe("the desktop window's path against a real node", () => {
       // The reads of the workspace answer.
       expect(Array.isArray((await node.sessions()).sessions)).toBe(true);
       expect(Array.isArray(await node.inbox())).toBe(true);
+
+      // A manager opens a session through its tools (TASK-W6WY), where the project lets it: the session is one like
+      // any other, and the window lists it. The manager's own conversation needs a model; its tools do not.
+      const config = join(folder, ".kodel", "config.yaml");
+      const text = readFileSync(config, "utf8");
+      if (/^decisions:/m.test(text)) throw new Error("the config already has a decisions block");
+      writeFileSync(
+        config,
+        `${text}${text.endsWith("\n") ? "" : "\n"}decisions:\n  agent:\n    start_task: true\n    stop_agent: true\n`,
+      );
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [main, "--root", folder, "mcp", "--role", "manager"],
+        cwd: folder,
+        env: { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir, PATH: path },
+        stderr: "pipe",
+      });
+      const manager = new Client({ name: "e2e-manager", version: "0" });
+      await manager.connect(transport);
+      try {
+        const tool = async (name: string, args: Record<string, unknown>) => {
+          const result = await manager.callTool({ name, arguments: args });
+          const body = (result.content as { text?: string }[]).map((c) => c.text ?? "").join("");
+          return JSON.parse(body) as Record<string, unknown>;
+        };
+        const byManager = await tool("manager_session_start", { task: key });
+        expect(byManager).toMatchObject({ ok: true, started: true, task: key, engine: "claude" });
+        const wid = String(byManager.wid);
+        expect((await node.workers()).map((w) => w.wid)).toContain(wid);
+        const listed = await tool("manager_sessions", {});
+        expect(JSON.stringify(listed.sessions)).toContain(wid);
+        expect(await tool("manager_session_log", { wid })).toMatchObject({ ok: true });
+        expect(await tool("manager_session_stop", { wid })).toMatchObject({
+          ok: true,
+          stopped: true,
+        });
+      } finally {
+        await manager.close();
+      }
     },
     120_000,
   );

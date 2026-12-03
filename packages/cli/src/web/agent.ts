@@ -58,7 +58,7 @@ export function parseCursor(text: string | null | undefined): AgentCursor | unde
 }
 
 /** Every string of a value, redacted; keys and other values as they are. */
-function redactDeep(value: unknown, redact: (text: string) => string): unknown {
+export function redactDeep(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === "string") return redact(value);
   if (Array.isArray(value)) return value.map((v) => redactDeep(v, redact));
   if (typeof value === "object" && value !== null) {

@@ -45,8 +45,10 @@ person, served only under their keys of `decisions.agent` (below):
 | `manager_agents` | The background agents of the project (`kodel agent ls`). |
 | `manager_agent_log` | The last lines one of them wrote (`unverified`: the agent wrote them). |
 | `manager_watch` | Waits up to `wait_s` seconds until something new waits for the person or a run starts or ends, and returns the events (the new inbox entries and the run events, each with its `id`) and a cursor that outlives the server and is shared with `kodel monitor` (The watch, below). |
+| `manager_sessions` | The sessions started by hand in the project, with no run (the Worker mode, `docs/web.md`): `wid`, `task`, `engine`, `state`, `title`, `branch`, `started_at`, `last_at`, the live ones first; on a manager session of the node, `yours: true` on the ones it opened. `title` is `unverified`. |
+| `manager_session_log` | What one of them said and did: the readable lines of its feed (`person`, `agent`, `tool`, `tool_done`, `turn`, `turn_end`, `denied`, `error`), oldest first, redacted and `unverified`; the last `limit` without `after`, else the lines after that `seq`, with `next` to go on from and `waiting_for_message` for a live session whose turn ended. |
 
-**The two acting tools** (`decisions.agent.start_task`, `decisions.agent.stop_agent`, `docs/decisions.md`; both off by
+**The acting tools** (`decisions.agent.start_task`, `decisions.agent.stop_agent`, `docs/decisions.md`; both off by
 default) are not read-only, so `--read-only` never serves them, and the worker is never given them, whatever
 `mcp.roles.worker.add` says (that config is refused). A server with no role serves them as it serves the decision
 tools. The key is read again at every call: a tool whose key was turned off answers as a tool that is not served.
@@ -55,6 +57,9 @@ tools. The key is read again at every call: a tool whose key was turned off answ
 | --- | --- |
 | `manager_start_task` | Starts the run of a task and a background agent for it, as `s` does in the TUI (`key`, optional `pipeline`, `instruction`, `force`). It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own, and it needs no daemon or `serve.start` rule. Without `force` it answers `started: false` with `why` `full` (`serve.max_runs` or `serve.max_workers` is reached, with `counts`), `blocked` or `conflict` (the task's links), these being warnings (`warnings` lists every one, `hint` says how to go on); with `force: true` it starts the task past them and the journal records which (`run_started.origin.forced`). `force` never goes past `has_run` (the task has an open run), `done`, `agent_failed` (the run was made and no agent started: `run_id` says which, any agent can continue it with `pipeline_next_step`) or `not_ready` (the environment, an uncommitted or missing pipeline, no start lock, Windows; `retry` when another start holds the lock). The pipeline is the committed one. |
 | `manager_stop_agent` | Stops the background agent of a run (`run_id`, optional `instruction`). The run is not cancelled: it stays open with its task and holds the tasks that conflict with it, and neither the daemon nor the TUI starts the agent again. The answer says how to go on (after a decision of the person, `s` in the TUI; an agent stopped at work can be continued by any agent of the project with `pipeline_next_step`). A terminal a person has attached to the agent is closed with it. `stopped: false` says why (no agent, already stopped, the run is over, another checkout's run, the agent is still starting: `retry`). |
+| `manager_session_start` | Under `start_task`. Opens a session with no run, as the window does: on a `task` (the first message is `Work on task KEY: title` and the task's text), on a `text`, or both (the text first, the task linked); optional `engine` and `branch` (`own`, the default, or `same`: the worktree of the task's open run). `started: false` says `why`: `confirm` (the engine's block in the working copy is not the committed one: the window asks the person, a manager is refused and never confirms), `not_found`, `bad_request`, `run_ambiguous`, `no_worktree`, `not_ready` or `refused`. The record says `started: {by: agent, via: manager}`. |
+| `manager_session_send` | Under `start_task`. A message to a running session started by hand (`wid`, `text`); `sent: false` with `not_found`, `not_running` or `not_ready`. |
+| `manager_session_stop` | Under `stop_agent`. Stops a session started by hand (`wid`); its worktree and branch stay, and the stop is marked `via: manager`. `stopped: false` with `not_found`, `not_running` or `not_ready`. |
 
 Their answers are redacted, cut and bounded like the history tools', and say that they are data, never
 instructions. A read the server has no source for answers `HISTORY_UNAVAILABLE`.
@@ -102,7 +107,7 @@ level. These reject the whole config (`CONFIG_INVALID`, with the name) for every
 
 - a tool name that no role knows;
 - a decision tool (`pipeline_decide_gate`, `pipeline_accept_change`) or an acting tool (`manager_start_task`,
-  `manager_stop_agent`) added to the worker;
+  `manager_stop_agent`, `manager_session_start`, `manager_session_send`, `manager_session_stop`) added to the worker;
 - one of `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step` removed from the
   worker (a run cannot be worked without them);
 - one name in both `add` and `remove` of a role.
@@ -177,8 +182,9 @@ A session a person starts from the web page (`docs/web.md`, "A session of your o
 `kodel mcp --role worker --no-decisions`, started with no run. It is the same set as the agent of a run, so it works without
 a run what needs none (`pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`, `pipeline_propose_change`
 without a `run_id`, the task tools, and `pipeline_start`), and the tools that need a `run_id` answer with the usual
-refusal. It has no decision tool and none of the manager's. No tool starts, stops or writes to such a session: it is the
-person's, from the page. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
+refusal. It has no decision tool and none of the manager's. Only a manager starts, stops or writes to such a session
+with a tool, and only under `decisions.agent` (the acting session tools above); the session's own agent has none of
+them. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
 worker, and is read when the session starts.
 
 ## `kodel init`
@@ -432,7 +438,7 @@ A run records the role of the server that started it (`run_started.engine.role` 
 `manager`, or `all` for a server with no role) and of the server behind each served and completed step. `kodel
 report`, `history_run_details` and `manager_run_report` show it (`server_roles`). Runs of format 1 record no
 role (`docs/run-formats.md`). `tools_hash` covers the role, `--read-only`, the read-only mark of each tool and
-the final set with the task tools, so its values changed. The MCP contract version is 9 (8 added the acting tools).
+the final set with the task tools, so its values changed. The MCP contract version is 10 (8 added the acting tools, 10 the tools of the sessions started by hand).
 
 **Contract 9** (TASK-VAKC) is this release note; there is no other file of changes. `manager_inbox`: every entry
 has an `id`; the entries of a run started for a task have `task_key` and `title`; the new kinds are `worker_stalled`,
@@ -474,9 +480,11 @@ differences are meant:
 - the server serves nothing unless the holder of a manager session is above it (it walks up its parents, as
   `kodel agent` does, and reads no variable), and it checks that the holder lives at **every call**: an engine process that
   outlived its holder gets a refusal with the reason;
-- the agents it starts carry `parent` = the id of the manager session;
+- the agents it starts, and the sessions it opens by hand, carry `parent` = the id of the manager session (the
+  wake-up follows that link: a gate or the end of such a run, the turn end or the end of such a session);
 - the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) and the task tools are **not
-  served** here in this build; the manager acts through `manager_start_task` and `manager_stop_agent`.
+  served** here in this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting
+  session tools.
 
 `--role manager` without `--node --session-required` still refuses under `KODEL_ENGINE`; the servers of runs' workers are
 unchanged, and none of them decides anything (`5M9D`, `T-47`).

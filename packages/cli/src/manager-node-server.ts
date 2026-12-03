@@ -11,6 +11,7 @@
  * This module imports no reader of configuration: rights come in through `deps.rights` and nowhere else.
  */
 import {
+  AGENT_ACTION_KEYS,
   failure,
   KodelError,
   MANAGER_NODE_RULES,
@@ -41,7 +42,12 @@ export interface ManagerNodeDeps {
 }
 
 /** Tools that read and cover every project when no project is named. */
-const FAN_OUT = new Set(["manager_inbox", "manager_agents", "manager_serve_status"]);
+const FAN_OUT = new Set([
+  "manager_inbox",
+  "manager_agents",
+  "manager_serve_status",
+  "manager_sessions",
+]);
 
 const rightsLine = (rights: ManagerRights): Record<string, boolean> => ({
   decide_gate: rights.gate,
@@ -58,7 +64,7 @@ export const MANAGER_NODE_TOOL_NAMES: readonly string[] = [
 ];
 
 export const managerNodeInstructions = (): string =>
-  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools (\`manager_start_task\`, \`manager_stop_agent\`) work only where the project's committed config allows them. The tools that read without a \`project\` answer for every project.`;
+  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project.`;
 
 /** One call, whole: the answer the model reads. Never throws for a bad call. */
 export async function callManagerNodeTool(
@@ -100,9 +106,18 @@ export async function callManagerNodeTool(
       if (parent !== undefined && startTask !== undefined) {
         host.startTask = (request) => startTask.call(host, { ...request, parent });
       }
+      // The sessions this conversation opens carry it as their parent (the wake-up follows it) and are told apart.
+      const sessionStart = host.sessionStart;
+      if (parent !== undefined && sessionStart !== undefined) {
+        host.sessionStart = (request) => sessionStart.call(host, { ...request, parent });
+      }
+      const sessions = host.sessions;
+      if (parent !== undefined && sessions !== undefined) {
+        host.sessions = (request) => sessions.call(host, { ...request, parent });
+      }
       const answer = await invokeManagerTool(host, name, input, MANAGER_TOOLS, signal);
       if (!answer.ok && /there is no tool/.test(String(answer.message ?? ""))) {
-        const key = name === "manager_start_task" ? "start_task" : "stop_agent";
+        const key = AGENT_ACTION_KEYS[name] ?? "start_task";
         return failure(
           "INVALID_ARGUMENTS",
           `${name} is refused in project ${project.id}: decisions.agent.${key} is not on in its committed config${note === undefined ? "" : ` (${note})`}`,

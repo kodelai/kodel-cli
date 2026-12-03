@@ -181,6 +181,10 @@ export interface StartSessionInput {
   settings: import("@kodel-ai/local").WorkerSettings | undefined;
   /** What the record `worker.json` says; `title` is already redacted. */
   worker: SessionWorker;
+  /** The manager session that asked for it (`spec.parent`): the link its wake-up follows. */
+  parent?: string;
+  /** Who started it; a person at the page when absent. */
+  startedBy?: Started;
 }
 
 export interface ResumeInput {

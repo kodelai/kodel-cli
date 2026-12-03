@@ -100,11 +100,16 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
       async list(filter) {
         return f.records.filter((r) => filter?.name === undefined || r.name === filter.name);
       },
-      async stop(id) {
+      async stop(id, opts) {
         f.stops.push(id);
         const row = f.records.find((r) => r.id === id);
         if (row === undefined) throw Object.assign(new Error("gone"), { code: "NOT_FOUND" });
-        row.status = { state: "killed", reason: "stopped", stoppedBy: "person", stoppedVia: "web" };
+        row.status = {
+          state: "killed",
+          reason: "stopped",
+          stoppedBy: "person",
+          stoppedVia: opts?.via ?? "web",
+        };
         return row.status;
       },
       async send(id, text) {
@@ -140,6 +145,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
         cwd: input.workdir,
         agent: { engine: input.engine },
         worker: input.worker,
+        ...(input.parent === undefined ? {} : { parent: input.parent }),
       });
       if (f.failStart !== undefined) throw f.failStart.error;
       return { id, name: `kx-${input.wid}` };

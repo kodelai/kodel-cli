@@ -1,10 +1,17 @@
 /**
  * The look of the wake-up of a manager of the node (`kodel manager-children`, TASK-JEGN stage 4): a child of the holder
- * of a manager session that prints, on one line, how each run of the agents its conversation started stands. The
- * holder compares it with what it has told (`manager-watch.ts`); nothing of a run's text is here.
+ * of a manager session that prints, on one line, how each run of the agents its conversation started stands, and each
+ * session it opened by hand. The holder compares it with what it has told (`manager-watch.ts`); nothing of a run's or
+ * a session's text is here.
  */
-import type { RunState } from "@kodel-ai/pipeline-core";
-import { workerRunOf } from "./worker-launcher";
+import {
+  isTerminalState,
+  type RunState,
+  type SessionEvent,
+  type SessionStatus,
+  sessionTurnState,
+} from "@kodel-ai/pipeline-core";
+import { workerRunOf, workerSessionWidOf } from "./worker-launcher";
 
 /** How a run stands, as a fixed word: a gate waits at a node (`gate:<node>:<attempt>`), or `running`, `paused`, ... */
 export function signOf(state: Pick<RunState, "status" | "nodes"> | undefined): string | undefined {
@@ -43,4 +50,32 @@ export function childRuns(
     if (run !== undefined) runs.add(run.runId);
   }
   return [...runs].sort();
+}
+
+/** The sessions opened by hand (`kx-<wid>`) that a conversation started, with their record's id. */
+export function childSessions(
+  rows: readonly { id: string; name?: string; parent?: string; status: SessionStatus }[],
+  parents: ReadonlySet<string>,
+): { id: string; name: string; status: SessionStatus }[] {
+  const found = new Map<string, { id: string; name: string; status: SessionStatus }>();
+  for (const row of rows) {
+    if (row.parent === undefined || !parents.has(row.parent) || row.name === undefined) continue;
+    if (workerSessionWidOf(row.name) === undefined) continue;
+    // The newest record of a name.
+    const known = found.get(row.name);
+    if (known === undefined || known.id < row.id) {
+      found.set(row.name, { id: row.id, name: row.name, status: row.status });
+    }
+  }
+  return [...found.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+/**
+ * How a session opened by hand stands, as a fixed word: `ended`, `idle:<turn>` (its last turn completed: it waits for a
+ * message) or `working`. The feed is read only for a live one.
+ */
+export function sessionSignOf(status: SessionStatus, events: readonly SessionEvent[]): string {
+  if (isTerminalState(status.state) && status.childAlive !== true) return "ended";
+  const turns = sessionTurnState(events);
+  return turns.phase === "idle" ? `idle:${turns.turn}` : "working";
 }

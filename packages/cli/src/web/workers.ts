@@ -5,8 +5,10 @@
  *
  * What it decides, and what it does not: it decides nothing for the person about any run. The agent it starts has the
  * tools of a worker (never a decision tool), no pipeline and no gate, and no one wakes it (`wake` is the holder's, and
- * only for the agent of a run). It starts only on a person's request, and the engine's settings it uses are the ones
- * `check` compared with the commit and the caller had confirmed, handed on as they were compared.
+ * only for the agent of a run). It starts on a person's request, or on a manager's whose project allows it
+ * (`decisions.agent.start_task`, `manager_session_start`); the engine's settings it uses are the ones `check` compared
+ * with the commit and the caller had confirmed (a manager never confirms: it is refused where there is anything to),
+ * handed on as they were compared.
  */
 import { randomInt } from "node:crypto";
 import {
@@ -19,8 +21,11 @@ import {
 import type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
   type SessionAdapter,
+  type SessionEvent,
   type SessionListEntry,
   type SessionWorker,
+  type Started,
+  type StopVia,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
 import { stateLabel } from "../agent-commands";
@@ -33,7 +38,7 @@ import {
   workerSessionWidOf,
 } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
-import { type AgentLink, type AgentTarget, agentOver, type WebAgent } from "./agent";
+import { type AgentLink, type AgentTarget, agentOver, redactDeep, type WebAgent } from "./agent";
 
 export type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 
@@ -51,6 +56,10 @@ export interface StartWorkerInput {
   engine?: string;
   /** `same`: the worktree of the task's open run, if it has one. */
   branch: "same" | "own";
+  /** The manager session that asked for it (`spec.parent`): the link its wake-up follows. */
+  parent?: string;
+  /** Who started it; a person at the page when absent. */
+  startedBy?: Started;
 }
 
 /**
@@ -83,6 +92,10 @@ export type WorkerAct =
 export interface WorkerSessions {
   /** The live sessions and the last twenty that ended, the live ones first. */
   list(): Promise<WorkerView[]>;
+  /** The same list, each with the session that started it (`parent`), when one did. */
+  records(): Promise<{ view: WorkerView; parent?: string }[]>;
+  /** What the feed of a session kept (completed events only), redacted; nothing for a session that is not ours. */
+  feed(wid: string): Promise<{ view: WorkerView; events: SessionEvent[] } | undefined>;
   get(wid: string): Promise<WorkerView | undefined>;
   /** The engines a session can be started with, or why they cannot be told. */
   engines(): Promise<{ ok: true; engines: WorkerEngine[] } | { ok: false; reason: string }>;
@@ -94,7 +107,8 @@ export interface WorkerSessions {
   ) => Promise<(Awaited<ReturnType<WebAgent["agentEvents"]>> & { agent: WorkerView }) | undefined>;
   interrupt(wid: string): Promise<WorkerAct>;
   send(wid: string, text: string): Promise<WorkerAct>;
-  stop(wid: string): Promise<WorkerAct>;
+  /** A person's stop; `via` says the path (the page by default, `manager` for a manager's). */
+  stop(wid: string, via?: StopVia): Promise<WorkerAct>;
 }
 
 /** A directory made for a session, as the provider says it (`GitWorktreeProvider.prepareSession`). */
@@ -106,7 +120,7 @@ export interface WorkerWorkdir {
 }
 
 export interface WorkerSessionsDeps {
-  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop">;
+  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop" | "feed">;
   /** The launcher's start of a session with no run. */
   startSession(input: StartSessionInput): Promise<{ id: string; name: string }>;
   worktrees: {
@@ -268,15 +282,43 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     };
   };
 
+  const listed = async (): Promise<(SessionListEntry & { worker: SessionWorker })[]> => {
+    const entries = (await deps.adapter.list()).filter(ours);
+    const live = entries.filter(isLive).sort((a, b) => (a.id < b.id ? 1 : -1));
+    const ended = entries
+      .filter((e) => !isLive(e))
+      .sort((a, b) => (a.id < b.id ? 1 : -1))
+      .slice(0, ENDED_SESSIONS_LISTED);
+    return [...live, ...ended];
+  };
+
   return {
     async list() {
-      const entries = (await deps.adapter.list()).filter(ours);
-      const live = entries.filter(isLive).sort((a, b) => (a.id < b.id ? 1 : -1));
-      const ended = entries
-        .filter((e) => !isLive(e))
-        .sort((a, b) => (a.id < b.id ? 1 : -1))
-        .slice(0, ENDED_SESSIONS_LISTED);
-      return [...live, ...ended].map(viewOf);
+      return (await listed()).map(viewOf);
+    },
+
+    async records() {
+      return (await listed()).map((entry) => ({
+        view: viewOf(entry),
+        ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+      }));
+    },
+
+    async feed(wid) {
+      const entry = await find(wid);
+      if (entry === undefined) return undefined;
+      let events: SessionEvent[] = [];
+      if (deps.adapter.feed !== undefined) {
+        try {
+          events = await deps.adapter.feed(entry.id, 0);
+        } catch {
+          // A feed that cannot be read is an empty conversation, as the page shows it.
+        }
+      }
+      return {
+        view: viewOf(entry),
+        events: events.map((event) => redactDeep(event, deps.redact) as SessionEvent),
+      };
     },
 
     get,
@@ -394,6 +436,8 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           engine: checked.engine,
           settings: checked.settings,
           worker,
+          ...(input.parent === undefined ? {} : { parent: input.parent }),
+          ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
         });
       } catch (error) {
         let note = "";
@@ -444,14 +488,14 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     interrupt: (wid) => act(wid, () => chat.agentInterrupt(wid)),
     send: (wid, text) => act(wid, () => chat.agentSend(wid, text)),
 
-    async stop(wid) {
+    async stop(wid, via = "web") {
       const entry = await find(wid);
       if (entry === undefined) return missing(wid);
       if (!isLive(entry)) {
         return { ok: false, code: "not_running", reason: `${entry.name} is ${stateLabel(entry)}` };
       }
       try {
-        await deps.adapter.stop(entry.id, { by: "person", via: "web" });
+        await deps.adapter.stop(entry.id, { by: "person", via });
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === "NOT_RUNNING" || code === "NOT_FOUND") {

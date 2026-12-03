@@ -269,6 +269,8 @@ describe("5m9d a server serves exactly its set", () => {
         "manager_agents",
         "manager_agent_log",
         "manager_watch",
+        "manager_sessions",
+        "manager_session_log",
         ...(config.tasks ? ["task_schema", "task_list", "task_get"] : []),
       ];
       await expectOnly(readOnly, expected);
@@ -576,9 +578,10 @@ describe("5m9d what the agent is told", () => {
     };
     const manager = ["--role", "manager"];
     const plain = await count("", manager);
-    expect(await count(KEYS, manager)).toBe(plain + 2);
+    // the two acting tools of a run's agent and the three of a session started by hand
+    expect(await count(KEYS, manager)).toBe(plain + 5);
     // No role: the union has them too.
-    expect(await count(KEYS, [])).toBe((await count("", [])) + 2);
+    expect(await count(KEYS, [])).toBe((await count("", [])) + 5);
     // Every other branch resets the keys, as it resets the decision tools.
     expect(await count(KEYS, [...manager, "--read-only"])).toBe(
       await count("", [...manager, "--read-only"]),
@@ -751,6 +754,8 @@ describe("5m9d a server that only reads", () => {
         manager_agents: {},
         manager_agent_log: { id: "nobody" },
         manager_watch: { cursor, wait_s: 1 },
+        manager_sessions: {},
+        manager_session_log: { wid: "w00000000" },
       };
       // Every tool the server lists was called: nothing it serves is left untried.
       for (const name of server.names) {

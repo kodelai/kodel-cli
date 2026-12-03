@@ -34,12 +34,16 @@ export const DECISION_TOOLS: readonly string[] = [
 ];
 
 /**
- * The manager's tools that act for the person (start a task, stop a run's agent): served only under the
- * key of `decisions.agent` named here, never to the worker, and read again at every call.
+ * The manager's tools that act for the person (start a task, stop a run's agent, and open, write to and stop a
+ * session of the Worker mode): served only under the key of `decisions.agent` named here, never to the worker, and
+ * read again at every call. A session is started and written to under `start_task`, stopped under `stop_agent`.
  */
 export const AGENT_ACTION_KEYS: Readonly<Record<string, "start_task" | "stop_agent">> = {
   manager_start_task: "start_task",
   manager_stop_agent: "stop_agent",
+  manager_session_start: "start_task",
+  manager_session_send: "start_task",
+  manager_session_stop: "stop_agent",
 };
 
 export const AGENT_ACTION_TOOLS: readonly string[] = Object.keys(AGENT_ACTION_KEYS);
@@ -78,6 +82,8 @@ export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_agents",
   "manager_agent_log",
   "manager_watch",
+  "manager_sessions",
+  "manager_session_log",
 ];
 
 /**

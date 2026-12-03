@@ -48,6 +48,7 @@ import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   type Decision,
   deadBranchNote,
+  isTerminalState,
   type JournalRecord,
   KodelError,
   type ManagerHost,
@@ -882,6 +883,78 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
 
   /**
+   * The sessions a person starts by hand in a project, with no run (the Worker mode): the launcher's start of one, a
+   * worktree of its own or the open run's, and the `engines` block of the working copy against the commit, read at each
+   * call. The page's routes and the manager's session tools stand on the same one.
+   */
+  async function handSessions(input: {
+    root: string;
+    dataDir: string;
+    host: LocalPipelineHost;
+    tasks?: TaskService;
+    launcher: () => ReturnType<ProjectScope["openWorkerLauncher"]>;
+  }): Promise<import("./web/workers").WorkerSessions> {
+    const { workerSessions } = await import("./web/workers");
+    const { readManualTask } = await import("./manager-ports");
+    const { root, dataDir, host: h, tasks } = input;
+    const environment = env.environment ?? process.env;
+    const worktrees = async () =>
+      new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree);
+    return workerSessions({
+      adapter: pipesAdapter({
+        root,
+        environment,
+        launcher: env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [process.argv[1] ?? "kodel"],
+        },
+      }),
+      startSession: async (start) => {
+        const ready = await input.launcher();
+        if (ready.startSession === undefined) {
+          throw new Error("this build cannot start a session by hand");
+        }
+        return ready.startSession(start);
+      },
+      worktrees: {
+        prepareSession: async (prepare) => (await worktrees()).prepareSession(prepare),
+        discard: async (workdir) => (await worktrees()).discard(workdir),
+      },
+      openRuns: async (task) => {
+        const open: { runId: string; workdir?: string }[] = [];
+        for (const summary of await h.runSummaries()) {
+          const state = summary.state;
+          if (state === undefined || state.taskKey !== task) continue;
+          if (["completed", "failed", "canceled"].includes(state.status)) continue;
+          if (h.foreignRootOf?.(summary.meta) !== undefined) continue;
+          open.push({
+            runId: summary.meta.runId,
+            ...(state.workdir === undefined ? {} : { workdir: state.workdir }),
+          });
+        }
+        return open;
+      },
+      taskExists: async (key) => {
+        if (tasks === undefined) return "off";
+        const read = await readManualTask(tasks, key);
+        if (read.status === "missing") return "missing";
+        if (read.status === "failed") throw new Error(read.message);
+        return "found";
+      },
+      engines: () => enginesAgainstHead({ root, storeRoot: dataDir }),
+      installed: async () => {
+        const { probeEngines } = await import("./engine-probe");
+        const found = await probeEngines({
+          environment: process.env,
+          platform: process.platform,
+        });
+        return found.filter((e) => e.found).map((e) => e.name);
+      },
+      redact: (text) => h.historyRedact(text),
+    });
+  }
+
+  /**
    * What `kodel mcp` serves a project: the host, the task tools and the options of the server, for one
    * role and `--read-only`. The stdio server takes one; the web server's MCP endpoint takes one per kind
    * of token (T-44).
@@ -1040,9 +1113,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       // The same tie the tools were built for; without one the host asks the config itself.
       ...(runLink === undefined ? {} : { runTaskLink: runLink }),
     });
-    const { managerPorts } = await import("./manager-ports");
+    const { managerPorts, managerSessionPorts } = await import("./manager-ports");
     const environment = env.environment ?? process.env;
     let launcher: ReturnType<typeof openWorkerLauncher> | undefined;
+    let hand: ReturnType<typeof handSessions> | undefined;
     const sessionLauncher = env.sessionLauncher ?? {
       exec: process.execPath,
       args: [process.argv[1] ?? "kodel"],
@@ -1080,6 +1154,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           stop_agent: settings.agentDecisions.stopAgent && decisions.agent.stop_agent,
         };
       },
+      ...managerSessionPorts({
+        platform: env.platform ?? process.platform,
+        workers: () =>
+          (hand ??= handSessions({
+            root: resolved.root,
+            dataDir: resolved.dataDir,
+            host: local,
+            ...(tasks === undefined ? {} : { tasks }),
+            launcher: () => (launcher ??= openWorkerLauncher()),
+          })),
+        ...(tasks === undefined ? {} : { tasks }),
+      }),
       ...managerPorts({
         root: resolved.root,
         environment,
@@ -1206,68 +1292,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }),
       };
     }
-    // The sessions a person starts by hand, with no run (the Worker mode): the launcher's start of one, a worktree of its
-    // own or the open run's, and the `engines` block of the working copy against the commit, read at each call.
+    // The sessions a person starts by hand, with no run (the Worker mode).
     if ((env.platform ?? process.platform) !== "win32") {
-      const { workerSessions } = await import("./web/workers");
-      const { readManualTask } = await import("./manager-ports");
-      const environment = env.environment ?? process.env;
-      const worktrees = async () =>
-        new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree);
       api = {
         ...api,
-        workers: workerSessions({
-          adapter: pipesAdapter({
-            root,
-            environment,
-            launcher: env.sessionLauncher ?? {
-              exec: process.execPath,
-              args: [process.argv[1] ?? "kodel"],
-            },
-          }),
-          startSession: async (input) => {
-            launcher ??= scope.openWorkerLauncher();
-            const ready = await launcher;
-            if (ready.startSession === undefined) {
-              throw new Error("this build cannot start a session by hand");
-            }
-            return ready.startSession(input);
-          },
-          worktrees: {
-            prepareSession: async (input) => (await worktrees()).prepareSession(input),
-            discard: async (workdir) => (await worktrees()).discard(workdir),
-          },
-          openRuns: async (task) => {
-            const open: { runId: string; workdir?: string }[] = [];
-            for (const summary of await h.runSummaries()) {
-              const state = summary.state;
-              if (state === undefined || state.taskKey !== task) continue;
-              if (["completed", "failed", "canceled"].includes(state.status)) continue;
-              if (h.foreignRootOf?.(summary.meta) !== undefined) continue;
-              open.push({
-                runId: summary.meta.runId,
-                ...(state.workdir === undefined ? {} : { workdir: state.workdir }),
-              });
-            }
-            return open;
-          },
-          taskExists: async (key) => {
-            if (opened === undefined) return "off";
-            const read = await readManualTask(opened.service, key);
-            if (read.status === "missing") return "missing";
-            if (read.status === "failed") throw new Error(read.message);
-            return "found";
-          },
-          engines: () => enginesAgainstHead({ root, storeRoot: dataDir }),
-          installed: async () => {
-            const { probeEngines } = await import("./engine-probe");
-            const found = await probeEngines({
-              environment: process.env,
-              platform: process.platform,
-            });
-            return found.filter((e) => e.found).map((e) => e.name);
-          },
-          redact: (text) => h.historyRedact(text),
+        workers: await handSessions({
+          root,
+          dataDir,
+          host: h,
+          ...(opened === undefined ? {} : { tasks: opened.service }),
+          launcher: () => (launcher ??= scope.openWorkerLauncher()),
         }),
       };
     }
@@ -1326,7 +1360,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const own = findOwnManagerSession(place);
     if (!own.ok) throw new UserError(own.reason);
     const parents = new Set(own.session.chain);
-    const { childRuns, signOf } = await import("./manager-children");
+    const { childRuns, childSessions, sessionSignOf, signOf } = await import("./manager-children");
     const signs: Record<string, string> = {};
     const self = env.sessionLauncher ?? {
       exec: process.execPath,
@@ -1334,7 +1368,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     for (const entry of (await readRegistry(base)).projects) {
       try {
-        const rows = await pipesAdapter({ root: entry.path, environment, launcher: self }).list();
+        const adapter = pipesAdapter({ root: entry.path, environment, launcher: self });
+        const rows = await adapter.list();
+        // The sessions it opened by hand: by their record and the turns their feed kept.
+        for (const session of childSessions(rows, parents)) {
+          const live = !isTerminalState(session.status.state) || session.status.childAlive === true;
+          const events =
+            live && adapter.feed !== undefined
+              ? await adapter.feed(session.id, 0).catch(() => undefined)
+              : [];
+          if (events === undefined) continue;
+          signs[session.name] = sessionSignOf(session.status, events);
+        }
         const runs = childRuns(rows, parents);
         if (runs.length === 0) continue;
         const summaries = await (await scopeOfEntry(entry).host()).runSummaries();

@@ -41,7 +41,9 @@ of the run (`run_started.origin`, `docs/run-formats.md`). It is not in `spec`, w
 `host`; a session that the daemon started, or any older one, has none. `stop.json` may carry `via: "manager"`,
 `via: "web"` or `via: "local"` beside `by`: the stop is still a person's (`by: "stop"`), and `via` only says that a manager's server,
 the web page's Stop button or the node's local socket asked for it (`kodel agent ls` says "by a manager", "from the web page" or
-"over the local socket"). `v` stays 1
+"over the local socket"). A session of the Worker mode a manager opened (`manager_session_start`) says
+`{by: "agent", via: "manager"}` and names the manager's session in `spec.parent`; one a person opened at the page says
+`{by: "person", via: "web"}`; a stop by `manager_session_stop` is `via: "manager"`. `v` stays 1
 and both keys are optional, so nothing is bumped: a build from before them drops the key on `decode`, reads the same
 status, and takes a manager's stop as a person's, so its daemon and its resume still leave the agent stopped.
 A record written by this build is read by an older one without any change; a dev build from before the field keeps
