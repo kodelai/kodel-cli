@@ -19,7 +19,7 @@ import {
   servePlace,
 } from "@kodel-ai/local";
 import { redactText } from "@kodel-ai/pipeline-core";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { REGISTRY_READ_VERSION, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
@@ -109,6 +109,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       listen: { host: input.host, port: input.port },
       mcp: input.mcp,
       ask: input.ask,
+      registry: REGISTRY_READ_VERSION,
       platform: input.platform,
     });
   } catch (error) {
@@ -263,6 +264,14 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     if (record.cycle_at !== undefined && input.now - record.cycle_at > CYCLE_LATE_MS) {
       input.out(`no cycle finished since ${iso(record.cycle_at)}\n`);
     }
+    if (registry?.managerRaw !== undefined && (record.registry ?? 1) < REGISTRY_READ_VERSION) {
+      input.out(
+        `this node (build ${plain(record.build)}) cannot read this registry (it has a manager: block); restart it: kodel daemon stop, then kodel daemon run\n`,
+      );
+    }
+  }
+  if (registry?.managerProblem !== undefined) {
+    input.out(`manager sessions are off: ${plain(registry.managerProblem)}\n`);
   }
   const live = read?.kind === "record" && read.alive ? read.record : undefined;
   const shown =

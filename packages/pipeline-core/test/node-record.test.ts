@@ -151,8 +151,8 @@ describe("jegn the registry of the node", () => {
     expect(parseRegistry(parse(""))).toEqual(emptyRegistry());
     expect(parseRegistry(parse("version: 1\n"))).toEqual(emptyRegistry());
 
-    expect(refusal("version: 2\nprojects: []\n")).toContain(
-      "version 2: written by a newer kodel, upgrade kodel",
+    expect(refusal("version: 3\nprojects: []\n")).toContain(
+      "version 3: written by a newer kodel, upgrade kodel",
     );
     expect(refusal("projects: []\n")).toContain("version");
     expect(refusal('version: "one"\n')).toContain("version");
@@ -187,5 +187,81 @@ describe("jegn the registry of the node", () => {
     const long = defaultProjectId(`${"a".repeat(39)}_b`);
     expect(long).toBe("a".repeat(39));
     expect(defaultProjectId("x".repeat(60))?.length).toBe(40);
+  });
+});
+
+describe("jegn the manager block of the registry (stage 4)", () => {
+  const block =
+    "manager:\n  engines:\n    claude: { model: opus }\n    opencode: { model: anthropic/claude-sonnet-5-5 }\n";
+  const projects = "projects:\n  - id: a\n    path: /a\n";
+
+  test("jegn_registry_manager_block_is_read_and_a_fault_switches_off_only_the_managers", () => {
+    const ok = parseRegistry(parse(`version: 2\n${block}${projects}`));
+    expect(ok.manager).toEqual({
+      engines: { claude: { model: "opus" }, opencode: { model: "anthropic/claude-sonnet-5-5" } },
+    });
+    expect(ok.managerProblem).toBeUndefined();
+    // version 1 without a block is as it was
+    expect(parseRegistry(parse(`version: 1\n${projects}`)).manager).toBeUndefined();
+    const bad: [string, string][] = [
+      [`version: 1\n${block}${projects}`, "version: 2"],
+      [
+        `version: 2\nmanager:\n  engines:\n    claude: { mdl: x }\n${projects}`,
+        "manager.engines.claude",
+      ],
+      [
+        `version: 2\nmanager:\n  engines:\n    claude: { model: "-x" }\n${projects}`,
+        "manager.engines.claude.model",
+      ],
+      [
+        `version: 2\nmanager:\n  engines:\n    Claude: { model: x }\n${projects}`,
+        "manager.engines",
+      ],
+      [`version: 2\nmanager:\n  extra: 1\n${projects}`, "manager"],
+    ];
+    for (const [text, needle] of bad) {
+      const read = parseRegistry(parse(text));
+      // the projects still work; the managers are off with the reason
+      expect(
+        read.projects.map((p) => p.id),
+        text,
+      ).toEqual(["a"]);
+      expect(read.manager, text).toBeUndefined();
+      expect(read.managerProblem, text).toContain(needle);
+    }
+    // a fault outside the block still refuses the file
+    expect(refusal(`version: 2\n${block}owner: me\n${projects}`)).toContain("owner: unknown key");
+  });
+
+  test("jegn_registry_write_keeps_the_block_word_for_word_and_the_version_as_read", () => {
+    const text = `version: 2\nmanager:\n  engines:\n    claude: { model: "-bad" }\n${projects}`;
+    const read = parseRegistry(parse(text));
+    expect(read.managerProblem).toBeDefined();
+    const written = registryText({
+      ...read,
+      projects: [...read.projects, { id: "b", path: "/b", serve: false }],
+    });
+    const again = parseRegistry(parse(written));
+    expect(again.version).toBe(2);
+    expect(again.managerRaw).toEqual(read.managerRaw);
+    expect(again.projects.map((p) => p.id)).toEqual(["a", "b"]);
+    // a file at version 1 stays 1, and a new registry is version 1
+    expect(
+      parseRegistry(parse(registryText(parseRegistry(parse(`version: 1\n${projects}`))))).version,
+    ).toBe(1);
+    expect(registryText(emptyRegistry())).toContain("version: 1");
+  });
+
+  test("jegn_node_record_registry_field_is_optional_and_read_by_an_older_decode", () => {
+    const with2 = { ...RECORD, registry: 2 };
+    expect(decodeNodeRecord(JSON.parse(encodeNodeRecord(with2)))).toEqual({
+      ok: true,
+      record: with2,
+    });
+    expect(decodeNodeRecord(JSON.parse(encodeNodeRecord(RECORD)))).toEqual({
+      ok: true,
+      record: RECORD,
+    });
+    expect(JSON.parse(encodeNodeRecord(RECORD)).registry).toBeUndefined();
   });
 });

@@ -68,6 +68,8 @@ export interface AcquireNodeInput extends NodeProcessCheck {
   mcp: boolean;
   ask: boolean;
   projects?: NodeRecord["projects"];
+  /** The newest version of the registry this node reads (`REGISTRY_READ_VERSION`). */
+  registry?: number;
 }
 
 /** What a cycle rewrites; the rest stays as it was taken. */
@@ -138,6 +140,7 @@ export async function acquireNodeRecord(
     mcp: input.mcp,
     ask: input.ask,
     projects: input.projects ?? [],
+    ...(input.registry === undefined ? {} : { registry: input.registry }),
   };
   await mkdir(place.dir, { recursive: true, mode: 0o700 });
   let made = false;
