@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "allowImportingTsExtensions": true,
+    // `@kodel-ai/ui` is Preact (TSX) and imports the engine's Markdown docs.
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "types": ["bun"]
+  },
+  "include": ["src", "test", "build.ts", "scripts", "../../packages/pipeline-core/src/md.d.ts"],
+  "exclude": []
+}

@@ -22,8 +22,9 @@
  *
  * Its input closing ends it. Every line it reads is logged (`FakeClaudeStream.events()`).
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readEventLog } from "./event-log";
 
 export type FakeClaudeStep =
   | { say: string }
@@ -444,13 +445,7 @@ export function writeFakeClaudeStream(options: FakeClaudeStreamOptions): FakeCla
   for (const [shim, argv] of Object.entries(options.shims ?? {})) {
     executable(shim, [`exec ${argv.map(quote).join(" ")} "$@"`]);
   }
-  const events = (): Record<string, unknown>[] =>
-    existsSync(log)
-      ? readFileSync(log, "utf8")
-          .split("\n")
-          .filter((line) => line !== "")
-          .map((line) => JSON.parse(line) as Record<string, unknown>)
-      : [];
+  const events = (): Record<string, unknown>[] => readEventLog(log);
   return {
     bin: dir,
     program,

@@ -1885,6 +1885,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 createNodeAdmin({ base, platform, environment }),
                 () => node() !== undefined,
               ),
+              announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],
                 project: (id) =>

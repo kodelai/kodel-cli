@@ -48,12 +48,14 @@ function run(extra, quiet, tmp) {
   });
 }
 
-const files = [...testFiles(join(root, "packages")), ...testFiles(join(root, "tests"))].map(
-  (f) => ({
-    path: `.${sep}${relative(root, f)}`,
-    size: statSync(f).size,
-  }),
-);
+const files = [
+  ...testFiles(join(root, "packages")),
+  ...testFiles(join(root, "apps")),
+  ...testFiles(join(root, "tests")),
+].map((f) => ({
+  path: `.${sep}${relative(root, f)}`,
+  size: statSync(f).size,
+}));
 
 const jobs = Math.max(
   1,
