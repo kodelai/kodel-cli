@@ -1861,7 +1861,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         } catch (error) {
           return refuse(error instanceof Error ? error.message : String(error));
         }
-        const { startNodeWeb, demoNodeSource } = await import("./web/node-web");
+        const { startNodeWeb, demoNodeSource, adminOnceReady } = await import("./web/node-web");
         const io = { out: env.out, err: env.err, interactive: env.interactive };
         const listen = {
           base,
@@ -1934,10 +1934,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               webs,
             }),
           startWeb: async (node) => {
+            const { createNodeAdmin } = await import("./node/project-admin");
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
+              admin: adminOnceReady(
+                createNodeAdmin({ base, platform, environment }),
+                () => node() !== undefined,
+              ),
               announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],

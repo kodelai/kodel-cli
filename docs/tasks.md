@@ -40,6 +40,21 @@ tasks:
 - Secrets never go in the config. An adapter that needs a token reads it from an environment variable
   whose name you put in its block.
 
+### Turning them on from the window
+
+The desktop app can turn the tracker on for a project it has just added (`docs/daemon.md`, "Settings of a project"):
+the `settings` call sets `tasks.enabled` in `.kodel/config.yaml` as a single edit, and the project config you
+wrote stays as it was. The window can say only what this page says. What it wakes up:
+
+- the tasks are kept in `<root>/.kodel/tasks/`, in the project, not only under `~/.kodel`;
+- the `task_*` tools reach an agent after it connects again; a session that runs does not see them;
+- a manager whose config has `decisions.agent.start_task` can start tasks with no `kodel task approve`
+  (`docs/mcp-roles.md`), and a `serve.start` rule with `approval: any` starts tasks in a project whose serve is on
+  (`docs/serve.md`); the answer of the call warns of each one that applies. **Dormant settings of yours start to
+  act.** A task an agent created or changed still needs `kodel task approve`, except under such a rule;
+- Start in the window or the page, over the socket or a paired device, needs no approval either;
+- a worktree of a run reads the config committed there, so commit `.kodel/config.yaml` for the tasks to be on in it.
+
 ## What the agent does
 
 When tasks are on, the agent has five tools and a paragraph in the server's instructions:

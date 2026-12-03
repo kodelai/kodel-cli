@@ -70,7 +70,8 @@ export function parseStorageLines(text: string): StorageLines {
   const found: StorageLines = {};
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   for (const line of lines) {
-    const match = /^(storage|project_id):[ \t]*(.*)$/.exec(line);
+    // The blanks after the colon are cut in `scalar`: a pattern that takes them and `.*` after them can backtrack.
+    const match = /^(storage|project_id):(.*)$/.exec(line);
     if (match === null) continue;
     const key = match[1] as "storage" | "project_id";
     if (found[key] !== undefined) {
@@ -81,8 +82,35 @@ export function parseStorageLines(text: string): StorageLines {
   return found;
 }
 
-function scalar(rest: string): string {
-  const value = rest.replace(/[ \t]+#.*$/, "").trim();
+const isBlank = (c: string | undefined) => c === " " || c === "\t";
+
+/**
+ * The text up to a comment: the first `#` that a space or a tab comes before, with the blanks before it. What
+ * `rest.replace(/[ \t]+#.*$/, "")` does, in one pass (that pattern backtracks on a long run of tabs); like
+ * its `.`, it takes no `#` that has a line break after it.
+ */
+function withoutComment(rest: string): string {
+  let lastBreak = -1;
+  for (let i = rest.length - 1; i >= 0; i -= 1) {
+    const c = rest[i];
+    if (c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029") {
+      lastBreak = i;
+      break;
+    }
+  }
+  for (let hash = rest.indexOf("#"); hash !== -1; hash = rest.indexOf("#", hash + 1)) {
+    if (hash < lastBreak || !isBlank(rest[hash - 1])) continue;
+    let start = hash - 1;
+    while (start > 0 && isBlank(rest[start - 1])) start -= 1;
+    return rest.slice(0, start);
+  }
+  return rest;
+}
+
+function scalar(raw: string): string {
+  let skip = 0;
+  while (isBlank(raw[skip])) skip += 1;
+  const value = withoutComment(raw.slice(skip)).trim();
   const quoted = /^"([^"\\]*)"$|^'([^']*)'$/.exec(value);
   if (quoted !== null) return quoted[1] ?? quoted[2] ?? "";
   // Not a plain scalar: a mapping, a list, an anchor, a tag, a block scalar, an alias, empty.

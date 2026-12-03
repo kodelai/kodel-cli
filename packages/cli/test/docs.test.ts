@@ -18,6 +18,7 @@ import {
   SDK_TERMINAL_HELLO_BYE,
   type SdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import { serverInstructions } from "@kodel-ai/pipeline-core/mcp";
 import { AGENT_READ_COMMANDS } from "../src/agent-commands";
 import { terminalRefusal, WORKER_PRINT_MIGRATION_LINE } from "../src/agent-profiles";
 import { CLAUDE_CAPABILITIES } from "../src/claude-sdk";
@@ -366,6 +367,119 @@ describe("vakc the docs name the monitor", () => {
     expect(agents).toContain("woken by `kodel monitor`");
     // Not a person's command: the rule that lists those does not name it.
     expect(HUMAN_ONLY_COMMANDS.filter((command) => command.startsWith("monitor"))).toEqual([]);
+  });
+});
+
+describe("projects from the window (AC-14)", () => {
+  // The six calls of the desktop's onboarding: a person's commands, open only to a local call.
+  const ROUTES = [
+    "GET /v1/engines",
+    "POST /v1/projects/check",
+    "POST /v1/projects",
+    "DELETE /v1/projects/{id}",
+    "POST /v1/projects/{id}/serve",
+    "POST /v1/projects/{id}/settings",
+  ];
+
+  test("onboard_docs_and_instructions_name_the_new_routes", () => {
+    // The table of "Projects of this machine" in docs/web.md is the routes of the code, no more and no less.
+    const web = read("docs/web.md");
+    const section = web.slice(web.indexOf("### Projects of this machine"));
+    const documented = [
+      ...section
+        .slice(0, section.indexOf("\n\n", section.indexOf("| --- |")))
+        .matchAll(/^\| (GET|POST|DELETE) \| `([^`]+)` \|/gm),
+    ].map((m) => `${m[1]} ${(m[2] ?? "").replaceAll("<project>", "{id}")}`);
+    expect([...documented].sort()).toEqual([...ROUTES].sort());
+    const coded = SCOPE.map((r) => `${r.method} ${r.path}`);
+    for (const route of ROUTES) expect(coded, route).toContain(route);
+    for (const route of SCOPE.filter((r) => ROUTES.includes(`${r.method} ${r.path}`))) {
+      expect(route.auth).toBe("device");
+    }
+
+    // Fixed phrases of each document of AC-14.
+    const phrases: Record<string, string[]> = {
+      "docs/web.md": [
+        "`403 local_only`",
+        "A paired phone may not add a project",
+        "A known gap",
+        "`ssh -L`",
+        "`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`",
+        "without `--url`",
+        "by the socket alone",
+        "`kodel project add`",
+        "`POST /v1/projects/<project>/settings`",
+        "**single edit**",
+        "the page opened at `127.0.0.1`",
+      ],
+      "docs/daemon.md": [
+        "## Projects from the window",
+        "## Settings of a project",
+        "the same lines `kodel init --yes` writes",
+        "`git init`",
+        "The config is not committed by kodel",
+        "A single edit, byte for byte",
+        "`decisions`, `storage`, `project_id`, `serve`, `mcp`, `engines`",
+        "the only place where kodel edits a config you wrote",
+        "TASK-WAMV",
+        "sends no event",
+        "Turning tasks on wakes up what you set before",
+        "(dormant ones) start to act",
+        "an agent in a sandbox that can reach the socket included",
+        "switch the task tracker of a registered project",
+      ],
+      "docs/tasks.md": [
+        "### Turning them on from the window",
+        "`decisions.agent.start_task`",
+        "`approval: any`",
+        "<root>/.kodel/tasks/",
+        "Dormant settings of yours start to act",
+      ],
+      "docs/serve.md": [
+        "Only the person turns serve on",
+        "only records it in the registry",
+        "`serve.enabled: true`",
+      ],
+      "docs/mcp-roles.md": ["are changed only by the person"],
+      "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
+      "AGENTS.md": [
+        "Six calls of the node's API are the person's commands",
+        "the socket and these calls are not for the agent",
+        "`KODEL_REQUIRE_NODE=1`",
+        "which no agent tool offers and no agent may make",
+      ],
+    };
+    for (const [doc, words] of Object.entries(phrases)) {
+      const text = flat(read(doc));
+      for (const word of words) expect(text.includes(flat(word)), `${doc}: ${word}`).toBe(true);
+    }
+    // `local_only` is the code a remote device gets, and it is named where the contract is.
+    expect(flat(web)).toContain("`local_only`");
+
+    // The instructions of every server say the socket and the calls are not for the agent; the manager's
+    // server names the six paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).
+    for (const text of [
+      serverInstructions({}),
+      serverInstructions({ role: "worker" }),
+      serverInstructions({ role: "manager" }),
+    ]) {
+      expect(text).toContain("the socket and these calls are not for you");
+      expect(text).toContain("the person's commands");
+      expect(text).toContain("settings");
+    }
+    const looker = serverInstructions({ role: "manager" });
+    for (const path of [
+      "GET /v1/engines",
+      "POST /v1/projects/check",
+      "POST /v1/projects`",
+      "DELETE /v1/projects/{id}",
+      "POST /v1/projects/{id}/serve",
+      "POST /v1/projects/{id}/settings",
+    ]) {
+      expect(looker, path).toContain(path);
+    }
+    // The header of the config parser says the one edit the node makes.
+    expect(flat(read("packages/local/src/config.ts"))).toContain("one allow-listed edit");
   });
 });
 

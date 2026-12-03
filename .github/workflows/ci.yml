@@ -81,6 +81,8 @@ jobs:
           KODEL_REQUIRE_PROCTABLE: "1"
           # The tests of the node's local socket must run, not skip.
           KODEL_REQUIRE_SOCKET: "1"
+          # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
+          KODEL_REQUIRE_NODE: "1"
       - run: bun run build
       # The shipped artifact must work on plain Node, not only under Bun.
       - run: node scripts/check-artifact.mjs

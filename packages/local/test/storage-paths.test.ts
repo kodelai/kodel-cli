@@ -330,3 +330,26 @@ describe("the place of a root", () => {
     await expect(placeOfRoot(dir, env("/b"))).rejects.toThrow(StoragePathsError);
   });
 });
+
+describe("the line matcher does not backtrack on blanks", () => {
+  test("storage_lines_a_long_run_of_tabs_is_read_at_once", () => {
+    const started = performance.now();
+    expect(parseStorageLines(`storage:${"\t".repeat(200_000)}x`)).toEqual({ storage: "x" });
+    expect(parseStorageLines(`storage: a${" ".repeat(100_000)}${"\t".repeat(100_000)}`)).toEqual({
+      storage: "a",
+    });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("storage_lines_comments_are_cut_at_the_first_blank_and_hash", () => {
+    const value = (line: string) => parseStorageLines(line).storage;
+    expect(value("storage: home # where")).toBe("home");
+    expect(value("storage: home\t\t#where")).toBe("home");
+    expect(value('storage: "home" #a #b')).toBe("home");
+    // a `#` with no blank before it is part of the value; one first on the line is no scalar
+    expect(value("storage: ho#me")).toBe("ho#me");
+    expect(value("storage: # nothing")).toBe("\0");
+    // the blanks before the comment are not part of the value, and the blanks after the colon are not either
+    expect(value("storage:\t  home  \t# c")).toBe("home");
+  });
+});

@@ -15,6 +15,11 @@ does four things, by rules you write in the project config:
 It decides nothing about a run: it never approves a gate, resumes a pause, accepts a change or acks a state.
 Those stay your commands. The design decision is **T-44** (see the end of this page).
 
+Only the person turns serve on: `kodel project serve on`, `kodel project add --serve`, or the desktop app's call
+(`docs/daemon.md`, "Projects from the window"), which only records it in the registry. Without `serve.enabled: true`
+in the project config, a block that no call of the window writes, the node starts nothing. Turning the task tracker on
+from the window (`docs/tasks.md`) can wake a `serve.start` rule with `approval: any` where serve is on.
+
 The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
 service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the
 TUI needs: `claude` on the `PATH` and signed in, a git repository and `worktree.mode: auto`. It does not run

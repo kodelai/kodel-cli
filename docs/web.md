@@ -327,8 +327,92 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
 agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
-cannot be served is the node's own words, redacted as well. No path adds or removes a project, a device or a token,
-or makes a pairing code: those are a person's commands at a terminal.
+cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
+pairing code: those are a person's commands at a terminal. A project is added, removed, switched or set up only by
+the six calls below, and only from this machine.
+
+### Projects of this machine (`local only`)
+
+The desktop app's first start walks from the node to its engines, to a project, to its settings. Six calls are for it;
+they are a person's commands like `kodel project add|rm|serve`, never an agent's (no MCP tool has them, and a token
+opens none of them). Each asks for a device like the paths above, and then for a **local call** (below): from any
+other place the answer is `403 local_only`.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/engines` | which of claude, codex and opencode the node can start |
+| POST | `/v1/projects/check` | looks at a folder and says what adding it would do; changes nothing |
+| POST | `/v1/projects` | adds a project, setting up an empty folder |
+| DELETE | `/v1/projects/<project>` | takes a project out of the registry |
+| POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
+| POST | `/v1/projects/<project>/settings` | changes one setting of the project config (only the task tracker, for now) |
+
+Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
+the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
+
+- **`GET /v1/engines`** answers `{"ok":true,"engines":[{"name","found","version"?,"path"?,"problem"?}]}`, one entry for
+  each of `claude`, `codex` and `opencode`. The programs are looked for on the `PATH` of the **node** (a node started
+  from an app may see less than your terminal), each is asked for its version with a limit of 5 seconds, and
+  `problem` says in kodel's words what is wrong (`codex is not on the PATH of the node`). It does not check that
+  you are signed in to the engine, and it never reads the `engines` block of the project config. On Windows every
+  engine is `found: false` (agents do not run there).
+- **`POST /v1/projects/check`** takes `{"path"}` (an absolute path; no `~`, at most 4096 characters) and answers
+  `{"ok":true,"check":{"path","root"?,"git","kodel","tasks"?,"pipelines","registered"?,"repo_root"?,"init"?,"problem"?}}`.
+  `root` is the project root the way `kodel project add` finds it (the nearest folder above with
+  `.kodel/config.yaml` inside the repository; the folder itself when there is none), `git` says whether the folder is
+  in a repository, `repo_root` where that repository starts when it is not the folder, `tasks` whether the task
+  tracker is on in the config, `pipelines` the names (the `name:`) of the pipeline files in `.kodel/pipelines` that read, `registered` the id when the
+  project is in the registry already, and `init` what `add` would do (`git`: a `git init`; `kodel`: the basic config;
+  `storage`: `project` when `.kodel` already holds a history, so the config is written without moving it). A path
+  that cannot be used is `200` with `problem` and no `root`; no `path` is `400 bad_request`. It writes nothing:
+  not a `.git`, not a `.kodel`, not the registry. Example for an empty folder:
+  `{"ok":true,"check":{"path":"/Users/me/new-app","root":"/Users/me/new-app","git":false,"kodel":false,"pipelines":[],"init":{"git":true,"kodel":true,"storage":"home"}}}`.
+- **`POST /v1/projects`** takes `{"path","serve"?,"id"?}` and answers `{"ok":true,"project":<the project as in
+  /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
+  is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
+  window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
+  and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `local_only` 403, `registry_busy`,
+  `registry_unreadable` and `node_starting` 503. The node looks at the registry every 5 seconds, so the project is
+  `off` ("the node has not looked at it yet") and its pages answer `404 unknown_project` until the node has opened it.
+  `event: node` comes when the node lists the entry, which is before the project is open, and no second event says
+  when it is: a client asks the project's pages again until they answer.
+- **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
+  projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
+  An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
+- **`POST /v1/projects/<project>/serve`** takes `{"on"}` and answers `{"ok":true,"project":...}`. It writes the
+  registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
+  `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks": true|false}` and answers
+  `{"ok":true,"settings":{"tasks"},"warnings":[{"code","text"}]}`. It is a **single edit** of the project config,
+  and what it changes and what it wakes up is in `docs/daemon.md`, "Settings of a project". Codes: `bad_request` 400
+  (an empty body, an unknown key, a value that is not a boolean), `unknown_project` 404, `local_only` 403,
+  `config_unusable` 422 (no config to edit, a link, or a form that cannot be edited byte for byte),
+  `settings_busy` 409 (the file changed or was busy at the moment of the write: ask again) and
+  `registry_unreadable` 503. The node does not announce the change: it rebuilds the project at its next look, so a
+  client asks `GET /v1/projects/<project>/tasks` until its `tasks.status` is `ready` (it says `off` before).
+
+**A local call** is one that reaches the node by its unix socket (below), or by TCP from the machine itself: the peer
+address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), the request has none of the headers
+`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`, and the node was started without `--url`. Any other call gets
+`403 local_only` ("Projects of this machine are changed only from this machine: by the desktop app or the page opened
+at its own address"). The order of the checks is: the device (an unpaired call is `401`), then `local_only`, then the
+project, so a paired phone gets `local_only` for an id that does not exist, too.
+
+- **A paired phone may not add a project.** A device that reaches the node over the network (Tailscale, a LAN, a
+  public address) sees the projects and decides gates as before, but each of the six calls answers `403 local_only`
+  for it. The person adds a project at the machine: with the desktop app, with the page opened at `127.0.0.1`, or
+  with `kodel project add`.
+- **Where onboarding works.** Over the socket always, also on a node started with `--url`. By TCP only on a node
+  without `--url`; a node whose `--host` is one address that is not loopback takes no TCP calls from loopback, so
+  there onboarding goes by the socket alone. A reverse proxy on this machine arrives from loopback but with
+  forwarding headers, so it is refused.
+- **A known gap.** A TCP proxy that adds no forwarding header (`ssh -L`, a plain port forward) looks local to the
+  node: whoever is paired and reaches the node through it can make the six calls. A test pins this
+  (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed. The socket does
+  not depend on it; use `--url` to turn the TCP calls off, and do not forward the socket (`docs/daemon.md`).
+- Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
+  `local set tasks on for <id>`; `device <id> (this machine) ...` over TCP; `device <id> (remote) was refused:
+  local_only (<what>)`, with the call in words, for example `(list engines)`). The path is never written there.
 
 ## How the page is built
 
@@ -375,7 +459,8 @@ client of that socket (the desktop app, a script of yours) needs no pairing and 
 write is still JSON. Every path of the table above that asks for a device is open on it, the answers are the same
 and `GET /v1/projects/<project>/me` names the device `local`. `POST /v1/pair` and every MCP path answer 404 and
 401 there. What a client does over it is written as `local` in the audit, and in the history of the run. Whoever
-can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`.
+can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The six
+calls of "Projects of this machine" are open on it, and it is the one way to them on a node started with `--url`.
 
 ## What protects it
 
