@@ -33,6 +33,90 @@ import {
   workerHash,
 } from "./workspace-model";
 
+/** The widths of the side columns, as a person drags them; kept on this device. */
+const WIDTHS_KEY = "kodel.workspace.widths";
+const LEFT = { initial: 256, min: 180, max: 480 };
+const RIGHT = { initial: 380, min: 260, max: 760 };
+const clampTo = (limits: { min: number; max: number }, value: number) =>
+  Math.round(Math.min(limits.max, Math.max(limits.min, value)));
+
+function usePanelWidths(): [
+  { left: number; right: number },
+  (side: "left" | "right", width: number, keep: boolean) => void,
+] {
+  const [widths, setWidths] = useState(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as {
+        left?: unknown;
+        right?: unknown;
+      };
+      return {
+        left: typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial,
+        right: typeof kept.right === "number" ? clampTo(RIGHT, kept.right) : RIGHT.initial,
+      };
+    } catch {
+      return { left: LEFT.initial, right: RIGHT.initial };
+    }
+  });
+  const set = (side: "left" | "right", width: number, keep: boolean) => {
+    setWidths((old) => {
+      const next = { ...old, [side]: clampTo(side === "left" ? LEFT : RIGHT, width) };
+      if (keep) {
+        try {
+          localStorage.setItem(WIDTHS_KEY, JSON.stringify(next));
+        } catch {
+          // Kept for this page only.
+        }
+      }
+      return next;
+    });
+  };
+  return [widths, set];
+}
+
+/** The edge of a side column a person drags to change its width; a double click gives it its first width back. */
+function Resizer(props: {
+  side: "left" | "right";
+  onWidth: (width: number, keep: boolean) => void;
+}) {
+  const widthAt = (x: number) => (props.side === "left" ? x : window.innerWidth - x);
+  return (
+    <button
+      type="button"
+      class={`ws-resize ${props.side === "left" ? "l" : "r"}`}
+      id={`ws-resize-${props.side}`}
+      aria-label={props.side === "left" ? "Width of the left column" : "Width of the windows"}
+      title="Drag to change the width; a double click resets it"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const handle = e.currentTarget as HTMLElement;
+        handle.setPointerCapture(e.pointerId);
+        document.body.classList.add("ws-resizing");
+        const move = (m: PointerEvent) => props.onWidth(widthAt(m.clientX), false);
+        const up = (u: PointerEvent) => {
+          props.onWidth(widthAt(u.clientX), true);
+          document.body.classList.remove("ws-resizing");
+          handle.removeEventListener("pointermove", move);
+          handle.removeEventListener("pointerup", up);
+          handle.removeEventListener("pointercancel", up);
+        };
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", up);
+        handle.addEventListener("pointercancel", up);
+      }}
+      onDblClick={() => props.onWidth(props.side === "left" ? LEFT.initial : RIGHT.initial, true)}
+      onKeyDown={(e) => {
+        // Arrows move the edge by 16 px, as a drag would.
+        const step = e.key === "ArrowLeft" ? -16 : e.key === "ArrowRight" ? 16 : 0;
+        if (step === 0) return;
+        e.preventDefault();
+        const edge = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        props.onWidth(widthAt(edge.left + edge.width / 2 + step), true);
+      }}
+    />
+  );
+}
+
 /** The width from which a screen gets the workspace instead of the tabs. */
 export const WIDE_QUERY = "(min-width: 760px)";
 
@@ -399,6 +483,7 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
       : [],
   );
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
+  const [widths, setWidth] = usePanelWidths();
   const routeRef = useRef(route);
   routeRef.current = route;
 
@@ -434,8 +519,16 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
   }, [waiting]);
 
   return (
-    <div class={`ws${wins.length === 0 ? " no-right" : ""}`} data-route={route.kind}>
+    <div
+      class={`ws${wins.length === 0 ? " no-right" : ""}`}
+      data-route={route.kind}
+      style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${widths.right}px` }}
+    >
       <Left data={data} route={route} filter={filter} onFilter={setFilter} />
+      <Resizer side="left" onWidth={(w, keep) => setWidth("left", w, keep)} />
+      {wins.length > 0 ? (
+        <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
+      ) : null}
       <main class="ws-center" aria-label="Place">
         <Center data={data} route={route} filter={filter} />
       </main>
