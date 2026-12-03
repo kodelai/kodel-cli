@@ -321,6 +321,8 @@ export interface NodeStopInput {
   /** Sends the signal; `process.kill` by default. */
   kill?: (pid: number, signal: NodeJS.Signals) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** How many manager sessions of the node still run (they outlive the node); said after a stop. */
+  liveManagers?: () => Promise<number>;
   /** Whether a pid is still the process that wrote the record (`sameProcess` by default); for tests. */
   isSame?: (pid: number, identity: unknown) => boolean;
   waitMs?: number;
@@ -369,6 +371,10 @@ export async function stopNode(input: NodeStopInput): Promise<void> {
       (again.kind === "record" && (!again.alive || again.record.pid !== pid))
     ) {
       input.out(`kodel daemon (pid ${pid}) stopped; the agents go on\n`);
+      const live = await input.liveManagers?.().catch(() => 0);
+      if (live !== undefined && live > 0) {
+        input.out(`${live} manager sessions still live: kodel agent ls\n`);
+      }
       return;
     }
   }

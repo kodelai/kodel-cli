@@ -310,6 +310,37 @@ describe("the node's commands", () => {
     expect(said.at(-1)).toContain("stopped; the agents go on");
   });
 
+  test("jegn_stop_says_how_many_manager_sessions_are_still_live", async () => {
+    const place = nodePlace({ base: state });
+    for (const [count, expected] of [
+      [2, "2 manager sessions still live: kodel agent ls"],
+      [0, undefined],
+    ] as const) {
+      const node = await acquireNodeRecord(place, {
+        now: 1,
+        build: "b",
+        listen: { host: "127.0.0.1", port: 1 },
+        mcp: false,
+        ask: false,
+      });
+      const said: string[] = [];
+      await stopNode({
+        base: state,
+        platform: "darwin",
+        out: (t) => said.push(t),
+        confirm: async () => true,
+        kill: () => void node.release(),
+        sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
+        waitMs: 3_000,
+        liveManagers: async () => count,
+      });
+      expect(said.some((line) => line.includes("manager sessions still live"))).toBe(
+        expected !== undefined,
+      );
+      if (expected !== undefined) expect(said.at(-1)).toContain(expected);
+    }
+  });
+
   test("jegn_windows_node_serves_web_without_agents: stop names Ctrl-C", async () => {
     const node = await acquireNodeRecord(nodePlace({ base: state }), {
       now: 1,

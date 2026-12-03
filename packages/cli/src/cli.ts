@@ -2103,6 +2103,19 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         platform: (env.platform ?? process.platform) as NodeJS.Platform,
         out: env.out,
         confirm: (question) => env.confirm(question),
+        liveManagers: async () => {
+          if ((env.platform ?? process.platform) === "win32") return 0;
+          const base = resolveBase(env.environment ?? process.env);
+          const rows = await pipesAdapter({
+            root: managerPlaceInput(base).root,
+            environment: env.environment ?? process.env,
+            launcher: env.sessionLauncher ?? {
+              exec: process.execPath,
+              args: [process.argv[1] ?? "kodel"],
+            },
+          }).list();
+          return rows.filter((row) => row.status.state === "running").length;
+        },
       }).catch((error: unknown) => {
         throw new UserError(error instanceof Error ? error.message : String(error));
       });
