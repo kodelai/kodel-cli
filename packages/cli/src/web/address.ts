@@ -6,7 +6,8 @@
  */
 import type { IncomingMessage } from "node:http";
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+/** The peers of this machine, as `req.socket.remoteAddress` has them; also the rule of a local call (`handler.ts`). */
+export const LOOPBACK: ReadonlySet<string> = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 export function clientAddress(req: Pick<IncomingMessage, "headers" | "socket">): string {
   const peer = req.socket.remoteAddress ?? "";

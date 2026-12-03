@@ -6,8 +6,10 @@
  * - `device`: a paired device, by its cookie: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
- * Nothing here changes the registry, the devices or the tokens, or issues a pairing code: those are a
- * person's commands at a terminal.
+ * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
+ * terminal. The six routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
+ * add|rm|serve`, `kodel agent doctor`, and the one project setting the window may change): only a call from this
+ * machine reaches them (the node's socket, or the page at its own loopback address; `docs/web.md`).
  */
 
 export type RouteAuth = "none" | "device" | "token";
@@ -35,6 +37,12 @@ export const SCOPE = [
   { method: "GET", path: "/v1/projects", auth: "device" },
   { method: "GET", path: "/v1/inbox", auth: "device" },
   { method: "GET", path: "/v1/events", auth: "device" },
+  { method: "GET", path: "/v1/engines", auth: "device" },
+  { method: "POST", path: "/v1/projects/check", auth: "device" },
+  { method: "POST", path: "/v1/projects", auth: "device" },
+  { method: "DELETE", path: P, auth: "device" },
+  { method: "POST", path: `${P}/serve`, auth: "device" },
+  { method: "POST", path: `${P}/settings`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
@@ -78,6 +86,15 @@ export const routeKey = (r: ScopeRoute): RouteKey => `${r.method} ${r.path}` as 
 export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
   `GET ${R}/agent/events`,
+]);
+/** The person's commands as calls: answered to a call from this machine only (`handler.ts`, `local_only`). */
+export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/engines",
+  "POST /v1/projects/check",
+  "POST /v1/projects",
+  `DELETE ${P}`,
+  `POST ${P}/serve`,
+  `POST ${P}/settings`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

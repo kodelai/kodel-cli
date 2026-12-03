@@ -482,6 +482,48 @@ export interface ProjectView {
   counts?: { runs?: number; waiting?: number; agents?: number };
 }
 
+/** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */
+export interface EngineView {
+  name: "claude" | "codex" | "opencode";
+  found: boolean;
+  version?: string;
+  path?: string;
+  problem?: string;
+}
+
+/** What adding a folder would do, and what the folder is (`POST /v1/projects/check`). */
+export interface ProjectCheck {
+  path: string;
+  root?: string;
+  git: boolean;
+  kodel: boolean;
+  /** Whether the task tracker is on in the folder's config; set when there is a config that reads. */
+  tasks?: boolean;
+  pipelines: string[];
+  /** The id the project is registered under, when its root is. */
+  registered?: string;
+  /** The top of the git repository the folder is in, when that is not the folder itself. */
+  repo_root?: string;
+  /** What `add` will do first; set when there is no `problem`. */
+  init?: { git: boolean; kodel: boolean; storage?: "home" | "project" };
+  problem?: string;
+}
+
+/** The settings of a project the window may change (`POST /v1/projects/{id}/settings`); only these keys. */
+export interface ProjectSettingsPatch {
+  tasks?: boolean;
+}
+
+export interface ProjectSettings {
+  tasks: boolean;
+}
+
+/** A setting of the person's that the change wakes up. */
+export interface SettingsWarning {
+  code: "manager_may_start_tasks" | "serve_may_start_tasks";
+  text: string;
+}
+
 /** One thing that waits for a person, with the project it is in (`/v1/inbox`). */
 export interface InboxView {
   project: string;

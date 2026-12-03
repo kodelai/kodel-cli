@@ -22,6 +22,7 @@ import {
   workerMechanismOf,
   workerProgramOf,
 } from "./agent-profiles";
+import { probeProgram } from "./engine-probe";
 import { plain } from "./plain";
 import { probePty } from "./pty-loader";
 import type { PreflightResult } from "./worker-launcher";
@@ -141,7 +142,15 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   }
 
   async function programRows(p: AgentProfile, program: string): Promise<void> {
-    const at = program.includes("/") ? program : await which(program);
+    const probed = await probeProgram(program, {
+      find: which,
+      // Run only when the program is to be run (the block is the committed one, or the program is the profile's own).
+      version: async (name) =>
+        found.state !== "committed" && name !== p.program
+          ? undefined
+          : (await exec(name, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS })).stdout,
+    });
+    const at = probed.path;
     const own = program === p.program;
     say({
       check: `${p.name} found`,
@@ -182,10 +191,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       // The sign-in probe is the profile's own program, never the block's.
       say(signedIn((await which(p.program)) === undefined ? undefined : await probe()));
     } else if (at !== undefined) {
-      const printed = await exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS }).then(
-        (result) => VERSION.exec(result.stdout)?.[0],
-        () => undefined,
-      );
+      const printed = probed.stdout === undefined ? undefined : VERSION.exec(probed.stdout)?.[0];
       say({
         check: `${p.name} version`,
         answer: printed === undefined ? "unknown" : "yes",

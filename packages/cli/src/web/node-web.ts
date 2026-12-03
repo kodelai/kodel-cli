@@ -10,6 +10,7 @@ import { bindNodeSocket } from "@kodel-ai/local";
 import { type InboxItem, redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { plain } from "../plain";
+import type { AdminFailure, NodeAdmin } from "./admin";
 import { loadAssets } from "./assets";
 import {
   addressesOf,
@@ -108,6 +109,34 @@ export interface NodeWebOptions {
    * there once the address is up. Absent for `--demo`, whose sample data must not take the place of a real node's.
    */
   localSignIn?: { platform?: NodeJS.Platform; uid?: number };
+  /**
+   * The person's commands about the projects of this machine (`GET /v1/engines`, `POST /v1/projects`, ...), answered
+   * to a call from this machine only. Absent for `--demo`: those routes are then not found.
+   */
+  admin?: NodeAdmin;
+}
+
+const NOT_YET: AdminFailure = {
+  ok: false,
+  status: 503,
+  code: "node_starting",
+  message: "The node is starting; try again in a moment.",
+};
+
+/**
+ * The admin as the node's web serves it: refused with `node_starting` until the node is made, since the address is
+ * up a moment before the node that looks at the registry it writes.
+ */
+export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmin {
+  return {
+    engines: () => (ready() ? admin.engines() : Promise.resolve(NOT_YET)),
+    check: (path) => (ready() ? admin.check(path) : Promise.resolve(NOT_YET)),
+    add: (input) => (ready() ? admin.add(input) : Promise.resolve(NOT_YET)),
+    remove: (id) => (ready() ? admin.remove(id) : Promise.resolve(NOT_YET)),
+    serve: (id, on) => (ready() ? admin.serve(id, on) : Promise.resolve(NOT_YET)),
+    settings: (id, patch) => (ready() ? admin.settings(id, patch) : Promise.resolve(NOT_YET)),
+    has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
+  };
 }
 
 /** The port is taken by another program: the caller exits 78 with this message. */
@@ -199,6 +228,8 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(publicUrl ? { publicUrl } : {}),
     secureCookie: publicUrl?.protocol === "https:",
     audit,
+    ...(options.admin === undefined ? {} : { admin: options.admin }),
+    remoteUrl: options.url !== undefined,
   });
   const tokens = new TokenStore(dir);
   const web = startWebServer({

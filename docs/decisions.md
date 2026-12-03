@@ -18,7 +18,8 @@ decisions:
 
 The server reads the block when it starts, so a change applies the next time the agent connects. If the
 config cannot be read (a typo in a key, for example), the server starts with everything off and the
-dialog off, without an error; a command that reads the config names the problem. Only the person edits this block:
+dialog off, without an error; a command that reads the config names the problem. Projects and their settings are changed only by the person, never by an agent's tool (`docs/daemon.md`, "Projects from
+the window"); `decisions.agent` does not reach them. Only the person edits this block:
 a project should tell its agent not to (this repository does, in `AGENTS.md`), since a switch the agent
 can turn on for itself protects nothing.
 

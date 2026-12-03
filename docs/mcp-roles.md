@@ -13,6 +13,9 @@ dispatchers search, so a call that names it is refused whether the client listed
 instructions, the descriptions of its tools and its answers name only tools it serves. The server says on stderr
 which role it took and how many tools it serves.
 
+Projects and their settings (adding, removing, serve, the task tracker) are changed only by the person, with
+`kodel project ...` or the desktop app's calls (`docs/web.md`); no tool of any role does it.
+
 ## The two roles
 
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
