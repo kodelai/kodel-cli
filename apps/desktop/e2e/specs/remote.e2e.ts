@@ -64,6 +64,12 @@ describe("a remote node", () => {
     await expect($('[data-card="T-2"]')).toBeDisplayed();
   });
 
+  it("adds no project there: that is the other machine's", async () => {
+    await go("#/onboarding");
+    await expect($("#ws-add-project")).toHaveAttribute("data-remote", "true");
+    await expect($("#ws-add-project")).toHaveText(expect.stringContaining("kodel project add"));
+  });
+
   it("runs a task's pipeline there", async () => {
     await go("#/");
     await expect($('[data-card="T-3"]')).toBeDisplayed();

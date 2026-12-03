@@ -89,6 +89,7 @@ pub const ROUTES: &[Route] = &[
 pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("GET", "/v1/engines"),
     ("POST", "/v1/projects/check"),
+    ("POST", "/v1/projects/clone"),
     ("POST", "/v1/projects"),
     ("DELETE", "/v1/projects/{id}"),
     ("POST", "/v1/projects/{id}/serve"),
@@ -348,8 +349,6 @@ mod tests {
 
     #[test]
     fn the_local_commands_are_the_ones_of_the_node_and_never_go_to_a_remote_node() {
-        let ours: Vec<String> = LOCAL_ONLY.iter().map(|(m, p)| format!("{m} {p}")).collect();
-        assert_eq!(ours, LOCAL_ONLY_NOT_IN_THE_WINDOW_YET);
         let scope = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts"),
         )
@@ -359,22 +358,42 @@ mod tests {
             .expect("LOCAL_ONLY_ROUTES in scope.ts");
         let block = scope[from..from + scope[from..].find(']').expect("its end")]
             .replace("${P}", "/v1/projects/{id}");
-        for (method, path) in LOCAL_ONLY {
-            assert!(
-                block.contains(&format!("{method} {path}")),
-                "{method} {path}"
-            );
-        }
-        // Every other route of the window goes to a remote node as to the local one.
+        let theirs: BTreeSet<String> = block
+            .lines()
+            .map(|l| {
+                l.trim()
+                    .trim_end_matches(',')
+                    .trim_matches(|c| c == '"' || c == '`')
+            })
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()) && l.contains(" /"))
+            .map(str::to_owned)
+            .collect();
+        let ours: BTreeSet<String> = LOCAL_ONLY.iter().map(|(m, p)| format!("{m} {p}")).collect();
+        assert_eq!(
+            ours, theirs,
+            "LOCAL_ONLY and LOCAL_ONLY_ROUTES of scope.ts part"
+        );
         for route in ROUTES {
             let target = route.path.replace('{', "x").replace('}', "");
-            assert_eq!(
-                check_remote(route.method, &target).map(|r| r.path),
-                Ok(route.path)
-            );
-        }
-        for target in ["/v1/projects/check", "/v1/engines"] {
-            assert!(check_remote("GET", target).is_err());
+            let local = LOCAL_ONLY
+                .iter()
+                .any(|(m, p)| *m == route.method && *p == route.path);
+            assert_eq!(check(route.method, &target).map(|r| r.path), Ok(route.path));
+            if local {
+                // The window adds a project on this machine's node, never on a remote one.
+                assert_eq!(
+                    check_remote(route.method, &target),
+                    Err(Refusal::NotAllowed),
+                    "{} {}",
+                    route.method,
+                    route.path
+                );
+            } else {
+                assert_eq!(
+                    check_remote(route.method, &target).map(|r| r.path),
+                    Ok(route.path)
+                );
+            }
         }
     }
 

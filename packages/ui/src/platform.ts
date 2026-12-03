@@ -10,6 +10,11 @@ export interface Platform {
   notify?(note: { title: string; body: string; runId?: string }): void;
   /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */
   pickFolder?(title: string): Promise<string | undefined>;
+  /**
+   * The open node is on another machine, at this address (the desktop app on a remote node): its projects are added
+   * there, so the screens offer no way to add one here.
+   */
+  remoteNode?: string;
   /** Opens a person's terminal on the run's agent, as `kodel agent attach` does. */
   openInTerminal?(target: { runId: string; agent: string }): void;
   /**

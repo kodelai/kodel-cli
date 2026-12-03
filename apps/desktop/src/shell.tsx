@@ -444,6 +444,8 @@ export function Shell() {
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
       nodes: ({ live }) => picker(live),
+      // A remote node's projects are added on its own machine.
+      ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
         <>
           <KodelStatus />
@@ -451,7 +453,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker],
+    [picker, remote, current?.address],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves.
