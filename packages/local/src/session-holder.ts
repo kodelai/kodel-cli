@@ -62,7 +62,12 @@ const holderInputSchema = z.object({
       session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       wake: z
-        .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
+        .object({
+          argv: z.array(z.string()).min(1),
+          env: z.record(z.string()),
+          kind: z.literal("children").optional(),
+          name: z.string().max(64).optional(),
+        })
         .strict()
         .optional(),
     })

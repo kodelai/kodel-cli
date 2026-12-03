@@ -62,12 +62,14 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { type AttachTimers, realAttachTimers } from "./attach-server";
 import { KILL_GRACE_MS } from "./command";
+import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
 import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
 import type { HolderInput } from "./session-holder";
 import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
 import {
   AGENT_FILE,
+  readSession,
   readStatus,
   replaceRecord,
   STATUS_FILE,
@@ -81,6 +83,7 @@ import {
   type SocketBinder,
   type SocketRoots,
 } from "./session-socket";
+import { resolveBase } from "./storage-paths";
 
 // ── the trait ───────────────────────────────────────────────────────────────
 
@@ -920,7 +923,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     }
     const next = queue.shift();
     if (next !== undefined) beginTurn(next, "person");
-    else watcher?.idle();
+    else {
+      watcher?.idle();
+      managerWatcher?.idle();
+    }
   };
 
   const server = new SdkServer({
@@ -1056,11 +1062,36 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (how.error !== undefined) out({ ...head(), type: "error", message: done(how.error).text });
     endAs = { state: "exited", exitCode: how.code };
     watcher?.stop();
+    managerWatcher?.stop();
     stopEngine();
   };
 
+  // The manager of the node is woken by the agents it started; no turn of its own ends it, so no `watcher` here.
+  const managerWatcher =
+    sdk.wake?.kind === "children"
+      ? new ManagerWatcher({
+          wake: sdk.wake,
+          // the name of the conversation, from the record the starter wrote before this holder began
+          name: (() => {
+            const record = readSession(input.dir);
+            return (
+              (typeof record === "string" ? undefined : record.name) ?? sdk.wake.name ?? "manager"
+            );
+          })(),
+          ...(parts.watch?.spawn ? { spawn: parts.watch.spawn } : {}),
+          ...(parts.watch?.timers ? { timers: parts.watch.timers } : {}),
+          now,
+          busy: () => inTurn !== undefined || queue.length > 0 || !started,
+          tell: (text) => beginTurn(text, "wake"),
+          audit: (line) => {
+            const base = sdk.wake?.env.KODEL_STATE_DIR ?? resolveBase(process.env);
+            void appendAuditLine(base, line, now()).catch(() => undefined);
+          },
+        })
+      : undefined;
+
   const watcher =
-    sdk.wake !== undefined
+    sdk.wake !== undefined && sdk.wake.kind === undefined
       ? new SdkWatcher({
           wake: sdk.wake,
           ...(parts.watch?.spawn ? { spawn: parts.watch.spawn } : {}),
@@ -1096,6 +1127,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         if (exited) return;
         signalled ??= signal;
         watcher?.stop();
+        managerWatcher?.stop();
         stopEngine();
       }),
     );
@@ -1238,6 +1270,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       cancelTimeout = timers.setTimeout(() => {
         timedOut = true;
         watcher?.stop();
+        managerWatcher?.stop();
         stopEngine();
       }, input.timeoutMs);
     }
@@ -1247,6 +1280,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       flushTail();
       if (!existsSync(input.dir)) {
         watcher?.stop();
+        managerWatcher?.stop();
         stopEngine();
         return;
       }
@@ -1298,6 +1332,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           if (next !== undefined) beginTurn(next, "person");
         }
         watcher?.start();
+        managerWatcher?.start();
       },
       (error: unknown) => {
         if (exited || over) return;
@@ -1308,6 +1343,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     await exitedPromise;
     cancelTimeout?.();
     watcher?.stop();
+    managerWatcher?.stop();
     clearInterval(tick);
     if (inTurn !== undefined) {
       for (const key of [...streams.keys()]) closeStream(key);
@@ -1373,6 +1409,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     return 1;
   } finally {
     watcher?.stop();
+    managerWatcher?.stop();
     for (const cleanup of cleanups) cleanup();
     leave({ reason: "holder_error", text: "the holder ended" });
   }

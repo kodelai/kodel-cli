@@ -43,3 +43,4 @@ export * from "./tasks";
 export * from "./tool-calls";
 export * from "./usage";
 export * from "./worktree";
+export * from "./manager-watch";

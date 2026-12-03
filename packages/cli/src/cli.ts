@@ -1249,6 +1249,49 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
   }
 
+  /**
+   * `kodel manager-children`: the look of the wake-up of a manager session (a child of its holder). Prints one line:
+   * how each run of the agents the conversation started stands. Nothing of a run's text.
+   */
+  async function lookAtChildren(): Promise<void> {
+    const environment = env.environment ?? process.env;
+    const base = resolveBase(environment);
+    const place = sessionPlace(managerPlaceInput(base));
+    const own = findOwnManagerSession(place);
+    if (!own.ok) throw new UserError(own.reason);
+    const parents = new Set(own.session.chain);
+    const { childRuns, signOf } = await import("./manager-children");
+    const signs: Record<string, string> = {};
+    const self = env.sessionLauncher ?? {
+      exec: process.execPath,
+      args: [process.argv[1] ?? "kodel"],
+    };
+    for (const entry of (await readRegistry(base)).projects) {
+      try {
+        const rows = await pipesAdapter({ root: entry.path, environment, launcher: self }).list();
+        const runs = childRuns(rows, parents);
+        if (runs.length === 0) continue;
+        const summaries = await (await scopeOfEntry(entry).host()).runSummaries();
+        for (const runId of runs) {
+          const sign = signOf(summaries.find((s) => s.meta.runId === runId)?.state);
+          if (sign !== undefined) signs[runId] = sign;
+        }
+      } catch {
+        // a project that cannot be read is not looked at this time
+      }
+    }
+    env.out(`${JSON.stringify({ v: 1, signs })}\n`);
+  }
+
+  program
+    .command("manager-children", { hidden: true })
+    .description(
+      "The look of a manager session's wake-up: how the agents it started stand (one line)",
+    )
+    .action(async () => {
+      await lookAtChildren();
+    });
+
   /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
   async function serveManagerNode(): Promise<void> {
     const environment = env.environment ?? process.env;

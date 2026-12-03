@@ -130,7 +130,16 @@ export interface SessionSdk {
    * The watcher (`kodel wait <run> --json --timeout 600`): started by the holder, again and again, to tell the
    * agent of a person's decision. Absent: nobody is told.
    */
-  wake?: { argv: string[]; env: Record<string, string> };
+  wake?: {
+    argv: string[];
+    env: Record<string, string>;
+    /**
+     * `children`: the watcher of a manager session of the node, which tells it of the agents it started (the look is
+     * `argv`, the audit line names `name`). Absent: the watcher of a run's agent, `kodel wait`.
+     */
+    kind?: "children";
+    name?: string;
+  };
 }
 
 const sdkProblem = (sdk: unknown): string | undefined => {
@@ -162,7 +171,16 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     return "give at most one of sdk.session or sdk.resume";
   if (wake !== undefined) {
     if (typeof wake !== "object" || wake === null) return "sdk.wake is not an object";
-    const { argv, env } = wake as { argv?: unknown; env?: unknown };
+    const { argv, env, kind, name } = wake as {
+      argv?: unknown;
+      env?: unknown;
+      kind?: unknown;
+      name?: unknown;
+    };
+    if (kind !== undefined && kind !== "children") return "sdk.wake.kind is not known";
+    if (name !== undefined && (typeof name !== "string" || name.length > 64)) {
+      return "sdk.wake.name is not valid";
+    }
     if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) {
       return "sdk.wake.argv is not valid";
     }

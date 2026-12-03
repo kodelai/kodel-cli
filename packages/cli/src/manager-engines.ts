@@ -127,6 +127,12 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           personText: input.personText,
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
+          // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4)
+          wake: {
+            argv: [deps.self.exec, ...deps.self.args, "manager-children"],
+            env: { ...passedEnv(deps.environment, deps.base) },
+            kind: "children" as const,
+          },
         },
         agent: { engine: "claude" },
       };
