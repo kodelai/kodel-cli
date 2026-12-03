@@ -146,6 +146,8 @@ export interface ManagerHost {
 
 export interface StartTaskInput {
   key: string;
+  /** The manager session of the node asking (set by the node's server, never an argument of the tool). */
+  parent?: string;
   pipeline?: string;
   /** What the agent says the person told it; the host keeps it in the journal only. */
   instruction?: string;

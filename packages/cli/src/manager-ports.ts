@@ -124,6 +124,7 @@ export function managerPorts(
           ...(request.pipeline === undefined ? {} : { pipeline: request.pipeline }),
           by: "agent",
           via: "manager",
+          ...(request.parent === undefined ? {} : { parent: request.parent }),
           ...(request.instruction === undefined ? {} : { agentInstruction: request.instruction }),
           force: request.force,
         },

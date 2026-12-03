@@ -136,10 +136,7 @@ export interface SessionSdk {
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
   const { engine, permissions, model, prompt, personText, session, resume, wake, ...rest } =
-    sdk as Record<
-    string,
-    unknown
-  >;
+    sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `sdk.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -555,6 +552,8 @@ export interface SessionListEntry {
   cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
+  /** The id of the session that started this one (`spec.parent`): a link, never a cascade. */
+  parent?: string;
   /** The entry could not be read (`CANNOT_READ`), was written by a newer kodel (`NEWER_FORMAT`) or by another machine (`FOREIGN`); its status is not real. */
   problem?: "CANNOT_READ" | "NEWER_FORMAT" | "FOREIGN";
 }

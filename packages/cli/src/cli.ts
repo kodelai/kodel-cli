@@ -1298,6 +1298,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         return committedAgentRights({ root: entry.path, storeRoot: join(entry.path, DATA_DIR) });
       },
       refusal,
+      session: () => (own?.ok ? own.session.id : undefined),
     });
     await server.connect(new StdioServerTransport());
     await new Promise<void>((resolve) => {

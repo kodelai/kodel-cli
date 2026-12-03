@@ -100,6 +100,8 @@ export interface ManualStartInput {
   via: Started["via"];
   /** What the agent says the person told it; kept in the journal only. */
   agentInstruction?: string;
+  /** The manager session of the node that asked for the start: the agent's record links to it (`spec.parent`). */
+  parent?: string;
   /**
    * `true`: go ahead of every warning. A list: only of those (what the person saw before they said yes);
    * a warning that is not in it is a new one and refuses. Never goes ahead of a hard refusal.
@@ -435,6 +437,7 @@ async function startLocked(
       workdir: outcome.workdir?.path ?? deps.root,
       title: task.title,
       startedBy: { by: input.by, via: input.via },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
       ...(found.engine === DEFAULT_WORKER_ENGINE ? {} : { engine: found.engine }),
       ...(found.rule === undefined ? {} : { rule: found.rule }),
     });

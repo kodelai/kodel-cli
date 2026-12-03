@@ -29,6 +29,7 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import {
   agentProblem,
+  isLocalSessionId,
   type RedactRule,
   redactText,
   SessionError,
@@ -225,6 +226,7 @@ export function parseEntry(raw: unknown): SessionListEntry | undefined {
   if (raw.mode === "pipes" || raw.mode === "pty" || raw.mode === "sdk") entry.mode = raw.mode;
   const agent = parseAgent(raw.agent);
   if (agent !== undefined) entry.agent = agent;
+  if (typeof raw.parent === "string" && isLocalSessionId(raw.parent)) entry.parent = raw.parent;
   if (
     raw.problem === "CANNOT_READ" ||
     raw.problem === "NEWER_FORMAT" ||
@@ -329,6 +331,7 @@ export function workerStatusOf(
     started: startedOf(entry.id),
     ...(entry.status.since === undefined ? {} : { since: entry.status.since }),
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(entry.parent === undefined ? {} : { parent: entry.parent }),
     resumed,
     resumes: resumed.length,
     ...(latest.name.decisionSeq === undefined ? {} : { decisionSeq: latest.name.decisionSeq }),
@@ -546,6 +549,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     /** A new conversation (with the id the launcher chose, or none for an engine that names its own), or one to continue. */
     conversation: { sessionId?: string } | { resume: string; resumes: string };
     startedBy?: Started;
+    /** The session that started this run's agent; a resume carries the previous record's. */
+    parent?: string;
   }) => {
     const { profile: p, mechanism, settings, allowed, conversation } = input;
     const refused = cannotRun(p, mechanism);
@@ -582,6 +587,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       cwd: input.workdir,
       name: input.name,
       origin: "cli",
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
       // A worker that stays alive at a wait lives as long as its wait may last.
       timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
@@ -646,6 +652,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ? {}
           : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
     });
   };
 
@@ -696,6 +703,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       settings: found.settings,
       allowed,
       conversation: { resume: latest.sessionId, resumes: latest.id },
+      // the link survives a resume by a person's decision: the manager is woken by this run still
+      ...(latest.parent === undefined ? {} : { parent: latest.parent }),
     });
   };
 

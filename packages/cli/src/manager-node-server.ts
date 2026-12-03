@@ -36,6 +36,8 @@ export interface ManagerNodeDeps {
   rights: RightsCheck;
   /** Why this server must serve nothing now (its holder is gone, no session is found); nothing when it may. */
   refusal(): string | undefined;
+  /** The id of the manager session this server serves: the `parent` of the agents it starts. */
+  session?(): string | undefined;
 }
 
 /** Tools that read and cover every project when no project is named. */
@@ -93,6 +95,11 @@ export async function callManagerNodeTool(
       const { rights, note } = await deps.rights(project.id);
       const host = { ...(await deps.hostFor(project)) } as ManagerHost;
       host.agentKeys = async () => ({ start_task: rights.startTask, stop_agent: rights.stopAgent });
+      const parent = deps.session?.();
+      const startTask = host.startTask;
+      if (parent !== undefined && startTask !== undefined) {
+        host.startTask = (request) => startTask.call(host, { ...request, parent });
+      }
       const answer = await invokeManagerTool(host, name, input, MANAGER_TOOLS, signal);
       if (!answer.ok && /there is no tool/.test(String(answer.message ?? ""))) {
         const key = name === "manager_start_task" ? "start_task" : "stop_agent";

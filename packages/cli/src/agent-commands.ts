@@ -245,6 +245,12 @@ export const stateLabel = (entry: SessionListEntry): string => {
 };
 
 /** The `AGENT` column: the engine, as the `agent` record names it. */
+/** Who started a session: the manager's name when its record is there, else its id marked gone. */
+export const startedByOf = (parent: string, rows: readonly SessionListEntry[]): string => {
+  const found = rows.find((row) => row.id === parent);
+  return found === undefined ? `${parent} (gone)` : (found.name ?? found.id);
+};
+
 export const agentLabel = (entry: SessionListEntry): string => entry.agent?.engine ?? "-";
 
 const CONVERSATION_WIDTH = 36;
