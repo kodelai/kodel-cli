@@ -115,6 +115,58 @@ function Resizer(props: {
   );
 }
 
+/** The groups of the left column a person folded (`managers`, `sessions`, `project:<id>`); kept on this device. */
+const FOLDED_KEY = "kodel.workspace.folded";
+
+function useFolded(): [(group: string) => boolean, (group: string) => void] {
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]") as unknown;
+      return new Set(Array.isArray(kept) ? kept.filter((g) => typeof g === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (group: string) =>
+    setFolded((old) => {
+      const next = new Set(old);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
+      try {
+        localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
+      } catch {
+        // Kept for this page only.
+      }
+      return next;
+    });
+  return [(group) => folded.has(group), toggle];
+}
+
+/** The caption of a group of the left column: a click folds or unfolds it; folded, it says how many it holds. */
+function GroupHead(props: {
+  id: string;
+  label: string;
+  folded: boolean;
+  count: number;
+  onToggle: () => void;
+  /** A project's caption, under Sessions: smaller. */
+  sub?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      class={props.sub ? "ws-sproj" : "ws-cap"}
+      id={props.id}
+      aria-expanded={!props.folded}
+      onClick={props.onToggle}
+    >
+      <span class="ws-fold">{props.folded ? "▸" : "▾"}</span>
+      <span class="ws-lbl">{props.label}</span>
+      {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
+    </button>
+  );
+}
+
 /** The width from which a screen gets the workspace instead of the tabs. */
 export const WIDE_QUERY = "(min-width: 760px)";
 
@@ -243,6 +295,8 @@ function Left(props: {
   );
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
+  const [isFolded, toggle] = useFolded();
+  const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
@@ -269,8 +323,16 @@ function Left(props: {
         </NavLink>
       </nav>
       <div class="ws-hist" id="ws-sessions">
-        {column.managers.length > 0 ? <div class="ws-cap">Managers</div> : null}
-        {column.managers.map((manager) => (
+        {column.managers.length > 0 ? (
+          <GroupHead
+            id="ws-group-managers"
+            label="Managers"
+            folded={isFolded("managers")}
+            count={column.managers.length}
+            onToggle={() => toggle("managers")}
+          />
+        ) : null}
+        {(isFolded("managers") ? [] : column.managers).map((manager) => (
           <a
             key={`m:${manager.id}`}
             class="ws-sess"
@@ -283,25 +345,44 @@ function Left(props: {
             <span class="ws-t">{manager.title}</span>
           </a>
         ))}
-        <div class="ws-cap">Sessions</div>
-        {column.sessions.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
-        {column.sessions.map((group) => (
+        <GroupHead
+          id="ws-group-sessions"
+          label="Sessions"
+          folded={isFolded("sessions")}
+          count={sessionCount}
+          onToggle={() => toggle("sessions")}
+        />
+        {column.sessions.length === 0 && !isFolded("sessions") ? (
+          <p class="ws-faint ws-pad">No sessions yet.</p>
+        ) : null}
+        {(isFolded("sessions") ? [] : column.sessions).map((group) => (
           <div key={group.project} class="ws-sgroup" data-project={group.project}>
-            {captions ? <div class="ws-sproj">{group.project}</div> : null}
-            {group.workers.map((worker) => (
-              <a
-                key={`w:${group.project}:${worker.wid}`}
-                class="ws-sess"
-                href={workerHash(group.project, worker.wid)}
-                data-worker={worker.wid}
-                data-project={group.project}
-                aria-current={`${group.project}/${worker.wid}` === current}
-                title={`${group.project} · ${worker.title}`}
-              >
-                <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
-                <span class="ws-t">{worker.title}</span>
-              </a>
-            ))}
+            {captions ? (
+              <GroupHead
+                id={`ws-group-project-${group.project}`}
+                label={group.project}
+                folded={isFolded(`project:${group.project}`)}
+                count={group.workers.length}
+                onToggle={() => toggle(`project:${group.project}`)}
+                sub
+              />
+            ) : null}
+            {(captions && isFolded(`project:${group.project}`) ? [] : group.workers).map(
+              (worker) => (
+                <a
+                  key={`w:${group.project}:${worker.wid}`}
+                  class="ws-sess"
+                  href={workerHash(group.project, worker.wid)}
+                  data-worker={worker.wid}
+                  data-project={group.project}
+                  aria-current={`${group.project}/${worker.wid}` === current}
+                  title={`${group.project} · ${worker.title}`}
+                >
+                  <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
+                  <span class="ws-t">{worker.title}</span>
+                </a>
+              ),
+            )}
           </div>
         ))}
       </div>

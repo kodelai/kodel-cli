@@ -1885,9 +1885,32 @@ body.ws-resizing {
   padding: 8px 8px 2px;
   font-size: 11px;
   color: var(--ws-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+/* A caption of a group is a button that folds it. */
+button.ws-cap,
+button.ws-sproj {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.ws-cap:hover,
+button.ws-sproj:hover {
+  color: var(--ws-ink);
+}
+.ws-fold {
+  width: 10px;
+  font-size: 9px;
+  opacity: 0.7;
+}
+.ws-gcount {
+  font-size: 11px;
+  color: var(--ws-faint);
 }
 .ws-sess {
   display: grid;
