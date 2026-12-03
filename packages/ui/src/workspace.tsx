@@ -19,10 +19,8 @@ import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
-  dotOf,
   hashOf,
-  historyOf,
-  historyWithManagers,
+  leftColumnOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
@@ -239,10 +237,12 @@ function Left(props: {
   onFilter: (f: ProjectFilter) => void;
 }) {
   const { data, route, filter } = props;
-  const history = useMemo(
-    () => historyWithManagers(historyOf(data.runs, filter), data.managers, filter, data.workers),
-    [data.runs, data.managers, filter],
+  const column = useMemo(
+    () => leftColumnOf(data.managers, data.workers, filter),
+    [data.managers, data.workers, filter],
   );
+  // A caption a project, only where the sessions of more than one could be listed.
+  const captions = filter.all && column.sessions.length > 1;
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
@@ -268,53 +268,42 @@ function Left(props: {
           Tasks
         </NavLink>
       </nav>
-      <div class="ws-cap">Sessions</div>
       <div class="ws-hist" id="ws-sessions">
-        {history.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
-        {history.map((item) =>
-          item.kind === "manager" ? (
-            <a
-              key={`m:${item.manager.id}`}
-              class="ws-sess"
-              href={`#/manager/${encodeURIComponent(item.manager.id)}`}
-              data-manager={item.manager.id}
-              aria-current={item.manager.id === current}
-              title={`Manager · ${item.manager.title}`}
-            >
-              <span class={`ws-dot d-mgr${item.manager.state === "running" ? "" : " d-off"}`} />
-              <span class="ws-t">{item.manager.title}</span>
-              <span class="ws-a">manager</span>
-            </a>
-          ) : item.kind === "worker" ? (
-            <a
-              key={`w:${item.project}:${item.worker.wid}`}
-              class="ws-sess"
-              href={workerHash(item.project, item.worker.wid)}
-              data-worker={item.worker.wid}
-              data-project={item.project}
-              aria-current={`${item.project}/${item.worker.wid}` === current}
-              title={`${item.project} · ${item.worker.title}`}
-            >
-              <span class={`ws-dot d-run${item.worker.state === "running" ? "" : " d-off"}`} />
-              <span class="ws-t">{item.worker.title}</span>
-              <span class="ws-a">{filter.all ? `${item.project} · session` : "session"}</span>
-            </a>
-          ) : (
-            <a
-              key={item.session.id}
-              class="ws-sess"
-              href={`#/run/${encodeURIComponent(item.session.id)}`}
-              data-run={item.session.id}
-              data-project={item.project}
-              aria-current={item.session.id === current}
-              title={`${item.project} · ${item.session.title}`}
-            >
-              <span class={`ws-dot d-${dotOf(item.session)}`} />
-              <span class="ws-t">{nameOf(item.session) ?? item.session.title}</span>
-              {filter.all ? <span class="ws-a">{item.project}</span> : null}
-            </a>
-          ),
-        )}
+        {column.managers.length > 0 ? <div class="ws-cap">Managers</div> : null}
+        {column.managers.map((manager) => (
+          <a
+            key={`m:${manager.id}`}
+            class="ws-sess"
+            href={`#/manager/${encodeURIComponent(manager.id)}`}
+            data-manager={manager.id}
+            aria-current={manager.id === current}
+            title={manager.title}
+          >
+            <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
+            <span class="ws-t">{manager.title}</span>
+          </a>
+        ))}
+        <div class="ws-cap">Sessions</div>
+        {column.sessions.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
+        {column.sessions.map((group) => (
+          <div key={group.project} class="ws-sgroup" data-project={group.project}>
+            {captions ? <div class="ws-sproj">{group.project}</div> : null}
+            {group.workers.map((worker) => (
+              <a
+                key={`w:${group.project}:${worker.wid}`}
+                class="ws-sess"
+                href={workerHash(group.project, worker.wid)}
+                data-worker={worker.wid}
+                data-project={group.project}
+                aria-current={`${group.project}/${worker.wid}` === current}
+                title={`${group.project} · ${worker.title}`}
+              >
+                <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
+                <span class="ws-t">{worker.title}</span>
+              </a>
+            ))}
+          </div>
+        ))}
       </div>
       <div class="ws-nodes" id="ws-nodes">
         <div class="ws-node" data-live={data.live}>

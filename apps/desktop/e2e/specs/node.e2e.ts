@@ -30,8 +30,7 @@ describe("the node over its socket", () => {
   it("shows the node's projects and runs in the shared screens", async () => {
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
-    await expect($("#ws-sessions").$("a*=Fix the login timeout")).toBeDisplayed();
+    await expect($("#ws-board")).toBeDisplayed();
     // The node's stream reached the screens through the shell.
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     // One run waits for a person: the inbox says so.

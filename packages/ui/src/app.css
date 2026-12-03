@@ -1873,6 +1873,22 @@ body.ws-resizing {
   gap: 1px;
   align-content: start;
 }
+.ws-hist > .ws-cap:first-child {
+  padding-top: 10px;
+}
+/* The sessions of one project, under its name when several projects have some. */
+.ws-sgroup {
+  display: grid;
+  gap: 1px;
+}
+.ws-sproj {
+  padding: 8px 8px 2px;
+  font-size: 11px;
+  color: var(--ws-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-sess {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
