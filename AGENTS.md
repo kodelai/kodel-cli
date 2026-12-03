@@ -6,9 +6,9 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 Kodel is an open-source (Apache-2.0) local MCP engine that runs spec-driven pipelines inside
 the coding agent a developer already uses. The engine validates every step result outside the
-agent (fail-closed), keeps a run history in the repository, and analyzes that history to
-propose improvements to the pipeline. It is built so that a server backend (Kodel Server)
-can later sit behind the same contract.
+agent (fail-closed), keeps a run history, and analyzes that history to propose improvements to
+the pipeline. A node (`kodel daemon`) serves many projects to clients (the desktop app, the web
+UI, manager sessions), on the person's machine or on a server.
 
 Documents: until the first working version exists, the specifications are Russian working notes
 (product notes, decision log, MCP contract, architecture, MVP plan) kept locally in the git-ignored
@@ -180,89 +180,32 @@ The engine is meant to be shared with Kodel Server: the server implements the sa
 5. **Side effects behind traits** (clock, filesystem, process execution) so tests can fake them.
 6. **Humans decide trust.** Trust, gate decisions, `ack`, `seal`, cancelling a run (`kodel run cancel`) and accepting a change of a run's pipeline, or a new or changed pipeline outside a run, are never available as agent-callable MCP tools. The agent may propose (`pipeline_propose_change`); only a person's command puts it in place. The one exception is a project that turns it on in its config (`decisions.agent`, off by default, never for `ack`; a cancel only on a manager's server, `decisions.agent.cancel_run`): the server's instructions then say when the agent may decide, and the journal marks it (`docs/decisions.md`).
 7. **Node kinds and check kinds are adapters.** Handlers sit behind traits and are registered by `kind`; the engine never matches on concrete kinds, so a plugin system can be added later without engine changes.
-8. **Formats are versioned** (`version` cascade for user files, `v` on every machine-written record). Never rewrite history on disk: the journal is the history and is only appended to; `state.json` is the run's current state and is written in the format the run lives in (a run keeps the format it started with; `kodel migrate` is the one change of it, made by a person).
+8. **Formats are versioned, but not kept compatible yet** (`version` on user files, `v` on every machine-written record). Until the first release a format may change in place; see "Direction and compatibility".
 
-## Stored data and compatibility
+## Direction and compatibility
 
-Two kinds of format, with different rules:
+Kodel is moving from "one project, all config in it" to **nodes and clients**: a node (`kodel daemon`) runs on a
+machine, the person's own or a server, and serves every project registered with it; clients (the desktop app, the
+web UI, a manager session) connect to it locally or remotely over the same `/v1` contract. Settings that belong to
+the person or to the node do not have to live in a project's config.
 
-- **User-written files** (pipelines, project config) carry `version`. A new engine may reject an old
-  `version`, but only with a message that names the version and says what to do.
-- **Stored data** (run state, the journal, the pipeline snapshot kept with each run, reports) is
-  history. It stays readable by every later engine. The **journal** is only appended to; the **state**
-  of a run is its current state and is rewritten as the run goes on, but always in the format the run
-  started with.
+The current goal is the **main scenario**, end to end: from the desktop app, start a session (`worker: sdk`) on a
+task, and drive it through a manager, against a local node and a remote one. Work that does not serve that scenario
+(polish of the TUI, more manager tools, keeping the background agents of a terminal alive, tech debt) waits until
+it works. Say so when a task drifts into it.
 
-A run is **pinned to the format it started with** (`state.v`). Every stored format has one codec in
-`@kodel-ai/pipeline-core` (`formats/`): `decode` turns what the format stores into the model of the
-engine, `encode` turns the model back (an allow-list: it writes every field or refuses, and nothing is
-dropped), and `capabilities` says what the format can hold and which behaviours it keeps. The engine
-reads and writes each run through the codec of its format; a new run starts in the current format.
-`decide()` returns the encoded state and records, or a refusal, so a store writes what it is given and
-a model is never written under the wrong `v`. What a format cannot hold (format 1 has no forks, no
-claims and one pause) is refused **before anything is written** with `UNSUPPORTED_FORMAT_FEATURE`, and
-the answer tells the agent to offer the person `kodel migrate <run>`; the agent never runs it.
+**There is no backward compatibility before the first release.** Kodel has no users outside this repository yet:
 
-For stored data:
+- Stored data (run state, the journal, pipeline snapshots, reports, session, serve and node records) and
+  user-written files (pipelines, the project config, the node's registry) may change freely. Do not write
+  readers, writers, migrations or golden fixtures for an old format, and do not keep an old behaviour for old
+  runs. When a change makes old runs unreadable, say so in the PR; the person clears them.
+- Keep what is cheap and still useful: a `v` on machine-written records and `version` on user files, one codec per
+  family in `@kodel-ai/pipeline-core`, and an error that says plainly when a record or file is in a format this
+  engine does not read ("cannot read" and "was modified" stay different errors).
+- Existing codecs, fixtures and tests of old formats may be deleted when they get in the way; do not extend them.
 
-1. A change that renames, removes or retypes a stored field ships, in the same change, a **reader and a
-   writer** for the previous format (its codec), and a golden fixture of a real old run in
-   `fixtures/formats/v<N>/` (or `v<N>-<tag>/`) with tests that open it (`status`, `report`), write it
-   back as it was read, and let an open one go on in its own format.
-2. A pipeline snapshot kept with a run is parsed by the rules of the format it was written in, never by
-   the current user-file parser alone: the format is the `v` of the first journal line that names its
-   hash (`run_started`, `pipeline_accepted`). A rule tightened for new files must keep the old rule for
-   the snapshots written before it, so it cannot make an old run unreadable; new text always meets the
-   current rules.
-3. "Cannot read", "unsupported" and "was modified" are different errors. A run written in a format this
-   engine does not know says so ("written by a newer kodel, upgrade kodel"); a state that does not fit
-   its format is "cannot read" and names the field; only a hash mismatch says it was modified.
-4. Before the first release, a format that no published version wrote and no supported run uses may
-   break freely. Format 1 is written by the published beta and by the runs in flight, so it is
-   supported. A run from before pipelines were kept in versions (`meta.json` format 1) is read and
-   listed but cannot be continued by any engine. At the first release, freeze what exists.
-5. **A change of a stored format says what it does, in the same change:** it ships `decode`, `encode`,
-   `capabilities`, a real fixture and the round-trip test (a fixture directory for every codec, a key
-   table the compiler keeps complete for every field of the model and every journal event; the tests
-   `t41_registry_matches_fixture_directories` and `t41_model_and_event_key_tables_are_complete` fail
-   otherwise). A new field is a compatible addition only if an engine of the same version that ignores
-   it decides every step the same way **and** an older engine that writes the run back and drops it
-   leaves the newer engine deciding the same way; otherwise the version is bumped. A `decode` is never
-   removed; an `encode` only by an explicit decision after the first release. The release note
-   (`docs/run-formats.md`) says what a run in flight does after the change.
-
-A run of format 1 keeps the behaviour its engine had where the codec says so (it keeps no `Visit.spec`,
-it does not keep a declared outcome after a failed check, it reads two equal edges as one); every
-other fix since applies to every run. The limits that a new engine cannot lift in an older one are in
-`docs/run-formats.md`.
-
-**Session records** (`<state base>/run/`, the processes `kodel agent` runs) are machine-local state, not history. Their
-format follows rules 1-5: a `v` on every record, one codec each (`decode`, `encode`) in
-`pipeline-core/src/sessions/`, a golden fixture taken from a real holder in `fixtures/session-formats/`, a newer `v`
-refused with "upgrade kodel"; a `decode` is never removed once a published version has written the format. They
-differ from history in one way: records may be removed (`kodel agent rm`), but the name marker a session leaves
-stays until a person frees it (a session a person started at the command line frees its name with its folder). Unlike the run codecs (an allow-list that refuses an unknown field), the `decode` of
-this family ignores unknown optional fields of a known `v`, because builds of different age write one directory;
-after the format is declared frozen every new field bumps `v`. Session errors are `SessionError` with
-`SESSION_ERROR_CODES`, outside the MCP error contract. The `t41_*` tests do not cover this family; its own tests do
-(`docs/session-formats.md`).
-
-The **serve record** of a project (`<state base>/serve/<uid>/<checkout key>.json`, written by `kodel daemon` for
-each registered project whose serve is on, as `kodel serve` wrote it before) is machine-local state of the same
-kind: it follows rules 1-5 like the session records, with a `v` on the record, one codec in
-`pipeline-core/src/serve/record.ts` and fixtures in `fixtures/serve-formats/`; its `decode` ignores unknown optional
-fields of a known `v` and refuses a newer `v` with "upgrade kodel" (`docs/serve.md`).
-
-The **record of the node** (`<state base>/daemon/<uid>.json`, `kodel daemon`, TASK-JEGN) is a family of its own
-under the same rules: a `v` on the record, one codec in `pipeline-core/src/node/record.ts`, fixtures in
-`fixtures/daemon-formats/` (`v<N>/`, one directory for every version the codec reads), a `decode` that ignores
-unknown optional fields of a known `v` and refuses a newer `v` with "upgrade kodel", and an `encode` that writes
-every field or refuses. The `t41_*` tests do not cover it; its own tests do (`jegn_node_record_*`,
-`jegn_node_codec_has_a_fixture_directory`). The node's **registry** (`projects.yaml` in the state base) is a
-user-written file with `version`, like the project config, and it is the person's (`docs/daemon.md`).
-
-Decision T-41 (a run keeps its format; `kodel migrate` is the person's way up) is refuted if a user
-outside this repository reports a run of a supported format refused, orphaned or changed by an update.
+At the first release the formats that exist then are frozen, and rules for compatibility are written down here.
 
 ## Decisions and tests
 
