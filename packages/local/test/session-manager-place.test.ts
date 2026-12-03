@@ -8,6 +8,7 @@ import {
   startManagerSession,
   withManagerSessions,
 } from "../src/manager-sessions";
+import { sessionPlace } from "../src/session-paths";
 import { PipesSessionAdapter } from "../src/session-pipes";
 
 const entry = join(import.meta.dir, "../src/session-holder-entry.ts");
@@ -91,6 +92,19 @@ describe("manager sessions place (TASK-JEGN stage 4)", () => {
       expect(await managers.list()).toEqual([]);
     } finally {
       await managers.stop(one.id).catch(() => {});
+    }
+  });
+});
+
+describe("jegn manager place key", () => {
+  test("jegn_manager_place_key_is_the_same_before_and_after_the_folder_exists", () => {
+    const fresh = mkdtempSync(join(tmpdir(), "kodel-place-key-"));
+    try {
+      // the first call makes the folder, so a later process (the node's MCP server) computes the same key
+      const first = sessionPlace(managerPlaceInput(fresh)).key;
+      expect(sessionPlace(managerPlaceInput(fresh)).key).toBe(first);
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
     }
   });
 });

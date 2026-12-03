@@ -757,6 +757,8 @@ export async function trustProbe(
 export const claudeProfile: AgentProfile = {
   name: CLAUDE,
   program: CLAUDE,
+  // Recorded in `docs/engines.md` (managers of the node): a real run, Claude Code 2.1.335, 2026-12-03.
+  managerReady: true,
   terminalFlags: TERMINAL_FLAGS,
   // An idle session, and one stopped at a dialog of its own, write nothing (spike criterion 7).
   idleWrites: false,

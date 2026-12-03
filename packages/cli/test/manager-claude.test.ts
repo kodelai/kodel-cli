@@ -112,9 +112,12 @@ describe("jegn the claude manager (stage 4)", () => {
     const dir = await mkdtemp(join(tmpdir(), "kodel-claude-bin-"));
     const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
     const profile = (name: string) => (name === "claude" ? ready : undefined);
-    // the real table says the run is not recorded: not listed
+    // a profile that is not ready (no real run recorded for it) is not listed; the real claude entry is ready
+    expect(claudeProfile.managerReady).toBe(true);
     expect(
-      await claudeManagerEngine(engineDeps({ profile: () => claudeProfile })).unavailable(),
+      await claudeManagerEngine(
+        engineDeps({ profile: () => ({ ...claudeProfile, managerReady: false }) as AgentProfile }),
+      ).unavailable(),
     ).toContain("not recorded");
     // ready but no program on the PATH
     expect(

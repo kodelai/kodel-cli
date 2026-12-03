@@ -495,7 +495,7 @@ and its sign-in is not known to be missing. The model comes from the `manager:` 
 
 | Engine | Closure | Offered |
 | --- | --- | --- |
-| claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **not yet**: no real run is recorded in this build (`managerReady` is off), so claude is not in the list until a person runs the scenario and the flag is turned on in the same change |
+| claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **ready**: a real run is recorded (Claude Code 2.1.335, 2026-12-03, macOS, outside the sandbox): a conversation started with a text that asks for `manager_projects`; the node's server found its holder and answered with the registry's project; a second message was answered; `stop` killed the session; the next message continued the conversation in a new session (`--resume`), and the feed showed the person's three messages through the chain. |
 | codex | not built in this build | no |
 | opencode | not built in this build | no |
 

@@ -27,11 +27,17 @@ export const startsLikeManagerName = (name: string): boolean =>
   name.toLowerCase().startsWith(MANAGER_NAME_PREFIX);
 
 /** The input of `sessionPlace` for the manager sessions of the node whose state base is `base`. */
-export const managerPlaceInput = (base: string, uid?: number): SessionPlaceInput => ({
-  base,
-  root: join(base, MANAGER_HOME_DIR),
-  ...(uid === undefined ? {} : { uid }),
-});
+export const managerPlaceInput = (base: string, uid?: number): SessionPlaceInput => {
+  const root = join(base, MANAGER_HOME_DIR);
+  // The key of a place is made from the real path of its root, which differs from the spelling until the folder
+  // exists (macOS: /var vs /private/var): make it first, so every process computes the same key.
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  } catch {
+    // an unwritable base fails at the first start, with a message of its own
+  }
+  return { base, root, ...(uid === undefined ? {} : { uid }) };
+};
 
 /** The folder a manager session runs in: empty, private, created on first use. */
 export const ensureManagerHome = (base: string): string => {
