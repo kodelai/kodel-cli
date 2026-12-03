@@ -329,7 +329,11 @@ path that made the call sets `by` and `via`, never a tool's argument: `pipeline_
 started by `kodel serve` or by `pipeline_start` has none ("not one of these paths"). `origin` names a kind and never a
 person or a device, so `history.executor: false` does not turn it off (`docs/history.md`). A second journal event,
 `agent_stopped` (`by: agent`, `via: manager`, `agent_instruction?` at most 500 characters, redacted), says that an agent
-stopped the run's agent through a manager's server; it is not written for a run that has ended.
+stopped the run's agent through a manager's server; it is not written for a run that has ended. A third,
+`manager_command` (TASK-WSPC: `by: agent`, `via: manager`, `kind` `named` or `exec`, `name?`, `command` at most 2000
+characters, redacted, `exit`, `timed_out?`, `duration_ms`), says that a manager ran a command in the run's worktree; it is
+not written for a run that has ended, is not a sign of life, and its capability is `managerCommands` (false for format 1).
+A run written by a build from before it is still read, and an older build ignores the event.
 
 - Format 2 is amended in place, with no new version (rule 5). The state has no new key. Neither the field nor the event
   is read by any decision of the run: an engine of format 2 that ignores them decides every step the same way, and an

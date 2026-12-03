@@ -32,6 +32,7 @@ export const V1_CAPABILITIES: FormatCapabilities = {
   decisionSource: false,
   origin: false,
   agentStops: false,
+  managerCommands: false,
   attachments: false,
   pipelineFeatures: [],
 };
@@ -207,6 +208,7 @@ export const V2_ONLY_EVENTS = [
   "engine_session_started",
   "worker_note",
   "agent_stopped",
+  "manager_command",
   "attachment_written",
 ];
 /**

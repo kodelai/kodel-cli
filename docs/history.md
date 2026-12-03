@@ -361,6 +361,10 @@ characters). It is written for a run that has not ended, and a stop a person mak
 agent) writes none: that stop is in the agent's record, which `kodel agent ls` shows as `stopped`. A record can be removed
 with `kodel agent rm`; the event stays. Format and compatibility: `docs/run-formats.md`.
 
+When a manager runs a command in a run's worktree (`manager_run_command`, `manager_exec`, `docs/mcp-roles.md`), the
+journal gets `manager_command` with `by: agent`, `via: manager`, the command's name or its line (redacted), its exit code
+and how long it ran; never its output.
+
 ## A worker that is gone (`worker_note`)
 
 `kodel daemon` (`docs/serve.md`) journals `worker_note` when a background worker of a run is gone: `what` (`gone`),

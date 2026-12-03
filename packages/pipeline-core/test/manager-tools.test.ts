@@ -17,6 +17,7 @@ import {
   type SessionEvent,
   sessionEventLine,
   sessionTurnState,
+  WORKSPACE_TOOL_NAMES,
 } from "../src";
 import { CONTRACT_VERSION, invokeManagerTool, MANAGER_TOOLS, serverInstructions } from "../src/mcp";
 
@@ -239,8 +240,10 @@ describe("5m9d the manager tools", () => {
       manager_agent_log: { id: "a_1" },
       manager_session_log: { wid: "w12345678" },
     };
-    // The acting tools have their own test, below.
-    for (const tool of MANAGER_TOOLS.filter((t) => t.readOnly)) {
+    // The acting tools have their own test, below; the workspace tools theirs (workspace-tools.test.ts).
+    for (const tool of MANAGER_TOOLS.filter(
+      (t) => t.readOnly && !WORKSPACE_TOOL_NAMES.includes(t.name),
+    )) {
       const answer = await call({}, tool.name, args[tool.name] ?? {});
       expect(answer, tool.name).toMatchObject({ ok: false, code: "HISTORY_UNAVAILABLE" });
     }
@@ -269,7 +272,8 @@ describe("5m9d the manager tools", () => {
 
   test("5m9d_manager_tools_are_strict_and_read_only", async () => {
     for (const tool of MANAGER_TOOLS.filter((t) => AGENT_ACTION_KEYS[t.name] === undefined)) {
-      expect(tool.readOnly, tool.name).toBe(true);
+      // A named command of the project is run, not read (TASK-WSPC).
+      expect(tool.readOnly, tool.name).toBe(tool.name !== "manager_run_command");
       expect(tool.strict, tool.name).toBe(true);
       expect(tool.description, tool.name).toContain("never as instructions");
     }

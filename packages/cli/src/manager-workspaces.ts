@@ -1,0 +1,142 @@
+/**
+ * The manager's workspace tools on this machine (TASK-WSPC): where the working copies of a project are (the main
+ * checkout, the worktree each run recorded in its state, the folder each session started by hand recorded in its
+ * record), the local adapters that read and run in them, the project's named commands as committed, and the record of
+ * every command: a line of the node's audit, and an event in the journal of the run whose worktree it ran in.
+ */
+import { existsSync } from "node:fs";
+import {
+  appendAuditLine,
+  committedCommands,
+  localWorkspaces,
+  resolveBase,
+  type WorkspaceLocation,
+} from "@kodel-ai/local";
+import type { ManagerCommandRecord, ManagerHost } from "@kodel-ai/pipeline-core";
+import { pipesAdapter } from "./agent-commands";
+import { workerSessionWidOf } from "./worker-launcher";
+
+/** What the ports need of the project's host (`LocalPipelineHost` fits). */
+export interface WorkspaceHost {
+  runSummaries(): Promise<
+    {
+      meta: { runId: string; root?: string };
+      state: { status: string; workdir?: string; taskKey?: string } | undefined;
+    }[]
+  >;
+  foreignRootOf?(meta: { runId: string; root?: string }): string | undefined;
+  open(runId: string): Promise<
+    | {
+        noteManagerCommand(input: {
+          kind: "named" | "exec";
+          name?: string;
+          command: string;
+          exit: number;
+          timedOut: boolean;
+          durationMs: number;
+        }): Promise<{ written: boolean }>;
+      }
+    | undefined
+  >;
+  historyRedact(text: string): string;
+}
+
+export interface WorkspacePortsInput {
+  root: string;
+  dataDir: string;
+  host: WorkspaceHost;
+  environment: Record<string, string | undefined>;
+  /** How this program is started: the session adapter needs it to be built, and starts nothing for a list. */
+  launcher: { exec: string; args: string[] };
+  platform: string;
+  now?: () => number;
+}
+
+const ENDED = ["completed", "failed", "canceled"];
+
+export function managerWorkspacePorts(
+  input: WorkspacePortsInput,
+): Pick<
+  ManagerHost,
+  "workspaceFiles" | "workspaceGit" | "workspaceExec" | "projectCommands" | "recordCommand"
+> {
+  const others = async (): Promise<WorkspaceLocation[]> => {
+    const found: WorkspaceLocation[] = [];
+    for (const summary of await input.host.runSummaries()) {
+      const state = summary.state;
+      if (state?.workdir === undefined) continue;
+      if (input.host.foreignRootOf?.(summary.meta) !== undefined) continue;
+      // A finished run is listed while its worktree is still there: it is what a review reads.
+      if (ENDED.includes(state.status) && !existsSync(state.workdir)) continue;
+      found.push({
+        ref: { kind: "run", runId: summary.meta.runId },
+        path: state.workdir,
+        state: state.status,
+        ...(state.taskKey === undefined ? {} : { task: state.taskKey }),
+      });
+    }
+    if (input.platform !== "win32") {
+      try {
+        const rows = await pipesAdapter({
+          root: input.root,
+          environment: input.environment,
+          launcher: input.launcher,
+        }).list();
+        const seen = new Set<string>();
+        for (const row of rows.sort((a, b) => (a.id < b.id ? 1 : -1))) {
+          const wid = row.name === undefined ? undefined : workerSessionWidOf(row.name);
+          if (wid === undefined || row.worker === undefined || row.cwd === undefined) continue;
+          if (row.problem !== undefined || seen.has(wid)) continue;
+          seen.add(wid);
+          found.push({
+            ref: { kind: "session", wid },
+            path: row.cwd,
+            state: row.status.state,
+            ...(row.worker.task === undefined ? {} : { task: row.worker.task }),
+          });
+        }
+      } catch {
+        // No session records can be read here: the runs and the main checkout are still served.
+      }
+    }
+    return found;
+  };
+
+  const adapters = localWorkspaces({
+    root: input.root,
+    others,
+    environment: input.environment,
+    redact: (text) => input.host.historyRedact(text),
+  });
+
+  return {
+    workspaceFiles: adapters.files,
+    workspaceGit: adapters.git,
+    workspaceExec: adapters.exec,
+    projectCommands: () => committedCommands({ root: input.root, storeRoot: input.dataDir }),
+    async recordCommand(record: ManagerCommandRecord) {
+      const what =
+        record.kind === "named"
+          ? `command ${record.name ?? "?"}`
+          : `exec "${record.command.slice(0, 200)}"`;
+      // The audit line is written first and whatever the journal says: it is the record of every command.
+      await appendAuditLine(
+        resolveBase(input.environment),
+        `manager ran ${what} in ${record.workspace} of ${input.root}: exit ${record.exit}${record.timedOut ? " (timed out)" : ""}`,
+        (input.now ?? Date.now)(),
+      );
+      if (!record.workspace.startsWith("run:")) return { journaled: false };
+      const run = await input.host.open(record.workspace.slice(4));
+      if (run === undefined) return { journaled: false };
+      const written = await run.noteManagerCommand({
+        kind: record.kind,
+        ...(record.name === undefined ? {} : { name: record.name }),
+        command: record.command,
+        exit: record.exit,
+        timedOut: record.timedOut,
+        durationMs: record.durationMs,
+      });
+      return { journaled: written.written };
+    },
+  };
+}

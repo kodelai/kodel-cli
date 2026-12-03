@@ -21,6 +21,7 @@ export const V2_CAPABILITIES: FormatCapabilities = {
   decisionSource: true,
   origin: true,
   agentStops: true,
+  managerCommands: true,
   attachments: true,
   pipelineFeatures: ["join", "engine", "model", "attachment"],
 };

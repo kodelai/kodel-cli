@@ -246,6 +246,7 @@ const NO_AGENT_DECISIONS = {
   cancelRun: false,
   startTask: false,
   stopAgent: false,
+  exec: false,
 };
 
 /** How long `wait` looks for the journal record of a change it has seen in the state. */
@@ -1021,7 +1022,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         : undefined;
     const noDecisions = input.decisions === false;
     const fromConfig = await loadConfig(resolved.dataDir)
-      .then((config) => ({
+      .then(async (config) => ({
         dialog: input.noDialog === true ? false : config.decisions.dialog,
         agentDecisions: {
           gate: config.decisions.agent.gate,
@@ -1030,6 +1031,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           cancelRun: config.decisions.agent.cancel_run && role === "manager",
           startTask: config.decisions.agent.start_task,
           stopAgent: config.decisions.agent.stop_agent,
+          // TASK-WSPC: a manager's only, and only as committed; read again at every call.
+          exec:
+            role === "manager" &&
+            (await committedAgentRights({ root: resolved.root, storeRoot: resolved.dataDir }))
+              .rights.exec,
         },
       }))
       .catch(() => ({
@@ -1114,6 +1120,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...(runLink === undefined ? {} : { runTaskLink: runLink }),
     });
     const { managerPorts, managerSessionPorts } = await import("./manager-ports");
+    const { managerWorkspacePorts } = await import("./manager-workspaces");
     const environment = env.environment ?? process.env;
     let launcher: ReturnType<typeof openWorkerLauncher> | undefined;
     let hand: ReturnType<typeof handSessions> | undefined;
@@ -1147,13 +1154,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       }),
       // Read at each call, so that a key turned off takes the acting tools away without a restart. A
       // key this server was not started with (`--no-decisions`, a worker, `--read-only`) stays off.
+      // `exec` is read only as committed (TASK-WSPC): a working copy cannot hand the manager a shell.
       agentKeys: async () => {
         const { decisions } = await loadConfig(resolved.dataDir);
+        const exec =
+          settings.agentDecisions.exec === true &&
+          (await committedAgentRights({ root: resolved.root, storeRoot: resolved.dataDir })).rights
+            .exec;
         return {
           start_task: settings.agentDecisions.startTask && decisions.agent.start_task,
           stop_agent: settings.agentDecisions.stopAgent && decisions.agent.stop_agent,
+          exec,
         };
       },
+      ...managerWorkspacePorts({
+        root: resolved.root,
+        dataDir: resolved.dataDir,
+        host: local,
+        environment,
+        launcher: sessionLauncher,
+        platform: env.platform ?? process.platform,
+      }),
       ...managerSessionPorts({
         platform: env.platform ?? process.platform,
         workers: () =>

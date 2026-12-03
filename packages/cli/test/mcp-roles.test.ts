@@ -271,6 +271,13 @@ describe("5m9d a server serves exactly its set", () => {
         "manager_watch",
         "manager_sessions",
         "manager_session_log",
+        "manager_workspaces",
+        "manager_files",
+        "manager_file_read",
+        "manager_file_search",
+        "manager_git_log",
+        "manager_git_diff",
+        "manager_git_show",
         ...(config.tasks ? ["task_schema", "task_list", "task_get"] : []),
       ];
       await expectOnly(readOnly, expected);
@@ -756,6 +763,14 @@ describe("5m9d a server that only reads", () => {
         manager_watch: { cursor, wait_s: 1 },
         manager_sessions: {},
         manager_session_log: { wid: "w00000000" },
+        // TASK-WSPC: the reads of the working copies leave the repository as it was (no index refresh).
+        manager_workspaces: {},
+        manager_files: { workspace: "main" },
+        manager_file_read: { workspace: "main", path: ".kodel/config.yaml" },
+        manager_file_search: { workspace: "main", pattern: "version" },
+        manager_git_log: { workspace: "main" },
+        manager_git_diff: { workspace: "main", against: "uncommitted" },
+        manager_git_show: { workspace: "main", commit: "HEAD" },
       };
       // Every tool the server lists was called: nothing it serves is left untried.
       for (const name of server.names) {

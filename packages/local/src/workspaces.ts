@@ -1,0 +1,717 @@
+/**
+ * The working copies of a project on this machine (TASK-WSPC): the main checkout, the worktrees of its runs and the
+ * worktrees of its sessions. The three adapters a manager reads and runs through: files, git and commands.
+ *
+ * Every path an argument names is resolved on the disk, links included, and refused when it lands outside the
+ * workspace's root or on a secret file (`SECRET_PATH_GLOBS`). Git runs with the hardened configuration of `git.ts`,
+ * never with an external diff or a text conversion, and every command is bounded in time and in output.
+ */
+import { spawn } from "node:child_process";
+import { open, readdir, realpath, stat } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
+import {
+  type CommitRow,
+  type DiffFileRow,
+  type ExecData,
+  type ExecInput,
+  type FileListData,
+  type FileListInput,
+  type FileReadData,
+  type FileReadInput,
+  type FileSearchData,
+  type FileSearchInput,
+  type GitDiffData,
+  type GitDiffInput,
+  type GitLogData,
+  type GitShowData,
+  globToRegExp,
+  KodelError,
+  SECRET_PATH_GLOBS,
+  secretPathReason,
+  WORKSPACE_LIMITS,
+  type WorkspaceExec,
+  type WorkspaceFiles,
+  type WorkspaceGit,
+  type WorkspaceRef,
+  type WorkspaceRow,
+  workspaceIdOf,
+} from "@kodel-ai/pipeline-core";
+import { runCommand } from "./command";
+import { git, SAFE_CONFIG } from "./git";
+
+/** A workspace other than the main checkout, as the host found it (a run's state, a session's record). */
+export interface WorkspaceLocation {
+  ref: WorkspaceRef;
+  /** Absolute. */
+  path: string;
+  task?: string;
+  state?: string;
+}
+
+export interface LocalWorkspacesDeps {
+  /** The project's folder in the main checkout. */
+  root: string;
+  /** The runs and sessions that have a folder of their own, read at each call. */
+  others(): Promise<WorkspaceLocation[]>;
+  /** The environment commands start from; this process's by default. `KODEL_*` is always left out. */
+  environment?: Record<string, string | undefined>;
+  /** The project's redaction, for the output of a command as it is cut. */
+  redact?: (text: string) => string;
+  /** How long one git read may take; 30 s by default. */
+  gitTimeoutMs?: number;
+}
+
+export interface LocalWorkspaces {
+  files: WorkspaceFiles;
+  git: WorkspaceGit;
+  exec: WorkspaceExec;
+}
+
+const GIT_TIMEOUT_MS = 30_000;
+/** Bytes looked at for a NUL to call a file binary, as git does. */
+const BINARY_SNIFF = 8_000;
+/** The most entries a walk of a folder outside git looks at. */
+const WALK_MAX = 20_000;
+/** The most bytes of `git grep` output read before it is stopped. */
+const GREP_MAX_BYTES = 4 * 1024 * 1024;
+
+const FOLDS_CASE = process.platform === "win32" || process.platform === "darwin";
+const comparable = (path: string): string => (FOLDS_CASE ? path.toLowerCase() : path);
+
+/** Whether `child` (real) is `parent` (real) or under it. */
+const isInside = (parent: string, child: string): boolean => {
+  const p = comparable(parent);
+  const c = comparable(child);
+  return c === p || c.startsWith(p.endsWith(sep) ? p : p + sep);
+};
+
+const posix = (path: string): string => path.split(sep).join("/");
+
+/** The pathspecs that keep secret files out of git's output, from the top of the repository. */
+const EXCLUDES = SECRET_PATH_GLOBS.map((glob) => `:(top,exclude,glob)${glob}`);
+
+/** The environment of a command: the given one without the engine's own variables. */
+export function commandEnvironment(
+  environment: Record<string, string | undefined>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(environment)) {
+    if (value === undefined || key.toUpperCase().startsWith("KODEL_")) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Run git and keep at most `maxBytes` of its output; stop it there. Exit 1 with no output is "nothing found". */
+function gitBounded(
+  args: string[],
+  cwd: string,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<{ stdout: string; cut: boolean; code: number | null; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", [...SAFE_CONFIG, ...args], {
+      cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    let kept = 0;
+    let cut = false;
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(
+        new KodelError(
+          "INVALID_ARGUMENTS",
+          `git ${args[0]} did not answer in ${timeoutMs / 1000} s`,
+        ),
+      );
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.on("data", (data: Buffer) => {
+      if (cut) return;
+      const room = maxBytes - kept;
+      if (data.length > room) {
+        chunks.push(data.subarray(0, room));
+        kept = maxBytes;
+        cut = true;
+        child.kill("SIGKILL");
+        return;
+      }
+      chunks.push(data);
+      kept += data.length;
+    });
+    child.stderr.on("data", (data: Buffer) => {
+      if (stderr.length < 4_000) stderr += data.toString("utf8");
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({
+        stdout: Buffer.concat(chunks).toString("utf8"),
+        cut,
+        code: cut ? 0 : code,
+        stderr,
+      });
+    });
+  });
+}
+
+const gitFailed = (what: string, stderr: string): KodelError =>
+  new KodelError(
+    "INVALID_ARGUMENTS",
+    `git ${what} failed: ${stderr.trim().slice(0, 500) || "no reason given"}`,
+  );
+
+export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
+  const timeoutMs = deps.gitTimeoutMs ?? GIT_TIMEOUT_MS;
+  const quiet = { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+  const gitText = async (args: string[], cwd: string): Promise<string> =>
+    (await git(args, cwd, quiet, undefined, timeoutMs)).stdout;
+  const gitMaybe = async (args: string[], cwd: string): Promise<string | undefined> => {
+    try {
+      return (await gitText(args, cwd)).trim();
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** The folder of a workspace, real; `UNKNOWN_WORKSPACE` for one that is not there. */
+  const folderOf = async (
+    ref: WorkspaceRef,
+  ): Promise<{ path: string; location?: WorkspaceLocation }> => {
+    let path: string;
+    let location: WorkspaceLocation | undefined;
+    if (ref.kind === "main") path = deps.root;
+    else {
+      const id = workspaceIdOf(ref);
+      location = (await deps.others()).find((other) => workspaceIdOf(other.ref) === id);
+      if (location === undefined) {
+        throw new KodelError(
+          "UNKNOWN_WORKSPACE",
+          `there is no workspace ${id} in this project: manager_workspaces lists them`,
+        );
+      }
+      path = location.path;
+    }
+    try {
+      const real = await realpath(path);
+      if (!(await stat(real)).isDirectory()) throw new Error("not a folder");
+      return { path: real, ...(location === undefined ? {} : { location }) };
+    } catch {
+      throw new KodelError(
+        "UNKNOWN_WORKSPACE",
+        `the folder of workspace ${workspaceIdOf(ref)} is gone or cannot be read`,
+      );
+    }
+  };
+
+  const isRepo = async (cwd: string): Promise<boolean> =>
+    (await gitMaybe(["rev-parse", "--is-inside-work-tree"], cwd)) === "true";
+
+  /** A path of the workspace on the disk, links resolved, inside and not secret. */
+  const resolveInside = async (base: string, rel: string): Promise<string> => {
+    const lexical = join(base, ...rel.split("/"));
+    let real: string;
+    try {
+      real = await realpath(lexical);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new KodelError("FILE_NOT_FOUND", `${rel} is not in the workspace`);
+      }
+      throw new KodelError("PATH_REFUSED", `${rel} cannot be read`);
+    }
+    if (!isInside(base, real)) {
+      throw new KodelError("PATH_REFUSED", `${rel} leads outside the workspace (through a link)`);
+    }
+    const secret = secretPathReason(posix(relative(base, real)));
+    if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
+    return real;
+  };
+
+  /** Every file under `rel` of a folder outside git, links to folders not followed. */
+  const walk = async (base: string, rel: string): Promise<{ files: string[]; cut: boolean }> => {
+    const files: string[] = [];
+    const queue = [rel];
+    let seen = 0;
+    while (queue.length > 0) {
+      const dir = queue.shift() as string;
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = await readdir(join(base, dir), { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        seen += 1;
+        if (seen > WALK_MAX) return { files, cut: true };
+        const path = dir === "" ? entry.name : `${dir}/${entry.name}`;
+        if (entry.isDirectory()) {
+          if (entry.name !== ".git" && entry.name !== "node_modules") queue.push(path);
+        } else if (entry.isFile() || entry.isSymbolicLink()) files.push(path);
+      }
+    }
+    return { files, cut: false };
+  };
+
+  /** The files of a workspace under a folder, as git sees them when it is a repository. */
+  const listed = async (
+    base: string,
+    rel: string,
+  ): Promise<{ files: string[]; gitignore: boolean; cut: boolean }> => {
+    if (rel !== "") await resolveInside(base, rel);
+    if (await isRepo(base)) {
+      const out = await gitBounded(
+        [
+          "ls-files",
+          "-z",
+          "--cached",
+          "--others",
+          "--exclude-standard",
+          "--",
+          rel === "" ? "." : rel,
+        ],
+        base,
+        64 * 1024 * 1024,
+        timeoutMs,
+      );
+      if (out.code !== 0) throw gitFailed("ls-files", out.stderr);
+      const files = [...new Set(out.stdout.split("\0").filter((p) => p !== ""))].sort();
+      return { files, gitignore: true, cut: out.cut };
+    }
+    const walked = await walk(base, rel);
+    return { files: walked.files, gitignore: false, cut: walked.cut };
+  };
+
+  /** What a workspace is compared with: the upstream of the main checkout, the main checkout's branch for the others. */
+  const baseOf = async (ref: WorkspaceRef, cwd: string): Promise<string | undefined> => {
+    if (ref.kind === "main") {
+      return gitMaybe(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd);
+    }
+    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], deps.root);
+    if (branch === undefined || branch === "") return undefined;
+    return branch === "HEAD" ? gitMaybe(["rev-parse", "HEAD"], deps.root) : branch;
+  };
+
+  const numstat = (text: string): DiffFileRow[] =>
+    text
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => {
+        const [added, removed, ...rest] = line.split("\t");
+        const path = rest.join("\t");
+        return added === "-"
+          ? { path, binary: true }
+          : { path, added: Number(added), removed: Number(removed) };
+      })
+      .filter((row) => secretPathReason(row.path) === undefined);
+
+  const untrackedOf = async (cwd: string, rel: string): Promise<string[]> => {
+    const out = await gitMaybe(
+      ["ls-files", "--others", "--exclude-standard", "--", rel === "" ? "." : rel],
+      cwd,
+    );
+    return (out ?? "")
+      .split("\n")
+      .filter((p) => p !== "" && secretPathReason(p) === undefined)
+      .slice(0, WORKSPACE_LIMITS.files.default);
+  };
+
+  const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"];
+
+  const files: WorkspaceFiles = {
+    async workspaces(): Promise<WorkspaceRow[]> {
+      const rows: WorkspaceRow[] = [];
+      const all: { ref: WorkspaceRef; path: string; task?: string; state?: string }[] = [
+        { ref: { kind: "main" }, path: deps.root },
+        ...(await deps.others()),
+      ];
+      for (const location of all) {
+        const row: WorkspaceRow = {
+          id: workspaceIdOf(location.ref),
+          kind: location.ref.kind,
+          ...(location.task === undefined ? {} : { task: location.task }),
+          ...(location.state === undefined ? {} : { state: location.state }),
+        };
+        let cwd: string;
+        try {
+          cwd = (await folderOf(location.ref)).path;
+        } catch (error) {
+          rows.push({ ...row, problem: error instanceof Error ? error.message : String(error) });
+          continue;
+        }
+        if (!(await isRepo(cwd))) {
+          rows.push({ ...row, problem: "not a git repository" });
+          continue;
+        }
+        const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+        if (branch !== undefined && branch !== "HEAD") row.branch = branch;
+        const status = await gitMaybe(["status", "--porcelain"], cwd);
+        if (status !== undefined) row.dirty = status !== "";
+        const base = await baseOf(location.ref, cwd);
+        if (base !== undefined && base !== "") {
+          row.base = base;
+          const counts = await gitMaybe(
+            ["rev-list", "--left-right", "--count", `${base}...HEAD`, "--"],
+            cwd,
+          );
+          const [behind, ahead] = (counts ?? "").split(/\s+/).map(Number);
+          if (Number.isFinite(behind) && Number.isFinite(ahead)) {
+            row.behind = behind as number;
+            row.ahead = ahead as number;
+          }
+        }
+        rows.push(row);
+      }
+      return rows;
+    },
+
+    async list(ref, input: FileListInput): Promise<FileListData> {
+      const { path: base } = await folderOf(ref);
+      const found = await listed(base, input.path);
+      const glob = input.glob === undefined ? undefined : globToRegExp(input.glob);
+      let hidden = 0;
+      const kept: string[] = [];
+      let truncated = found.cut;
+      for (const file of found.files) {
+        if (secretPathReason(file) !== undefined) {
+          hidden += 1;
+          continue;
+        }
+        if (glob !== undefined && !glob.test(file)) continue;
+        if (kept.length >= input.limit) {
+          truncated = true;
+          break;
+        }
+        kept.push(file);
+      }
+      return { files: kept, truncated, hidden, gitignore: found.gitignore };
+    },
+
+    async read(ref, input: FileReadInput): Promise<FileReadData> {
+      const { path: base } = await folderOf(ref);
+      const real = await resolveInside(base, input.path);
+      const info = await stat(real);
+      if (!info.isFile()) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `${input.path} is not a file (a folder: list it with manager_files)`,
+        );
+      }
+      if (info.size > WORKSPACE_LIMITS.fileBytes) {
+        return { kind: "too_large", path: input.path, bytes: info.size };
+      }
+      const handle = await open(real, "r");
+      let buffer: Buffer;
+      try {
+        buffer = await handle.readFile();
+      } finally {
+        await handle.close();
+      }
+      if (buffer.subarray(0, BINARY_SNIFF).includes(0)) {
+        return { kind: "binary", path: input.path, bytes: buffer.length };
+      }
+      const all = buffer.toString("utf8").split("\n");
+      if (all.length > 0 && all.at(-1) === "") all.pop();
+      const start = input.from - 1;
+      const out: string[] = [];
+      let bytes = 0;
+      let truncated = false;
+      for (let i = start; i < all.length && out.length < input.lines; i += 1) {
+        const line = all[i] as string;
+        const size = Buffer.byteLength(line) + 1;
+        if (bytes + size > WORKSPACE_LIMITS.readBytes) {
+          truncated = true;
+          break;
+        }
+        out.push(line);
+        bytes += size;
+      }
+      return {
+        kind: "text",
+        path: input.path,
+        from: input.from,
+        to: input.from - 1 + out.length,
+        total_lines: all.length,
+        text: out.join("\n"),
+        truncated,
+        bytes: buffer.length,
+      };
+    },
+
+    async search(ref, input: FileSearchInput): Promise<FileSearchData> {
+      const { path: base } = await folderOf(ref);
+      if (input.path !== "") await resolveInside(base, input.path);
+      if (!(await isRepo(base))) return searchWalk(base, input);
+      const prefix = input.path === "" ? "" : `${input.path}/`;
+      const spec =
+        input.glob === undefined
+          ? input.path === ""
+            ? "."
+            : input.path
+          : `:(glob)${prefix}${input.glob}`;
+      const out = await gitBounded(
+        [
+          "grep",
+          "-n",
+          "-z",
+          "-I",
+          "--no-color",
+          "--untracked",
+          ...(input.ignoreCase ? ["-i"] : []),
+          input.regex ? "-E" : "-F",
+          "-e",
+          input.pattern,
+          "--",
+          spec,
+          ...EXCLUDES,
+        ],
+        base,
+        GREP_MAX_BYTES,
+        timeoutMs,
+      );
+      if (out.code !== 0 && out.code !== 1) throw gitFailed("grep", out.stderr);
+      const matches: FileSearchData["matches"] = [];
+      let hidden = 0;
+      let truncated = out.cut;
+      for (const line of out.stdout.split("\n")) {
+        if (line === "") continue;
+        const [path, number, ...rest] = line.split("\0");
+        if (path === undefined || number === undefined) continue;
+        if (secretPathReason(path) !== undefined) {
+          hidden += 1;
+          continue;
+        }
+        if (matches.length >= input.limit) {
+          truncated = true;
+          break;
+        }
+        matches.push({
+          path,
+          line: Number(number),
+          text: rest.join("\0").slice(0, WORKSPACE_LIMITS.matchChars),
+        });
+      }
+      return { matches, truncated, hidden };
+    },
+  };
+
+  /** A search of a folder outside git: plain text only, file by file. */
+  const searchWalk = async (base: string, input: FileSearchInput): Promise<FileSearchData> => {
+    if (input.regex) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        "this workspace is not a git repository: only a plain-text search works here",
+      );
+    }
+    const walked = await walk(base, input.path);
+    const glob = input.glob === undefined ? undefined : globToRegExp(input.glob);
+    const needle = input.ignoreCase ? input.pattern.toLowerCase() : input.pattern;
+    const matches: FileSearchData["matches"] = [];
+    let hidden = 0;
+    for (const file of walked.files) {
+      if (secretPathReason(file) !== undefined) {
+        hidden += 1;
+        continue;
+      }
+      if (glob !== undefined && !glob.test(file)) continue;
+      let buffer: Buffer;
+      try {
+        const real = await resolveInside(base, file);
+        if ((await stat(real)).size > WORKSPACE_LIMITS.fileBytes) continue;
+        const handle = await open(real, "r");
+        try {
+          buffer = await handle.readFile();
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        continue;
+      }
+      if (buffer.subarray(0, BINARY_SNIFF).includes(0)) continue;
+      const lines = buffer.toString("utf8").split("\n");
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i] as string;
+        if (!(input.ignoreCase ? line.toLowerCase() : line).includes(needle)) continue;
+        if (matches.length >= input.limit) return { matches, truncated: true, hidden };
+        matches.push({ path: file, line: i + 1, text: line.slice(0, WORKSPACE_LIMITS.matchChars) });
+      }
+    }
+    return { matches, truncated: walked.cut, hidden };
+  };
+
+  const repoOf = async (ref: WorkspaceRef): Promise<string> => {
+    const { path } = await folderOf(ref);
+    if (!(await isRepo(path))) {
+      throw new KodelError(
+        "GIT_REQUIRED",
+        `workspace ${workspaceIdOf(ref)} is not a git repository`,
+      );
+    }
+    return path;
+  };
+
+  const gitApi: WorkspaceGit = {
+    async log(ref, input): Promise<GitLogData> {
+      const cwd = await repoOf(ref);
+      const rev = input.ref ?? "HEAD";
+      const out = await gitBounded(
+        [
+          "log",
+          "--no-color",
+          `--max-count=${input.limit + 1}`,
+          "--format=%H%x1f%an%x1f%aI%x1f%s%x1e",
+          "--end-of-options",
+          rev,
+          "--",
+        ],
+        cwd,
+        4 * 1024 * 1024,
+        timeoutMs,
+      );
+      if (out.code !== 0) throw gitFailed("log", out.stderr);
+      const commits: CommitRow[] = out.stdout
+        .split("\x1e")
+        .map((record) => record.replace(/^\n/, ""))
+        .filter((record) => record !== "")
+        .map((record) => {
+          const [sha = "", author = "", date = "", subject = ""] = record.split("\x1f");
+          return { sha, author, date, subject };
+        });
+      return {
+        ref: rev,
+        commits: commits.slice(0, input.limit),
+        truncated: commits.length > input.limit || out.cut,
+      };
+    },
+
+    async diff(ref, input: GitDiffInput): Promise<GitDiffData> {
+      const cwd = await repoOf(ref);
+      if (input.path !== "") {
+        const secret = secretPathReason(input.path);
+        if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
+      }
+      const spec = [input.path === "" ? "." : input.path, ...EXCLUDES];
+      let sides: string[];
+      let compared: string;
+      if (input.against === "refs") {
+        sides = [input.from, input.to ?? "HEAD"];
+        compared = `${input.from}..${input.to ?? "HEAD"}`;
+      } else if (input.against === "uncommitted") {
+        sides = ["HEAD"];
+        compared = "HEAD";
+      } else {
+        const base = await baseOf(ref, cwd);
+        if (base === undefined || base === "") {
+          throw new KodelError(
+            "INVALID_ARGUMENTS",
+            `workspace ${workspaceIdOf(ref)} has no base to compare with (no upstream): use against: refs`,
+          );
+        }
+        const mergeBase = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+        if (mergeBase === undefined || mergeBase === "") {
+          throw new KodelError(
+            "INVALID_ARGUMENTS",
+            `workspace ${workspaceIdOf(ref)} shares no commit with ${base}`,
+          );
+        }
+        sides = [mergeBase];
+        compared = `${base}...`;
+      }
+      const stat = await gitBounded(
+        ["diff", ...DIFF_FLAGS, "--numstat", "--end-of-options", ...sides, "--", ...spec],
+        cwd,
+        4 * 1024 * 1024,
+        timeoutMs,
+      );
+      if (stat.code !== 0) throw gitFailed("diff", stat.stderr);
+      const text = await gitBounded(
+        ["diff", ...DIFF_FLAGS, "--end-of-options", ...sides, "--", ...spec],
+        cwd,
+        WORKSPACE_LIMITS.diffBytes,
+        timeoutMs,
+      );
+      if (text.code !== 0) throw gitFailed("diff", text.stderr);
+      return {
+        compared,
+        files: numstat(stat.stdout),
+        ...(input.against === "refs" ? {} : { untracked: await untrackedOf(cwd, input.path) }),
+        diff: text.stdout,
+        truncated: text.cut,
+      };
+    },
+
+    async show(ref, input): Promise<GitShowData> {
+      const cwd = await repoOf(ref);
+      const head = await gitBounded(
+        [
+          "show",
+          "--no-color",
+          "--no-patch",
+          "--format=%H%x1f%an%x1f%aI%x1f%B",
+          "--end-of-options",
+          input.commit,
+          "--",
+        ],
+        cwd,
+        256 * 1024,
+        timeoutMs,
+      );
+      if (head.code !== 0) throw gitFailed("show", head.stderr);
+      const [sha = "", author = "", date = "", ...message] = head.stdout.split("\x1f");
+      const spec = [".", ...EXCLUDES];
+      const stat = await gitBounded(
+        ["show", ...DIFF_FLAGS, "--numstat", "--format=", "--end-of-options", sha, "--", ...spec],
+        cwd,
+        4 * 1024 * 1024,
+        timeoutMs,
+      );
+      const text = await gitBounded(
+        ["show", ...DIFF_FLAGS, "--format=", "--end-of-options", sha, "--", ...spec],
+        cwd,
+        WORKSPACE_LIMITS.diffBytes,
+        timeoutMs,
+      );
+      if (text.code !== 0) throw gitFailed("show", text.stderr);
+      return {
+        sha,
+        author,
+        date,
+        message: message.join("\x1f").trim(),
+        files: numstat(stat.stdout),
+        diff: text.stdout.replace(/^\n+/, ""),
+        truncated: text.cut,
+      };
+    },
+  };
+
+  const exec: WorkspaceExec = {
+    async run(ref, input: ExecInput): Promise<ExecData> {
+      const { path: cwd } = await folderOf(ref);
+      const result = await runCommand(input.command, {
+        cwd,
+        timeoutMs: input.timeoutMs,
+        maxTailBytes: input.maxBytes,
+        env: commandEnvironment(deps.environment ?? process.env),
+        inheritEnv: false,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        ...(deps.redact === undefined ? {} : { redact: deps.redact }),
+      });
+      return {
+        exit: result.exit,
+        timedOut: result.timedOut,
+        aborted: result.aborted,
+        output: result.tail,
+        truncated: result.truncated,
+        durationMs: result.durationMs,
+      };
+    },
+  };
+
+  return { files, git: gitApi, exec };
+}

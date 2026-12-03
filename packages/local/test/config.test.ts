@@ -34,6 +34,7 @@ const OFF_AGENT = {
   cancel_run: false,
   start_task: false,
   stop_agent: false,
+  exec: false,
 };
 const write = (text: string) => writeFile(join(dir, CONFIG_FILE), text);
 const failure = async (text: string) => {
@@ -74,6 +75,7 @@ describe("the project config", () => {
       engines: {},
       serve: { enabled: false, max_workers: 1, max_runs: 1, stalled_after_s: 1800, start: [] },
       mcp: { roles: {} },
+      commands: {},
     });
   });
 

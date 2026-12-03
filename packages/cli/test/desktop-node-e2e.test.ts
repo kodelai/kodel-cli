@@ -216,8 +216,11 @@ describe("the desktop window's path against a real node", () => {
       if (/^decisions:/m.test(text)) throw new Error("the config already has a decisions block");
       writeFileSync(
         config,
-        `${text}${text.endsWith("\n") ? "" : "\n"}decisions:\n  agent:\n    start_task: true\n    stop_agent: true\n`,
+        `${text}${text.endsWith("\n") ? "" : "\n"}decisions:\n  agent:\n    start_task: true\n    stop_agent: true\ncommands:\n  hello: echo hello from the manager\n`,
       );
+      // The named commands are read as committed (TASK-WSPC): a working copy cannot add one.
+      git("add", ".kodel/config.yaml");
+      git("commit", "-qm", "Let a manager start sessions and run hello");
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [main, "--root", folder, "mcp", "--role", "manager"],
@@ -240,6 +243,26 @@ describe("the desktop window's path against a real node", () => {
         const listed = await tool("manager_sessions", {});
         expect(JSON.stringify(listed.sessions)).toContain(wid);
         expect(await tool("manager_session_log", { wid })).toMatchObject({ ok: true });
+        // TASK-WSPC: the manager reads a file of the session's worktree and runs a named command there.
+        const workspaces = await tool("manager_workspaces", {});
+        expect(JSON.stringify(workspaces.workspaces)).toContain(`session:${wid}`);
+        const read = await tool("manager_file_read", {
+          workspace: `session:${wid}`,
+          path: ".kodel/pipelines/feature.yaml",
+          lines: 5,
+        });
+        expect(read).toMatchObject({ ok: true, workspace: `session:${wid}`, from: 1 });
+        expect(String(read.text).length).toBeGreaterThan(0);
+        const ran = await tool("manager_run_command", {
+          workspace: `session:${wid}`,
+          command: "hello",
+        });
+        expect(ran).toMatchObject({ ok: true, ran: true, name: "hello", exit: 0 });
+        expect(String(ran.output)).toContain("hello from the manager");
+        // Without decisions.agent.exec in the committed config, a command line of the manager's own is not served.
+        const served = (await manager.listTools()).tools.map((t) => t.name);
+        expect(served).toContain("manager_run_command");
+        expect(served).not.toContain("manager_exec");
         expect(await tool("manager_session_stop", { wid })).toMatchObject({
           ok: true,
           stopped: true,

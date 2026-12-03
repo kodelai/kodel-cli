@@ -45,4 +45,5 @@ export * from "./store";
 export * from "./tasks";
 export * from "./tool-calls";
 export * from "./usage";
+export * from "./workspaces";
 export * from "./worktree";

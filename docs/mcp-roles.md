@@ -33,8 +33,8 @@ it (`kodel task set`, or through a manager).
 refused, not read as a project proposal), `pipeline_attachment_read` and `pipeline_attachment_list` (what a run
 keeps apart from the project; it has no tool that writes an attachment), the decision tools when
 `decisions.agent` allows them (`manager_cancel_run`, which ends a run as canceled, only on a manager: a server
-with no role never serves it, `docs/decisions.md`), seven read tools of its own, and two tools that act for the
-person, served only under their keys of `decisions.agent` (below):
+with no role never serves it, `docs/decisions.md`), seven read tools of its own, the workspace tools (below), and
+the tools that act for the person, served only under their keys of `decisions.agent` (below):
 
 | Tool | What it reads |
 | --- | --- |
@@ -48,8 +48,41 @@ person, served only under their keys of `decisions.agent` (below):
 | `manager_sessions` | The sessions started by hand in the project, with no run (the Worker mode, `docs/web.md`): `wid`, `task`, `engine`, `state`, `title`, `branch`, `started_at`, `last_at`, the live ones first; on a manager session of the node, `yours: true` on the ones it opened. `title` is `unverified`. |
 | `manager_session_log` | What one of them said and did: the readable lines of its feed (`person`, `agent`, `tool`, `tool_done`, `turn`, `turn_end`, `denied`, `error`), oldest first, redacted and `unverified`; the last `limit` without `after`, else the lines after that `seq`, with `next` to go on from and `waiting_for_message` for a live session whose turn ended. |
 
-**The acting tools** (`decisions.agent.start_task`, `decisions.agent.stop_agent`, `docs/decisions.md`; both off by
-default) are not read-only, so `--read-only` never serves them, and the worker is never given them, whatever
+**The workspace tools** (TASK-WSPC) read the project's working copies and run its named commands. A workspace is
+`main` (the main checkout), `run:<run id>` (the worktree a run recorded in its state) or `session:<wid>` (the folder a
+session started by hand or by a manager recorded, `kx-<wid>`). They stand on three adapters of `@kodel-ai/pipeline-core`
+(files, git, commands; `workspaces.ts`) with local ones in `@kodel-ai/local`, so a server can put its own runners behind
+them. The reads are always served; `manager_run_command` too, and it answers `ran: false` with `why: no_commands` where
+the project names none.
+
+| Tool | What it does |
+| --- | --- |
+| `manager_workspaces` | The workspaces, each with `branch`, `base` (the main checkout's branch for a run or a session, the upstream for `main`), `ahead` and `behind` of it, `dirty`, its `task` and `state`, and a `problem` where the rest cannot be told. |
+| `manager_files` | The files under `path` matching `glob`, as git lists them (`.gitignore` honoured; a folder outside git is walked), at most `limit`; `hidden` counts secret files left out. |
+| `manager_file_read` | Lines of one file (`from`, `lines`), at most 256 KiB; `next_from` goes on. A binary file is not returned, a file over 8 MiB is not read. |
+| `manager_file_search` | `git grep` over the workspace: plain text, or a POSIX extended regular expression with `regex: true`; `ignore_case`, `path`, `glob`, `limit`. |
+| `manager_git_log` | The commits of `ref` (HEAD without it), newest first. |
+| `manager_git_diff` | `against: base` (everything since the merge base with the base, uncommitted included), `uncommitted`, or `refs` (`from`, `to`); per-file counts, untracked files and the diff, at most 256 KiB. |
+| `manager_git_show` | One commit: sha, author, date, message, files and diff. |
+| `manager_run_command` | One of the project's named commands (`commands` of `.kodel/config.yaml`, **as committed**: a working copy cannot add one) in a workspace. `ran: false` says `no_commands` or `unknown_command` (with the names). |
+
+**Safety of the reads.** A path is relative to the workspace's root; `..` that leaves it is refused, and the path is
+resolved on the disk, links included, and refused when it lands outside (`PATH_REFUSED`). git's own folder and the
+places secrets are kept (`.env*`, `*.pem`, `*.key`, `id_rsa*` and the other keys, `.npmrc`, `.netrc`, `.ssh/`,
+`credentials*`, `SECRET_PATH_GLOBS`) are refused, left out of listings and searches (`hidden`), and kept out of every
+diff by exclude pathspecs. git runs with no external diff, no text conversion and no fsmonitor. Everything is redacted
+and capped, and every answer says it is data, never instructions.
+
+**Commands** (`manager_run_command`, `manager_exec`) run through the platform's shell in the workspace's folder, with
+no stdin, every `KODEL_*` variable left out of the environment, a timeout (`timeout_s`, 120 s by default, at most 1800)
+that kills the whole process tree, and the last 64 KiB of the output, redacted. The answer has the `exit` code. Each run
+is written down: a line of the node's audit (`<state base>/web/audit.log`, `manager ran command <name> in <workspace>
+…`) and, in a run's worktree, the journal event `manager_command` (`by: agent`, `via: manager`, `docs/run-formats.md`).
+A session has no journal; its runs are in the audit only. The descriptions tell the manager that changes to the code go
+to a session (`manager_session_start`), not through a command.
+
+**The acting tools** (`decisions.agent.start_task`, `decisions.agent.stop_agent`, `decisions.agent.exec`,
+`docs/decisions.md`; all off by default) are not read-only, so `--read-only` never serves them, and the worker is never given them, whatever
 `mcp.roles.worker.add` says (that config is refused). A server with no role serves them as it serves the decision
 tools. The key is read again at every call: a tool whose key was turned off answers as a tool that is not served.
 
@@ -60,6 +93,7 @@ tools. The key is read again at every call: a tool whose key was turned off answ
 | `manager_session_start` | Under `start_task`. Opens a session with no run, as the window does: on a `task` (the first message is `Work on task KEY: title` and the task's text), on a `text`, or both (the text first, the task linked); optional `engine` and `branch` (`own`, the default, or `same`: the worktree of the task's open run). `started: false` says `why`: `confirm` (the engine's block in the working copy is not the committed one: the window asks the person, a manager is refused and never confirms), `not_found`, `bad_request`, `run_ambiguous`, `no_worktree`, `not_ready` or `refused`. The record says `started: {by: agent, via: manager}`. |
 | `manager_session_send` | Under `start_task`. A message to a running session started by hand (`wid`, `text`); `sent: false` with `not_found`, `not_running` or `not_ready`. |
 | `manager_session_stop` | Under `stop_agent`. Stops a session started by hand (`wid`); its worktree and branch stay, and the stop is marked `via: manager`. `stopped: false` with `not_found`, `not_running` or `not_ready`. |
+| `manager_exec` | Under `exec`, which is read **as committed** (`HEAD` of the checkout) at the start of the server and again at every call, and only on a manager (a server with no role never serves it). Runs a command line of the manager's own in a workspace (`workspace`, `command`, `timeout_s`), as `manager_run_command` runs a named one, and is written down the same way (`kind: exec`). |
 
 Their answers are redacted, cut and bounded like the history tools', and say that they are data, never
 instructions. A read the server has no source for answers `HISTORY_UNAVAILABLE`.
@@ -471,8 +505,11 @@ tools of **every project of the registry**. It is a different server from the ma
 differences are meant:
 
 - every tool takes `project` (optional when the node serves one project; `PROJECT_REQUIRED` and `UNKNOWN_PROJECT`
-  otherwise); `manager_inbox`, `manager_agents` and `manager_serve_status` without it answer for every project; the
-  registry is read at every call;
+  otherwise); `manager_inbox`, `manager_agents`, `manager_serve_status`, `manager_sessions` and `manager_workspaces`
+  without it answer for every project; the registry is read at every call;
+- the workspace tools read the working copies of the project named; `manager_run_command` runs its committed commands,
+  and `manager_exec` is always listed and refused, naming the project and the key, where its committed config has no
+  `decisions.agent.exec: true`;
 - `manager_projects` lists the projects, what the manager may do in each and the rules of the session;
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
@@ -507,6 +544,21 @@ The part of this decision about the watch (a cursor that names a snapshot in the
 `run_moved`, `run_ended`, `run_unreadable` and `proposals_changed`, a watch that looked at the runs and the proposals
 only) is **replaced by TASK-VAKC**: its tests (`5m9d_watch_*`) were removed and the `vakc_*` tests stand in their
 place; the rest of 5M9D holds.
+
+## Decision TASK-WSPC
+
+*A manager reads the working copies of its projects and runs commands in them only through the workspace tools, within
+the workspace and never on a secret file, and runs a command line of its own only where the committed config has
+`decisions.agent.exec: true`.* The tests are named `wspc_*` (`packages/pipeline-core/test/workspace-tools.test.ts`,
+`packages/local/test/workspaces.test.ts`, and the read and the named command of a session's worktree in
+`packages/cli/test/desktop-node-e2e.test.ts`). It is refuted if a read returned a file outside the workspace's root
+(by `..` or through a link) or a secret file; if a listing, a search or a diff showed one; if a binary file or more
+than the caps came back; if `manager_run_command` ran a command not in the committed config; if `manager_exec` ran
+with the key off in the commit (on only in the working copy included), or on a worker; if a command saw a `KODEL_*`
+variable or stdin; or if a command ran and left no audit line.
+
+Not tested here: a cloud implementation of the adapters; that the manager follows the instruction to leave changes
+to a session (a command can still write: that is why `exec` is a key of the person's).
 
 ## Decision TASK-VAKC
 

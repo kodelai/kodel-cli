@@ -38,12 +38,16 @@ export const DECISION_TOOLS: readonly string[] = [
  * session of the Worker mode): served only under the key of `decisions.agent` named here, never to the worker, and
  * read again at every call. A session is started and written to under `start_task`, stopped under `stop_agent`.
  */
-export const AGENT_ACTION_KEYS: Readonly<Record<string, "start_task" | "stop_agent">> = {
+export type AgentActionKey = "start_task" | "stop_agent" | "exec";
+
+export const AGENT_ACTION_KEYS: Readonly<Record<string, AgentActionKey>> = {
   manager_start_task: "start_task",
   manager_stop_agent: "stop_agent",
   manager_session_start: "start_task",
   manager_session_send: "start_task",
   manager_session_stop: "stop_agent",
+  // TASK-WSPC: any command line in a working copy. Read as committed, at every call.
+  manager_exec: "exec",
 };
 
 export const AGENT_ACTION_TOOLS: readonly string[] = Object.keys(AGENT_ACTION_KEYS);
@@ -54,11 +58,17 @@ export const AGENT_ACTION_TOOLS: readonly string[] = Object.keys(AGENT_ACTION_KE
  */
 export function servedUnderKeys(
   name: string,
-  keys: { startTask?: boolean; stopAgent?: boolean } | undefined,
+  keys: { startTask?: boolean; stopAgent?: boolean; exec?: boolean } | undefined,
 ): boolean {
   const key = AGENT_ACTION_KEYS[name];
   if (key === undefined) return true;
-  return (key === "start_task" ? keys?.startTask : keys?.stopAgent) === true;
+  return (
+    (key === "start_task"
+      ? keys?.startTask
+      : key === "stop_agent"
+        ? keys?.stopAgent
+        : keys?.exec) === true
+  );
 }
 
 /** The tools a worker is never given: they decide or act for the person. */
@@ -73,6 +83,21 @@ export const TASK_TOOL_NAMES: readonly string[] = [
   "task_update",
 ];
 
+/**
+ * The manager's tools of the working copies (TASK-WSPC): reads of files and git, and the project's named commands.
+ * `manager_exec` is an acting tool (`AGENT_ACTION_KEYS`), not one of these.
+ */
+export const WORKSPACE_TOOL_NAMES: readonly string[] = [
+  "manager_workspaces",
+  "manager_files",
+  "manager_file_read",
+  "manager_file_search",
+  "manager_git_log",
+  "manager_git_diff",
+  "manager_git_show",
+  "manager_run_command",
+];
+
 /** The manager's read tools (`mcp/manager-tools.ts`). */
 export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_inbox",
@@ -84,6 +109,7 @@ export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_watch",
   "manager_sessions",
   "manager_session_log",
+  ...WORKSPACE_TOOL_NAMES,
 ];
 
 /**

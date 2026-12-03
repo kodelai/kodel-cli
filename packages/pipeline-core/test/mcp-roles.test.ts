@@ -83,7 +83,9 @@ const decider: AgentDecider = {
 const BOTH = { gate: true, pipelineChange: true };
 /** `manager_cancel_run` (NE3N): a manager's server only, under its key; never one with no role. */
 const CANCEL = "manager_cancel_run";
-const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL);
+/** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
+const EXEC = "manager_exec";
+const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL && n !== EXEC);
 
 interface Setup {
   role?: ServerRole;
@@ -105,7 +107,11 @@ function surface(setup: Setup) {
   const flags = setup.decisions === true ? { ...BOTH, cancelRun: setup.role === "manager" } : {};
   const taskLink = setup.tasks !== undefined && setup.taskLink !== undefined;
   const attachments = setup.attachments !== false;
-  const keys = setup.keys === true ? { startTask: true, stopAgent: true } : undefined;
+  // As the CLI does: `exec` is on with the others, and only a manager gets its tool.
+  const keys =
+    setup.keys === true
+      ? { startTask: true, stopAgent: true, exec: setup.role === "manager" }
+      : undefined;
   const managerTools = MANAGER_TOOLS.filter((tool) => servedUnderKeys(tool.name, keys));
   const resolved = resolveToolSet({
     ...(setup.role === undefined ? {} : { role: setup.role }),
@@ -212,6 +218,15 @@ describe("5m9d the role tables", () => {
         "manager_session_start",
         "manager_session_send",
         "manager_session_stop",
+        "manager_workspaces",
+        "manager_files",
+        "manager_file_read",
+        "manager_file_search",
+        "manager_git_log",
+        "manager_git_diff",
+        "manager_git_show",
+        "manager_run_command",
+        "manager_exec",
       ]),
     );
     const worker = surface({ role: "worker", decisions: true, tasks: FULL, taskLink: "ask" });
@@ -234,6 +249,7 @@ describe("5m9d the role tables", () => {
       manager_session_start: "start_task",
       manager_session_send: "start_task",
       manager_session_stop: "stop_agent",
+      manager_exec: "exec",
     });
     const named = KNOWN_TOOL_NAMES.filter((name) => /worker|session|kx/i.test(name));
     expect(sorted(named)).toEqual(
@@ -265,6 +281,7 @@ describe("5m9d the role tables", () => {
       sorted(withoutCancel([...new Set([...ROLE_TOOLS.worker, ...ROLE_TOOLS.manager])])),
     );
     expect(all.served).not.toContain(CANCEL);
+    expect(all.served).not.toContain(EXEC);
     // Without tasks and without decisions.agent the tools of both are absent, as before.
     const plain = surface({});
     expect(plain.served.filter((n) => n.startsWith("task_"))).toEqual([]);
@@ -402,6 +419,8 @@ describe("5m9d the marks", () => {
         "manager_session_start",
         "manager_session_send",
         "manager_session_stop",
+        "manager_run_command",
+        "manager_exec",
         "task_create",
         "task_update",
       ]),

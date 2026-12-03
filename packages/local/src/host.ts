@@ -515,6 +515,8 @@ const FREE_TEXT_FIELDS = [
   "changesNote",
   // The words an agent gave a stop (`agent_stopped`).
   "instruction",
+  // The command line a manager ran (`manager_command`).
+  "command",
 ] as const;
 
 function redactEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
@@ -1816,6 +1818,42 @@ export class LocalRun {
             {
               type: "agent_stopped",
               ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+            },
+            false,
+          );
+          if (!decision.ok) throw decision.error;
+          return { written: !decision.noop };
+        }),
+      );
+    this.queue = step;
+    return step;
+  }
+
+  /**
+   * Journal that a manager ran a command in this run's worktree (TASK-WSPC). The command line goes through the
+   * redaction like any text. `written` is false when the run is over or its format has no place for the event.
+   */
+  noteManagerCommand(input: {
+    kind: "named" | "exec";
+    name?: string;
+    command: string;
+    exit: number;
+    timedOut: boolean;
+    durationMs: number;
+  }): Promise<{ written: boolean }> {
+    const step = this.queue
+      .catch(() => undefined)
+      .then(() =>
+        this.locked(async () => {
+          const decision = await this.decideAndWrite(
+            {
+              type: "manager_command",
+              kind: input.kind,
+              ...(input.name === undefined ? {} : { name: input.name }),
+              command: input.command,
+              exit: input.exit,
+              timed_out: input.timedOut,
+              duration_ms: input.durationMs,
             },
             false,
           );

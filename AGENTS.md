@@ -30,7 +30,8 @@ This repository adds these rules:
   and `project_id` keys, which say where the history is kept (`docs/history.md`), the `serve` block, which
   says what `kodel daemon` starts on its own in the project (`docs/serve.md`), the `mcp` block, which says which tools each
   role of the server serves (`docs/mcp-roles.md`), and the `engines` block, which says which
-  programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed).
+  programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed), and the
+  `commands` block, which names the commands a manager may run in the project's working copies (`docs/mcp-roles.md`).
 - Do not edit the files in `.kodel/pipelines/` while a run is going. To change the pipeline of a run, ask
   the person whether to change it now, and then use `pipeline_propose_change`; the run stops at the end of
   its current step until the person accepts the change. A pipeline file edited by hand is noticed all the
@@ -134,8 +135,11 @@ asked. Do not edit the files in `.kodel/tasks/` by hand: the tools keep their fo
 
 The server has roles (`docs/mcp-roles.md`): `kodel mcp --role worker` serves the tools a run is worked with,
 `--role manager` the tools for looking after the runs (the history, the tasks, `manager_inbox` and the other
-`manager_*` reads, the decision tools when the config allows them, and the two actions `manager_start_task` and
-`manager_stop_agent` when the keys `start_task` and `stop_agent` of `decisions.agent` are on; a manager with `start_task`
+`manager_*` reads, the workspace tools that read the files and the git of the main checkout and of the worktrees of runs
+and sessions and run the project's committed `commands` (`manager_run_command`), the decision tools when the config
+allows them, the two actions `manager_start_task` and `manager_stop_agent` when the keys `start_task` and `stop_agent`
+of `decisions.agent` are on, and `manager_exec` (any command line) when `decisions.agent.exec` is on as committed;
+a manager leaves changes to the code to a session; a manager with `start_task`
 starts a task without `task approve`, and with `force` past the limits and the task's links, so pass `force` only when the
 person said so in the chat), `--read-only` only the tools that write
 nothing, and no flag every tool. A manager on the machine of the project is woken by `kodel monitor`, not by
