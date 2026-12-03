@@ -336,8 +336,10 @@ export function createNodeClient(options: NodeClientOptions) {
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
     /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
-    workerEngines: () =>
-      call<{ engines: WorkerEngine[] }>("GET", `${projectApi()}/engines`).then((r) => r.engines),
+    workerEngines: (project?: string) =>
+      call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(
+        (r) => r.engines,
+      ),
     /**
      * Starts a session. The answer is the session, or `step: "confirm"` with the settings to be confirmed: ask again
      * with the same body and the `flow` it gave.

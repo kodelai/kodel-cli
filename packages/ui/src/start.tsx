@@ -113,6 +113,8 @@ export function useOpenSession(
   text: string,
   notify: Notify,
   onOpened: (worker: WorkerView) => void,
+  /** The engine the person picked; the node's default when absent. */
+  engine?: string,
 ): { open: () => void; busy: boolean; sheet: ComponentChildren } {
   const api = useClient();
   const [ask, setAsk] = useState<{ flow: number; diffs: EngineDiff[]; id: string } | undefined>();
@@ -126,6 +128,7 @@ export function useOpenSession(
         {
           text,
           ...(taskKey === undefined ? {} : { task: taskKey }),
+          ...(engine === undefined ? {} : { engine }),
           request_id: id,
           ...(flow ? { flow: flow.flow } : {}),
         },
