@@ -140,6 +140,7 @@ export class ManagerWatcher {
   /** What the last look found new and not told yet. */
   private pending = new Map<string, string>();
   private wakes: number[] = [];
+  private seeded = false;
   private lastWake = Number.NEGATIVE_INFINITY;
   /** How many looks were started (tests read it). */
   looks = 0;
@@ -210,6 +211,17 @@ export class ManagerWatcher {
 
   private answered(answer: ChildSigns): void {
     this.failures = 0;
+    // First look: what already ended (agents of an earlier session of a continued conversation) is not news.
+    if (!this.seeded) {
+      this.seeded = true;
+      for (const [run, sign] of Object.entries(answer.signs)) {
+        if (["completed", "failed", "canceled"].includes(sign)) this.told.set(run, sign);
+      }
+    }
+    // A run that is no longer in a state that wakes (running again) may wake again at its next gate or pause.
+    for (const [run, sign] of Object.entries(answer.signs)) {
+      if (kindOf(sign) === undefined) this.told.delete(run);
+    }
     this.pending = new Map(
       Object.entries(answer.signs).filter(
         ([run, sign]) => kindOf(sign) !== undefined && this.told.get(run) !== sign,

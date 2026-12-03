@@ -75,6 +75,8 @@ export function findOwnManagerSession(
     if (holder.identity === undefined) {
       return { ok: false, reason: `the holder of ${id} has no recorded identity` };
     }
+    // an old record whose pid was reused is not the holder above this process
+    if (!holderAlive({ pid: holder.pid, identity: holder.identity })) continue;
     return {
       ok: true,
       session: {
