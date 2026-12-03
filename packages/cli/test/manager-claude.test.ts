@@ -1,0 +1,176 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentProfile } from "../src/agent-profiles";
+import { claudeProfile } from "../src/claude-worker";
+import {
+  claudeManagerArgv,
+  claudeManagerArgvProblem,
+  claudeManagerMcpConfig,
+  managerAllowlist,
+  managerDenylist,
+} from "../src/manager-claude";
+import { claudeManagerEngine, type NodeManagersDeps } from "../src/manager-engines";
+import { MANAGER_NODE_TOOL_NAMES } from "../src/manager-node-server";
+
+const UUID = "11111111-2222-4333-8444-555555555555";
+const mcp = claudeManagerMcpConfig({
+  exec: "/bin/kodel",
+  args: ["/x/kodel.js"],
+  env: { KODEL_STATE_DIR: "/s" },
+});
+const argvOf = (extra: { sessionId?: string; resume?: string; model?: string } = {}) =>
+  claudeManagerArgv({ mcpConfig: mcp, served: MANAGER_NODE_TOOL_NAMES, ...extra });
+const problem = (argv: string[]) =>
+  claudeManagerArgvProblem(argv, { program: "claude", served: MANAGER_NODE_TOOL_NAMES });
+
+describe("jegn the claude manager (stage 4)", () => {
+  test("jegn_claude_manager_argv_is_closed_to_the_tools_of_the_node_server", () => {
+    const argv = argvOf({ sessionId: UUID, model: "opus" });
+    expect(argv[0]).toBe("claude");
+    const at = (flag: string) => argv[argv.indexOf(flag) + 1];
+    expect(argv).toContain("--strict-mcp-config");
+    expect(at("--tools")).toBe("");
+    expect(at("--permission-mode")).toBe("dontAsk");
+    expect(at("--permission-prompts")).toBe("none");
+    expect(at("--session-id")).toBe(UUID);
+    expect(at("--model")).toBe("opus");
+    // only mcp__kodel__ tools are allowed, all of them the node server's, and no plain tool
+    const allowed = String(at("--allowedTools")).split(",");
+    expect(allowed).toEqual(managerAllowlist(MANAGER_NODE_TOOL_NAMES));
+    expect(allowed.every((name) => name.startsWith("mcp__kodel__"))).toBe(true);
+    // the built-in tools are denied as a second layer
+    const denied = String(at("--disallowedTools")).split(",");
+    for (const tool of ["Bash", "Edit", "Write", "Read", "WebFetch", "WebSearch", "Agent"]) {
+      expect(denied).toContain(tool);
+    }
+    expect(denied).toEqual(managerDenylist());
+    // no prompt in the argv: the holder sends each turn
+    expect(argv.some((word) => word.includes("Kodel manager session"))).toBe(false);
+    expect(problem(argv)).toBeUndefined();
+    expect(argvOf({ resume: UUID })).toContain("--resume");
+    expect(problem(argvOf({ resume: UUID }))).toBeUndefined();
+  });
+
+  test("jegn_claude_manager_mcp_config_has_one_server_in_node_mode_and_no_root_or_token", () => {
+    const config = JSON.parse(mcp) as {
+      mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+    };
+    expect(Object.keys(config.mcpServers)).toEqual(["kodel"]);
+    const server = config.mcpServers.kodel as { args: string[]; env?: Record<string, string> };
+    expect(server.args.slice(-5)).toEqual([
+      "mcp",
+      "--role",
+      "manager",
+      "--node",
+      "--session-required",
+    ]);
+    expect(server.args).not.toContain("--root");
+    expect(JSON.stringify(config)).not.toMatch(/token|kodel_[a-z0-9]{6}/i);
+    expect(server.env).toEqual({ KODEL_STATE_DIR: "/s" });
+  });
+
+  test("jegn_claude_manager_argv_is_read_back_and_refused_when_it_is_not_a_manager", () => {
+    const good = argvOf({ sessionId: UUID });
+    // `--tools ""` is required, and must be empty
+    const without = good.filter((_, i) => !(good[i] === "--tools" || good[i - 1] === "--tools"));
+    expect(problem(without)).toContain("--tools");
+    const open = [...good];
+    open[open.indexOf("--tools") + 1] = "Bash";
+    expect(problem(open)).toContain("--tools");
+    // a worker's argv (a built-in tool in the allow list) is not a manager's
+    const worker = [...good];
+    const allowedAt = worker.indexOf("--allowedTools") + 1;
+    worker[allowedAt] = `${worker[allowedAt]},Bash`;
+    expect(problem(worker)).toContain("Bash");
+    // another permission mode
+    const loose = [...good];
+    loose[loose.indexOf("--permission-mode") + 1] = "auto";
+    expect(problem(loose)).toContain("dontAsk");
+    // a flag kodel does not give
+    expect(problem([...good, "--dangerously-skip-permissions"])).toBeDefined();
+  });
+
+  const engineDeps = (over: Partial<NodeManagersDeps> = {}): NodeManagersDeps => ({
+    base: "/state",
+    environment: {
+      PATH: "/usr/bin",
+      HOME: "/h",
+      ANTHROPIC_API_KEY: "sk-secret",
+      KODEL_STATE_DIR: "/state",
+    },
+    self: { exec: "/bin/kodel", args: ["/x/kodel.js"] },
+    sessions: {} as never,
+    registry: async () => ({ projects: [] }),
+    exec: async () => ({ stdout: '{"loggedIn": true}', stderr: "", code: 0 }),
+    uuid: () => UUID,
+    ...over,
+  });
+
+  test("jegn_claude_manager_engine_is_listed_only_when_ready_found_and_signed_in", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kodel-claude-bin-"));
+    const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
+    const profile = (name: string) => (name === "claude" ? ready : undefined);
+    // the real table says the run is not recorded: not listed
+    expect(
+      await claudeManagerEngine(engineDeps({ profile: () => claudeProfile })).unavailable(),
+    ).toContain("not recorded");
+    // ready but no program on the PATH
+    expect(
+      await claudeManagerEngine(engineDeps({ profile, environment: { PATH: dir } })).unavailable(),
+    ).toContain("PATH");
+    // a program and a sign-in known to be missing
+    const { writeFile, chmod } = await import("node:fs/promises");
+    await writeFile(join(dir, "claude"), "#!/bin/sh\n");
+    await chmod(join(dir, "claude"), 0o755);
+    const env = { PATH: dir };
+    const out = await claudeManagerEngine(
+      engineDeps({
+        profile,
+        environment: env,
+        exec: async () => ({ stdout: '{"loggedIn": false}', stderr: "", code: 0 }),
+      }),
+    ).unavailable();
+    expect(out).toContain("not signed in");
+    // a sign-in that cannot be told does not refuse
+    const unknown = await claudeManagerEngine(
+      engineDeps({
+        profile,
+        environment: env,
+        exec: async () => ({ stdout: "?", stderr: "", code: 0 }),
+      }),
+    ).unavailable();
+    expect(unknown).toBeUndefined();
+    // a manager: block that is wrong switches the managers off with its reason
+    const broken = await claudeManagerEngine(
+      engineDeps({
+        profile,
+        environment: env,
+        registry: async () => ({ projects: [], managerProblem: "manager.engines: bad" }),
+      }),
+    ).unavailable();
+    expect(broken).toContain("manager.engines: bad");
+  });
+
+  test("jegn_claude_manager_spec_passes_no_secret_and_no_kodel_variable_to_the_engine", () => {
+    const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
+    const engine = claudeManagerEngine(engineDeps({ profile: () => ready }));
+    const spec = engine.spec({ prompt: "rules\n\nhi", personText: "hi", sessionId: UUID });
+    // the engine's environment is the worker profile's: no KODEL_* variable (the mark is added by the holder)
+    expect(Object.keys(spec.env ?? {}).some((name) => name.startsWith("KODEL_"))).toBe(false);
+    // the MCP server gets the state base and the non-secret variables, never a key
+    const config = String(spec.argv?.[spec.argv.indexOf("--mcp-config") + 1]);
+    expect(config).toContain('"KODEL_STATE_DIR":"/state"');
+    expect(config).toContain('"PATH":"/usr/bin"');
+    expect(config).not.toContain("sk-secret");
+    expect(spec.sdk).toMatchObject({
+      engine: "claude",
+      permissions: "dontAsk",
+      prompt: "rules\n\nhi",
+      personText: "hi",
+      session: UUID,
+    });
+    expect(spec.sdk?.wake).toBeUndefined();
+  });
+});

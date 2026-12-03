@@ -1,0 +1,162 @@
+/**
+ * The engines a manager of the node can run on and the service the node's web server gets (TASK-JEGN stage 4). An
+ * engine is listed only when its profile says `managerReady` (a manager closure and a recorded real run exist for
+ * it, `docs/engines.md`), its program is on the PATH of the node, and its sign-in is not known to be missing.
+ */
+import { join } from "node:path";
+import {
+  ensureManagerHome,
+  openTaskService,
+  type PipesSessionAdapter,
+  startManagerSession,
+} from "@kodel-ai/local";
+import { redactText } from "@kodel-ai/pipeline-core";
+import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { AgentProfile } from "./agent-profiles";
+import { agentProfile } from "./agent-profiles";
+import type { Exec } from "./claude-worker";
+import {
+  claudeManagerArgv,
+  claudeManagerArgvProblem,
+  claudeManagerMcpConfig,
+} from "./manager-claude";
+import { MANAGER_NODE_TOOL_NAMES } from "./manager-node-server";
+import {
+  createManagerService,
+  type ManagerEngineDef,
+  type ManagerService,
+} from "./manager-service";
+import { findOnPath } from "./worker-launcher-session";
+
+/** The variables a manager's MCP server passes on to the agents it starts: not keys, not tokens. */
+const PASSED = [
+  "PATH",
+  "HOME",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "CLAUDE_CONFIG_DIR",
+] as const;
+
+export interface NodeManagersDeps {
+  /** The state base of the node. */
+  base: string;
+  environment: Record<string, string | undefined>;
+  /** This process, so the holder and the manager's server are this very build. */
+  self: { exec: string; args: readonly string[] };
+  /** The manager place's adapter (`pipesAdapter` rooted at `manager-home`). */
+  sessions: PipesSessionAdapter;
+  /** The registry as it is now (projects and the `manager:` block). */
+  registry(): Promise<{
+    projects: RegistryEntry[];
+    manager?: ManagerConfig;
+    managerProblem?: string;
+  }>;
+  exec: Exec;
+  clock?: () => number;
+  uuid(): string;
+  /** The profiles of the engines (the table by default); a test may leave one `managerReady`. */
+  profile?: (name: string) => AgentProfile | undefined;
+}
+
+const passedEnv = (
+  environment: Record<string, string | undefined>,
+  base: string,
+): Record<string, string> => {
+  const env: Record<string, string> = { KODEL_STATE_DIR: base };
+  for (const name of PASSED) {
+    const value = environment[name];
+    if (value !== undefined && value !== "") env[name] = value;
+  }
+  return env;
+};
+
+/** The engine definition of claude: closed to the manager server's tools, no built-in tool. */
+export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
+  const profile = (deps.profile ?? agentProfile)("claude");
+  const clock = deps.clock ?? Date.now;
+  return {
+    name: "claude",
+    unavailable: async () => {
+      if (profile === undefined || profile.managerReady !== true) {
+        return "a real run of the manager on claude is not recorded yet (docs/engines.md)";
+      }
+      const registry = await deps.registry();
+      if (registry.managerProblem !== undefined) {
+        return `the manager: block of projects.yaml is not used (${registry.managerProblem})`;
+      }
+      if ((await findOnPath("claude", deps.environment)) === undefined) {
+        return "the program claude is not on the PATH of the node";
+      }
+      const probe = await profile.authProbe(deps.exec, clock);
+      if (probe.known && !probe.loggedIn) return `claude is not signed in: ${profile.auth.login}`;
+      return undefined;
+    },
+    spec: (input) => {
+      const mcpConfig = claudeManagerMcpConfig({
+        exec: deps.self.exec,
+        args: deps.self.args,
+        env: passedEnv(deps.environment, deps.base),
+      });
+      const argv = claudeManagerArgv({
+        mcpConfig,
+        served: MANAGER_NODE_TOOL_NAMES,
+        ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+        ...(input.resume === undefined ? {} : { resume: input.resume }),
+      });
+      const problem = claudeManagerArgvProblem(argv, {
+        program: "claude",
+        served: MANAGER_NODE_TOOL_NAMES,
+      });
+      // read back before anything is started, as a worker's is
+      if (problem !== undefined)
+        throw new Error(`the manager's command was not started: ${problem}`);
+      return {
+        argv,
+        env: profile?.env(deps.environment) ?? {},
+        sdk: {
+          engine: "claude",
+          permissions: "dontAsk",
+          prompt: input.prompt,
+          personText: input.personText,
+          ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
+          ...(input.resume === undefined ? {} : { resume: input.resume }),
+        },
+        agent: { engine: "claude" },
+      };
+    },
+  };
+}
+
+/** The conversations of the node: the service behind `/v1/managers`. */
+export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
+  const home = ensureManagerHome(deps.base);
+  const claude = claudeManagerEngine(deps);
+  return createManagerService({
+    sessions: deps.sessions,
+    home,
+    engines: [claude],
+    startNew: (sessions, spec) => startManagerSession(sessions, spec),
+    projects: async () => (await deps.registry()).projects.map(({ id }) => ({ id })),
+    taskExists: async (project, key) => {
+      const entry = (await deps.registry()).projects.find((p) => p.id === project);
+      if (entry === undefined) return false;
+      try {
+        const opened = await openTaskService({ storeRoot: join(entry.path, ".kodel") });
+        if (opened === undefined) return false;
+        const found = await opened.service.get({ key });
+        return found.ok === true;
+      } catch {
+        return false;
+      }
+    },
+    redact: (text) => redactText(text),
+    uuid: deps.uuid,
+  });
+}

@@ -1962,6 +1962,30 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               webs,
             }),
           startWeb: async (node) => {
+            // The conversations with a manager of the node: built once, with the node. Not on Windows, which has no sessions.
+            let managers: import("./manager-service").ManagerService | undefined;
+            if (platform !== "win32") {
+              const { createNodeManagers } = await import("./manager-engines");
+              const { execChild } = await import("./worker-launcher-session");
+              const { randomUUID } = await import("node:crypto");
+              const self = env.sessionLauncher ?? {
+                exec: process.execPath,
+                args: [process.argv[1] ?? "kodel"],
+              };
+              managers = createNodeManagers({
+                base,
+                environment,
+                self,
+                sessions: pipesAdapter({
+                  root: managerPlaceInput(base).root,
+                  environment,
+                  launcher: self,
+                }),
+                registry: () => readRegistry(base),
+                exec: execChild,
+                uuid: randomUUID,
+              });
+            }
             const opened = await startNodeWeb(io, {
               ...listen,
               source: {
@@ -1980,6 +2004,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   mcp: opts.mcp === true,
                   ask: opts.ask === true,
                 }),
+                managers: () => managers,
               },
             });
             url = opened.url;
