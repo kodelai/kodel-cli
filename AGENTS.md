@@ -309,9 +309,14 @@ steps, which only the `desktop` CI job runs (`docs/desktop.md`):
 (cd apps/desktop && bun run build -- --ci && bun run smoke)
 ```
 
-(The commands above the desktop block are the ones CI runs on Linux and macOS. A separate `pty` job on Linux and macOS installs the
-packed CLI and runs the terminal-session checks on a real PTY with `KODEL_REQUIRE_PTY=1`: `bun test` in a sandbox
-or under Bun alone skips them.)
+(The commands above the desktop block are the ones CI runs, on Linux for a pull request and on Linux and macOS
+for main. CI runs `bun test` as `node scripts/test.mjs --shard <i>/4`: four jobs, the files dealt out by their
+times in `scripts/test-times.json`, and `node scripts/test.mjs --check-shards 4` checks that every test file is in
+exactly one shard. A test that fails now and then for a reason not found yet goes in the `QUARANTINE` list of
+`scripts/test.mjs` with its reason, and is run again once; nothing else is retried. A pull request runs only the
+jobs its files touch: documentation alone gets the lint and `node scripts/test.mjs --docs`; the one check to
+require is `ci-ok`. A separate `pty` job installs the packed CLI and runs the terminal-session checks on a real PTY
+with `KODEL_REQUIRE_PTY=1`: `bun test` in a sandbox or under Bun alone skips them.)
 
 ## Git
 

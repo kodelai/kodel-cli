@@ -389,10 +389,11 @@ own `bun.lock`), so a `bun install` at the root does not fetch WebdriverIO; `nod
 
 ## CI
 
-The `desktop` job of `.github/workflows/ci.yml` runs on Ubuntu and macOS: rustfmt, clippy (warnings are
-errors), cargo-deny, the Rust tests, the TypeScript tests, the release bundle and its smoke check, then the e2e
-tests against an `e2e` build. The other jobs need no Rust: `bun run typecheck`, `bun run lint` and `bun test`
-at the root already cover the TypeScript of the app.
+The `desktop` job of `.github/workflows/ci.yml` runs when a change touches the app, `packages/ui`,
+`packages/node-client`, the lockfile or the workflow, on Ubuntu for a pull request and on Ubuntu and macOS for
+main: rustfmt, clippy (warnings are errors), cargo-deny, the Rust tests, the TypeScript tests, the release bundle
+and its smoke check, then the e2e tests against an `e2e` build. The other jobs need no Rust: `bun run typecheck`,
+`bun run lint` and the tests at the root already cover the TypeScript of the app.
 
 To run the Linux part on a Mac (or any machine with Docker) before a push:
 
