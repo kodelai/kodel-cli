@@ -28,7 +28,35 @@ describe("a manager session", () => {
     await expect(row).toHaveText(expect.stringContaining("What does T-2 need?"));
   });
 
+  it("starts with the engine picked, and remembers the pick", async () => {
+    // What an earlier run of the specs picked is not this test's start.
+    await browser.execute(() => {
+      localStorage.removeItem("kodel.manager.engine");
+      location.hash = "#/";
+    });
+    await browser.refresh();
+    await expect($("#ws-board")).toBeDisplayed();
+    await $("#ws-mode-manager").click();
+    await expect($("#ws-new-engine")).toHaveValue("claude");
+    await browser.execute(() => {
+      const select = document.querySelector("#ws-new-engine") as HTMLSelectElement;
+      select.value = "codex";
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await $("#ws-new-text").setValue("Which runs failed today?");
+    await $("#ws-new-send").click();
+    await expect($("#ws-manager-state")).toHaveText(expect.stringContaining("codex"));
+    // A new page of the same device opens with the engine picked last.
+    await browser.refresh();
+    await browser.execute(() => {
+      location.hash = "#/";
+    });
+    await expect($("#ws-new-engine")).toHaveValue("codex");
+    await browser.execute(() => localStorage.removeItem("kodel.manager.engine"));
+  });
+
   it("answers what is written to it", async () => {
+    await $("#ws-sessions").$("a*=What does T-2 need?").click();
     await $("#ws-manager-text").setValue("And T-3?");
     await $("#ws-manager-send").click();
     await expect($("#ws-manager-feed")).toHaveText(

@@ -9,6 +9,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import { nameOf } from "./run";
+import { StartButton } from "./start";
 import { dotOf, taskHash } from "./workspace-model";
 
 function LinkList(props: {
@@ -41,10 +42,14 @@ export function TaskPanel(props: {
   /** The runs of that project, as the node's stream keeps them: what makes the card read again. */
   sessions: Session[] | undefined;
   now: number;
+  notify: (text: string, ok: boolean) => void;
 }) {
   const api = useClient();
   const { taskKey, project } = props;
   const [slot, setSlot] = useState<CardSlot>({ status: "loading" });
+  const [asked, setAsked] = useState(0);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
     api
@@ -54,11 +59,29 @@ export function TaskPanel(props: {
     return () => {
       live = false;
     };
-  }, [taskKey, project, props.sessions]);
+  }, [taskKey, project, props.sessions, asked]);
 
   if (slot.status === "loading") return <p class="ws-faint">Loading…</p>;
   if (slot.status === "failed") return <p class="ws-bad">{slot.message}</p>;
   const card = slot.card;
+  // A run of the task that is going (not finished) is where the task is worked: no second start from here.
+  const working = card.runs.some((id) => {
+    const s = props.sessions?.find((x) => x.id === id);
+    return s !== undefined && (s.status === "running" || s.status === "waiting");
+  });
+  const save = async () => {
+    if (comment.trim() === "" || busy) return;
+    setBusy(true);
+    try {
+      await api.commentTask(taskKey, comment.trim(), project);
+      setComment("");
+      setAsked((n) => n + 1);
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
   const waits: string[] = [];
   if (card.waitsForApproval) waits.push("An agent made or changed it: it waits for your approval.");
   if ((card.blockedBy?.length ?? 0) > 0) waits.push(`Held back by ${card.blockedBy?.join(", ")}.`);
@@ -69,6 +92,16 @@ export function TaskPanel(props: {
         <span class={`ws-pill p-task-${card.state}`}>{card.status}</span>
         {card.priority ? <span>{card.priority}</span> : null}
         {project ? <span class="ws-faint">{project}</span> : null}
+        <span class="ws-sp" />
+        {card.state !== "done" && !working ? (
+          <StartButton
+            taskKey={card.key}
+            project={project}
+            notify={props.notify}
+            class="ws-btn primary"
+            onDone={() => setAsked((n) => n + 1)}
+          />
+        ) : null}
       </div>
       {waits.map((w) => (
         <p key={w} class="ws-tp-wait">
@@ -138,6 +171,24 @@ export function TaskPanel(props: {
           ))}
         </div>
       ) : null}
+      <div class="ws-tp-sec ws-tp-say">
+        <textarea
+          rows={2}
+          value={comment}
+          placeholder="Add a comment"
+          aria-label="Comment on the task"
+          onInput={(e) => setComment((e.target as HTMLTextAreaElement).value)}
+        />
+        <button
+          type="button"
+          class="ws-btn"
+          data-comment={card.key}
+          disabled={busy || comment.trim() === ""}
+          onClick={() => void save()}
+        >
+          Comment
+        </button>
+      </div>
     </div>
   );
 }

@@ -265,11 +265,13 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
   );
 }
 
-type StartAsk = Extract<ActionAnswer<StartResultView>, { step: "confirm" }>;
+export type StartAsk = Extract<ActionAnswer<StartResultView>, { step: "confirm" }>;
 
 /** The second question of a Start: what warns, which pipeline, which engine, and the person's yes. */
-function StartSheet(props: {
+export function StartSheet(props: {
   taskKey: string;
+  /** The task's project; absent: the open one. */
+  project?: string;
   ask: StartAsk;
   onClose: () => void;
   onAnswer: (result: StartResultView) => void;
@@ -287,11 +289,15 @@ function StartSheet(props: {
   const go = async () => {
     setBusy(true);
     try {
-      const r = await api.startTask(props.taskKey, {
-        flow: ask.flow,
-        ...(pipeline === undefined ? {} : { pipeline }),
-        ...(engine === "" ? {} : { engine }),
-      });
+      const r = await api.startTask(
+        props.taskKey,
+        {
+          flow: ask.flow,
+          ...(pipeline === undefined ? {} : { pipeline }),
+          ...(engine === "" ? {} : { engine }),
+        },
+        props.project,
+      );
       if (r.step === "done") props.onAnswer(r.result);
     } catch (e) {
       props.notify((e as Error).message, false);

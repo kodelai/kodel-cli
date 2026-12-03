@@ -19,7 +19,9 @@ describe("the workspace", () => {
   it("opens on the new session and lists the sessions of every project", async () => {
     await expect(workspace()).toHaveAttribute("data-route", "home");
     await expect($("#ws-new")).toHaveAttribute("aria-current", "true");
-    await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(2);
+    // The runs of the fake node; other specs may have started more.
+    await expect($('#ws-sessions a[data-run="r-gate"]')).toBeDisplayed();
+    await expect($('#ws-sessions a[data-run="r-work"]')).toBeDisplayed();
   });
 
   it("opens a session's run in the centre", async () => {
@@ -44,7 +46,7 @@ describe("the workspace", () => {
     await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(0);
     await $("#ws-project").click();
     await $("#ws-project-menu").$("button*=All projects").click();
-    await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(2);
+    await expect($('#ws-sessions a[data-run="r-work"]')).toBeDisplayed();
   });
 
   it("opens a task as a window beside the place, folds and closes it", async () => {

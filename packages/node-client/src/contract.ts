@@ -438,6 +438,13 @@ export interface ManagerRef {
   task: string;
 }
 
+/** An engine the node can start a manager session with (`GET /v1/managers/engines`). */
+export interface ManagerEngine {
+  name: string;
+  /** The one a session gets when none is picked. */
+  default?: true;
+}
+
 /** A manager session as the node lists it: the view of its agent, and what the history shows of it. */
 export interface ManagerView extends AgentView {
   /** From the first message the person sent. */

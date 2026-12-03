@@ -312,6 +312,7 @@ function Windows(props: {
                 project={w.project}
                 sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
                 now={props.data.now}
+                notify={props.data.notify}
               />
             </div>
           )}

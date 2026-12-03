@@ -20,6 +20,7 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerEngine,
   ManagerRef,
   ManagerView,
   Me,
@@ -200,8 +201,9 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The card of a task of the open project, or of `project`. */
     task: (key: string, project?: string) =>
       call<{ task: CardSlot }>("GET", task(key, project)).then((r) => r.task),
-    commentTask: (key: string, text: string) =>
-      call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
+    /** Comments on a task of the open project, or of `project`. */
+    commentTask: (key: string, text: string, project?: string) =>
+      call<{ ok: true }>("POST", `${task(key, project)}/comments`, { text }),
     /** Creates a task in the open project, or in `project`; answers its key. */
     createTask: (input: NewTaskInput, project?: string) =>
       call<{ key: string }>("POST", tasksApi(project), input).then((r) => r.key),
@@ -217,8 +219,12 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ answer: CancelAnswer }>("POST", `${run(id)}/cancel/decide`, { flow }).then(
         (r) => r.answer,
       ),
-    startTask: (key: string, body: { pipeline?: string; engine?: string; flow?: number }) =>
-      call<ActionAnswer<StartResultView>>("POST", `${task(key)}/start`, body),
+    /** Starts a task of the open project, or of `project`: first a check (`confirm`), then with its `flow`. */
+    startTask: (
+      key: string,
+      body: { pipeline?: string; engine?: string; flow?: number },
+      project?: string,
+    ) => call<ActionAnswer<StartResultView>>("POST", `${task(key, project)}/start`, body),
     stopAgent: (id: string, flow?: number) =>
       call<ActionAnswer<StopResultView>>(
         "POST",
@@ -229,9 +235,19 @@ export function createNodeClient(options: NodeClientOptions) {
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
-    /** Starts a manager session with its first message; `refs` are tasks put into its context. */
-    startManager: (text: string, refs: ManagerRef[] = []) =>
-      call<{ manager: ManagerView }>("POST", "/v1/managers", { text, refs }).then((r) => r.manager),
+    /** The engines this node can start a manager session with; empty where it has none. */
+    managerEngines: () =>
+      call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
+    /**
+     * Starts a manager session with its first message; `refs` are tasks put into its context, `engine` one of
+     * `managerEngines()` (absent: the node's default).
+     */
+    startManager: (text: string, refs: ManagerRef[] = [], engine?: string) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", {
+        text,
+        refs,
+        ...(engine === undefined ? {} : { engine }),
+      }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
