@@ -1,4 +1,5 @@
 /** Local adapters: file-based state store, process executor, git snapshots, system clock. */
+// See spikes/sandbox-m0/NOTE.md (TASK-283X) for what a background agent needs inside an OS sandbox.
 export * from "./agent-log";
 export * from "./agent-log-ticker";
 export * from "./attach-server";

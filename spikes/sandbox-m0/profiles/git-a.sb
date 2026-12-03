@@ -1,0 +1,9 @@
+; (a) the whole common git dir is writable. Params: WORKDIR RUNTMP GITDIR
+(version 1)
+(deny default)
+(allow process-exec*)
+(allow process-fork)
+(allow sysctl-read)
+(allow file-read*)
+(allow file-write* (subpath (param "WORKDIR")) (subpath (param "RUNTMP")) (subpath (param "GITDIR")))
+(allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))
