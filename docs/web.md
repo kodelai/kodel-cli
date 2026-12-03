@@ -441,7 +441,7 @@ The page is the same code the desktop app will use, in two packages of this repo
 - `packages/node-client` (`@kodel-ai/node-client`): the client of one node's API. It is made with the node's
   address and the way in: `createNodeClient({ baseUrl, auth: { kind: "cookie" } })` for a page the node serves
   (the browser sends the paired device's cookie to its own origin), or `auth: { kind: "bearer", token }` for a
-  client the node does not serve (a device token, sent as `Authorization: Bearer` on every call and every
+  client the node does not serve (a paired device's credential, sent as `Authorization: Bearer` on every call and every
   event stream; the streams are then read over `fetch`, since the browser's `EventSource` cannot send a header).
   Its `contract.ts` holds the shapes of the answers; the CLI's server and its terminal UI import them from
   there, so a change of a shape is a change of the contract. It does not depend on the CLI.
@@ -472,8 +472,11 @@ The client keeps the project the screen has open (`setProject`): every call but 
 
 `kodel daemon run` serves them as one script and one stylesheet: the built CLI carries both in itself
 (`scripts/build-cli.mjs`), and run from source under Bun the page is built when the server starts. A node
-accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
-come (`401` for now), and opens only the MCP endpoint.
+accepts a paired device's cookie on the paths for a person, or the same device's credential as `Authorization:
+Bearer` (a client the node does not serve: the desktop app on another machine, `docs/desktop.md`, "A remote node");
+an MCP token (`kodel_...`) there is `401` and opens only the MCP endpoint. A write that carries the device in
+`Authorization` and no `Origin` needs no `Origin` (a browser cannot add that header to another site's request
+without a CORS preflight, which the node never grants); one that names an `Origin` is held to it as any write.
 
 ## The same API over the node's unix socket
 

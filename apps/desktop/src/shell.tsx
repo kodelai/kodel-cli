@@ -363,7 +363,8 @@ export function Shell() {
 
   // Each new thing that waits at a gate or a pause while the app runs is told once (`node/notes.ts`), for as long as
   // the app runs: a new stream or a node that came back does not tell it again.
-  const notes = useRef(new WaitNotes());
+  // One memory per node: two nodes may each have a project of the same id.
+  const notes = useRef(new Map<string, WaitNotes>());
   // The tray counts what waits in every project of the open node, from the node's stream that `App` opens
   // (`node/watch.ts`); the same stream tells the shell when the node changed or went away, and the shell checks it.
   const [waiting, setWaiting] = useState<Record<string, number>>({});
@@ -400,10 +401,13 @@ export function Shell() {
     () => ({
       waiting: (project, count) => setWaiting((w) => ({ ...w, [project]: count })),
       runs: (project, sessions) => {
-        // Two nodes may each have a project of the same id.
-        for (const note of notes.current.next(`${currentId}/${project}`, sessions)) {
-          DESKTOP_PLATFORM.notify?.(note);
+        const id = currentId ?? LOCAL_NODE;
+        let seen = notes.current.get(id);
+        if (seen === undefined) {
+          seen = new WaitNotes();
+          notes.current.set(id, seen);
         }
+        for (const note of seen.next(project, sessions)) DESKTOP_PLATFORM.notify?.(note);
       },
       changed: () => void check(),
     }),
