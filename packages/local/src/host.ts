@@ -45,6 +45,7 @@ import {
   clientOf,
   countLines,
   DEFAULT_AGENTS,
+  type DecidedVia,
   type Decision,
   decide,
   defaultRegistry,
@@ -3912,6 +3913,8 @@ export class LocalRun {
      * refuses the decision, so nothing is approved unseen between the caller's look and the write.
      */
     seen?: { attachments: string | undefined },
+    /** The person decided over the node's local socket; the journal says so (formats that can hold it). */
+    source?: DecidedVia,
   ) {
     const comments = decision === "rejected" ? await this.gateResults(node) : undefined;
     const parts = [reason, comments ? `Comments (CSV):\n${comments.csv}` : undefined].filter(
@@ -3925,6 +3928,7 @@ export class LocalRun {
         decision,
         ...(full === undefined ? {} : { reason: full }),
         ...(byAgent === undefined ? {} : { byAgent }),
+        ...(source === undefined ? {} : { source }),
       },
       seen === undefined
         ? {}
@@ -4007,7 +4011,7 @@ export class LocalRun {
   }
 
   /** `node`: which paused branch to carry on, when more than one is paused. */
-  async resume(node?: string): Promise<Decision & { warning?: string }> {
+  async resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }> {
     await this.assertOurs();
     const state = await this.state();
     const record = state.engineSession;
@@ -4016,7 +4020,11 @@ export class LocalRun {
         ? state.pauses[0]
         : state.pauses.find((p) => p.node === node);
     if (record === undefined || pause === undefined || pause.node !== record.node) {
-      return this.apply({ type: "resume", ...(node === undefined ? {} : { node }) });
+      return this.apply({
+        type: "resume",
+        ...(node === undefined ? {} : { node }),
+        ...(source === undefined ? {} : { source }),
+      });
     }
     // The pause is over an engine step whose outcome is unknown. The person's resume is the
     // confirmation, once the session is looked up: one that still runs is stopped first.
@@ -4044,6 +4052,7 @@ export class LocalRun {
       type: "resume",
       ...(node === undefined ? {} : { node }),
       engineSession: "cleared",
+      ...(source === undefined ? {} : { source }),
     });
     return found.kind === "unreadable" && decision.ok
       ? { ...decision, warning: found.warning }
@@ -4116,7 +4125,7 @@ export class LocalRun {
    * kept pipeline cannot be trusted is refused with that reason, not thrown at the caller.
    */
   async cancel(
-    options: { reason?: string; byAgent?: AgentDecision } = {},
+    options: { reason?: string; byAgent?: AgentDecision; source?: DecidedVia } = {},
   ): Promise<Decision & { warning?: string }> {
     const finishedOtherwise = async (): Promise<KodelError | undefined> => {
       const state = await this.host.store.readState(this.runId).catch(() => undefined);
@@ -4149,6 +4158,7 @@ export class LocalRun {
           type: "cancel",
           ...(options.reason === undefined ? {} : { reason: options.reason }),
           ...(options.byAgent === undefined ? {} : { byAgent: options.byAgent }),
+          ...(options.source === undefined ? {} : { source: options.source }),
         },
         { guard: finishedOtherwise },
       );

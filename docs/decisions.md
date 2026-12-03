@@ -18,7 +18,8 @@ decisions:
 
 The server reads the block when it starts, so a change applies the next time the agent connects. If the
 config cannot be read (a typo in a key, for example), the server starts with everything off and the
-dialog off, without an error; a command that reads the config names the problem. Only the person edits this block:
+dialog off, without an error; a command that reads the config names the problem. Projects and their settings are changed only by the person, never by an agent's tool (`docs/daemon.md`, "Projects from
+the window"); `decisions.agent` does not reach them. Only the person edits this block:
 a project should tell its agent not to (this repository does, in `AGENTS.md`), since a switch the agent
 can turn on for itself protects nothing.
 
@@ -30,7 +31,8 @@ run in `kodel tui`. Each asks for a reason and a confirmation. The run ends as `
 `kodel wait` returns, `kodel daemon` does not resume it, and every list shows it as canceled. Its open
 steps, gates, pauses and the holds of fork workers are closed, and a worker that reports a step after it
 is refused. The journal's `run_finished` keeps the `reason`; an agent's cancel adds `decided_by: agent`
-and its `instruction` (and `decided_via: manager` in format 2).
+and its `instruction` (and `decided_via: manager` in format 2). A person's cancel over the node's local socket has
+`decided_via: local` and no `decided_by` (`docs/run-formats.md`, "The local socket").
 
 The cancel is written first. Then the run's background agents (`kw-<run>` and every `kw-<run>-d<n>`
 still alive) and the engine session of its step are stopped, as kodel's own end of them, not as a

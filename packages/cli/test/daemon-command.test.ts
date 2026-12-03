@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireNodeRecord, nodePlace, readRegistry } from "@kodel-ai/local";
@@ -204,6 +205,47 @@ describe("the node's commands", () => {
       project: "nope",
     });
     expect(out).toContain('no project "nope" in the registry');
+    await record.release();
+  });
+
+  test("lsok_status_shows_the_socket", async () => {
+    const record = await acquireNodeRecord(nodePlace({ base: state }), {
+      now: 1_000,
+      build: "0.1.0+abc",
+      listen: { host: "127.0.0.1", port: 4317 },
+      url: "http://127.0.0.1:4317",
+      mcp: false,
+      ask: false,
+    });
+    await record.write({ cycle_at: 1_000, projects: [] });
+    const status = async (platform: NodeJS.Platform) => {
+      let out = "";
+      await printNodeStatus({ base: state, platform, now: 1_000, out: (t) => (out += t) });
+      return out;
+    };
+    // Nothing answers at `run/node.sock`: said so, with no reason (the reason is in the node's own output).
+    expect(await status("darwin")).toContain("local sign-in: off\n");
+    // There is no such socket on Windows, so nothing is said of it.
+    expect(await status("win32")).not.toContain("local sign-in");
+    // Where something answers, its path is shown.
+    const path = join(state, "run", "node.sock");
+    await mkdir(join(state, "run"), { recursive: true, mode: 0o700 });
+    const server = createServer();
+    const listening = await new Promise<string | undefined>((resolve) => {
+      server.once("error", (error) => resolve(error.message));
+      server.listen(path, () => resolve(undefined));
+    });
+    if (listening === undefined) {
+      try {
+        expect(await status("darwin")).toContain(`local sign-in: ${path}\n`);
+      } finally {
+        server.close();
+      }
+    } else if (process.env.KODEL_REQUIRE_SOCKET === "1") {
+      throw new Error(listening);
+    } else {
+      console.log(`skipped: the live socket of lsok_status_shows_the_socket: ${listening}`);
+    }
     await record.release();
   });
 

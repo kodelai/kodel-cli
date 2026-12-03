@@ -8,7 +8,7 @@
  * This module is not a security boundary: the entry points decide who may call it (`requireHuman`).
  */
 import type { ChangeReport, PendingFound } from "@kodel-ai/local";
-import type { Decision, GateAttachments, RunState } from "@kodel-ai/pipeline-core";
+import type { DecidedVia, Decision, GateAttachments, RunState } from "@kodel-ai/pipeline-core";
 import {
   ATTACHMENTS_MOVED,
   changesFingerprint,
@@ -48,9 +48,11 @@ export interface DecisionRun {
     byAgent?: undefined,
     /** The attachments the person was shown: compared under the run's lock (see `LocalRun.decideHuman`). */
     seen?: { attachments: string | undefined },
+    /** Over the node's local socket: the journal marks it (`decided_via`). */
+    source?: DecidedVia,
   ): Promise<Decision>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
-  resume(node?: string): Promise<Decision & { warning?: string }>;
+  resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
 }
 
 /** The decisions at a gate or a pause go after the pipeline change that is waiting, not before it. */
@@ -181,7 +183,7 @@ export async function commitGateDecision(
   run: DecisionRun,
   prepared: PreparedGate,
   reason: string | undefined,
-  options: { recheck?: boolean } = {},
+  options: { recheck?: boolean; source?: DecidedVia } = {},
 ): Promise<Decision> {
   if (options.recheck) await recheckGate(run, prepared, reason);
   // Always, for the command too: a version written after the person looked (a sibling branch of a
@@ -202,6 +204,7 @@ export async function commitGateDecision(
     reason,
     undefined,
     approving ? { attachments: prepared.attachments?.fingerprint } : undefined,
+    options.source,
   );
 }
 
@@ -303,7 +306,7 @@ export async function prepareResume(run: DecisionRun, input: ResumeInput): Promi
 export async function commitResume(
   run: DecisionRun,
   prepared: PreparedResume,
-  options: { recheck?: boolean } = {},
+  options: { recheck?: boolean; source?: DecidedVia } = {},
 ): Promise<Decision & { warning?: string }> {
   if (options.recheck) {
     const owner = await run.foreignRoot?.().catch(() => undefined);
@@ -323,5 +326,5 @@ export async function commitResume(
       );
     }
   }
-  return run.resume(prepared.argNode);
+  return run.resume(prepared.argNode, options.source);
 }

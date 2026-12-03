@@ -18,6 +18,7 @@ import {
   SESSION_FORMAT_VERSION,
   type SessionRecord,
   type SessionSnapshot,
+  type SessionWorkerRecord,
   STOP_BY,
   STOP_VIAS,
   type StatusRecord,
@@ -32,6 +33,7 @@ export type {
   AgentRecord,
   NameMarker,
   SessionRecord,
+  SessionWorkerRecord,
   StatusRecord,
   StopRecord,
 } from "@kodel-ai/pipeline-core";
@@ -41,6 +43,7 @@ export const STATUS_FILE = "status.json";
 export const STOP_FILE = "stop.json";
 export const TAIL_FILE = "tail.txt";
 export const AGENT_FILE = "agent.json";
+export const WORKER_FILE = "worker.json";
 
 const readJson = (path: string): unknown | "missing" | "unreadable" => {
   if (!existsSync(path)) return "missing";
@@ -115,6 +118,10 @@ export const writeStop = (
 export const readAgent = (dir: string): Read<AgentRecord> =>
   readRecord("agent", join(dir, AGENT_FILE));
 
+/** `missing` for every session that is not one a person started by hand with no run. */
+export const readWorker = (dir: string): Read<SessionWorkerRecord> =>
+  readRecord("worker", join(dir, WORKER_FILE));
+
 export const readMarker = (path: string): Read<NameMarker> => readRecord("name", path);
 
 /** Exclusive create: a second writer fails. Used for the first `status.json`, the tombstone and the name marker. */
@@ -146,9 +153,19 @@ export const replaceRecord = (path: string, text: string): void => {
  * The `agent` record is written once, here, before `session.json` (the file that makes the folder a session), so
  * no session exists without the id of its agent's conversation.
  */
-export const publishSession = (dir: string, record: SessionRecord, agent?: AgentRecord): void => {
+export const publishSession = (
+  dir: string,
+  record: SessionRecord,
+  agent?: AgentRecord,
+  worker?: SessionWorkerRecord,
+): void => {
   const tmp = `${dir}.tmp-${process.pid}`;
   mkdirSync(tmp, { mode: 0o700 });
+  // Written beside `agent.json`, before `session.json`: the folder is renamed in whole, so no session has one file
+  // of the two without the other.
+  if (worker !== undefined) {
+    writeFileSync(join(tmp, WORKER_FILE), encodeRecord("worker", worker), { mode: 0o600 });
+  }
   if (agent !== undefined) {
     writeFileSync(join(tmp, AGENT_FILE), encodeRecord("agent", agent), { mode: 0o600 });
   }
@@ -181,10 +198,16 @@ export const snapshotOf = (dir: string, orphans?: OrphanCheck): SessionSnapshot 
   const stopVia =
     stop === "missing" || stop === "unreadable" || stop === "newer" ? undefined : readStopVia(dir);
   const agent = readAgent(dir);
+  const worker = readWorker(dir);
   const live =
     status !== "missing" && status !== "unreadable" && status !== "newer" ? status : undefined;
   // A newer format anywhere in the folder is "upgrade kodel", whichever file it is in.
-  const newer = session === "newer" || status === "newer" || stop === "newer" || agent === "newer";
+  const newer =
+    session === "newer" ||
+    status === "newer" ||
+    stop === "newer" ||
+    agent === "newer" ||
+    worker === "newer";
   const holderAlive =
     live?.holder !== undefined && sameProcess(live.holder.pid, live.holder.identity);
   let childAlive = live?.child !== undefined && sameProcess(live.child.pid, live.child.identity);

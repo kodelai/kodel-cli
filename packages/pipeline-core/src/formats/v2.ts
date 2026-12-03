@@ -18,6 +18,7 @@ export const V2_CAPABILITIES: FormatCapabilities = {
   sessionNames: true,
   workerNotes: true,
   executorRole: true,
+  decisionSource: true,
   origin: true,
   agentStops: true,
   attachments: true,

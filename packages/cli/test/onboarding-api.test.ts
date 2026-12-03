@@ -1,0 +1,923 @@
+/**
+ * The person's commands about the projects of the node's machine as calls (the desktop's onboarding): the six
+ * routes of `LOCAL_ONLY_ROUTES`, who reaches them (the socket, or a TCP call from this machine that no proxy
+ * forwarded, to a node opened at no outside address), in which order a call is refused, what each answers and what
+ * the audit says. The admin is a fake here (`project-admin.ts` has its own tests); the rules are tested on the
+ * handler, and over a real unix socket and a real loopback port where they can be bound (skipped with the reason
+ * printed otherwise).
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { connect, createServer as createNetServer, type Server as NetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bindNodeSocket } from "@kodel-ai/local";
+import type { ProjectView } from "@kodel-ai/node-client";
+import { KodelError } from "@kodel-ai/pipeline-core";
+import type { AdminFailure, NodeAdmin } from "../src/web/admin";
+import { demoApi } from "../src/web/command";
+import { DeviceStore } from "../src/web/devices";
+import {
+  COOKIE,
+  createHandler,
+  HANDLED,
+  repeatsAKey,
+  type WebRequest,
+  type WebResponse,
+} from "../src/web/handler";
+import { adminOnceReady, fixedSource, type NodeProjectView } from "../src/web/node-web";
+import { LOCAL_ONLY_ROUTES, routeKey, SCOPE } from "../src/web/scope";
+import { startWebServer } from "../src/web/server";
+import { sourceOf } from "./web-source";
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "kodel-onboarding-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const HOST = "127.0.0.1:4317";
+const ASSETS = { html: "<html></html>", js: "app()", css: "body{}" };
+const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, unknown>;
+const KEY = `sk-ant-${"q".repeat(10)}${"Z9".repeat(8)}`;
+
+/** A registry of ids, and every call that would change it or a project's config. */
+function fakeAdmin(over: Partial<NodeAdmin> = {}) {
+  const registry = new Map<string, boolean>([["a", false]]);
+  const writes: string[] = [];
+  const looked: string[] = [];
+  const view = (id: string): ProjectView => ({
+    id,
+    state: "off",
+    reason: "the node has not looked at it yet",
+    serve: registry.get(id) ?? false,
+  });
+  const admin: NodeAdmin = {
+    engines: async () => ({
+      ok: true,
+      engines: [
+        { name: "claude", found: true, version: "2.1.4", path: "/usr/local/bin/claude" },
+        { name: "codex", found: false, problem: "codex is not on the PATH of the node" },
+        { name: "opencode", found: false, problem: "opencode is not on the PATH of the node" },
+      ],
+    }),
+    check: async (path) => ({
+      ok: true,
+      check: {
+        path,
+        root: path,
+        git: false,
+        kodel: false,
+        pipelines: [],
+        init: { git: true, kodel: true, storage: "home" },
+      },
+    }),
+    add: async (input) => {
+      const id = input.id ?? "new-app";
+      if (registry.has(id)) {
+        return { ok: false, status: 409, code: "id_taken", message: `${id} is taken.` };
+      }
+      writes.push(`add ${id}`);
+      registry.set(id, input.serve === true);
+      return { ok: true, project: view(id), init: { git: true, kodel: true } };
+    },
+    remove: async (id) => {
+      writes.push(`remove ${id}`);
+      registry.delete(id);
+      return { ok: true };
+    },
+    serve: async (id, on) => {
+      writes.push(`serve ${id} ${on}`);
+      registry.set(id, on);
+      return { ok: true, project: view(id) };
+    },
+    settings: async (id, patch) => {
+      writes.push(`settings ${id} ${patch.tasks}`);
+      return { ok: true, settings: { tasks: patch.tasks === true }, warnings: [] };
+    },
+    has: async (id) => {
+      looked.push(id);
+      return { ok: true, known: registry.has(id) };
+    },
+    ...over,
+  };
+  return { admin, registry, writes, looked };
+}
+
+async function node(
+  options: { admin?: NodeAdmin; remoteUrl?: boolean; views?: () => NodeProjectView[] } = {},
+) {
+  const devices = new DeviceStore(join(dir, "web"));
+  const audit: string[] = [];
+  const fake = fakeAdmin();
+  const admin = options.admin ?? fake.admin;
+  const handler = createHandler({
+    source: sourceOf([{ id: "a", api: await demoApi(Date.now()) }], options.views),
+    devices,
+    assets: ASSETS,
+    secureCookie: false,
+    audit: (line) => audit.push(line),
+    admin,
+    ...(options.remoteUrl === undefined ? {} : { remoteUrl: options.remoteUrl }),
+  });
+  const paired = await devices.redeemPairing((await devices.createPairing()).code, "phone");
+  const cookie = paired?.credential ?? "";
+  const deviceId = paired?.device.id ?? "";
+  return { handler, cookie, deviceId, audit, ...fake };
+}
+
+interface Call {
+  cookie?: string;
+  body?: unknown;
+  raw?: string;
+  origin?: string;
+  local?: boolean;
+  peer?: string;
+  headers?: Record<string, string>;
+  json?: boolean;
+}
+
+function req(method: string, path: string, options: Call = {}): WebRequest {
+  const url = new URL(path, `http://${HOST}`);
+  const headers: WebRequest["headers"] = { host: HOST, ...options.headers };
+  if (options.cookie !== undefined) headers.cookie = `${COOKIE}=${options.cookie}`;
+  if (method !== "GET") {
+    if (options.origin !== undefined) headers.origin = options.origin;
+    else if (options.local !== true) headers.origin = `http://${HOST}`;
+    if (options.json !== false && method !== "DELETE") headers["content-type"] = "application/json";
+  }
+  const body =
+    options.raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
+  return {
+    method,
+    path: url.pathname,
+    query: url.searchParams,
+    headers,
+    ...(body === undefined ? {} : { body }),
+    ip: options.local === true ? "" : (options.peer ?? "127.0.0.1"),
+    ...(options.local === true ? { local: true as const } : { peer: options.peer ?? "127.0.0.1" }),
+  };
+}
+
+/** The six calls, each with a body it takes. */
+const SIX = [
+  { method: "GET", path: "/v1/engines", body: undefined },
+  { method: "POST", path: "/v1/projects/check", body: { path: "/Users/me/new-app" } },
+  { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app", serve: true } },
+  { method: "DELETE", path: "/v1/projects/a", body: undefined },
+  { method: "POST", path: "/v1/projects/a/serve", body: { on: true } },
+  { method: "POST", path: "/v1/projects/a/settings", body: { tasks: true } },
+] as const;
+
+describe("onboard the routes", () => {
+  test("onboard_scope_table_lists_the_new_routes", () => {
+    const six = [
+      "GET /v1/engines",
+      "POST /v1/projects/check",
+      "POST /v1/projects",
+      "DELETE /v1/projects/{id}",
+      "POST /v1/projects/{id}/serve",
+      "POST /v1/projects/{id}/settings",
+    ];
+    expect([...LOCAL_ONLY_ROUTES].map(String).sort()).toEqual([...six].sort());
+    for (const key of six) {
+      const route = SCOPE.find((r) => routeKey(r) === key);
+      expect([key, route?.auth]).toEqual([key, "device"]);
+      expect(HANDLED.has(key as never)).toBe(true);
+    }
+    // Every local-only route is in the table: the set names nothing else.
+    for (const key of LOCAL_ONLY_ROUTES) {
+      expect(SCOPE.some((r) => routeKey(r) === key)).toBe(true);
+    }
+  });
+
+  test("onboard_every_new_route_follows_the_scope_table_over_tcp_and_the_socket", async () => {
+    const { handler, cookie, registry, audit } = await node();
+    // What each check answers per route; `pass` is a call that goes through to the admin.
+    const TABLE: Record<
+      string,
+      { bearer: number; noCookie: number; foreignOrigin: number; notJson: number }
+    > = {
+      "GET /v1/engines": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
+      "POST /v1/projects/check": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      "POST /v1/projects": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      // No body: Origin is asked as of any write, JSON is not.
+      "DELETE /v1/projects/a": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 200 },
+      "POST /v1/projects/a/serve": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      "POST /v1/projects/a/settings": {
+        bearer: 401,
+        noCookie: 401,
+        foreignOrigin: 403,
+        notJson: 415,
+      },
+    };
+    for (const call of SIX) {
+      const name = `${call.method} ${call.path}`;
+      const want = TABLE[name];
+      if (want === undefined) throw new Error(name);
+      const at = async (options: Call) => {
+        const answer = await handler.handle(
+          req(call.method, call.path, { body: call.body, ...options }),
+        );
+        // Each call meets the registry as it was: one project, `a`.
+        registry.clear();
+        registry.set("a", false);
+        return answer;
+      };
+      const bearer = await at({ cookie, headers: { authorization: "Bearer kodel_x" } });
+      const noCookie = await at({});
+      const foreign = await at({ cookie, origin: "https://evil.example" });
+      const notJson = await at({ cookie, json: false });
+      expect([name, bearer.status, noCookie.status, foreign.status, notJson.status]).toEqual([
+        name,
+        want.bearer,
+        want.noCookie,
+        want.foreignOrigin,
+        want.notJson,
+      ]);
+      // The socket: no cookie, no Origin, and a page of another site changes nothing.
+      for (const origin of [undefined, "https://evil.example"]) {
+        const socket = await at({ local: true, ...(origin === undefined ? {} : { origin }) });
+        expect([name, origin, socket.status]).toEqual([name, origin, 200]);
+      }
+      // A Bearer token on the socket opens nothing either: the socket takes no token and needs none.
+      const tokenOnSocket = await at({ local: true, headers: { authorization: "Bearer kodel_x" } });
+      expect([name, tokenOnSocket.status]).toEqual([name, 200]);
+    }
+    // A 401 is never a line.
+    expect(audit.some((l) => l.includes("not_paired"))).toBe(false);
+  });
+
+  test("onboard_calls_without_a_node_or_registry_are_refused", async () => {
+    // The demo: no admin, the six are not found, on the socket and from this machine alike.
+    const devices = new DeviceStore(join(dir, "demo"));
+    const demo = createHandler({
+      source: fixedSource([]),
+      devices,
+      assets: ASSETS,
+      secureCookie: false,
+      audit: () => undefined,
+    });
+    const cookie =
+      (await devices.redeemPairing((await devices.createPairing()).code, "x"))?.credential ?? "";
+    for (const call of SIX) {
+      for (const options of [{ local: true }, { cookie }] as Call[]) {
+        const answer = await demo.handle(
+          req(call.method, call.path, { body: call.body, ...options }),
+        );
+        expect([call.path, answer.status, bodyOf(answer).code]).toEqual([
+          call.path,
+          404,
+          "not_found",
+        ]);
+      }
+    }
+    // Before the node is made: every call, the registry's lookup included, says the node is starting.
+    const fake = fakeAdmin();
+    let ready = false;
+    const starting = await node({ admin: adminOnceReady(fake.admin, () => ready) });
+    for (const call of SIX) {
+      const answer = await starting.handler.handle(
+        req(call.method, call.path, { body: call.body, local: true }),
+      );
+      expect([call.path, answer.status, bodyOf(answer).code]).toEqual([
+        call.path,
+        503,
+        "node_starting",
+      ]);
+    }
+    expect(fake.writes).toEqual([]);
+    ready = true;
+    const now = await starting.handler.handle(req("GET", "/v1/engines", { local: true }));
+    expect(now.status).toBe(200);
+    // A registry that cannot be read, or is held by another writer: the admin's status and code, as they are.
+    for (const failure of [
+      { status: 503, code: "registry_unreadable", message: "The registry cannot be read." },
+      { status: 503, code: "registry_busy", message: "The registry is being written; try again." },
+    ]) {
+      const refuse = async (): Promise<AdminFailure> => ({ ok: false, ...failure });
+      const broken = await node({
+        admin: {
+          ...fakeAdmin().admin,
+          add: refuse,
+          has: refuse,
+        },
+      });
+      for (const call of SIX.filter(
+        (c) => c.path !== "/v1/engines" && c.path !== "/v1/projects/check",
+      )) {
+        const answer = await broken.handler.handle(
+          req(call.method, call.path, { body: call.body, local: true }),
+        );
+        expect([call.path, answer.status, bodyOf(answer).code]).toEqual([
+          call.path,
+          failure.status,
+          failure.code,
+        ]);
+      }
+    }
+  });
+});
+
+describe("onboard who reaches the six", () => {
+  test("onboard_only_a_local_call_reaches_the_six_routes: the rule on the handler", async () => {
+    for (const call of SIX) {
+      const name = `${call.method} ${call.path}`;
+      const passes = async (options: Call, remoteUrl = false) => {
+        const n = await node({ remoteUrl });
+        const answer = await n.handler.handle(
+          req(call.method, call.path, { body: call.body, cookie: n.cookie, ...options }),
+        );
+        return { answer, n };
+      };
+      // The socket, also on a node opened from outside; and TCP from each loopback address with no proxy's header.
+      for (const remoteUrl of [false, true]) {
+        const { answer } = await passes({ local: true }, remoteUrl);
+        expect([name, "socket", remoteUrl, answer.status]).toEqual([
+          name,
+          "socket",
+          remoteUrl,
+          200,
+        ]);
+      }
+      for (const peer of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+        const { answer } = await passes({ peer });
+        expect([name, peer, answer.status]).toEqual([name, peer, 200]);
+      }
+      // Each header a proxy adds, alone or repeated (a node joins a repeated header with commas), even empty.
+      const refusals: [string, Call, boolean][] = [];
+      for (const header of ["X-Forwarded-For", "Forwarded", "X-Real-IP", "Via"]) {
+        for (const value of ["127.0.0.1", "127.0.0.1, 127.0.0.1", ""]) {
+          refusals.push([
+            `${header}: ${value}`,
+            { headers: { [header.toLowerCase()]: value } },
+            false,
+          ]);
+        }
+        refusals.push([`${header} (case)`, { headers: { [header]: "x" } }, false]);
+      }
+      refusals.push(["a peer of the network", { peer: "100.64.0.7" }, false]);
+      refusals.push(["an empty peer", { peer: "" }, false]);
+      refusals.push(["loopback on a node with --url", {}, true]);
+      for (const [why, options, remoteUrl] of refusals) {
+        const { answer, n } = await passes(options, remoteUrl);
+        expect([name, why, answer.status, bodyOf(answer).code]).toEqual([
+          name,
+          why,
+          403,
+          "local_only",
+        ]);
+        expect(String(bodyOf(answer).message)).toContain("changed only from this machine");
+        // Nothing written, and not even the registry was read.
+        expect([name, why, n.writes, n.looked]).toEqual([name, why, [], []]);
+        expect(n.audit).toEqual([
+          `device ${n.deviceId} (remote) was refused: local_only (${
+            {
+              "GET /v1/engines": "list engines",
+              "POST /v1/projects/check": "check a folder",
+              "POST /v1/projects": "add a project",
+              "DELETE /v1/projects/a": "remove project a",
+              "POST /v1/projects/a/serve": "turn serve for a",
+              "POST /v1/projects/a/settings": "set tasks for a",
+            }[name]
+          })`,
+        ]);
+      }
+    }
+  });
+
+  test("onboard_only_a_local_call_reaches_the_six_routes: refused before the project and after the device", async () => {
+    const n = await node();
+    for (const path of [
+      "/v1/projects/nope",
+      "/v1/projects/nope/serve",
+      "/v1/projects/nope/settings",
+    ]) {
+      const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
+      const body = path.endsWith("/serve") ? { on: true } : { tasks: true };
+      // A remote device with an unknown id learns nothing of the registry: 403, not 404.
+      const remote = await n.handler.handle(
+        req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),
+      );
+      expect([path, remote.status, bodyOf(remote).code]).toEqual([path, 403, "local_only"]);
+      // An unpaired caller learns nothing at all: 401, from anywhere, and no line.
+      for (const peer of ["127.0.0.1", "192.168.1.9"]) {
+        const unpaired = await n.handler.handle(req(method, path, { body, peer }));
+        expect([path, peer, unpaired.status]).toEqual([path, peer, 401]);
+      }
+      // From this machine the id is looked up in the registry (not among the runtimes) and is not there.
+      const here = await n.handler.handle(req(method, path, { body, cookie: n.cookie }));
+      expect([path, here.status, bodyOf(here).code]).toEqual([path, 404, "unknown_project"]);
+    }
+    expect(n.writes).toEqual([]);
+    expect(n.audit.filter((l) => l.includes("not_paired"))).toEqual([]);
+    // A project the node has no runtime for (missing, not looked at yet) is still found by the registry.
+    n.registry.set("gone", false);
+    const removed = await n.handler.handle(req("DELETE", "/v1/projects/gone", { local: true }));
+    expect(removed.status).toBe(200);
+    expect(n.writes).toEqual(["remove gone"]);
+  });
+});
+
+describe("onboard what the calls answer and audit", () => {
+  test("onboard_every_call_is_audited_without_the_path", async () => {
+    const n = await node();
+    const marker = "/Users/me/UNIQUE-MARK-7f3a";
+    const run = async (options: Call) => {
+      const answers: WebResponse[] = [];
+      answers.push(await n.handler.handle(req("GET", "/v1/engines", options)));
+      answers.push(
+        await n.handler.handle(
+          req("POST", "/v1/projects/check", { body: { path: marker }, ...options }),
+        ),
+      );
+      answers.push(
+        await n.handler.handle(
+          req("POST", "/v1/projects", { body: { path: marker, serve: true }, ...options }),
+        ),
+      );
+      answers.push(
+        await n.handler.handle(
+          req("POST", "/v1/projects/new-app/serve", { body: { on: false }, ...options }),
+        ),
+      );
+      answers.push(
+        await n.handler.handle(
+          req("POST", "/v1/projects/new-app/settings", { body: { tasks: true }, ...options }),
+        ),
+      );
+      answers.push(
+        await n.handler.handle(
+          req("POST", "/v1/projects/new-app/settings", { body: { tasks: false }, ...options }),
+        ),
+      );
+      answers.push(await n.handler.handle(req("DELETE", "/v1/projects/new-app", options)));
+      for (const a of answers) expect(a.status).toBe(200);
+      return answers;
+    };
+    const socket = await run({ local: true });
+    expect(n.audit.splice(0)).toEqual([
+      "local listed engines",
+      "local checked a folder",
+      "local added project new-app with serve on (prepared: git, config)",
+      "local turned serve off for new-app",
+      "local set tasks on for new-app",
+      "local set tasks off for new-app",
+      "local removed project new-app",
+    ]);
+    // The answers: the shapes of the contract, the path only to who gave it.
+    expect(bodyOf(socket[0] as WebResponse).engines).toHaveLength(3);
+    expect(bodyOf(socket[2] as WebResponse)).toEqual({
+      ok: true,
+      project: {
+        id: "new-app",
+        state: "off",
+        reason: "the node has not looked at it yet",
+        serve: true,
+      },
+      init: { git: true, kodel: true },
+    });
+    expect(bodyOf(socket[4] as WebResponse)).toEqual({
+      ok: true,
+      settings: { tasks: true },
+      warnings: [],
+    });
+    expect(bodyOf(socket[6] as WebResponse)).toEqual({ ok: true });
+    await run({ cookie: n.cookie });
+    const tcp = n.audit.splice(0);
+    expect(tcp).toHaveLength(7);
+    for (const line of tcp)
+      expect(line.startsWith(`device ${n.deviceId} (this machine) `)).toBe(true);
+    expect(tcp).toContain(
+      `device ${n.deviceId} (this machine) added project new-app with serve on (prepared: git, config)`,
+    );
+    // Refusals: the code, and an id only when it is one.
+    const refusedOnes: [WebRequest, string][] = [
+      [
+        req("POST", "/v1/projects", { body: { path: marker, id: "a" }, local: true }),
+        "local was refused: id_taken (add a project)",
+      ],
+      [
+        req("DELETE", `/v1/projects/${encodeURIComponent("../Evil Name")}`, { local: true }),
+        "local was refused: unknown_project (remove project <invalid>)",
+      ],
+      [
+        req("POST", "/v1/projects/a/settings", { body: { decisions: {} }, local: true }),
+        "local was refused: bad_request (set tasks for a)",
+      ],
+      [
+        req("POST", "/v1/projects/check", { body: { nopath: marker }, local: true }),
+        "local was refused: bad_request (check a folder)",
+      ],
+    ];
+    for (const [r, line] of refusedOnes) {
+      await n.handler.handle(r);
+      expect(n.audit.splice(0)).toEqual([line]);
+    }
+    expect(n.audit).toEqual([]);
+    // No line ever holds the path the caller sent.
+    const all = [...tcp];
+    for (const line of all) expect(line).not.toContain("UNIQUE-MARK");
+  });
+
+  test("onboard_every_call_is_audited_without_the_path: a failure's words stay out of the answer and the line", async () => {
+    const thrown = await node({
+      admin: {
+        ...fakeAdmin().admin,
+        add: async () => {
+          throw new KodelError("INVALID_ARGUMENTS", `cannot write /Users/me/x with ${KEY}`);
+        },
+        check: async () => ({
+          ok: false,
+          status: 422,
+          code: "path_not_usable",
+          message: `the folder cannot be read (${KEY})`,
+        }),
+      },
+    });
+    const answer = await thrown.handler.handle(
+      req("POST", "/v1/projects", { body: { path: "/Users/me/x" }, local: true }),
+    );
+    expect(answer.status).toBe(500);
+    expect(String(answer.body)).not.toContain(KEY);
+    const refused = await thrown.handler.handle(
+      req("POST", "/v1/projects/check", { body: { path: "/Users/me/x" }, local: true }),
+    );
+    expect([refused.status, bodyOf(refused).code]).toEqual([422, "path_not_usable"]);
+    expect(String(refused.body)).not.toContain(KEY);
+    expect(thrown.audit).toEqual([
+      "local was refused: failed (add a project)",
+      "local was refused: path_not_usable (check a folder)",
+    ]);
+    for (const line of thrown.audit) expect(line).not.toContain("/Users/me/x");
+  });
+
+  test("onboard_settings_audit_lines", async () => {
+    const results: AdminFailure[] = [
+      {
+        ok: false,
+        status: 422,
+        code: "config_unusable",
+        message: "The config has an anchor in tasks.",
+      },
+      { ok: false, status: 409, code: "settings_busy", message: "The config changed; try again." },
+    ];
+    let next = 0;
+    const n = await node({
+      admin: {
+        ...fakeAdmin().admin,
+        settings: async () =>
+          results[next++] ?? { ok: true, settings: { tasks: true }, warnings: [] },
+      },
+    });
+    const set = (body: unknown, options: Call = { local: true }) =>
+      n.handler.handle(req("POST", "/v1/projects/a/settings", { body, ...options }));
+    expect((await set({ tasks: true })).status).toBe(422);
+    expect((await set({ tasks: true })).status).toBe(409);
+    expect((await set({ tasks: "yes" })).status).toBe(400);
+    expect((await set({ tasks: true }, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(403);
+    expect((await set({ tasks: true })).status).toBe(200);
+    expect((await set({ tasks: false }, { cookie: n.cookie })).status).toBe(200);
+    expect(n.audit).toEqual([
+      "local was refused: config_unusable (set tasks for a)",
+      "local was refused: settings_busy (set tasks for a)",
+      "local was refused: bad_request (set tasks for a)",
+      `device ${n.deviceId} (remote) was refused: local_only (set tasks for a)`,
+      "local set tasks on for a",
+      `device ${n.deviceId} (this machine) set tasks off for a`,
+    ]);
+  });
+
+  test("onboard_settings_takes_only_the_allow_list", async () => {
+    const n = await node();
+    const set = (raw: string, options: Call = { local: true }) =>
+      n.handler.handle(req("POST", "/v1/projects/a/settings", { raw, ...options }));
+    for (const ok of ['{"tasks":true}', '{"tasks":false}']) {
+      expect([ok, (await set(ok)).status]).toEqual([ok, 200]);
+    }
+    expect(n.writes).toEqual(["settings a true", "settings a false"]);
+    n.writes.splice(0);
+    const huge = JSON.stringify({ tasks: true, pad: "x".repeat(60_000) });
+    for (const bad of [
+      "{}",
+      "[]",
+      "null",
+      '{"tasks":null}',
+      '{"tasks":1}',
+      '{"tasks":"yes"}',
+      '{"decisions":{}}',
+      '{"storage":"project"}',
+      '{"project_id":"x"}',
+      '{"serve":{}}',
+      '{"mcp":{}}',
+      '{"engines":{}}',
+      '{"tasks":true,"serve":{}}',
+      '{"tasks\\u0000\\u001b[31m":true}',
+      '{"tasks":true,"tasks":false}',
+      '{"tasks":true,"t\\u0061sks":false}',
+      "{tasks:true}",
+      huge,
+    ]) {
+      const answer = await set(bad);
+      expect([bad.slice(0, 40), answer.status, bodyOf(answer).code]).toEqual([
+        bad.slice(0, 40),
+        400,
+        "bad_request",
+      ]);
+      // The answer names no key the caller sent.
+      for (const word of ["decisions", "storage", "project_id", "engines", "pad"]) {
+        expect(String(answer.body)).not.toContain(word);
+      }
+    }
+    expect(n.writes).toEqual([]);
+    const notJson = await set('{"tasks":true}', { local: true, json: false });
+    expect(notJson.status).toBe(415);
+    const unknown = await n.handler.handle(
+      req("POST", "/v1/projects/nope/settings", { body: { tasks: true }, local: true }),
+    );
+    expect([unknown.status, bodyOf(unknown).code]).toEqual([404, "unknown_project"]);
+    const remote = await set('{"tasks":true}', { cookie: n.cookie, peer: "10.0.0.2" });
+    expect([remote.status, bodyOf(remote).code]).toEqual([403, "local_only"]);
+    expect(n.writes).toEqual([]);
+  });
+
+  test("onboard_settings_takes_only_the_allow_list: a repeated key is found in any object", () => {
+    expect(repeatsAKey('{"a":1,"b":{"a":2},"c":[{"a":1},{"a":2}]}')).toBe(false);
+    expect(repeatsAKey('{"a":"\\"a\\":","b":1}')).toBe(false);
+    expect(repeatsAKey('{"a":1,"a":2}')).toBe(true);
+    expect(repeatsAKey('{"x":{"a":1,"\\u0061":2}}')).toBe(true);
+    expect(repeatsAKey('[{"a":1},{"b":{"c":1,"c":1}}]')).toBe(true);
+  });
+});
+
+// ── real sockets ────────────────────────────────────────────────────────────
+
+function shortDir(): string {
+  for (const root of ["/tmp", process.env.TMPDIR ?? ""].filter((r) => r !== "")) {
+    try {
+      const made = mkdtempSync(join(root, "kob-"));
+      if (Buffer.byteLength(join(made, "run", "node.sock")) <= 100) return made;
+      rmSync(made, { recursive: true, force: true });
+    } catch {
+      // the next root
+    }
+  }
+  throw new Error("no short folder that can be written");
+}
+
+const unixProbe = await new Promise<string | undefined>((resolve) => {
+  let base: string;
+  try {
+    base = shortDir();
+  } catch (error) {
+    resolve(`a unix socket cannot be bound here (${(error as Error).message})`);
+    return;
+  }
+  const probe = createNetServer();
+  probe.once("error", (error) => {
+    rmSync(base, { recursive: true, force: true });
+    resolve(`a unix socket cannot be bound here (${error.message})`);
+  });
+  probe.listen(join(base, "p.sock"), () =>
+    probe.close(() => {
+      rmSync(base, { recursive: true, force: true });
+      resolve(undefined);
+    }),
+  );
+});
+const loopback = await new Promise<string | undefined>((resolve) => {
+  const probe = createNetServer();
+  probe.once("error", (error) =>
+    resolve(`a loopback port cannot be bound here (${error.message})`),
+  );
+  probe.listen(0, "127.0.0.1", () => probe.close(() => resolve(undefined)));
+});
+for (const why of [unixProbe, loopback]) {
+  if (why !== undefined) console.log(`skipped: the onboarding tests on real sockets: ${why}`);
+}
+const unavailable = unixProbe ?? loopback;
+// As the other socket tests: where CI sets KODEL_REQUIRE_SOCKET, a skip is a failure.
+const realTest: typeof test =
+  unavailable !== undefined && process.env.KODEL_REQUIRE_SOCKET === "1"
+    ? (((name: string) =>
+        test(name, () => {
+          throw new Error(`KODEL_REQUIRE_SOCKET=1: a skip is a failure (${unavailable})`);
+        })) as unknown as typeof test)
+    : test.skipIf(unavailable !== undefined);
+
+/** One request at a unix socket or a TCP port. */
+function call(
+  to: { socketPath: string } | { port: number },
+  method: string,
+  path: string,
+  options: { body?: unknown; headers?: Record<string, string> } = {},
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const text = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const r = httpRequest(
+      {
+        ...("socketPath" in to
+          ? { socketPath: to.socketPath }
+          : { host: "127.0.0.1", port: to.port }),
+        method,
+        path,
+        headers: {
+          ...(text === undefined ? {} : { "content-type": "application/json" }),
+          ...options.headers,
+        },
+      },
+      (res: IncomingMessage) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () =>
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }),
+        );
+      },
+    );
+    r.on("error", reject);
+    r.end(text);
+  });
+}
+
+describe("onboard over real sockets", () => {
+  let base: string;
+  beforeEach(() => {
+    if (unixProbe === undefined) base = shortDir();
+  });
+  afterEach(() => {
+    if (base !== undefined) rmSync(base, { recursive: true, force: true });
+  });
+
+  async function serve(
+    options: { remoteUrl?: boolean; views?: () => NodeProjectView[]; pollMs?: number } = {},
+  ) {
+    const devices = new DeviceStore(join(base, "web"));
+    const audit: string[] = [];
+    const fake = fakeAdmin();
+    const source = sourceOf([{ id: "a", api: await demoApi(Date.now()) }], options.views);
+    const handler = createHandler({
+      source,
+      devices,
+      assets: ASSETS,
+      secureCookie: false,
+      audit: (line) => audit.push(line),
+      admin: fake.admin,
+      ...(options.remoteUrl === undefined ? {} : { remoteUrl: options.remoteUrl }),
+    });
+    const web = startWebServer({
+      handler,
+      source,
+      pollMs: options.pollMs ?? 20,
+      keepAliveMs: 1_000,
+    });
+    const bound = await bindNodeSocket(web.localServer, { base });
+    if (!bound.ok) throw new Error(bound.reason);
+    await new Promise<void>((resolve) => web.server.listen(0, "127.0.0.1", resolve));
+    const address = web.server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const cookie =
+      (await devices.redeemPairing((await devices.createPairing()).code, "phone"))?.credential ??
+      "";
+    const tcpHeaders = (extra: Record<string, string> = {}) => ({
+      cookie: `${COOKIE}=${cookie}`,
+      origin: `http://127.0.0.1:${port}`,
+      ...extra,
+    });
+    const close = async () => {
+      await web.close(50);
+      bound.close();
+    };
+    return { web, socket: { socketPath: bound.path }, port, tcpHeaders, audit, close, ...fake };
+  }
+
+  realTest("onboard_only_a_local_call_reaches_the_six_routes: a real socket and port", async () => {
+    for (const remoteUrl of [false, true]) {
+      const node = await serve({ remoteUrl });
+      try {
+        for (const c of SIX) {
+          // The socket passes, also on a node with --url, with no cookie and no Origin.
+          const reset = () => {
+            node.registry.clear();
+            node.registry.set("a", false);
+          };
+          const bySocket = await call(node.socket, c.method, c.path, { body: c.body });
+          expect([remoteUrl, c.path, bySocket.status]).toEqual([remoteUrl, c.path, 200]);
+          reset();
+          const before = [...node.writes];
+          // The loopback port with the device's cookie: in, unless the node was opened from outside.
+          const byPort = await call({ port: node.port }, c.method, c.path, {
+            body: c.body,
+            headers: node.tcpHeaders(),
+          });
+          expect([remoteUrl, c.path, byPort.status]).toEqual([
+            remoteUrl,
+            c.path,
+            remoteUrl ? 403 : 200,
+          ]);
+          reset();
+          if (remoteUrl) expect(node.writes).toEqual(before);
+          // A proxy on this machine says so in a header: refused, whatever the header and however often it is sent.
+          for (const headers of [
+            { "x-forwarded-for": "127.0.0.1" },
+            { forwarded: "for=127.0.0.1" },
+            { "x-real-ip": "127.0.0.1" },
+            { via: "1.1 proxy" },
+            { via: "1.1 a, 1.1 b" },
+          ] as Record<string, string>[]) {
+            const written = [...node.writes];
+            const proxied = await call({ port: node.port }, c.method, c.path, {
+              body: c.body,
+              headers: node.tcpHeaders(headers),
+            });
+            expect([c.path, headers, proxied.status, JSON.parse(proxied.body).code]).toEqual([
+              c.path,
+              headers,
+              403,
+              "local_only",
+            ]);
+            expect(node.writes).toEqual(written);
+          }
+          // Unpaired from the loopback port: 401.
+          const unpaired = await call({ port: node.port }, c.method, c.path, {
+            body: c.body,
+            headers: { origin: `http://127.0.0.1:${node.port}` },
+          });
+          expect([c.path, unpaired.status]).toEqual([c.path, 401]);
+        }
+      } finally {
+        await node.close();
+      }
+    }
+  });
+
+  realTest("onboard_known_gap_tcp_forward_without_headers_is_local", async () => {
+    // A forward that adds no header (`ssh -L`, a TCP proxy) comes from the loopback and looks local: the known gap
+    // (docs/web.md). This test turns red when the gap is closed, and then says so.
+    const node = await serve();
+    const forward: NetServer = createNetServer((client) => {
+      const upstream = connect(node.port, "127.0.0.1");
+      client.pipe(upstream).pipe(client);
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+    try {
+      await new Promise<void>((resolve) => forward.listen(0, "127.0.0.1", resolve));
+      const address = forward.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const answer = await call({ port }, "POST", "/v1/projects/check", {
+        body: { path: "/Users/me/new-app" },
+        // The page's own origin as the forwarded port shows it: what a browser at the far end would send.
+        headers: { ...node.tcpHeaders(), origin: `http://127.0.0.1:${port}` },
+      });
+      expect(answer.status).toBe(200);
+      expect(node.audit.at(-1)).toMatch(/^device \S+ \(this machine\) checked a folder$/);
+    } finally {
+      forward.close();
+      await node.close();
+    }
+  });
+
+  realTest("onboard_change_is_announced_by_the_next_look_of_the_node", async () => {
+    // What the node has looked at: the handler's calls never change it, only a look does (the node's loop).
+    let seen: NodeProjectView[] = [{ id: "a", path: "/a", state: "active" }];
+    const node = await serve({ views: () => seen });
+    const text: string[] = [];
+    try {
+      const stream = await new Promise<IncomingMessage>((resolve, reject) => {
+        const r = httpRequest(
+          { socketPath: node.socket.socketPath, method: "GET", path: "/v1/events" },
+          resolve,
+        );
+        r.on("error", reject);
+        r.end();
+      });
+      stream.on("data", (chunk: Buffer) => text.push(chunk.toString("utf8")));
+      await new Promise((r) => setTimeout(r, 60));
+      const added = await call(node.socket, "POST", "/v1/projects", {
+        body: { path: "/Users/me/new-app" },
+      });
+      // The answer comes from the admin, without waiting for the node.
+      expect(added.status).toBe(200);
+      expect(JSON.parse(added.body).project.id).toBe("new-app");
+      // Several ticks of the stream: nothing about the new project until the node looks.
+      await new Promise((r) => setTimeout(r, 120));
+      expect(text.join("")).not.toContain("new-app");
+      // A page of the new project is not served before the node opens it.
+      const early = await call(node.socket, "GET", "/v1/projects/new-app/runs");
+      expect([early.status, JSON.parse(early.body).code]).toEqual([404, "unknown_project"]);
+      // The node's next look: the list changes, and the stream says so with `event: node`.
+      seen = [...seen, { id: "new-app", path: "/Users/me/new-app", state: "off" }];
+      await new Promise((r) => setTimeout(r, 120));
+      const after = text.join("");
+      expect(after).toMatch(/event: node\ndata: [^\n]*"new-app"/);
+      expect(after).not.toContain("/Users/me/new-app");
+      stream.destroy();
+    } finally {
+      await node.close();
+    }
+  });
+});

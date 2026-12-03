@@ -6,6 +6,7 @@
  * The write turns on `recheck` of the shared module: the question may have stood on the screen for
  * hours, so the run is looked at again just before anything is written.
  */
+import type { DecidedVia } from "@kodel-ai/pipeline-core";
 import {
   commitGateDecision,
   commitResume,
@@ -29,6 +30,8 @@ export interface DecisionRequest {
   decision: "approve" | "reject" | "resume";
   /** The reason typed for a rejection. */
   reason?: string;
+  /** Set by the node's local socket (`web/handler.ts`), never by a screen: the journal marks the decision. */
+  source?: DecidedVia;
 }
 
 /** A run as the loop needs it: the checks and the writes, and the wait for the work they start. */
@@ -132,8 +135,14 @@ export function createDecisionTools(
       try {
         const done =
           entry.kind === "gate"
-            ? await commitGateDecision(entry.run, entry.prepared, request.reason, { recheck: true })
-            : await commitResume(entry.run, entry.prepared, { recheck: true });
+            ? await commitGateDecision(entry.run, entry.prepared, request.reason, {
+                recheck: true,
+                ...(request.source === undefined ? {} : { source: request.source }),
+              })
+            : await commitResume(entry.run, entry.prepared, {
+                recheck: true,
+                ...(request.source === undefined ? {} : { source: request.source }),
+              });
         if (!done.ok)
           return { ok: false, message: `${done.error.code}: ${plain(done.error.message)}` };
         const node = plain(request.ref.node);

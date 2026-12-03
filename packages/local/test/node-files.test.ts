@@ -155,10 +155,12 @@ describe("jegn the registry of the node", () => {
     await symlink(root, link);
     const viaLink = await refusalOf(addProject(base, { root: link, id: "other" }), KodelError);
     expect(viaLink.message).toContain(`${root} is already registered as etude`);
+    expect(viaLink.details).toEqual({ reason: "already_registered" });
     const upper = join(tmp, "ETUDE");
     if (existsSync(upper)) {
       const viaCase = await refusalOf(addProject(base, { root: upper, id: "other" }), KodelError);
       expect(viaCase.message).toContain("already registered as etude");
+      expect(viaCase.details).toEqual({ reason: "already_registered" });
     }
 
     // A taken id, an id that is not one, and a folder name that makes none.
@@ -166,12 +168,14 @@ describe("jegn the registry of the node", () => {
     const taken = await refusalOf(addProject(base, { root: second }), KodelError);
     expect(taken.message).toContain("the id etude is taken");
     expect(taken.message).toContain("--id");
+    expect(taken.details).toEqual({ reason: "id_taken" });
     expect((await addProject(base, { root: second, id: "etude-2" })).id).toBe("etude-2");
     const odd = await project("___");
-    expect((await refusalOf(addProject(base, { root: odd }), KodelError)).message).toContain(
-      "--id",
-    );
-    await refusalOf(addProject(base, { root: odd, id: "Bad_Id" }), KodelError);
+    const nameless = await refusalOf(addProject(base, { root: odd }), KodelError);
+    expect(nameless.message).toContain("--id");
+    expect(nameless.details).toEqual({ reason: "no_id_from_name" });
+    const badId = await refusalOf(addProject(base, { root: odd, id: "Bad_Id" }), KodelError);
+    expect(badId.details).toEqual({ reason: "bad_id" });
 
     // Two clones of one `storage: home` project: one history, so one is registered.
     const home = "storage: home\nproject_id: demo-aaaa1111\n";
@@ -181,6 +185,7 @@ describe("jegn the registry of the node", () => {
     const twin = await refusalOf(addProject(base, { root: clone }), KodelError);
     expect(twin.message).toContain("project_id demo-aaaa1111");
     expect(twin.message).toContain("clone-1");
+    expect(twin.details).toEqual({ reason: "same_history" });
     // A config that does not load skips the check.
     const unreadable = await project("clone-3", `${home}not_a_key: 1\n`);
     expect((await addProject(base, { root: unreadable })).id).toBe("clone-3");
@@ -191,6 +196,16 @@ describe("jegn the registry of the node", () => {
       "clone-1",
       "clone-3",
     ]);
+
+    // The codes stay the same; the reason is what a caller answers with.
+    for (const refusal of [
+      await refusalOf(removeProject(base, "nope"), KodelError),
+      await refusalOf(setProjectServe(base, "nope", true), KodelError),
+    ]) {
+      expect(refusal.code).toBe("INVALID_ARGUMENTS");
+      expect(refusal.message).toContain("no project nope is registered");
+      expect(refusal.details).toEqual({ reason: "unknown_project" });
+    }
   });
 });
 

@@ -8,6 +8,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
+import type { DecidedVia } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
@@ -44,8 +45,12 @@ export function projectApi(
   return {
     ...(cancelPorts
       ? {
-          cancel: async (runId: string, reason: string) => {
-            const answer = await cancelRun(await cancelPorts(), { runId, reason });
+          cancel: async (runId: string, reason: string, source?: DecidedVia) => {
+            const answer = await cancelRun(await cancelPorts(), {
+              runId,
+              reason,
+              ...(source === undefined ? {} : { source }),
+            });
             return answer.ok
               ? answer
               : { ok: false as const, code: answer.error.code, message: answer.error.message };

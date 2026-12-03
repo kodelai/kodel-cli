@@ -342,8 +342,9 @@ default).
 ## How a run was started, and who stopped its agent (`origin`, `agent_stopped`)
 
 `run_started.origin` says **which path started the run**, as a kind: `{by, via}` with `by` one of `person` or `agent` and
-`via` one of `tui` (`s` in the terminal UI), `web` (Start in the web UI), `cli` (`kodel agent start --pipeline`) or
-`manager` (an agent's `manager_start_task`, `docs/mcp-roles.md`). An agent's start also keeps the words it says the person
+`via` one of `tui` (`s` in the terminal UI), `web` (Start in the web UI), `cli` (`kodel agent start --pipeline`),
+`manager` (an agent's `manager_start_task`, `docs/mcp-roles.md`) or `local` (a start over the node's unix socket,
+`docs/daemon.md`). An agent's start also keeps the words it says the person
 told it (`agent_instruction`, redacted, at most 2000 characters) and `forced`, the warnings the start went past
 (`full`, `blocked`, `conflict`), as the engine found them. A run started by `kodel daemon` or by `pipeline_start` has no
 `origin`: no field means "not one of these paths".

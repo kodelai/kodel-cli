@@ -1,0 +1,35 @@
+/**
+ * What the node's page may ask of the node about the projects of this machine (TASK-WAMV's neighbour, the
+ * desktop's onboarding): the person's `kodel project add|rm|serve` and `kodel agent doctor` as calls. The
+ * handler checks who asks (a local call only, `docs/web.md`) and audits; this port does the work and says
+ * why it refused, with the status and code the answer carries.
+ */
+import type {
+  EngineView,
+  ProjectCheck,
+  ProjectSettings,
+  ProjectSettingsPatch,
+  ProjectView,
+  SettingsWarning,
+} from "@kodel-ai/node-client";
+
+export type AdminFailure = { ok: false; status: number; code: string; message: string };
+export type AdminResult<T> = ({ ok: true } & T) | AdminFailure;
+
+export interface NodeAdmin {
+  engines(): Promise<AdminResult<{ engines: EngineView[] }>>;
+  check(path: string): Promise<AdminResult<{ check: ProjectCheck }>>;
+  add(input: {
+    path: string;
+    serve?: boolean;
+    id?: string;
+  }): Promise<AdminResult<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>>;
+  remove(id: string): Promise<AdminResult<Record<never, never>>>;
+  serve(id: string, on: boolean): Promise<AdminResult<{ project: ProjectView }>>;
+  settings(
+    id: string,
+    patch: ProjectSettingsPatch,
+  ): Promise<AdminResult<{ settings: ProjectSettings; warnings: SettingsWarning[] }>>;
+  /** Whether the registry has the project: the one lookup `DELETE`, `serve` and `settings` need (`unknown_project` otherwise). */
+  has(id: string): Promise<AdminResult<{ known: boolean }>>;
+}

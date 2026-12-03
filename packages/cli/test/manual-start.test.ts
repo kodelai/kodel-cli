@@ -477,6 +477,45 @@ describe("mstart the environment and the pipeline", () => {
     expect(started.status).toBe("started");
   }, 60_000);
 
+  test("lsok_start_nobody_watches_is_committed_only", async () => {
+    writeFileSync(
+      join(dir, ".kodel", "config.yaml"),
+      config("pipeline:\n  uncommitted: working\n").replace("mode: off", "mode: auto"),
+    );
+    git("add", "-A");
+    git("commit", "-q", "-m", "config");
+    const key = await seed();
+    // The file is changed and not committed: only a person at the screen may run the working copy.
+    writeFileSync(join(dir, ".kodel", "pipelines", "one.yaml"), pipelineText("one", "do it"));
+    const launcher = new FakeLauncher();
+    for (const via of ["local", "web"] as const) {
+      const h = host();
+      const refused = await startManual(deps(asManual(h), launcher), {
+        key,
+        by: "person",
+        via,
+        force: true,
+      });
+      expect([via, refused.status === "refused" ? refused.why : refused.status]).toEqual([
+        via,
+        "not_ready",
+      ]);
+      expect(await h.runSummaries()).toEqual([]);
+    }
+    expect(launcher.starts).toEqual([]);
+    // A start over the socket is a start nobody watches (the preflight), as the page's is.
+    const committed = await seed();
+    git("checkout", "-q", "--", ".kodel/pipelines/one.yaml");
+    const h = host();
+    launcher.preflightResult = {
+      ok: false,
+      reason: "the folder will first ask whether it is trusted",
+    };
+    await startManual(deps(asManual(h), launcher), { key: committed, by: "person", via: "local" });
+    expect(launcher.preflights.length).toBeGreaterThan(0);
+    expect(launcher.preflights.every((p) => p.unattended === true)).toBe(true);
+  }, 60_000);
+
   test("mstart_preflight_pipeline_not_in_head", async () => {
     writeFileSync(join(dir, ".kodel", "config.yaml"), config().replace("mode: off", "mode: auto"));
     git("add", "-A");

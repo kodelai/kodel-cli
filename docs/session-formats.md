@@ -35,12 +35,13 @@ different thing and is not touched here.
 (follow-up "Free finished `ke-` records"). The record format does not change.
 
 **Who started a session, and a note on a stop (manager_start_task, manager_stop_agent).** `session.json` may carry
-`startedBy: {by, via}` at the top level, beside `spec`: `by` is `person` or `agent`, `via` is `tui`, `web`, `cli` or
-`manager`. It names a kind and never holds a text, a name or a device, and the words an agent gave are only in the journal
+`startedBy: {by, via}` at the top level, beside `spec`: `by` is `person` or `agent`, `via` is `tui`, `web`, `cli`, `manager` or
+`local`. It names a kind and never holds a text, a name or a device, and the words an agent gave are only in the journal
 of the run (`run_started.origin`, `docs/run-formats.md`). It is not in `spec`, where `origin` already means `cli` or
-`host`; a session that the daemon started, or any older one, has none. `stop.json` may carry `via: "manager"` or
-`via: "web"` beside `by`: the stop is still a person's (`by: "stop"`), and `via` only says that a manager's server or the web
-page's Stop button asked for it (`kodel agent ls` says "by a manager" or "from the web page"). `v` stays 1
+`host`; a session that the daemon started, or any older one, has none. `stop.json` may carry `via: "manager"`,
+`via: "web"` or `via: "local"` beside `by`: the stop is still a person's (`by: "stop"`), and `via` only says that a manager's server,
+the web page's Stop button or the node's local socket asked for it (`kodel agent ls` says "by a manager", "from the web page" or
+"over the local socket"). `v` stays 1
 and both keys are optional, so nothing is bumped: a build from before them drops the key on `decode`, reads the same
 status, and takes a manager's stop as a person's, so its daemon and its resume still leave the agent stopped.
 A record written by this build is read by an older one without any change; a dev build from before the field keeps
@@ -220,6 +221,26 @@ matches. A session of another machine (a shared state folder) is listed but neve
 **A limit of the combined view.** `tail.txt` holds both streams in the order they came and is redacted as one text; a secret
 that reaches one stream in pieces with the other stream writing in between can escape it there. `stdout.txt` and
 `stderr.txt` hold each stream whole and are redacted whole.
+
+## The record of a session started by hand (`worker.json`)
+
+A session a person starts from the web page's Worker mode (`docs/web.md`) has no run. Its `session.json` is that of any sdk
+session, its name is `kx-<wid>`, and a file of its own, `worker.json`, says what it is about:
+`{"v":1,"task":"<key>","title":"…","branch":"kodel/<wid>","shared":false}` (`task` only when it has one). `title` is the
+first line of the first message, redacted before it is written; `branch` is the branch of its worktree when it started
+(`(detached)` for a detached head); `shared` says it works in the worktree of an open run, which it did not make. The path
+of the folder is the session's `cwd`. The file is written with the folder (in the temporary directory that is renamed in,
+beside `agent.json` and before `session.json`), so no session exists with one and not the other.
+
+It is a compatible addition and the `v` stays 1: the format is not released, and a build that does not know the file never
+reads it and derives the same status. Such a build does list the session, and its `kodel agent prune` removes the record of
+a stopped one, which leaves the worktree with nothing that points at it; this build's `prune` keeps the record while the
+folder is there. A `decode` ignores the fields of a known `v` it does not know, refuses a newer `v` with "upgrade kodel",
+and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v1/worker.json` (written by hand in the
+shape the holder writes; `scripts/take-session-fixtures.mjs` takes it from a real holder where the process table can be
+read). The holder is given the first message as `sdk.prompt` with `sdk.person_first: true`, which makes the turn the
+person's and shows the message in the feed (`message.person`); it is an input of the holder and is stored nowhere.
+`kodel agent start --resume` does not continue such a session.
 
 ## Terminal sessions (`mode: pty`)
 

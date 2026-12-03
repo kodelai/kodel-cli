@@ -85,7 +85,13 @@ async function paired(api: WebApi) {
 interface Fakes {
   api: WebApi;
   checks: string[];
-  starts: { key: string; pipeline?: string; engine?: string; force: ForcedWarning[] }[];
+  starts: {
+    key: string;
+    pipeline?: string;
+    engine?: string;
+    force: ForcedWarning[];
+    via?: string;
+  }[];
   stops: string[];
 }
 
@@ -176,7 +182,7 @@ describe("mstart the web UI's start and stop", () => {
       step: "done",
       result: { status: "started", run_id: RUN, pipeline: "docs" },
     });
-    expect(f.starts).toEqual([{ key: "T-1", pipeline: "docs", force: [] }]);
+    expect(f.starts).toEqual([{ key: "T-1", pipeline: "docs", force: [], via: "web" }]);
     expect((await call("POST", "/tasks/T-1/start", { flow: again })).status).toBe(409);
     expect(audit.some((l) => /^device \S+ started T-1 \(run r_0mwwhh8jl_8hsz\)$/.test(l))).toBe(
       true,
@@ -233,7 +239,7 @@ describe("mstart the web UI's start and stop", () => {
     const flow = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow;
     await call("POST", "/tasks/T-1/start", { flow, force: ["blocked", "conflict"] });
     // Exactly what was shown, whatever the second body says.
-    expect(f.starts).toEqual([{ key: "T-1", force: ["full"] }]);
+    expect(f.starts).toEqual([{ key: "T-1", force: ["full"], via: "web" }]);
   });
 
   test("mstart_web_hard_refusal_has_no_second_step", async () => {
@@ -309,8 +315,8 @@ describe("mstart the web UI's start and stop", () => {
     expect(notOffered.status).toBe(400);
     expect(bodyOf(notOffered).code).toBe("bad_engine");
     expect(f.starts).toEqual([
-      { key: "T-1", engine: "codex", force: [] },
-      { key: "T-1", force: [] },
+      { key: "T-1", engine: "codex", force: [], via: "web" },
+      { key: "T-1", force: [], via: "web" },
     ]);
     // Where only one engine can be the agent, nothing is offered and none can be named.
     const one = await fakes({ check: { ok: true, pipelines: ["dev"], warnings: [] } });

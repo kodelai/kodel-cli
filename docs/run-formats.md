@@ -252,6 +252,27 @@ now listed with `readOnlyHint: false`. It restarts engine work whose owner is go
 was shown, so it is not served by a `--read-only` server; a client that approves read-only tools by itself
 will ask for it.
 
+## The local socket (`local`)
+
+The node's unix socket (`<state base>/run/node.sock`, `docs/daemon.md`, "Local sign-in") signs in its clients as the
+person, with no device. What a person does over it is marked, so that it can be told from a paired device's action
+and from a terminal's. The word is `local`, in three places, all in format 2 and all added in place (rule 5 below):
+
+- `decided_via: "local"` on the journal record of a person's decision made over the socket: `gate_decided`,
+  `run_finished` of a cancel, `run_resumed`. It carries no `decided_by`: that key is the agent's mark, and these
+  decisions are a person's. `decided_via` now says where a decision came from when it was not the person's own
+  terminal: `manager` (with `decided_by: agent`) or `local`.
+- `run_started.origin.via: "local"` (and `started.via` of the session record) for a task started over the socket.
+- `stop.json`'s `via: "local"` for an agent stopped over it (`kodel agent ls` says "over the local socket").
+
+Why no new version (rule 5): an engine of this version that ignores the word decides every step the same way (a
+`decided_via` is read only beside `decided_by: agent`, the origin is read as a kind and kept as a string, and an
+unknown `via` of a stop is dropped as an optional note), and an older engine that writes the run back and drops it
+leaves the newer one deciding the same way. Capability: `decisionSource` (true for format 2, false for format 1,
+whose encoder is unchanged). A run of format 1 gets no mark in its journal; the audit of the node has the line.
+A run in flight is not rewritten: its records already written stay as they are, and the ones written from now on
+over the socket carry the word. Golden fixture: `fixtures/formats/v2-local/`.
+
 ## Attachments (T-45)
 
 A step can keep files with the run (`docs/attachments.md`). Each stored version is one journal event,
@@ -301,7 +322,7 @@ in `agent_decisions`, and reads as `canceled` with the new fields taken out of i
 ## How a run was started, and who stopped its agent (manager_start_task, manager_stop_agent)
 
 `run_started` may carry `origin: {by, via, agent_instruction?, forced?}`: `by` is `person` or `agent`, `via` is `tui`,
-`web`, `cli` or `manager` (a closed list: a new path, such as Kodel Server, adds a value in its own change), `forced`
+`web`, `cli`, `manager` or `local` (the node's unix socket; a closed list: a new path, such as Kodel Server, adds a value in its own change), `forced`
 lists the warnings the start went ahead of (`full`, `blocked`, `conflict`) as the engine found them, and
 `agent_instruction` is what the agent says the person told it (at most 2000 characters, redacted like any text). The
 path that made the call sets `by` and `via`, never a tool's argument: `pipeline_start` takes no such field, and a run

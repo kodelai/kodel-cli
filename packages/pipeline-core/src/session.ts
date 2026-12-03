@@ -104,6 +104,36 @@ export const agentProblem = (agent: unknown): string | undefined => {
   return undefined;
 };
 
+/**
+ * What a session started by hand, with no run, is about (`worker.json`, the web UI's Worker mode): kept in a record
+ * of its own, never in the stored spec. `title` is already redacted by the starter.
+ */
+export interface SessionWorker {
+  task?: string;
+  title: string;
+  branch: string;
+  shared: boolean;
+}
+
+/** Why a `worker` is refused, or `undefined`. */
+export const workerProblem = (worker: unknown): string | undefined => {
+  if (typeof worker !== "object" || worker === null || Array.isArray(worker)) {
+    return "worker is not an object";
+  }
+  const { task, title, branch, shared, ...rest } = worker as Record<string, unknown>;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) return `worker.${unknown} is not known`;
+  if (task !== undefined && (typeof task !== "string" || task === "" || task.length > 100)) {
+    return "worker.task is not valid";
+  }
+  if (typeof title !== "string" || title.length > 200) return "worker.title is not valid";
+  if (typeof branch !== "string" || branch === "" || branch.length > 300) {
+    return "worker.branch is not valid";
+  }
+  if (typeof shared !== "boolean") return "worker.shared is not a boolean";
+  return undefined;
+};
+
 /** How an engine of an sdk session may act without asking (D-1): what it still asks is refused by the holder. */
 export type SdkPermissions = "dontAsk" | "auto";
 
@@ -126,14 +156,17 @@ export interface SessionSdk {
    * agent of a person's decision. Absent: nobody is told.
    */
   wake?: { argv: string[]; env: Record<string, string> };
+  /**
+   * The prompt is the words of a person (a session started by hand): the holder shows it in the feed as the
+   * person's message and begins the turn as theirs. An input of the holder, never stored.
+   */
+  person_first?: boolean;
 }
 
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
-  const { engine, permissions, model, prompt, session, resume, wake, ...rest } = sdk as Record<
-    string,
-    unknown
-  >;
+  const { engine, permissions, model, prompt, session, resume, wake, person_first, ...rest } =
+    sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `sdk.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -144,6 +177,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     return "sdk.model is not valid";
   }
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
+  if (person_first !== undefined && typeof person_first !== "boolean") {
+    return "sdk.person_first is not a boolean";
+  }
   for (const [key, id] of [
     ["session", session],
     ["resume", resume],
@@ -193,6 +229,8 @@ export interface SessionSpec {
   agent?: SessionAgent;
   /** Who started the session, as a kind; kept at the top level of `session.json` (`startedBy`), never in the stored spec. */
   startedBy?: Started;
+  /** A session a person started by hand, with no run: kept in a record of its own (`worker.json`), never in the stored spec. */
+  worker?: SessionWorker;
   /** Only with `mode: sdk`, and needed by it. Never stored. */
   sdk?: SessionSdk;
 }
@@ -235,6 +273,10 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
   if (spec.startedBy !== undefined && !isStarted(spec.startedBy)) return "startedBy is not valid";
   if (spec.agent !== undefined) {
     const problem = agentProblem(spec.agent);
+    if (problem !== undefined) return problem;
+  }
+  if (spec.worker !== undefined) {
+    const problem = workerProblem(spec.worker);
     if (problem !== undefined) return problem;
   }
   if (spec.mode !== undefined && !SESSION_MODES.includes(spec.mode)) return "mode is not valid";
@@ -284,11 +326,11 @@ export type KilledReason = "stopped" | "timeout" | "start_late" | "rules_unknown
  */
 export type StopAsker = "person" | "finish";
 /**
- * A note on a person's stop: it came through a manager's server (`manager`) or the web page (`web`). Decides
- * nothing; a reader that does not know it reads the person's stop.
+ * A note on a person's stop: it came through a manager's server (`manager`), the web page (`web`) or the node's
+ * local socket (`local`). Decides nothing; a reader that does not know it reads the person's stop.
  */
-export type StopVia = "manager" | "web";
-export const STOP_VIAS: readonly StopVia[] = ["manager", "web"];
+export type StopVia = "manager" | "web" | "local";
+export const STOP_VIAS: readonly StopVia[] = ["manager", "web", "local"];
 /** The `by` of a stop record, per asker. `stop` is what every record said before the askers were told apart. */
 export const STOP_BY: Readonly<Record<StopAsker, string>> = { person: "stop", finish: "finish" };
 export const stopAskerOf = (by: string): StopAsker => (by === STOP_BY.finish ? "finish" : "person");
@@ -545,6 +587,8 @@ export interface SessionListEntry {
   cwd?: string;
   /** The session's `agent` record, when it has one (an older session has none). Never a prompt or an argv. */
   agent?: SessionAgent & { source?: "chosen" | "observed" };
+  /** The session's `worker` record: a session a person started by hand, with no run. Absent for every other session. */
+  worker?: SessionWorker;
   /** The entry could not be read (`CANNOT_READ`), was written by a newer kodel (`NEWER_FORMAT`) or by another machine (`FOREIGN`); its status is not real. */
   problem?: "CANNOT_READ" | "NEWER_FORMAT" | "FOREIGN";
 }

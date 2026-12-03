@@ -7,9 +7,26 @@
  * health check and the pairing itself answer without one. A write must come from a page of this very
  * server (`Origin`), as JSON, so another site cannot make a browser send it. Every project is answered
  * with its own API and its own redaction.
+ *
+ * The node's unix socket (`<state base>/run/node.sock`) is the other way in: a request that the server of that
+ * socket marks `local` passes as the device `local`, with no cookie and no `Origin` (a write still has to be JSON).
+ * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
+ * never local, and the marker is set by the server alone, never read from a header.
+ *
+ * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, adding and removing a
+ * project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
+ * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
+ * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
+import { createHash } from "node:crypto";
 import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
-import { type ForcedWarning, KodelError, redactText } from "@kodel-ai/pipeline-core";
+import {
+  type DecidedVia,
+  type ForcedWarning,
+  KodelError,
+  redactText,
+} from "@kodel-ai/pipeline-core";
+import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
@@ -26,6 +43,8 @@ import type {
   Session,
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
+import { LOOPBACK } from "./address";
+import type { AdminFailure, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -38,7 +57,16 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, type RouteKey, routeKey, SCOPE, STREAM_ROUTES } from "./scope";
+import {
+  isMcpRoute,
+  LOCAL_ONLY_ROUTES,
+  matchRoute,
+  type RouteKey,
+  routeKey,
+  SCOPE,
+  STREAM_ROUTES,
+} from "./scope";
+import type { WorkerSessions } from "./workers";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 
@@ -51,6 +79,19 @@ const PAIR_WINDOW_MS = 60_000;
 /** The largest body a request may carry. */
 export const MAX_BODY = 64 * 1024;
 
+/** The one device of the unix socket: not in the store, never paired, never listed, and the same for every client of it. */
+export const LOCAL_DEVICE: Device = Object.freeze({ id: "local", name: "local", createdAt: 0 });
+/** Compared by identity: the id of a paired device is made by the store and can never be this object. */
+export const isLocal = (device: Device): boolean => device === LOCAL_DEVICE;
+
+/** Who a line of the audit names: the local socket, or a device with its id (and name where the line has always had it). */
+const whoOf = (device: Device, named = false): string =>
+  isLocal(device)
+    ? "local"
+    : named
+      ? `device ${device.id} "${device.name}"`
+      : `device ${device.id}`;
+
 export interface WebRequest {
   method: string;
   /** The path, without the query. */
@@ -58,8 +99,12 @@ export interface WebRequest {
   query: URLSearchParams;
   headers: Record<string, string | undefined>;
   body?: string;
-  /** The peer's address, as the socket has it. */
+  /** The peer's address, as the socket has it; empty on the unix socket. */
   ip: string;
+  /** The raw TCP peer (`req.socket.remoteAddress`), never a forwarded one; absent on the unix socket. */
+  peer?: string;
+  /** Set by the server of the node's unix socket and by nothing else: no cookie and no `Origin` are asked. */
+  local?: true;
 }
 
 export interface WebResponse {
@@ -89,13 +134,13 @@ export interface WebApi {
   addTaskComment?(key: string, text: string): Promise<void>;
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
-  cancel?(runId: string, reason: string): Promise<WebCancelOutcome>;
+  cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
   /**
    * Start a task by request, as the terminal's `s` does. Absent in the demo, on Windows and when tasks
    * are off: that is all the page's button depends on (the keys of `decisions.agent` are for agents).
    */
   startTask?: {
-    check(key: string): Promise<ManualCheck>;
+    check(key: string, via?: WebVia): Promise<ManualCheck>;
     /** `force` is the warnings the person was shown, never more. */
     start(input: {
       key: string;
@@ -103,10 +148,12 @@ export interface WebApi {
       /** The engine the person chose among those the check offered; absent: the rule's, else the default. */
       engine?: string;
       force: ForcedWarning[];
+      /** The door the start came through: the page (default) or the node's local socket. */
+      via?: WebVia;
     }): Promise<ManualStartResult>;
   };
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
-  stopAgent?(runId: string): Promise<ManualStopResult>;
+  stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
   /**
    * The agent of a run driven over its engine's protocol (`worker: sdk`): its session, and its stream (served by
    * `server.ts`, not here). Absent where the server reads no agent (the demo, Windows).
@@ -116,7 +163,15 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
+   * the demo, on Windows and where the server starts nothing.
+   */
+  workers?: WorkerSessions;
 }
+
+/** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
+export type WebVia = "web" | "local";
 
 /** What a cancel answers: the command's answer, or why it was refused, with its error code. */
 export type WebCancelOutcome = CancelAnswer | { ok: false; code: string; message: string };
@@ -139,6 +194,10 @@ export interface HandlerOptions {
   /** One line about what a device did (paired, decided, commented), with the project it did it in. */
   audit(line: string, project?: string): void;
   clock?: () => number;
+  /** The person's commands about the projects of this machine; absent (the demo) those routes are not found. */
+  admin?: NodeAdmin;
+  /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
+  remoteUrl?: boolean;
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -242,8 +301,30 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+const startWorkerBody = z.object({
+  text: z.string().max(AGENT_TEXT_LIMIT),
+  task: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/)
+    .optional(),
+  engine: z.string().min(1).max(100).optional(),
+  branch: z.enum(["same", "own"]).optional(),
+  flow: z.number().int().min(1).optional(),
+  request_id: z.string().min(1).max(64).optional(),
+});
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
+
+const folderBody = z.object({ path: z.string() }).strict();
+const addBody = z
+  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
+  .strict();
+const serveBody = z.object({ on: z.boolean() }).strict();
+/** Only the keys the window may change (TASK-WAMV adds to them), and at least one. */
+const settingsBody = z
+  .object({ tasks: z.boolean().optional() })
+  .strict()
+  .refine((b) => Object.keys(b).length > 0);
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -296,6 +377,49 @@ function parse<T>(schema: z.ZodType<T>, body: string | undefined): T | undefined
   } catch {
     return undefined;
   }
+}
+
+/** Whether a JSON text names one key twice in one object, which `JSON.parse` takes silently (the last one wins). */
+export function repeatsAKey(text: string): boolean {
+  const keys: (Set<string> | undefined)[] = [];
+  let atKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      const seen = keys.at(-1);
+      if (atKey && seen !== undefined) {
+        let key: string;
+        try {
+          key = JSON.parse(text.slice(i, end + 1)) as string;
+        } catch {
+          return true;
+        }
+        if (seen.has(key)) return true;
+        seen.add(key);
+        atKey = false;
+      }
+      i = end;
+    } else if (c === "{") {
+      keys.push(new Set());
+      atKey = true;
+    } else if (c === "[") {
+      keys.push(undefined);
+      atKey = false;
+    } else if (c === "}" || c === "]") {
+      keys.pop();
+    } else if (c === ",") {
+      atKey = keys.at(-1) !== undefined;
+    }
+  }
+  return false;
+}
+
+/** A body of a person's command: also refused when it names a key twice, so what is read is what was sent. */
+function parseStrict<T>(schema: z.ZodType<T>, body: string | undefined): T | undefined {
+  const found = parse(schema, body);
+  return found === undefined || repeatsAKey(body ?? "") ? undefined : found;
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -409,8 +533,21 @@ function projectRoutes(
         engines?: string[];
         at: number;
       }
-    | { kind: "stop"; device: string; runId: string; at: number };
+    | { kind: "stop"; device: string; runId: string; at: number }
+    | {
+        /** The settings of a session started by hand that the person was shown: only that very block is started. */
+        kind: "worker";
+        device: string;
+        hash: string;
+        fingerprint: string;
+        at: number;
+      };
   const actions = new Map<number, Action>();
+  /** The starts of sessions by hand that a `request_id` names, for ten minutes: a repeat gets the same answer. */
+  const requested = new Map<
+    string,
+    { hash: string; at: number; answer: Promise<{ response: WebResponse; started: boolean }> }
+  >();
   let nextFlow = 1;
   const remember = (flow: number, action: Action) => {
     actions.set(flow, action);
@@ -431,7 +568,118 @@ function projectRoutes(
   const redactStop = (r: ManualStopResult): ManualStopResult =>
     r.status === "stopped" ? { ...r, note: redact(r.note) } : { ...r, reason: redact(r.reason) };
 
+  const startWorker = async (request: WebRequest, device: Device): Promise<WebResponse> => {
+    const workers = api.workers;
+    if (!workers) return fail(403, "read_only", "Sessions cannot be started here.");
+    const body = parse(startWorkerBody, request.body);
+    if (!body) {
+      return fail(
+        400,
+        "bad_request",
+        `The request is not understood (the message is at most ${AGENT_TEXT_LIMIT} characters).`,
+      );
+    }
+    if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+    const input = {
+      text: body.text,
+      ...(body.task === undefined ? {} : { task: body.task }),
+      ...(body.engine === undefined ? {} : { engine: body.engine }),
+      branch: body.branch ?? ("own" as const),
+    };
+    // What was asked for, without the `flow` that confirms it and the id that repeats it.
+    const hash = createHash("sha256")
+      .update(JSON.stringify([input.text, input.task ?? null, input.engine ?? null, input.branch]))
+      .digest("hex");
+    const stale = () =>
+      fail(409, "flow_stale", "Nothing was asked for this start, or it is too old; look again.");
+
+    const attempt = async (): Promise<{ response: WebResponse; started: boolean }> => {
+      const checked = await workers.check(input);
+      if (!checked.ok) {
+        const status =
+          checked.code === "bad_request" ? 400 : checked.code === "not_found" ? 404 : 409;
+        return { response: fail(status, checked.code, redact(checked.message)), started: false };
+      }
+      const confirm = (): { response: WebResponse; started: boolean } => {
+        const flow = nextFlow++;
+        remember(flow, {
+          kind: "worker",
+          device: device.id,
+          hash,
+          fingerprint: checked.fingerprint,
+          at: clock(),
+        });
+        return {
+          response: json(200, {
+            ok: true,
+            step: "confirm",
+            flow,
+            diffs: redactAll(checked.diffs, redact),
+          }),
+          started: false,
+        };
+      };
+      if (body.flow !== undefined) {
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (
+          asked?.kind !== "worker" ||
+          asked.device !== device.id ||
+          asked.hash !== hash ||
+          clock() - asked.at > 30 * 60_000
+        ) {
+          return { response: stale(), started: false };
+        }
+        // The settings changed since they were shown: what was shown is not what would start.
+        if (asked.fingerprint !== checked.fingerprint) return confirm();
+      } else if (checked.diffs.length > 0) {
+        return confirm();
+      }
+      const result = await workers.start(input, checked);
+      if (!result.ok) {
+        audit(`device ${device.id} tried to start a session by hand: refused (${result.code})`);
+        const status = result.code === "not_found" ? 404 : 409;
+        return { response: fail(status, result.code, redact(result.message)), started: false };
+      }
+      // The words stay out of the log: who, which session, for which task, and how long.
+      audit(
+        `device ${device.id} started the session ${result.worker.name}${input.task === undefined ? "" : ` for task ${input.task}`} (${input.text.length} characters)`,
+      );
+      return {
+        response: json(200, { ok: true, worker: redactAll(result.worker, redact) }),
+        started: true,
+      };
+    };
+
+    if (body.request_id === undefined) return (await attempt()).response;
+    const key = `${device.id}\u0000${body.request_id}`;
+    const now = clock();
+    for (const [k, v] of requested) if (now - v.at > 10 * 60_000) requested.delete(k);
+    const prior = requested.get(key);
+    if (prior !== undefined) {
+      if (prior.hash !== hash) {
+        return fail(409, "request_id_reused", "This request id was used with another request.");
+      }
+      return (await prior.answer).response;
+    }
+    // Registered before anything is awaited: a repeat that comes while the start goes joins it.
+    const answer = attempt();
+    requested.set(key, { hash, at: now, answer });
+    try {
+      const done = await answer;
+      // A confirmation and a failed start do not take the id: the person may ask again.
+      if (!done.started) requested.delete(key);
+      return done.response;
+    } catch (error) {
+      requested.delete(key);
+      throw error;
+    }
+  };
+
   const tasksOff = () => fail(404, "tasks_off", "This server reads no tasks.");
+
+  /** The door a person's action came through, for the history that keeps it. */
+  const doorOf = (device: Device): WebVia => (isLocal(device) ? "local" : "web");
 
   const startTask = async (request: WebRequest, device: Device, key: string) => {
     const start = api.startTask;
@@ -440,7 +688,7 @@ function projectRoutes(
     if (!body) return fail(400, "bad_request", "The request is not understood.");
     try {
       if (body.flow === undefined) {
-        const checked = await start.check(key);
+        const checked = await start.check(key, doorOf(device));
         if (!checked.ok) {
           return json(200, { ok: true, step: "done", result: redactStart(checked.result) });
         }
@@ -477,11 +725,12 @@ function projectRoutes(
         ...(body.pipeline === undefined ? {} : { pipeline: body.pipeline }),
         ...(body.engine === undefined ? {} : { engine: body.engine }),
         force: asked.warnings,
+        via: doorOf(device),
       });
       audit(
         result.status === "started"
-          ? `device ${device.id} started ${key} (run ${result.run_id})`
-          : `device ${device.id} tried to start ${key}: refused (${result.why})`,
+          ? `${whoOf(device)} started ${key} (run ${result.run_id})`
+          : `${whoOf(device)} tried to start ${key}: refused (${result.why})`,
       );
       return json(200, { ok: true, step: "done", result: redactStart(result) });
     } catch (error) {
@@ -498,6 +747,7 @@ function projectRoutes(
   return async (key, request, device, params) => {
     const runId = params.run ?? "";
     const taskKey = params.key ?? "";
+    const wid = params.wid ?? "";
     switch (key) {
       case "GET /v1/projects/{id}/me":
         return json(200, {
@@ -515,6 +765,7 @@ function projectRoutes(
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
+          canWorkers: api.workers !== undefined,
         });
       case "GET /v1/projects/{id}/runs": {
         const loaded = await api.sessions();
@@ -542,7 +793,7 @@ function projectRoutes(
           ...(body.priority === undefined ? {} : { priority: body.priority }),
           ...(parent === "" ? {} : { parent }),
         });
-        audit(`device ${device.id} created task ${made.key}`);
+        audit(`${whoOf(device)} created task ${made.key}`);
         return json(200, { ok: true, key: made.key });
       }
       case "GET /v1/projects/{id}/tasks/{key}":
@@ -562,7 +813,7 @@ function projectRoutes(
         const text = cleanText(body.text).trim();
         if (text === "") return fail(400, "bad_request", "The comment is empty.");
         await api.addTaskComment(taskKey, text);
-        audit(`device ${device.id} commented on task ${taskKey}`);
+        audit(`${whoOf(device)} commented on task ${taskKey}`);
         return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/runs/{run}": {
@@ -593,7 +844,7 @@ function projectRoutes(
           }));
           const thread = await api.ask(runId, question, refs);
           audit(
-            `device ${device.id} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
+            `${whoOf(device)} asked about ${runId} (${question.length} chars, ${refs.length} places)`,
           );
           return json(200, { ok: true, thread: redactAll(thread, redact) });
         } catch (error) {
@@ -617,7 +868,7 @@ function projectRoutes(
           location: body.location,
           description: body.description,
         });
-        audit(`device ${device.id} commented on ${runId} ${body.node}#${body.attempt}`);
+        audit(`${whoOf(device)} commented on ${runId} ${body.node}#${body.attempt}`);
         return json(200, { ok: true });
       }
       case "DELETE /v1/projects/{id}/runs/{run}/comments": {
@@ -625,7 +876,7 @@ function projectRoutes(
         const body = parse(deleteCommentBody, request.body);
         if (!body) return fail(400, "bad_request", "Which comment?");
         await api.deleteComment(runId, body.node, body.attempt, body.index);
-        audit(`device ${device.id} removed a comment on ${runId} ${body.node}#${body.attempt}`);
+        audit(`${whoOf(device)} removed a comment on ${runId} ${body.node}#${body.attempt}`);
         return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/decisions/check": {
@@ -638,6 +889,7 @@ function projectRoutes(
           ref: body.ref as DecisionRef,
           decision: body.decision,
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
+          ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
         if (result.ok) {
@@ -658,7 +910,7 @@ function projectRoutes(
         const outcome = await api.decide(runId, checked.request);
         const { decision, ref } = checked.request;
         audit(
-          `device ${device.id} "${device.name}": ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+          `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
         return json(200, { ok: true, outcome: redactAll(outcome, redact) });
       }
@@ -677,11 +929,11 @@ function projectRoutes(
         if (asked?.kind !== "stop" || asked.device !== device.id || asked.runId !== runId) {
           return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
         }
-        const result = await stop(runId);
+        const result = await stop(runId, doorOf(device));
         audit(
           result.status === "stopped"
-            ? `device ${device.id} stopped the agent of ${runId}`
-            : `device ${device.id} tried to stop the agent of ${runId}: refused (${result.why})`,
+            ? `${whoOf(device)} stopped the agent of ${runId}`
+            : `${whoOf(device)} tried to stop the agent of ${runId}: refused (${result.why})`,
         );
         return json(200, { ok: true, step: "done", result: redactStop(result) });
       }
@@ -696,7 +948,7 @@ function projectRoutes(
         if (!interrupt) return fail(403, "read_only", "The agent cannot be interrupted here.");
         const done = await interrupt(runId);
         if (!done.ok) return fail(409, "not_running", redact(done.reason));
-        audit(`device ${device.id} interrupted the agent of ${runId}`);
+        audit(`${whoOf(device)} interrupted the agent of ${runId}`);
         return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/agent/send": {
@@ -715,9 +967,63 @@ function projectRoutes(
         if (!done.ok) return fail(409, "not_running", redact(done.reason));
         // The words stay out of the log: only who, to which run, and how long.
         audit(
-          `device ${device.id} sent a message to the agent of ${runId} (${body.text.length} characters)`,
+          `${whoOf(device)} sent a message to the agent of ${runId} (${body.text.length} characters)`,
         );
         return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/workers": {
+        if (!api.workers) return fail(403, "read_only", "Sessions cannot be listed here.");
+        return json(200, { ok: true, workers: redactAll(await api.workers.list(), redact) });
+      }
+      case "POST /v1/projects/{id}/workers":
+        return await startWorker(request, device);
+      case "GET /v1/projects/{id}/workers/{wid}": {
+        const found = api.workers ? await api.workers.get(wid) : undefined;
+        return found
+          ? json(200, { ok: true, worker: redactAll(found, redact) })
+          : fail(404, "not_found", "There is no such session.");
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/send": {
+        if (!api.workers) return fail(403, "read_only", "Messages cannot be sent here.");
+        const body = parse(agentSendBody, request.body);
+        if (!body) {
+          return fail(
+            400,
+            "bad_request",
+            `The message is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
+          );
+        }
+        if (body.text.trim() === "") return fail(400, "bad_request", "The message is empty.");
+        const done = await api.workers.send(wid, body.text);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(
+          `device ${device.id} sent a message to the session ${wid} (${body.text.length} characters)`,
+        );
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/interrupt": {
+        if (!api.workers) return fail(403, "read_only", "The session cannot be interrupted here.");
+        const done = await api.workers.interrupt(wid);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} interrupted the session ${wid}`);
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/stop": {
+        if (!api.workers) return fail(403, "read_only", "The session cannot be stopped here.");
+        const done = await api.workers.stop(wid);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} stopped the session ${wid}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/engines": {
+        if (!api.workers) return fail(403, "read_only", "Sessions cannot be started here.");
+        const found = await api.workers.engines();
+        return found.ok
+          ? json(200, { ok: true, engines: found.engines })
+          : fail(409, "refused", redact(found.reason));
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/check": {
         if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
@@ -761,9 +1067,13 @@ function projectRoutes(
         ) {
           return fail(409, "not_checked", "Nothing was checked for this cancel; start again.");
         }
-        const outcome = await api.cancel(runId, checked.reason);
+        const outcome = await api.cancel(
+          runId,
+          checked.reason,
+          isLocal(device) ? "local" : undefined,
+        );
         audit(
-          `device ${device.id} "${device.name}": cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
+          `${whoOf(device, true)}: cancel ${runId} (reason: ${cleanLine(redact(checked.reason))}): ${outcome.ok ? (outcome.noop ? "already canceled" : "written") : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
         if (!outcome.ok) return fail(409, outcome.code, redact(outcome.message));
         return json(200, {
@@ -813,14 +1123,45 @@ export interface Handler {
    */
   gate(request: WebRequest): Promise<Gate>;
   /** The device a request comes from, or nothing: what the event stream checks too. */
-  authenticate(headers: WebRequest["headers"]): Promise<Device | undefined>;
+  authenticate(headers: WebRequest["headers"], local?: boolean): Promise<Device | undefined>;
   /** Drops what a project's routes keep (checks asked for): its runtime was rebuilt or removed. */
   forget(projectId: string): void;
 }
 
+const LOCAL_NO_TOKEN =
+  "A token is not taken on the local socket; it opens the MCP endpoint of the node's address.";
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
   "A token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
+const LOCAL_ONLY =
+  "Projects of this machine are changed only from this machine: by the desktop app or the page opened at its own address (docs/web.md)";
+const NO_ADMIN = "This node does not change its projects.";
+const NO_PROJECT = "No project is registered under this id.";
+
+/** The headers a proxy adds: a call that carries one came through it, whatever its peer. */
+const FORWARDING = new Set(["x-forwarded-for", "forwarded", "x-real-ip", "via"]);
+
+/** A project id as an audit line may name it: only one that is an id, never what a caller made up. */
+const auditId = (id: string | undefined) =>
+  id !== undefined && PROJECT_ID_PATTERN.test(id) ? id : "<invalid>";
+
+/** What a call of a person's command was about, for the line of its refusal. */
+function whatOf(key: RouteKey, id: string | undefined): string {
+  switch (key) {
+    case "GET /v1/engines":
+      return "list engines";
+    case "POST /v1/projects/check":
+      return "check a folder";
+    case "POST /v1/projects":
+      return "add a project";
+    case "DELETE /v1/projects/{id}":
+      return `remove project ${auditId(id)}`;
+    case "POST /v1/projects/{id}/serve":
+      return `turn serve for ${auditId(id)}`;
+    default:
+      return `set tasks for ${auditId(id)}`;
+  }
+}
 
 export function createHandler(options: HandlerOptions): Handler {
   const { source, devices, assets } = options;
@@ -829,8 +1170,54 @@ export function createHandler(options: HandlerOptions): Handler {
   let failuresAll = { count: 0, until: 0 };
   const routes = new Map<string, { api: WebApi; run: ProjectRoute }>();
 
-  const authenticate = (headers: WebRequest["headers"]) =>
-    devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
+  const authenticate = (headers: WebRequest["headers"], local?: boolean) =>
+    local === true
+      ? Promise.resolve(LOCAL_DEVICE)
+      : devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
+
+  /** D-2: the socket; or TCP from the loopback, forwarded by no proxy, to a node not opened from outside. */
+  const isLocalCall = (request: WebRequest): boolean =>
+    request.local === true ||
+    (options.remoteUrl !== true &&
+      LOOPBACK.has(request.peer ?? "") &&
+      !Object.entries(request.headers).some(
+        ([name, value]) => value !== undefined && FORWARDING.has(name.toLowerCase()),
+      ));
+
+  /** Who a line of a person's command names: the socket, or a device and whether it called from this machine. */
+  const callerOf = (device: Device, request: WebRequest) =>
+    isLocal(device)
+      ? "local"
+      : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
+
+  /**
+   * A person's command, once the device is known: refused to a call from elsewhere before anything is looked up,
+   * so a remote device learns nothing of the registry; then the project, by the registry and not by the runtimes,
+   * so a project the node has not opened (or cannot) is still removed, served or set.
+   */
+  const localOnly = async (
+    request: WebRequest,
+    key: RouteKey,
+    params: Record<string, string>,
+    device: Device,
+  ): Promise<Gate> => {
+    const admin = options.admin;
+    if (!admin) return { ok: false, response: fail(404, "not_found", NO_ADMIN) };
+    const refused = (status: number, code: string, message: string): Gate => {
+      options.audit(
+        `${callerOf(device, request)} was refused: ${code} (${whatOf(key, params.id)})`,
+      );
+      return { ok: false, response: fail(status, code, redactText(message)) };
+    };
+    if (!isLocalCall(request)) return refused(403, "local_only", LOCAL_ONLY);
+    if (params.id !== undefined) {
+      if (!PROJECT_ID_PATTERN.test(params.id)) return refused(404, "unknown_project", NO_PROJECT);
+      const known = await admin.has(params.id);
+      if (!known.ok) return refused(known.status, known.code, known.message);
+      if (!known.known) return refused(404, "unknown_project", NO_PROJECT);
+    }
+    return { ok: true, key, params, device };
+  };
 
   /** A write from a page of another site, or not as JSON, is refused before anything is read. */
   const sameOrigin = (request: WebRequest): boolean =>
@@ -962,27 +1349,42 @@ export function createHandler(options: HandlerOptions): Handler {
       return { ok: false, response: respond(404, "text/plain; charset=utf-8", "not found\n") };
     }
     const { route, key, params } = match;
-    if (route.auth === "token") return { ok: true, key, params };
+    const local = request.local === true;
+    if (route.auth === "token") {
+      // The socket takes no token: whoever is there is the person, and a person has no use for the manager's endpoint.
+      return local
+        ? { ok: false, response: fail(401, "not_paired", LOCAL_NO_TOKEN) }
+        : { ok: true, key, params };
+    }
+    // Pairing is for a device that comes from outside: nothing on the socket needs it, and its counter is the network's.
+    if (local && key === "POST /v1/pair") {
+      return { ok: false, response: fail(404, "not_found", "No such thing.") };
+    }
     const isStatic = route.auth === "none" && key !== "POST /v1/pair";
     if (isStatic) return { ok: true, key, params };
     // A token is for the MCP endpoint only: carried anywhere else it opens nothing.
-    if (/^Bearer\s/i.test(request.headers.authorization ?? "")) {
+    if (!local && /^Bearer\s/i.test(request.headers.authorization ?? "")) {
       return { ok: false, response: fail(401, "not_paired", TOKEN_IS_NO_DEVICE) };
     }
     if (route.method !== "GET") {
-      if (!sameOrigin(request)) {
+      if (!local && !sameOrigin(request)) {
         return {
           ok: false,
           response: fail(403, "foreign_origin", "Requests from other sites are refused."),
         };
       }
-      if (!(request.headers["content-type"] ?? "").startsWith("application/json")) {
+      // A project is removed by its address alone: that call has no body to be JSON.
+      if (
+        key !== "DELETE /v1/projects/{id}" &&
+        !(request.headers["content-type"] ?? "").startsWith("application/json")
+      ) {
         return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
       }
     }
     if (route.auth === "none") return { ok: true, key, params };
-    const device = await authenticate(request.headers);
+    const device = await authenticate(request.headers, local);
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
+    if (LOCAL_ONLY_ROUTES.has(key)) return await localOnly(request, key, params, device);
     if (params.id === undefined) return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -998,6 +1400,97 @@ export function createHandler(options: HandlerOptions): Handler {
       device,
       project: { id: params.id, api: found.api, redact: found.redact },
     };
+  };
+
+  /** A person's command, past `localOnly`: the admin does it, the answer and its line say what was done. */
+  const command = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const admin = options.admin;
+    if (!admin) return fail(404, "not_found", NO_ADMIN);
+    const who = callerOf(device, request);
+    const id = params.id ?? "";
+    const what = whatOf(key, params.id);
+    const done = (line: string, value: Record<string, unknown>) => {
+      options.audit(`${who} ${line}`);
+      return json(200, { ok: true, ...redactAll(value, (t) => redactText(t)) });
+    };
+    const refused = (failure: AdminFailure) => {
+      options.audit(`${who} was refused: ${failure.code} (${what})`);
+      return fail(failure.status, failure.code, redactText(failure.message));
+    };
+    const bad = () =>
+      refused({
+        ok: false,
+        status: 400,
+        code: "bad_request",
+        message: "The request is not understood.",
+      });
+    try {
+      switch (key) {
+        case "GET /v1/engines": {
+          const r = await admin.engines();
+          return r.ok ? done("listed engines", { engines: r.engines }) : refused(r);
+        }
+        case "POST /v1/projects/check": {
+          const body = parseStrict(folderBody, request.body);
+          if (!body) return bad();
+          const r = await admin.check(body.path);
+          return r.ok ? done("checked a folder", { check: r.check }) : refused(r);
+        }
+        case "POST /v1/projects": {
+          const body = parseStrict(addBody, request.body);
+          if (!body) return bad();
+          const r = await admin.add({
+            path: body.path,
+            ...(body.serve === undefined ? {} : { serve: body.serve }),
+            ...(body.id === undefined ? {} : { id: body.id }),
+          });
+          if (!r.ok) return refused(r);
+          const prepared = [r.init.git ? "git" : "", r.init.kodel ? "config" : ""].filter(
+            (p) => p !== "",
+          );
+          return done(
+            `added project ${auditId(r.project.id)}${body.serve === true ? " with serve on" : ""}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
+            { project: r.project, init: r.init },
+          );
+        }
+        case "DELETE /v1/projects/{id}": {
+          const r = await admin.remove(id);
+          return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
+        }
+        case "POST /v1/projects/{id}/serve": {
+          const body = parseStrict(serveBody, request.body);
+          if (!body) return bad();
+          const r = await admin.serve(id, body.on);
+          return r.ok
+            ? done(`turned serve ${body.on ? "on" : "off"} for ${auditId(id)}`, {
+                project: r.project,
+              })
+            : refused(r);
+        }
+        case "POST /v1/projects/{id}/settings": {
+          const body = parseStrict(settingsBody, request.body);
+          if (body?.tasks === undefined) return bad();
+          const r = await admin.settings(id, { tasks: body.tasks });
+          return r.ok
+            ? done(`set tasks ${body.tasks ? "on" : "off"} for ${auditId(id)}`, {
+                settings: r.settings,
+                warnings: r.warnings,
+              })
+            : refused(r);
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      // Answered as any failure is (500, redacted); the line names no message, which may hold a path.
+      options.audit(`${who} was refused: failed (${what})`);
+      throw error;
+    }
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
@@ -1022,6 +1515,7 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/inbox":
           return await inbox();
       }
+      if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);

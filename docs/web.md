@@ -176,6 +176,54 @@ Every string of the stream is redacted again with the project's rules before it 
 ("Engine: as the project says" uses the engine of the matching `serve` rule, else claude); an engine that was not
 offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/engines.md`).
 
+## A session of your own: the Worker mode (`worker: sdk`)
+
+A person can start a coding agent by hand, with no run, no pipeline and no gate: the page's **Worker** mode. It asks for a
+first message and, as it likes, a task, an engine and a branch (`same` or `own`); the agent works in a worktree and the page
+shows its stream, takes messages, interrupts a turn and stops it, as for the agent of a run. The session is the record
+`kx-<wid>` of `kodel agent ls` (`<wid>` is `w` and eight characters of `[0-9a-z]`, also the branch `kodel/<wid>` and the
+folder of its worktree), and it holds no place of the daemon: `serve.max_runs` and `serve.max_workers` count runs only, and
+the daemon neither starts nor wakes it. There is no ceiling on how many a person has alive.
+
+- **Which worktree.** With a task and `same`, the session works in the worktree of the task's one open run (even while
+  that run's own agent works: nothing here forbids it, and the two share files); two open runs refuse (`409
+  run_ambiguous`). With no task, with `own`, with no open run or when the run works in the project root, it gets a branch
+  and a worktree of its own, `kodel/<wid>`, from the same commit a run starts from. A project with no worktrees
+  (`worktree.mode: off`, or no git) refuses (`409 no_worktree`). A worktree the session made stays after it ends:
+  `kodel agent stop|rm` name its path, and say so when an open run works in it; `kodel agent prune` leaves the record of a
+  session that has a worktree of its own while the folder is there (the record is what points at it); a person removes
+  the folder (`git worktree remove`). Stopping, `rm` and `prune` never remove the worktree of a run.
+- **Its tools.** The agent has what the worker role has (`docs/mcp-roles.md`) and the deny rules of its engine, as every
+  background agent: no tool decides for the person, and `kodel gate`, `ack`, `seal` and the other commands of a person
+  refuse inside its session. It may call `pipeline_start`; a run it starts is not watched by it (nobody wakes the session
+  after a gate). It is never woken: it has no run to watch. A request of the engine for a permission it was not given is
+  refused (as for every `worker: sdk` agent), so it cannot ask the person at the page yet. A session lives 7 days at most.
+- **The engine's settings.** They come from the working copy of `.kodel/config.yaml` (`worker: sdk` for the engine), not
+  only as committed. When the block of the chosen engine is not the committed one (it differs, git does not track the
+  file, the committed one cannot be read), `POST /workers` answers `step: "confirm"` with what differs, key by key as
+  `kodel agent start` prints it (the value of `env` is never shown), and starts only when the same request comes back with
+  the `flow`. The agent starts with exactly the block that was compared; if the file changed in between, the page is asked
+  again. A working copy that does not load is a refusal. The daemon, the TUI's `s` and the Start button of a task still
+  take the block only as committed.
+- **A repeat.** A `request_id` (at most 64 characters) makes a repeat of a request return the same session, also while it
+  starts; the same id with another request is `409 request_id_reused`. A confirmation step and a failed start do not take
+  the id. It is kept in memory for ten minutes: after the node restarts a repeat starts another session.
+
+| Route (a paired device only) | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/workers` | `{"ok":true,"workers":[WorkerView]}`: the live sessions, then the last twenty that ended |
+| `POST /v1/projects/<project>/workers` `{text, task?, engine?, branch?, flow?, request_id?}` | `{"ok":true,"worker":WorkerView}`, or `{"ok":true,"step":"confirm","flow","diffs":[EngineDiff]}`; `400 bad_request`; `404 not_found` (the task); `409 run_ambiguous`, `no_worktree`, `refused`, `flow_stale`, `request_id_reused`; `403 read_only` |
+| `GET /v1/projects/<project>/workers/<wid>` | `{"ok":true,"worker"}`; `404 not_found` for an unknown one and for a session of a run |
+| `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
+| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` |
+| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
+
+`WorkerView` is the agent's view (`id` is the record, `name` is `kx-<wid>`) with `wid`, `task`, `title` (the first line of
+the first message, redacted, 80 characters), `branch` (read at the start and kept in the record), `shared`, `started_at`
+and `last_at`. `/v1/events` sends `event: workers` with `{"project","workers"}` when the list or the state of a session
+changes, not when an agent prints. The log keeps who started, stopped or wrote to which session and how long the message
+was, never the words. **A message to the agent is a way to run commands on this machine**, as for the agent of a run.
+
 ## Asking the agent about a run
 
 Off by default. Started with
@@ -271,13 +319,100 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
-`event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+`event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
+agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
-cannot be served is the node's own words, redacted as well. No path adds or removes a project, a device or a token,
-or makes a pairing code: those are a person's commands at a terminal.
+cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
+pairing code: those are a person's commands at a terminal. A project is added, removed, switched or set up only by
+the six calls below, and only from this machine.
+
+### Projects of this machine (`local only`)
+
+The desktop app's first start walks from the node to its engines, to a project, to its settings. Six calls are for it;
+they are a person's commands like `kodel project add|rm|serve`, never an agent's (no MCP tool has them, and a token
+opens none of them). Each asks for a device like the paths above, and then for a **local call** (below): from any
+other place the answer is `403 local_only`.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/v1/engines` | which of claude, codex and opencode the node can start |
+| POST | `/v1/projects/check` | looks at a folder and says what adding it would do; changes nothing |
+| POST | `/v1/projects` | adds a project, setting up an empty folder |
+| DELETE | `/v1/projects/<project>` | takes a project out of the registry |
+| POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
+| POST | `/v1/projects/<project>/settings` | changes one setting of the project config (only the task tracker, for now) |
+
+Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
+the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
+
+- **`GET /v1/engines`** answers `{"ok":true,"engines":[{"name","found","version"?,"path"?,"problem"?}]}`, one entry for
+  each of `claude`, `codex` and `opencode`. The programs are looked for on the `PATH` of the **node** (a node started
+  from an app may see less than your terminal), each is asked for its version with a limit of 5 seconds, and
+  `problem` says in kodel's words what is wrong (`codex is not on the PATH of the node`). It does not check that
+  you are signed in to the engine, and it never reads the `engines` block of the project config. On Windows every
+  engine is `found: false` (agents do not run there).
+- **`POST /v1/projects/check`** takes `{"path"}` (an absolute path; no `~`, at most 4096 characters) and answers
+  `{"ok":true,"check":{"path","root"?,"git","kodel","tasks"?,"pipelines","registered"?,"repo_root"?,"init"?,"problem"?}}`.
+  `root` is the project root the way `kodel project add` finds it (the nearest folder above with
+  `.kodel/config.yaml` inside the repository; the folder itself when there is none), `git` says whether the folder is
+  in a repository, `repo_root` where that repository starts when it is not the folder, `tasks` whether the task
+  tracker is on in the config, `pipelines` the names (the `name:`) of the pipeline files in `.kodel/pipelines` that read, `registered` the id when the
+  project is in the registry already, and `init` what `add` would do (`git`: a `git init`; `kodel`: the basic config;
+  `storage`: `project` when `.kodel` already holds a history, so the config is written without moving it). A path
+  that cannot be used is `200` with `problem` and no `root`; no `path` is `400 bad_request`. It writes nothing:
+  not a `.git`, not a `.kodel`, not the registry. Example for an empty folder:
+  `{"ok":true,"check":{"path":"/Users/me/new-app","root":"/Users/me/new-app","git":false,"kodel":false,"pipelines":[],"init":{"git":true,"kodel":true,"storage":"home"}}}`.
+- **`POST /v1/projects`** takes `{"path","serve"?,"id"?}` and answers `{"ok":true,"project":<the project as in
+  /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
+  is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
+  window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
+  and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `local_only` 403, `registry_busy`,
+  `registry_unreadable` and `node_starting` 503. The node looks at the registry every 5 seconds, so the project is
+  `off` ("the node has not looked at it yet") and its pages answer `404 unknown_project` until the node has opened it.
+  `event: node` comes when the node lists the entry, which is before the project is open, and no second event says
+  when it is: a client asks the project's pages again until they answer.
+- **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
+  projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
+  An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
+- **`POST /v1/projects/<project>/serve`** takes `{"on"}` and answers `{"ok":true,"project":...}`. It writes the
+  registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
+  `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks": true|false}` and answers
+  `{"ok":true,"settings":{"tasks"},"warnings":[{"code","text"}]}`. It is a **single edit** of the project config,
+  and what it changes and what it wakes up is in `docs/daemon.md`, "Settings of a project". Codes: `bad_request` 400
+  (an empty body, an unknown key, a value that is not a boolean), `unknown_project` 404, `local_only` 403,
+  `config_unusable` 422 (no config to edit, a link, or a form that cannot be edited byte for byte),
+  `settings_busy` 409 (the file changed or was busy at the moment of the write: ask again) and
+  `registry_unreadable` 503. The node does not announce the change: it rebuilds the project at its next look, so a
+  client asks `GET /v1/projects/<project>/tasks` until its `tasks.status` is `ready` (it says `off` before).
+
+**A local call** is one that reaches the node by its unix socket (below), or by TCP from the machine itself: the peer
+address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), the request has none of the headers
+`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`, and the node was started without `--url`. Any other call gets
+`403 local_only` ("Projects of this machine are changed only from this machine: by the desktop app or the page opened
+at its own address"). The order of the checks is: the device (an unpaired call is `401`), then `local_only`, then the
+project, so a paired phone gets `local_only` for an id that does not exist, too.
+
+- **A paired phone may not add a project.** A device that reaches the node over the network (Tailscale, a LAN, a
+  public address) sees the projects and decides gates as before, but each of the six calls answers `403 local_only`
+  for it. The person adds a project at the machine: with the desktop app, with the page opened at `127.0.0.1`, or
+  with `kodel project add`.
+- **Where onboarding works.** Over the socket always, also on a node started with `--url`. By TCP only on a node
+  without `--url`; a node whose `--host` is one address that is not loopback takes no TCP calls from loopback, so
+  there onboarding goes by the socket alone. A reverse proxy on this machine arrives from loopback but with
+  forwarding headers, so it is refused.
+- **A known gap.** A TCP proxy that adds no forwarding header (`ssh -L`, a plain port forward) looks local to the
+  node: whoever is paired and reaches the node through it can make the six calls. A test pins this
+  (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed. The socket does
+  not depend on it; use `--url` to turn the TCP calls off, and do not forward the socket (`docs/daemon.md`).
+- Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
+  `local set tasks on for <id>`; `device <id> (this machine) ...` over TCP; `device <id> (remote) was refused:
+  local_only (<what>)`, with the call in words, for example `(list engines)`). The path is never written there.
 
 ## How the page is built
 
@@ -320,6 +455,16 @@ The client keeps the project the screen has open (`setProject`): every call but 
 accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
 come (`401` for now), and opens only the MCP endpoint.
 
+## The same API over the node's unix socket
+
+On macOS and Linux the node also listens on `<state base>/run/node.sock` (`docs/daemon.md`, "Local sign-in"). A
+client of that socket (the desktop app, a script of yours) needs no pairing and sends no cookie and no `Origin`; a
+write is still JSON. Every path of the table above that asks for a device is open on it, the answers are the same
+and `GET /v1/projects/<project>/me` names the device `local`. `POST /v1/pair` and every MCP path answer 404 and
+401 there. What a client does over it is written as `local` in the audit, and in the history of the run. Whoever
+can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The six
+calls of "Projects of this machine" are open on it, and it is the one way to them on a node started with `--url`.
+
 ## What protects it
 
 - Nothing but the page itself, its script and styles, and `/healthz` answers without a paired device;
@@ -331,7 +476,8 @@ come (`401` for now), and opens only the MCP endpoint.
   on this machine (Caddy, Tailscale Serve) the address is the one the proxy forwards (`X-Forwarded-For`),
   so one client's wrong tries do not lock the others out; that header is believed only from the loopback.
 - A write (a decision, a comment, pairing) must come from a page of this server (`Origin`) as JSON, so
-  another site cannot make your browser send one.
+  another site cannot make your browser send one. (The unix socket has no page and no cookie: its folder and
+  file modes are its protection.)
 - The page loads only what this server serves (a strict Content-Security-Policy) and cannot be framed.
   Text from the agent is shown as text, never as markup.
 - A decision writes only what was checked for it: the server keeps the checked decision and the device
@@ -341,7 +487,7 @@ come (`401` for now), and opens only the MCP endpoint.
 - The node and a person's `kodel web pair|revoke|token` change `devices.json` and `tokens.json` one at a
   time (a lock file beside each), so neither undoes the other's change.
 - Each pairing, decision and comment is printed and appended to `~/.kodel/web/audit.log` with the
-  device that made it.
+  device that made it (`local` for the unix socket).
 
 Anyone who has your unlocked, paired phone can decide on your runs: revoke a lost device with
 `kodel web revoke`.

@@ -29,6 +29,10 @@ beforeEach(() => {
     join(repo, "scripts", "check-artifact-fork.mjs"),
     join(tree, "scripts", "check-artifact-fork.mjs"),
   );
+  cpSync(
+    join(repo, "scripts", "check-artifact-local.mjs"),
+    join(tree, "scripts", "check-artifact-local.mjs"),
+  );
   mkdirSync(join(tree, "packages", "cli", "dist"), { recursive: true });
 });
 afterEach(() => rmSync(tree, { recursive: true, force: true }));

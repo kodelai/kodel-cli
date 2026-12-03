@@ -219,6 +219,19 @@ describe("5m9d the role tables", () => {
     expect(manager.served).not.toContain("pipeline_report_result");
   });
 
+  test("wrk_no_mcp_tool_drives_worker_sessions", () => {
+    // A session a person starts by hand from the web page is the person's: no tool starts, stops, writes to or resumes
+    // one. The tools that act on agents are these two, and both work on a run (`manager_stop_agent` stops the agent of
+    // a run by its id); a new one has to be reviewed against the sessions of the web page first.
+    expect([...AGENT_ACTION_TOOLS].sort()).toEqual(["manager_start_task", "manager_stop_agent"]);
+    const named = KNOWN_TOOL_NAMES.filter((name) => /worker|session|kx/i.test(name));
+    expect(named).toEqual([]);
+    // the worker role, which the agent of such a session has, serves nothing that decides or acts for the person
+    for (const tool of [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS]) {
+      expect(ROLE_TOOLS.worker).not.toContain(tool);
+    }
+  });
+
   test("5m9d_no_role_serves_the_union", () => {
     const all = surface({ decisions: true, keys: true, tasks: FULL });
     // The union of both roles, but for the cancel: a server with no role may work the run itself.
@@ -709,7 +722,7 @@ describe("5m9d the texts", () => {
       {
         // T-47: the `engines` block is the person's, said after rule 5.
         from: "is pipeline_propose_change, and a person accepts it.",
-        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`.",
+        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`. The node also listens on a unix socket (`node.sock`, in the `run` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The calls of the node's API under `/v1` that list its engines, look at a folder, and add, remove or set up a project (its `check`, `serve` and `settings` calls among them) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.",
       },
       {
         // TASK-JEGN: kodel daemon starts the tasks; kodel serve is gone.

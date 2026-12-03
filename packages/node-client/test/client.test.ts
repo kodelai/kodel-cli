@@ -83,6 +83,57 @@ describe("the address of the node", () => {
     expect(client.baseUrl).toBe("http://127.0.0.1:4317");
   });
 
+  test("the calls of the Worker mode go to the open project's /workers and /engines", async () => {
+    const { seen, fetch } = recorder();
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    client.setProject("my app");
+    await client.workers();
+    await client.worker("w0abcdefg");
+    await client.workerEngines();
+    await client.startWorker({ text: "go", task: "T-1", branch: "same", request_id: "r1" });
+    await client.workerSend("w0abcdefg", "hi");
+    await client.workerInterrupt("w0abcdefg");
+    await client.workerStop("w0abcdefg");
+    const base = "http://127.0.0.1:4317/v1/projects/my%20app";
+    expect(seen.map((s) => `${s.init?.method} ${s.url.slice(base.length)}`)).toEqual([
+      "GET /workers",
+      "GET /workers/w0abcdefg",
+      "GET /engines",
+      "POST /workers",
+      "POST /workers/w0abcdefg/send",
+      "POST /workers/w0abcdefg/interrupt",
+      "POST /workers/w0abcdefg/stop",
+    ]);
+    expect(seen[3]?.init?.body).toBe(
+      JSON.stringify({ text: "go", task: "T-1", branch: "same", request_id: "r1" }),
+    );
+    // the stream of one session, with the native channel only when asked
+    const urls: string[] = [];
+    const Source = class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    };
+    const streaming = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      EventSource: Source as unknown as EventSourceLike,
+    });
+    streaming.setProject("my app");
+    streaming.workerEvents("w0abcdefg", { events: {} });
+    streaming.workerEvents("w0abcdefg", { events: {} }, true);
+    expect(urls.map((u) => u.slice(base.length))).toEqual([
+      "/workers/w0abcdefg/events",
+      "/workers/w0abcdefg/events?native=1",
+    ]);
+  });
+
   test("every trailing slash of the address is dropped, however many", () => {
     const many = `https://node.test${"/".repeat(100_000)}`;
     const client = createNodeClient({ baseUrl: many, auth: { kind: "cookie" } });
@@ -437,5 +488,90 @@ describe("fetchEvents", () => {
       { event: "message", data: "x" },
     ]);
     expect(p.retry).toBe(500);
+  });
+});
+
+describe("onboard the projects of the node's machine", () => {
+  test("onboard_node_client_calls_the_six_routes", async () => {
+    const answers: unknown[] = [
+      { ok: true, engines: [{ name: "claude", found: true, version: "2.1.4", path: "/b/claude" }] },
+      { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
+      { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
+      { ok: true },
+      { ok: true, project: { id: "my app", state: "off", serve: true } },
+      { ok: true, settings: { tasks: true }, warnings: [] },
+    ];
+    let next = 0;
+    const { seen, fetch } = recorder(() => Response.json(answers[next++]));
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+    });
+    expect(await client.engines()).toEqual([
+      { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
+    ]);
+    expect((await client.checkProject("/p")).path).toBe("/p");
+    expect(await client.addProject("/p", true, "app")).toEqual({
+      project: { id: "app", state: "off" },
+      init: { git: true, kodel: true },
+    });
+    await client.removeProject("my app");
+    expect((await client.serveProject("my app", true)).serve).toBe(true);
+    expect(await client.setProjectSettings("my app", { tasks: true })).toEqual({
+      settings: { tasks: true },
+      warnings: [],
+    });
+    expect(
+      seen.map((s) => [s.init?.method, s.url.replace("http://127.0.0.1:4317", ""), s.init?.body]),
+    ).toEqual([
+      ["GET", "/v1/engines", undefined],
+      ["POST", "/v1/projects/check", JSON.stringify({ path: "/p" })],
+      ["POST", "/v1/projects", JSON.stringify({ path: "/p", serve: true, id: "app" })],
+      ["DELETE", "/v1/projects/my%20app", undefined],
+      ["POST", "/v1/projects/my%20app/serve", JSON.stringify({ on: true })],
+      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: true })],
+    ]);
+    // A call with no body says no type: the removal is its address alone.
+    expect(headersOf(seen[3]).get("content-type")).toBeNull();
+    expect(headersOf(seen[1]).get("content-type")).toBe("application/json");
+    // Without `serve` and `id`, the body has neither.
+    const bare = recorder(() =>
+      Response.json({
+        ok: true,
+        project: { id: "x", state: "off" },
+        init: { git: false, kodel: false },
+      }),
+    );
+    await createNodeClient({
+      baseUrl: "http://n",
+      auth: { kind: "cookie" },
+      fetch: bare.fetch,
+    }).addProject("/q");
+    expect(bare.seen[0]?.init?.body).toBe(JSON.stringify({ path: "/q" }));
+    // A refusal is an ApiError with its code, as for every other call.
+    const refusing = recorder(
+      () =>
+        new Response(JSON.stringify({ ok: false, code: "local_only", message: "Only here." }), {
+          status: 403,
+        }),
+    );
+    const remote = createNodeClient({
+      baseUrl: "http://n",
+      auth: { kind: "bearer", token: "kodel_x" },
+      fetch: refusing.fetch,
+    });
+    for (const call of [
+      () => remote.engines(),
+      () => remote.checkProject("/p"),
+      () => remote.addProject("/p"),
+      () => remote.removeProject("a"),
+      () => remote.serveProject("a", false),
+      () => remote.setProjectSettings("a", { tasks: false }),
+    ]) {
+      const error = await call().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect([(error as ApiError).status, (error as ApiError).code]).toEqual([403, "local_only"]);
+    }
   });
 });

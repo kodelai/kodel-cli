@@ -160,6 +160,23 @@ export function sessionContract(
       );
       assert(again.id !== first.id, "the name starts again");
     }),
+    withSubject("worker_record_is_listed_with_its_session", false, async (s) => {
+      // a session a person started by hand carries what it is about, and a malformed record is refused whole
+      const worker = { task: "T-1", title: "fix the thing", branch: "kodel/w1", shared: false };
+      const { id } = await s.adapter.start(spec(s, s.programs.hang(), { name: "kx-w1", worker }));
+      const found = await s.adapter.list({ name: "kx-w1" });
+      assert(
+        JSON.stringify(found[0]?.worker) === JSON.stringify(worker),
+        `got ${JSON.stringify(found)}`,
+      );
+      await s.adapter.stop(id);
+      const bad = { ...worker, shared: "yes" } as unknown as SessionSpec["worker"];
+      assert(
+        (await code(s.adapter.start(spec(s, s.programs.exit(0), { worker: bad })))) ===
+          "SPEC_INVALID",
+        "a worker of the wrong shape",
+      );
+    }),
     withSubject("list_by_name_finds_a_live_session_again", true, async (s) => {
       const { id } = await s.adapter.start(spec(s, s.programs.hang(), { name: "n1" }));
       const found = await s.adapter.list({ name: "N1" });
