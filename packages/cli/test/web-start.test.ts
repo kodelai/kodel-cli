@@ -85,7 +85,13 @@ async function paired(api: WebApi) {
 interface Fakes {
   api: WebApi;
   checks: string[];
-  starts: { key: string; pipeline?: string; engine?: string; force: ForcedWarning[] }[];
+  starts: {
+    key: string;
+    pipeline?: string;
+    engine?: string;
+    force: ForcedWarning[];
+    via?: string;
+  }[];
   stops: string[];
 }
 
