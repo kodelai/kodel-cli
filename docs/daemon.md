@@ -223,7 +223,7 @@ Widening the list is TASK-WAMV.
   say so before it asks.
 - **The node rebuilds the project on its own.** It notices the changed config at its next look, within 5 seconds, and
   for a project whose serve cycle is running after the cycle ends (up to minutes). It sends no event, so a client
-  asks the tasks screen until its `tasks.status` is `on`. The rebuild closes the project's HTTP MCP sessions (the agent connects
+  asks the tasks screen until its `tasks.status` is `ready` (it says `off` before). The rebuild closes the project's HTTP MCP sessions (the agent connects
   again) and the streams of its agents. Turning tasks off while runs tied to tasks go on cuts those links.
 
 

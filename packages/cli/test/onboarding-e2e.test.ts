@@ -212,7 +212,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect([set.status, set.json.settings]).toEqual([200, { tasks: true }]);
       await until("the tasks answer", async () => {
         const tasks = await call(socket, "GET", "/v1/projects/app/tasks");
-        return (tasks.json.tasks as { status?: string } | undefined)?.status === "on";
+        return (tasks.json.tasks as { status?: string } | undefined)?.status === "ready";
       });
 
       const on = await call(socket, "POST", "/v1/projects/app/serve", { on: true });
