@@ -520,7 +520,18 @@ describe("t42 the launch", () => {
     });
     await started(run);
     adapter.finish(adapter.only().id, { state: "exited", exitCode: 1 }, `it was ${token} here\n`);
-    await until(async () => (await run.state()).nodes.review?.lastFailure !== undefined);
+    // The failure in the state and the output in the journal are two writes: wait for both before stopping.
+    const outputRef = async () =>
+      (
+        (await run.journal()).find((r) => r.event === "command_finished")?.output as
+          | { ref: string }
+          | undefined
+      )?.ref;
+    await until(
+      async () =>
+        (await run.state()).nodes.review?.lastFailure !== undefined &&
+        (await outputRef()) !== undefined,
+    );
     run.stop();
     const reason = (await run.state()).nodes.review?.lastFailure?.reason ?? "";
     expect(reason).toContain("it printed: it was ");
