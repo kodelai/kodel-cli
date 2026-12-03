@@ -18,7 +18,6 @@ export function ManagerScreen(props: { id: string; data: NodeData }) {
       get: () => api.manager(id),
       send: (text) => api.managerSend(id, text),
       interrupt: () => api.managerInterrupt(id),
-      stop: () => api.managerStop(id),
     }),
     [api, id],
   );

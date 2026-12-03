@@ -112,6 +112,11 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   with a recap of what was said (the person's and the manager's words, at most 24 KiB, as quoted history). Two
   messages at once make one new session. If the engine cannot run now (the program is gone, no sign-in, no model for
   opencode), `send` says `no_manager_engine` and the history stays readable.
+- **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`
+  in the node's environment changes it, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
+  and the next message continues it as above. A conversation is kept while an agent it started still works (a run that
+  goes on or waits at a gate or a pause, a session in a turn), since only its holder would wake it. The window has no
+  stop button; `POST /v1/managers/{id}/stop` stays for a client that wants one.
 - **Wake-up.** The holder of a conversation looks at the agents it started every 10 s and, when a gate waits or a run
   ended, or a session it opened by hand finished a turn and waits for a message (`session_waiting`) or ended
   (`session_ended`), gives the manager one fixed message (the kinds only, no text of the events or the session), at most

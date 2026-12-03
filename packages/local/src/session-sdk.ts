@@ -877,8 +877,30 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const personSaid = (text: string): void => {
     out({ ...head(), type: "message.person", turn, ...done(text) });
   };
+  // ── the end of an idle session (`sdk.idle_stop_ms`): the next message continues it in a new session
+  let idleCancel: (() => void) | undefined;
+  const clearIdle = (): void => {
+    idleCancel?.();
+    idleCancel = undefined;
+  };
+  const armIdle = (): void => {
+    clearIdle();
+    const after = sdk.idle_stop_ms;
+    if (after === undefined || over) return;
+    idleCancel = timers.setTimeout(() => {
+      idleCancel = undefined;
+      if (over || inTurn !== undefined || queue.length > 0) return;
+      // A manager stays while an agent it started still works: its wake-up needs this holder.
+      if (managerWatcher?.holding() === true) {
+        armIdle();
+        return;
+      }
+      finish({ code: 0 });
+    }, after);
+  };
   const beginTurn = (text: string, origin: "start" | "person" | "wake"): void => {
     if (over || engine === undefined) return;
+    clearIdle();
     turn++;
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
@@ -926,6 +948,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     else {
       watcher?.idle();
       managerWatcher?.idle();
+      armIdle();
     }
   };
 
@@ -1061,6 +1084,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (endAs !== undefined || exited) return;
     if (how.error !== undefined) out({ ...head(), type: "error", message: done(how.error).text });
     endAs = { state: "exited", exitCode: how.code };
+    clearIdle();
     watcher?.stop();
     managerWatcher?.stop();
     stopEngine();

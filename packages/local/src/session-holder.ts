@@ -13,6 +13,7 @@ import {
   AGENT_ENGINE_PATTERN,
   AGENT_SESSION_PATTERN,
   encodeRecord,
+  IDLE_STOP_LIMITS,
   MAX_SESSION_TIMEOUT_MS,
   type RedactRule,
   redactCutPrivateKey,
@@ -72,6 +73,8 @@ const holderInputSchema = z.object({
         .optional(),
       /** The prompt is a person's own words: shown in the feed as their message. */
       person_first: z.boolean().optional(),
+      /** Ends the session after this long without a turn (`SessionSdk.idle_stop_ms`). */
+      idle_stop_ms: z.number().int().min(IDLE_STOP_LIMITS.min).max(IDLE_STOP_LIMITS.max).optional(),
     })
     .strict()
     .optional(),

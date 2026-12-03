@@ -166,6 +166,8 @@ export class ManagerWatcher {
   private wakes: number[] = [];
   private seeded = false;
   private lastWake = Number.NEGATIVE_INFINITY;
+  /** The signs of the last look; nothing before the first. */
+  private latest: Record<string, string> | undefined;
   /** How many looks were started (tests read it). */
   looks = 0;
 
@@ -233,8 +235,21 @@ export class ManagerWatcher {
     this.later(Math.min(MANAGER_RETRY_MS * 2 ** (this.failures - 1), MANAGER_RETRY_MAX_MS));
   }
 
+  /**
+   * Whether an agent the conversation started still works (a run that goes on or waits at a gate or a pause, a session
+   * in a turn): the manager is then kept, as only this holder would wake it. Unknown before the first look: kept.
+   */
+  holding(): boolean {
+    if (this.latest === undefined) return true;
+    return Object.values(this.latest).some(
+      (sign) =>
+        !["completed", "failed", "canceled", "ended"].includes(sign) && !sign.startsWith("idle:"),
+    );
+  }
+
   private answered(answer: ChildSigns): void {
     this.failures = 0;
+    this.latest = answer.signs;
     // First look: what already ended (agents of an earlier session of a continued conversation) is not news.
     if (!this.seeded) {
       this.seeded = true;

@@ -71,11 +71,22 @@ export function childSessions(
 }
 
 /**
+ * Whether a session ended only because it was idle (`sdk.idle_stop_ms`): its holder ended it with code 0 and nobody
+ * asked for a stop. Its conversation goes on at the next message, so it is not over.
+ */
+export const asleep = (status: SessionStatus): boolean =>
+  status.state === "exited" &&
+  status.exitCode === 0 &&
+  status.stoppedBy === undefined &&
+  status.childAlive !== true;
+
+/**
  * How a session opened by hand stands, as a fixed word: `ended`, `idle:<turn>` (its last turn completed: it waits for a
- * message) or `working`. The feed is read only for a live one.
+ * message, live or asleep) or `working`. The feed is read only for a live or asleep one.
  */
 export function sessionSignOf(status: SessionStatus, events: readonly SessionEvent[]): string {
-  if (isTerminalState(status.state) && status.childAlive !== true) return "ended";
+  if (isTerminalState(status.state) && status.childAlive !== true && !asleep(status))
+    return "ended";
   const turns = sessionTurnState(events);
   return turns.phase === "idle" ? `idle:${turns.turn}` : "working";
 }

@@ -1,6 +1,9 @@
 /**
  * The sessions a person starts by hand, with no run (the web UI's Worker mode): a coding agent of `worker: sdk` in a
- * worktree, a first message, a stream, an interrupt and a stop. This is the node's side of `GET|POST /workers`: what
+ * worktree, a first message, a stream, an interrupt and a stop. A session that went to sleep (its holder ended it, idle:
+ * `sdk.idle_stop_ms`) or was stopped is continued by the next message, in a new session that takes its name and resumes
+ * the engine's conversation; its stream shows every session of that chain in order. This is the node's side of
+ * `GET|POST /workers`: what
  * the routes in `handler.ts` call, behind ports so that the rules are tested without a socket, a git or an agent.
  *
  * What it decides, and what it does not: it decides nothing for the person about any run. The agent it starts has the
@@ -32,6 +35,7 @@ import { stateLabel } from "../agent-commands";
 import { AGENT_PROFILES, settingsFor, workerMechanismOf } from "../agent-profiles";
 import { plain } from "../plain";
 import {
+  type ContinueSessionInput,
   type StartSessionInput,
   WORKER_ID_PATTERN,
   workerSessionNameOf,
@@ -123,6 +127,8 @@ export interface WorkerSessionsDeps {
   adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop" | "feed">;
   /** The launcher's start of a session with no run. */
   startSession(input: StartSessionInput): Promise<{ id: string; name: string }>;
+  /** The launcher's continuation of one that is over; absent: a message to it is refused. */
+  continueSession?(input: ContinueSessionInput): Promise<{ id: string; name: string }>;
   worktrees: {
     prepareSession(input: { wid: string; sharedWith?: string }): Promise<WorkerWorkdir | undefined>;
     discard(workdir: WorkerWorkdir): Promise<void>;
@@ -213,6 +219,15 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     return found.filter(ours).sort((a, b) => (a.id < b.id ? 1 : -1))[0];
   };
 
+  /** Every session of a name, oldest first: the first one and each that continued it. */
+  const chainOf = async (
+    wid: string,
+  ): Promise<(SessionListEntry & { worker: SessionWorker })[]> => {
+    if (!WORKER_ID_PATTERN.test(wid)) return [];
+    const found = await deps.adapter.list({ name: workerSessionNameOf(wid) });
+    return found.filter(ours).sort((a, b) => (a.id < b.id ? -1 : 1));
+  };
+
   const targetOf = async (wid: string): Promise<AgentTarget | undefined> => {
     const entry = await find(wid);
     if (entry === undefined) return undefined;
@@ -283,7 +298,14 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   };
 
   const listed = async (): Promise<(SessionListEntry & { worker: SessionWorker })[]> => {
-    const entries = (await deps.adapter.list()).filter(ours);
+    // One row a session: the newest record of a name (the ones before it are the conversation it continues).
+    const newest = new Map<string, SessionListEntry & { worker: SessionWorker }>();
+    for (const entry of (await deps.adapter.list()).filter(ours)) {
+      const name = entry.name ?? "";
+      const known = newest.get(name);
+      if (known === undefined || known.id < entry.id) newest.set(name, entry);
+    }
+    const entries = [...newest.values()];
     const live = entries.filter(isLive).sort((a, b) => (a.id < b.id ? 1 : -1));
     const ended = entries
       .filter((e) => !isLive(e))
@@ -470,12 +492,41 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     },
 
     async events(wid, opts) {
-      const entry = await find(wid);
+      const chain = await chainOf(wid);
+      const entry = chain[chain.length - 1];
       if (entry === undefined) return undefined;
-      const stream = await chat.agentEvents(wid, opts);
+      // Where the feed starts: after the cursor's event in its session, from the beginning of every later session; a
+      // cursor of a session this chain does not have starts the whole feed.
+      const at =
+        opts.from === undefined ? -1 : chain.findIndex((row) => row.id === opts.from?.session);
+      const headFrom = at === chain.length - 1 ? opts.from : undefined;
+      const earlier: { session: string; events: SessionEvent[] }[] = [];
+      for (let i = Math.max(at, 0); i < chain.length - 1; i++) {
+        const row = chain[i] as SessionListEntry;
+        const after = i === at ? (opts.from?.seq ?? 0) : 0;
+        let events: SessionEvent[] = [];
+        if (deps.adapter.feed !== undefined) {
+          events = await deps.adapter.feed(row.id, after).catch(() => []);
+        }
+        earlier.push({
+          session: row.id,
+          events: events
+            .filter((e) => e.seq > after && (opts.native || e.type !== "native"))
+            .map((e) => redactDeep(e, deps.redact) as SessionEvent),
+        });
+      }
+      const stream = await chat.agentEvents(wid, {
+        native: opts.native,
+        ...(headFrom === undefined ? {} : { from: headFrom }),
+      });
       if (stream === undefined) return undefined;
       return {
         ...stream,
+        // The earlier sessions first, each event with its own session; then the latest one's, as it comes.
+        onEvent: (listener) => {
+          for (const part of earlier) for (const e of part.events) listener(e, part.session);
+          stream.onEvent(listener);
+        },
         agent: {
           ...viewOf(entry),
           capabilities: stream.agent.capabilities,
@@ -486,7 +537,49 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
 
     // A session that is not ours is not there for these: the same answer as for one that never was.
     interrupt: (wid) => act(wid, () => chat.agentInterrupt(wid)),
-    send: (wid, text) => act(wid, () => chat.agentSend(wid, text)),
+    async send(wid, text) {
+      const entry = await find(wid);
+      if (entry === undefined) return missing(wid);
+      if (isLive(entry)) return act(wid, () => chat.agentSend(wid, text));
+      // Over (asleep, or stopped): continued in a new session that resumes the engine's conversation.
+      const conversation = entry.agent?.session;
+      const engine = entry.agent?.engine;
+      if (
+        deps.continueSession === undefined ||
+        conversation === undefined ||
+        engine === undefined
+      ) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} is ${stateLabel(entry)} and cannot be continued`,
+        };
+      }
+      if (entry.cwd === undefined) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} is ${stateLabel(entry)}: its folder is not known`,
+        };
+      }
+      try {
+        await deps.continueSession({
+          wid,
+          workdir: entry.cwd,
+          text,
+          previous: { id: entry.id, conversation, engine },
+          worker: entry.worker,
+          ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+        });
+      } catch (error) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} could not be continued: ${plain(deps.redact(messageOf(error)))}`,
+        };
+      }
+      return { ok: true };
+    },
 
     async stop(wid, via = "web") {
       const entry = await find(wid);

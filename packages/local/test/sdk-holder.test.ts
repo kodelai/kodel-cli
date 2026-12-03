@@ -135,6 +135,7 @@ const start = (
     env?: Record<string, string>;
     input?: Partial<HolderInput>;
     sdk?: Partial<NonNullable<HolderInput["sdk"]>>;
+    timers?: ManualTimers;
   } = {},
 ): World => {
   const lines: string[] = [];
@@ -177,6 +178,7 @@ const start = (
       flushMs: 1,
       killGraceMs: 500,
       ...(opts.limit !== undefined ? { eventsLimit: opts.limit } : {}),
+      ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
       onSignal: (_signal, listener) => {
         signals.push(listener);
         return () => {};
@@ -685,6 +687,27 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     }
     expect(world.tail()).toContain("[turn 3] ok");
     expect(client.bye?.reason).toBe("killed");
+  });
+
+  test("idle_session_ends_itself_after_its_idle_time_and_a_turn_puts_it_off", async () => {
+    const timers = new ManualTimers();
+    const world = start(
+      {},
+      { timers, sdk: { idle_stop_ms: 60_000 }, input: { timeoutMs: 3_600_000 } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    // a message before the time: a turn, and the time counts again from its end
+    timers.advance(59_000);
+    const client = world.connect();
+    client.write(encodeSend({ text: "more" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    timers.advance(59_000);
+    expect((readStatus(dir) as { state: string }).state).toBe("running");
+    timers.advance(1_000);
+    expect(await world.done).toBe(0);
+    // ended by its holder: exited with 0, and no stop record (nobody asked for a stop)
+    expect(readStatus(dir)).toMatchObject({ state: "exited", exitCode: 0 });
+    expect(existsSync(join(dir, "stop.json"))).toBe(false);
   });
 
   test("fhxb_sdk_permission_request_is_refused_not_awaited: in this process", async () => {

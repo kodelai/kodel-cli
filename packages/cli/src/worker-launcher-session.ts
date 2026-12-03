@@ -52,7 +52,9 @@ import { DIGEST_LINES, DIGEST_TAIL_BYTES } from "./claude-stream";
 import { type Exec, type WorkerRecord, workerWatchArgv, workerWatchEnv } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
+import { sessionIdleStopMs } from "./session-idle";
 import {
+  type ContinueSessionInput,
   type PreflightInput,
   type PreflightResult,
   type ResumeInput,
@@ -562,6 +564,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     /** The prompt is a person's own message (a session started by hand). */
     personFirst?: boolean;
     worker?: SessionWorker;
+    /** The finished session whose name this one takes (a continued conversation). */
+    takeName?: string;
   }) => {
     const { profile: p, mechanism, settings, allowed, conversation } = input;
     const refused = cannotRun(p, mechanism);
@@ -593,57 +597,64 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const env = p.env(deps.environment);
-    const started = await deps.adapter.start({
-      argv,
-      cwd: input.workdir,
-      name: input.name,
-      origin: "cli",
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
-      ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
-      ...(input.worker === undefined ? {} : { worker: input.worker }),
-      // A worker that stays alive at a wait lives as long as its wait may last.
-      timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
-      inheritEnv: false,
-      env,
-      ...(terminal
-        ? { mode: "pty" as const, size: deps.terminalSize?.() ?? { ...WORKER_TERMINAL_SIZE } }
-        : {}),
-      // An sdk worker gets its prompt over its input, from the holder, and the holder watches the run for it:
-      // neither the prompt nor the watcher is in the argv or in any file.
-      ...(sdk
-        ? {
-            mode: "sdk" as const,
-            sdk: {
-              engine: p.name,
-              permissions,
-              ...(model === undefined ? {} : { model }),
-              prompt: input.prompt,
-              ...(id === undefined
-                ? {}
-                : "resume" in conversation
-                  ? { resume: id }
-                  : { session: id }),
-              ...(input.personFirst === true ? { person_first: true } : {}),
-              // A session with no run watches nothing: no one is told of a decision.
-              ...(input.runId === undefined
-                ? {}
-                : {
-                    wake: {
-                      argv: workerWatchArgv(server, input.runId),
-                      env: workerWatchEnv(env, stateDir),
-                    },
-                  }),
-            },
-          }
-        : {}),
-      // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
-      // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
-      agent: {
-        engine: p.name,
-        ...(id === undefined ? {} : { session: id }),
-        ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
+    const started = await deps.adapter.start(
+      {
+        argv,
+        cwd: input.workdir,
+        name: input.name,
+        origin: "cli",
+        ...(input.parent === undefined ? {} : { parent: input.parent }),
+        ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+        ...(input.worker === undefined ? {} : { worker: input.worker }),
+        // A worker that stays alive at a wait lives as long as its wait may last.
+        timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
+        inheritEnv: false,
+        env,
+        ...(terminal
+          ? { mode: "pty" as const, size: deps.terminalSize?.() ?? { ...WORKER_TERMINAL_SIZE } }
+          : {}),
+        // An sdk worker gets its prompt over its input, from the holder, and the holder watches the run for it:
+        // neither the prompt nor the watcher is in the argv or in any file.
+        ...(sdk
+          ? {
+              mode: "sdk" as const,
+              sdk: {
+                engine: p.name,
+                permissions,
+                ...(model === undefined ? {} : { model }),
+                prompt: input.prompt,
+                ...(id === undefined
+                  ? {}
+                  : "resume" in conversation
+                    ? { resume: id }
+                    : { session: id }),
+                ...(input.personFirst === true ? { person_first: true } : {}),
+                // A session with no run waits for a person: idle, it frees its process, and a message continues it.
+                ...(input.runId === undefined
+                  ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
+                  : {}),
+                // A session with no run watches nothing: no one is told of a decision.
+                ...(input.runId === undefined
+                  ? {}
+                  : {
+                      wake: {
+                        argv: workerWatchArgv(server, input.runId),
+                        env: workerWatchEnv(env, stateDir),
+                      },
+                    }),
+              },
+            }
+          : {}),
+        // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
+        // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
+        agent: {
+          engine: p.name,
+          ...(id === undefined ? {} : { session: id }),
+          ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
+        },
       },
-    });
+      input.takeName === undefined ? undefined : { takeName: input.takeName },
+    );
     return { name: input.name, id: started.id };
   };
 
@@ -770,6 +781,46 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
+    });
+  };
+
+  /**
+   * A session started by hand, continued: a new session that takes the name of the one before and resumes the engine's
+   * conversation, with the person's message as its first turn. The engine is the one the session started with; its
+   * settings are the config's of this moment, held to sdk as a start is.
+   */
+  const continueSession = async (
+    input: ContinueSessionInput,
+  ): Promise<{ id: string; name: string }> => {
+    if (deps.platform === "win32") throw new Error("agents are not supported on Windows yet");
+    const p = profileFor(input.previous.engine);
+    const allowed = p.allowlist(await served());
+    const found = await settingsNow(p);
+    if (!found.ok) throw new Error(found.reason);
+    if (workerMechanismOf(found.settings) !== "sdk") {
+      throw new Error(`${p.name} is not set to worker: sdk in the engines block of the config`);
+    }
+    if (deps.rules.some((rule) => rule.replace !== undefined)) {
+      throw new Error("a project redaction rule cannot be given to a background agent");
+    }
+    const auth = await p.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
+    if (auth.known && !auth.loggedIn) {
+      throw new Error(`${p.name} is not signed in (${p.auth.status}): run ${p.auth.login}`);
+    }
+    return launch({
+      profile: p,
+      name: workerSessionNameOf(input.wid),
+      workdir: input.workdir,
+      prompt: input.text,
+      mechanism: "sdk",
+      settings: found.settings,
+      allowed,
+      conversation: { resume: input.previous.conversation, resumes: input.previous.id },
+      startedBy: input.startedBy ?? { by: "person", via: "web" },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      personFirst: true,
+      worker: input.worker,
+      takeName: input.previous.id,
     });
   };
 
@@ -923,6 +974,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     start,
     resume,
     startSession,
+    continueSession,
     statuses,
     progress,
     async logs(runId, bytes) {

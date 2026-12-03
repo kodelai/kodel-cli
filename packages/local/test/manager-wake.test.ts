@@ -79,6 +79,27 @@ function rig() {
 }
 
 describe("jegn the wake-up of a manager (stage 4)", () => {
+  test("idle_manager_is_held_while_an_agent_it_started_still_works", async () => {
+    const r = rig();
+    // before its first look it does not know: held
+    expect(r.watcher.holding()).toBe(true);
+    r.setAnswer({ [RUN1]: "running", "kx-w00000001": "idle:2" });
+    r.watcher.start();
+    await r.advance(0);
+    expect(r.watcher.holding()).toBe(true);
+    // a run at a gate still goes on; a session that waits for a message does not hold it
+    r.setAnswer({ [RUN1]: "gate:review:1", "kx-w00000001": "idle:2" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(true);
+    r.setAnswer({ [RUN1]: "completed", "kx-w00000001": "idle:2", [RUN2]: "canceled" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(false);
+    r.setAnswer({ "kx-w00000001": "working" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(true);
+    r.watcher.stop();
+  });
+
   test("jegn_wake_tells_a_gate_once_in_a_fixed_text_and_audits_it", async () => {
     const r = rig();
     r.setAnswer({ [RUN1]: "gate:review:1" });
