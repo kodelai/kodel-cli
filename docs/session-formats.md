@@ -208,7 +208,9 @@ clock, so a clock set forward by more than the time between the boot and the ses
 writes, if a run in flight is refused, orphaned or changed by an update of kodel, or if `stop` ever signals a process
 that is not the one the record names.
 
-**Not built yet** (the first version of the family): the `parent` cascade, `lifetime: with-starter`, the check of a
+**`parent`** (`spec.parent`, fixture `session-with-parent-sdk.json`) is the id of the session that started this one: a link only, never a cascade (the cascade is `lifetime: with-starter` alone). An older build reads a record that has it as before and ignores the meaning; it cannot start a session with `parent`.
+
+**Not built yet** (the first version of the family): `lifetime: with-starter`, the check of a
 record written by another build, and Windows.
 
 **Limits worth knowing.** On macOS and without `/proc` a process identity is its start time at one-second resolution, so a

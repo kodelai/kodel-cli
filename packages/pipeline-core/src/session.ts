@@ -231,7 +231,8 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
   }
   if (spec.input !== undefined && typeof spec.input !== "boolean") return "input must be a boolean";
   if (spec.name !== undefined && !isSessionName(spec.name)) return "name is not valid";
-  if (spec.parent !== undefined && !isSessionId(spec.parent)) return "parent is not a session id";
+  if (spec.parent !== undefined && !isLocalSessionId(spec.parent))
+    return "parent is not a session id";
   if (spec.startedBy !== undefined && !isStarted(spec.startedBy)) return "startedBy is not valid";
   if (spec.agent !== undefined) {
     const problem = agentProblem(spec.agent);

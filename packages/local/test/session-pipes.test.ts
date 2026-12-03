@@ -576,12 +576,20 @@ describe("pipes adapter, real processes", () => {
     }
   });
 
-  test("tA_unsupported_lifetime_and_parent_are_refused", async () => {
+  test("tA_unsupported_lifetime_is_refused", async () => {
     await expect(adapter.start(sh("true", { lifetime: "with-starter" }))).rejects.toMatchObject({
       code: "UNSUPPORTED",
     });
-    await expect(adapter.start(sh("true", { parent: "a_000000000_0000" }))).rejects.toMatchObject({
-      code: "UNSUPPORTED",
+  });
+
+  test("tA_parent_is_kept_as_a_link_and_a_bad_one_is_refused", async () => {
+    const started = await adapter.start(sh("true", { parent: "a_000000000_0000" }));
+    const stored = JSON.parse(
+      readFileSync(join(adapter.place.dir, started.id, "session.json"), "utf8"),
+    );
+    expect(stored.spec.parent).toBe("a_000000000_0000");
+    await expect(adapter.start(sh("true", { parent: "km-1" }))).rejects.toMatchObject({
+      code: "SPEC_INVALID",
     });
   });
 

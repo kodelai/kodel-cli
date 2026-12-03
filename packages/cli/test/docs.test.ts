@@ -191,6 +191,7 @@ describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
     expect(formats).not.toContain("no build writes that yet");
     for (const file of [
       "session-sdk.json",
+      "session-with-parent-sdk.json",
       "status-running-sdk.json",
       "status-exited-sdk.json",
       "status-stopped-sdk.json",

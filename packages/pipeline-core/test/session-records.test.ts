@@ -22,7 +22,12 @@ const dir = join(import.meta.dir, "../../../fixtures/session-formats/v1");
 const kindOf = (name: string): RecordKind => {
   // the goldens of a terminal session and of an sdk session are the same records, taken from their holders
   const file = name.replace("-pty.json", ".json").replace("-sdk.json", ".json");
-  if (file === "session.json" || file === "session-started.json") return "session";
+  if (
+    file === "session.json" ||
+    file === "session-started.json" ||
+    file === "session-with-parent.json"
+  )
+    return "session";
   if (file === "stop.json" || file === "stop-manager.json") return "stop";
   if (file === "name.json") return "name";
   if (file.startsWith("agent-")) return "agent";
@@ -43,6 +48,7 @@ describe("session record codec (format v1)", () => {
       "session-pty.json",
       "session-sdk.json",
       "session-started.json",
+      "session-with-parent-sdk.json",
       "session.json",
       "status-exited-pty.json",
       "status-exited-sdk.json",

@@ -339,8 +339,8 @@ export class PipesSessionAdapter implements SessionAdapter {
       const usable = this.ptyUsable();
       if (!usable.ok) throw new SessionError("UNSUPPORTED", usable.reason);
     }
-    if (spec.lifetime === "with-starter" || spec.parent !== undefined) {
-      throw new SessionError("UNSUPPORTED", "lifetime with-starter and parent are not built yet");
+    if (spec.lifetime === "with-starter") {
+      throw new SessionError("UNSUPPORTED", "lifetime with-starter is not built yet");
     }
 
     const takeName = options.takeName;

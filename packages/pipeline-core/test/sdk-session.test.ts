@@ -57,6 +57,7 @@ const loadSdk = (file: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(sdkDir, file), "utf8"));
 const sdkRecords: [string, RecordKind][] = [
   ["session-sdk.json", "session"],
+  ["session-with-parent-sdk.json", "session"],
   ["status-running-sdk.json", "status"],
   ["status-exited-sdk.json", "status"],
   ["status-stopped-sdk.json", "status"],
