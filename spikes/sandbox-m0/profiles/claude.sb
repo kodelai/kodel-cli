@@ -1,0 +1,42 @@
+; TASK-283X profile for an agent and its kodel server (grows by one line at a time; see NOTE.md for why each line).
+; Params: WORKDIR RUNTMP STATE HOMEDIR CACHEDIR CLAUDETMP P
+(version 1)
+(deny default)
+(allow process-exec*)
+(allow process-fork)
+; /bin/ps is setuid, so a sandboxed process cannot exec it (forbidden-exec-sugid) and kodel's session guards read an unknown
+; process table and fail open. This one line lets ps run unsandboxed (the exception is the binary, not a path of the agent).
+(allow process-exec (literal "/bin/ps") (with no-sandbox))
+(allow sysctl-read)
+(allow file-read*)
+(allow file-write* (subpath (param "WORKDIR")) (subpath (param "RUNTMP")))
+(allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+; the kodel server keeps its integrity hash here (KODEL_STATE_DIR)
+(allow file-write* (subpath (param "STATE")))
+; claude's own state: config dir, the settings/login file (and its lock/tmp/backup files), caches
+; claude's per-user scratch dir (the Bash tool keeps its task files here)
+(allow file-write* (subpath (param "CLAUDETMP")))
+; the Bash tool tracks the shell cwd in /tmp/claude-<hex>-cwd
+(allow file-write* (regex #"^/private/tmp/claude-[0-9a-f]+-cwd$"))
+(allow file-write* (subpath (string-append (param "HOMEDIR") "/.claude")))
+(allow file-write* (regex (string-append "^" (param "HOMEDIR") "/\\.claude\\.json")))
+(allow file-write* (subpath (string-append (param "HOMEDIR") "/Library/Caches/claude-cli-nodejs")))
+; macOS login item: the keychain (read and write; not narrowed to claude's own item)
+(allow file-write* (subpath (string-append (param "HOMEDIR") "/Library/Keychains")))
+(allow mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.trustd") (global-name "com.apple.secd")
+  (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center") (global-name "com.apple.SystemConfiguration.configd"))
+; services the keychain helper (/usr/bin/security) and libc need to resolve users, log and read notifications
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.logd") (global-name "com.apple.analyticsd") (global-name "com.apple.FSEvents"))
+(allow ipc-posix-shm-read-data ipc-posix-shm-read-metadata)
+; the Security framework locks a file in the per-user cache dir (getconf DARWIN_USER_CACHE_DIR)
+(allow file-write* (subpath (param "CACHEDIR")))
+(allow file-ioctl (literal "/dev/dtracehelper"))
+; package manager cache (bun/npm), outside the worktree
+(allow file-write* (subpath (string-append (param "P") "/cache")))
+; claude's lock files
+(allow file-write* (subpath (string-append (param "HOMEDIR") "/.local/state/claude")))
+; network: open for now (the proxy variant is profile claude-net; see 283x-claude-net)
+(allow network*)
+(allow system-socket)

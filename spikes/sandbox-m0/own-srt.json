@@ -1,0 +1,14 @@
+{
+  "network": { "allowedDomains": ["api.anthropic.com"], "deniedDomains": [] },
+  "filesystem": {
+    "denyRead": [],
+    "allowWrite": [
+      "__P__/project",
+      "__P__/tmp",
+      "/private/tmp/claude-501",
+      "~/.claude",
+      "~/.claude.json"
+    ],
+    "denyWrite": []
+  }
+}

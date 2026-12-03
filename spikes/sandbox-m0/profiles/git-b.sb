@@ -1,0 +1,16 @@
+; (b) parts of the common git dir: own worktree entry, objects, kodel/* branches; hooks, config, other refs denied.
+; Params: WORKDIR RUNTMP GITDIR WTNAME
+(version 1)
+(deny default)
+(allow process-exec*)
+(allow process-fork)
+(allow sysctl-read)
+(allow file-read*)
+(allow file-write* (subpath (param "WORKDIR")) (subpath (param "RUNTMP")))
+(allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty"))
+(allow file-write*
+  (subpath (string-append (param "GITDIR") "/worktrees/" (param "WTNAME")))
+  (subpath (string-append (param "GITDIR") "/objects"))
+  (subpath (string-append (param "GITDIR") "/refs/heads/kodel"))
+  (subpath (string-append (param "GITDIR") "/logs/refs/heads/kodel")))
+(deny file-write* (subpath (string-append (param "GITDIR") "/hooks")) (literal (string-append (param "GITDIR") "/config")))
