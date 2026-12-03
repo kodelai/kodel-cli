@@ -1,0 +1,23 @@
+/* The desktop's own pieces; the shared screens bring app.css. */
+
+.node-notice code {
+  overflow-wrap: anywhere;
+}
+
+.node-notice .hint {
+  margin-top: 24px;
+}
+
+.node-notice .hint.cli-command {
+  margin-top: 4px;
+}
+
+/* Where the window's buttons lie over the page (macOS), the strip at its top moves the window. */
+.desktop-drag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 30px;
+  z-index: 30;
+}

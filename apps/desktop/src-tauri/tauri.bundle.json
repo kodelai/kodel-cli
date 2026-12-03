@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "bun run build:web && bun scripts/prepare-kodel.ts"
+  },
+  "bundle": {
+    "resources": {
+      "kodel-bundle/": "kodel/"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fails with a message on stderr.
+echo "" >&2
+echo "kodel: something broke" >&2
+exit 3

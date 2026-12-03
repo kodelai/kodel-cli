@@ -3,11 +3,20 @@
  * desktop app fills it in (system notifications, a terminal of its own). Every member is optional: a screen
  * shows a control only where the platform has it.
  */
+import type { ComponentChildren } from "preact";
+
 export interface Platform {
   /** Tells the person something waits, outside the page (a system notification). */
   notify?(note: { title: string; body: string; runId?: string }): void;
   /** Opens a person's terminal on the run's agent, as `kodel agent attach` does. */
   openInTerminal?(target: { runId: string; agent: string }): void;
+  /**
+   * The window's own buttons lie over the top of the page (the title bar of the desktop app on macOS): this many
+   * pixels stay free at the top of the workspace's left column, and the strips at the top move the window.
+   */
+  titleBarInset?: number;
+  /** What the app puts at the foot of the workspace's left column (the desktop: its kodel and the kodel command). */
+  sideFooter?: ComponentChildren;
 }
 
 /** The web UI's platform: the browser itself, nothing more. */

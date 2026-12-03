@@ -75,6 +75,11 @@ export interface NodeWeb {
   /** The path of the unix socket the node listens on for local clients; none where the sign-in is off. */
   localSocket?: string;
   /**
+   * Prints the addresses, the MCP line and the pairing code, once. With `announceLater` the caller does
+   * it when the projects can be served: a client that follows a printed address finds its project.
+   */
+  announce(): Promise<void>;
+  /**
    * The project was rebuilt or removed: its MCP sessions take no new call (a client initializes
    * again), the calls in flight finish (for at most `drainMs`), its agent event streams close.
    */
@@ -99,6 +104,8 @@ export interface NodeWebOptions {
   mcp: boolean;
   /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
   interactive?: boolean;
+  /** The caller calls `announce` itself once the projects are open (`kodel daemon run`). */
+  announceLater?: boolean;
   /** For tests: the event stream's reading interval and keep-alive, and the page's files. */
   pollMs?: number;
   keepAliveMs?: number;
@@ -238,22 +245,6 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await rememberAddress(dir, main);
 
-  const ids = source.projects().map((p) => plain(p.id));
-  io.out(
-    `Kodel web UI for ${ids.length === 0 ? "no project yet" : ids.join(", ")}${source.node().demo ? " (sample data)" : ""}\n`,
-  );
-  for (const a of addresses) io.out(`  ${a}\n`);
-  if (!isLoopback(options.host) && publicUrl?.protocol !== "https:") {
-    io.err(
-      "kodel: this address is not encrypted. Over Tailscale that is fine; on the open internet put a TLS proxy in front and pass --url https://... (docs/web.md)\n",
-    );
-  }
-  if (options.mcp) {
-    const count = (await tokens.list().catch(() => [])).length;
-    io.out(
-      `MCP (manager tools): ${main}/v1/projects/<id>/mcp for every project · ${count === 0 ? "no token yet: kodel web token add --name <client>" : `${count} token(s)`}\n`,
-    );
-  }
   // After the address is up and the node's record is held (the caller took it before it started this): a second node
   // never gets here, so the socket of a running node is never judged by a node that is not the one.
   let local: Awaited<ReturnType<typeof bindNodeSocket>> | undefined;
@@ -265,21 +256,47 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
         : { platform: options.localSignIn.platform }),
       ...(options.localSignIn.uid === undefined ? {} : { uid: options.localSignIn.uid }),
     });
-    if (local.ok) io.out(`local sign-in: ${plain(local.path)}\n`);
-    else io.err(`kodel: local sign-in is off: ${plain(local.reason)}\n`);
   }
-  const paired = await devices.list();
-  if (options.interactive ?? io.interactive) {
-    // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
-    if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
-    await printPairing(io, devices, main);
-  } else if (paired.length === 0) {
-    io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
-  }
+
+  const print = async () => {
+    const ids = source.projects().map((p) => plain(p.id));
+    io.out(
+      `Kodel web UI for ${ids.length === 0 ? "no project yet" : ids.join(", ")}${source.node().demo ? " (sample data)" : ""}\n`,
+    );
+    for (const a of addresses) io.out(`  ${a}\n`);
+    if (!isLoopback(options.host) && publicUrl?.protocol !== "https:") {
+      io.err(
+        "kodel: this address is not encrypted. Over Tailscale that is fine; on the open internet put a TLS proxy in front and pass --url https://... (docs/web.md)\n",
+      );
+    }
+    if (options.mcp) {
+      const count = (await tokens.list().catch(() => [])).length;
+      io.out(
+        `MCP (manager tools): ${main}/v1/projects/<id>/mcp for every project · ${count === 0 ? "no token yet: kodel web token add --name <client>" : `${count} token(s)`}\n`,
+      );
+    }
+    if (local?.ok) io.out(`local sign-in: ${plain(local.path)}\n`);
+    else if (local !== undefined) io.err(`kodel: local sign-in is off: ${plain(local.reason)}\n`);
+    const paired = await devices.list();
+    if (options.interactive ?? io.interactive) {
+      // A new code each start, paired devices or not: a person at the terminal needs no second one for `kodel web pair`.
+      if (paired.length > 0) io.out(`${paired.length} device(s) paired.\n`);
+      await printPairing(io, devices, main);
+    } else if (paired.length === 0) {
+      io.out("No device is paired yet: run `kodel web pair` at a terminal.\n");
+    }
+  };
+  let announced: Promise<void> | undefined;
+  const announce = () => {
+    announced ??= print();
+    return announced;
+  };
+  if (options.announceLater !== true) await announce();
 
   return {
     url: main,
     ...(local?.ok ? { localSocket: local.path } : {}),
+    announce,
     retireProject: (id, drainMs) => web.retireProject(id, drainMs),
     projectChanged: (id) => web.projectChanged(id),
     close: async (drainMs) => {
