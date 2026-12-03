@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { PLAIN_TEXT } from "./prompt";
 import { Fold, Modal, TextBox } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -96,6 +97,7 @@ function NewTaskSheet(props: {
       }
     >
       <input
+        {...PLAIN_TEXT}
         class="field"
         type="text"
         placeholder="Title"
@@ -155,6 +157,7 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
     <div class="screen">
       <header class="bar">
         <input
+          {...PLAIN_TEXT}
           ref={field}
           class={`search ${query === undefined ? "idle" : ""}`}
           type="search"
@@ -541,6 +544,7 @@ export function TaskScreen(props: {
           {props.me.canCommentTask ? (
             <div class="ask-box">
               <textarea
+                {...PLAIN_TEXT}
                 rows={2}
                 value={comment}
                 placeholder="Add a comment"

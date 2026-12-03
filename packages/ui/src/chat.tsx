@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
 import { useClient } from "./context";
 import { Markdown } from "./md";
+import { PLAIN_TEXT } from "./prompt";
 
 const MAX_TEXT = 16_000;
 
@@ -145,6 +146,7 @@ export function ChatPanel(props: {
       {controls.send ? (
         <div class="ask-box">
           <textarea
+            {...PLAIN_TEXT}
             rows={2}
             maxLength={MAX_TEXT}
             value={text}

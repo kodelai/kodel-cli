@@ -7,6 +7,7 @@ import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { useNodeData } from "./node-data";
 import { groupRuns, isWaiting } from "./projects";
+import { PLAIN_TEXT } from "./prompt";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { TaskScreen, TasksTab } from "./tasks";
 import { Modal, Toast } from "./ui";
@@ -127,7 +128,11 @@ function PairScreen(props: { code?: string; onPaired: () => void }) {
       </p>
       <label>
         Device name
-        <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+        <input
+          {...PLAIN_TEXT}
+          value={name}
+          onInput={(e) => setName((e.target as HTMLInputElement).value)}
+        />
       </label>
       {error ? <p class="bad">{error}</p> : null}
       <button type="button" class="btn primary wide" disabled={busy} onClick={pair}>
@@ -188,8 +193,7 @@ export function App() {
         </p>
       </div>
     ) : noProject ? (
-      <div class="ws-solo" id="no-project">
-        <h1>Add your first project</h1>
+      <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
         <AddProject />
         <p class="ws-faint ws-solo-foot">
           Or run <code>kodel project add</code> in a project on the node's computer.

@@ -18,6 +18,7 @@ import {
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
+import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { SessionButton, StartButton, sessionText } from "./start";
 import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
@@ -297,6 +298,8 @@ function Composer(props: {
           ? "Starts a manager session about the picked tasks."
           : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
 
+  useAutoGrow(field, text);
+
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
@@ -419,13 +422,9 @@ function Composer(props: {
             value={text}
             placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
             aria-label={worker ? "Task for a worker" : "Message to the manager"}
+            {...PLAIN_TEXT}
             onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void send();
-              }
-            }}
+            onKeyDown={sendOnEnter(() => void send())}
           />
           <div class="ws-cbar">
             <span class="ws-hint" id="ws-new-hint">
@@ -436,6 +435,7 @@ function Composer(props: {
               id="ws-new-send"
               class="ws-send"
               aria-label={worker ? "Create the task" : "Start a manager session"}
+              title={SEND_KEYS}
               disabled={!canSend}
               onClick={() => void send()}
             >

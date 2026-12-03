@@ -15,6 +15,7 @@ import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { type InboxView, inboxLink, inboxText, isWaiting, type ProjectRuns } from "./projects";
+import { PLAIN_TEXT } from "./prompt";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -417,6 +418,7 @@ export function RunsTab(props: {
     <div class="screen">
       <header class="bar">
         <input
+          {...PLAIN_TEXT}
           ref={field}
           class={`search ${query === undefined ? "idle" : ""}`}
           type="search"

@@ -9,6 +9,7 @@ import { type CardSlot, formatAge, type Session, type WorkerView } from "@kodel-
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Markdown } from "./md";
+import { PLAIN_TEXT } from "./prompt";
 import { nameOf } from "./run";
 import { SessionButton, StartButton, sessionText } from "./start";
 import { dotOf, taskHash, workerHash } from "./workspace-model";
@@ -205,6 +206,7 @@ export function TaskPanel(props: {
       ) : null}
       <div class="ws-tp-sec ws-tp-say">
         <textarea
+          {...PLAIN_TEXT}
           rows={2}
           value={comment}
           placeholder="Add a comment"

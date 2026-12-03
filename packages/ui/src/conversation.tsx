@@ -17,8 +17,26 @@ import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-mod
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
+import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 
 const MAX_TEXT = 16_000;
+/** The longest title the header shows; the rest is cut with "…". */
+const TITLE_CHARS = 80;
+
+/**
+ * What the header names the session by: its title, or, while the node has none yet ("…" until the first message
+ * is in its history), the first thing the person wrote.
+ */
+function titleOf(view: ConversationView | undefined, chat: ChatState, fallback: string): string {
+  const title = view?.title.trim() ?? "";
+  if (title !== "" && title !== "…") return title;
+  const first = chat.lines
+    .find((l) => l.kind === "person")
+    ?.text.replace(/\s+/g, " ")
+    .trim();
+  if (first === undefined || first === "") return fallback;
+  return first.length > TITLE_CHARS ? `${first.slice(0, TITLE_CHARS - 1)}…` : first;
+}
 
 /** What a conversation shows of its session: the agent's view and what the history names it by. */
 export interface ConversationView
@@ -55,6 +73,8 @@ export function Conversation<V extends ConversationView>(props: {
   const [missing, setMissing] = useState<string | undefined>();
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
   const [text, setText] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(field, text);
   const [busy, setBusy] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const pre = `ws-${kind}`;
@@ -117,6 +137,9 @@ export function Conversation<V extends ConversationView>(props: {
       setBusy(false);
     }
   };
+  const state = current
+    ? `${current.engine ?? "agent"} · ${chat.working ? "working" : current.state}`
+    : "";
   const send = () => {
     if (text.trim() === "" || busy) return;
     void act(() => ops.send(text.trim()), true);
@@ -124,13 +147,17 @@ export function Conversation<V extends ConversationView>(props: {
   return (
     <div class={`ws-view ws-home ws-mgr ws-conv-${kind}`} id={pre} data-session={id}>
       <header class="ws-head" data-tauri-drag-region>
-        <span class={`ws-dot ${kind === "manager" ? "d-mgr" : "d-run"}`} />
-        <h1>{current?.title ?? props.fallback}</h1>
-        <span class="ws-faint" id={`${pre}-state`}>
-          {current
-            ? `${current.engine ?? "agent"} · ${chat.working ? "working" : current.state}`
-            : ""}
-        </span>
+        <span
+          class={`ws-dot ${kind === "manager" ? "d-mgr" : "d-run"}${
+            current !== undefined && current.state !== "running" ? " d-off" : ""
+          }${chat.working ? " d-busy" : ""}`}
+          id={`${pre}-state`}
+          data-state={state}
+          title={state}
+          role="img"
+          aria-label={state}
+        />
+        <h1>{titleOf(current, chat, props.fallback)}</h1>
         {props.extra?.(current)}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (
@@ -182,6 +209,7 @@ export function Conversation<V extends ConversationView>(props: {
           <div class="ws-comp">
             <div class={`ws-cbox m-${kind}`}>
               <textarea
+                ref={field}
                 id={`${pre}-text`}
                 rows={2}
                 maxLength={MAX_TEXT}
@@ -192,21 +220,18 @@ export function Conversation<V extends ConversationView>(props: {
                     : `Write to ${props.whom}`
                 }
                 aria-label={`Message to ${props.whom}`}
+                {...PLAIN_TEXT}
                 onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
+                onKeyDown={sendOnEnter(send)}
               />
               <div class="ws-cbar">
-                <span class="ws-hint">⌘↩ sends</span>
+                <span class="ws-sp" />
                 <button
                   type="button"
                   id={`${pre}-send`}
                   class="ws-send"
                   aria-label="Send"
+                  title={SEND_KEYS}
                   disabled={busy || text.trim() === ""}
                   onClick={send}
                 >

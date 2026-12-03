@@ -47,7 +47,7 @@ describe("a manager session", () => {
     });
     await $("#ws-new-text").setValue("Which runs failed today?");
     await $("#ws-new-send").click();
-    await expect($("#ws-manager-state")).toHaveText(expect.stringContaining("codex"));
+    await expect($("#ws-manager-state")).toHaveAttribute("title", expect.stringContaining("codex"));
     // A new page of the same device opens with the engine picked last.
     await browser.refresh();
     await browser.execute(() => {
@@ -71,6 +71,9 @@ describe("a manager session", () => {
     await $("#ws-manager-stop").click();
     await expect($("#ws-manager-ended")).toBeDisplayed();
     await expect($("#ws-manager-text")).not.toBeExisting();
-    await expect($("#ws-manager-state")).toHaveText(expect.stringContaining("exited"));
+    await expect($("#ws-manager-state")).toHaveAttribute(
+      "title",
+      expect.stringContaining("exited"),
+    );
   });
 });

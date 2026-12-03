@@ -4,6 +4,7 @@
 import type { Session } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { PLAIN_TEXT } from "./prompt";
 
 export function Modal(props: {
   title: string;
@@ -89,6 +90,7 @@ export function TextBox(props: {
   useEffect(() => box.current?.focus(), []);
   return (
     <textarea
+      {...PLAIN_TEXT}
       ref={box}
       rows={5}
       value={props.value}

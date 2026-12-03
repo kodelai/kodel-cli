@@ -56,13 +56,30 @@ function ProjectSwitch(props: {
 }) {
   const { data, filter } = props;
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // A click anywhere else, or Escape, closes the menu.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
   const label = filter.all ? "All projects" : filter.project;
   const pick = (f: ProjectFilter) => {
     props.onFilter(f);
     setOpen(false);
   };
   return (
-    <div class="ws-projsw">
+    <div class="ws-projsw" ref={box}>
       <button
         type="button"
         id="ws-project"
@@ -82,6 +99,17 @@ function ProjectSwitch(props: {
       </button>
       {open ? (
         <div class="ws-projmenu" id="ws-project-menu">
+          <button
+            type="button"
+            class="ws-projadd"
+            id="ws-project-add"
+            onClick={() => {
+              setOpen(false);
+              location.hash = "#/onboarding";
+            }}
+          >
+            <span class="ws-lbl">+ Add project</span>
+          </button>
           <button type="button" aria-current={filter.all} onClick={() => pick({ all: true })}>
             <span class="ws-lbl">All projects</span>
           </button>
@@ -99,17 +127,6 @@ function ProjectSwitch(props: {
               ) : null}
             </button>
           ))}
-          <button
-            type="button"
-            class="ws-projadd"
-            id="ws-project-add"
-            onClick={() => {
-              setOpen(false);
-              location.hash = "#/onboarding";
-            }}
-          >
-            <span class="ws-lbl">+ Add project</span>
-          </button>
         </div>
       ) : null}
     </div>
@@ -306,10 +323,7 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
       );
     case "onboarding":
       return (
-        <div class="ws-view" id="ws-onboarding">
-          <header class="ws-head" data-tauri-drag-region>
-            <h1>Add a project</h1>
-          </header>
+        <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
           <AddProject />
         </div>
       );

@@ -6,27 +6,12 @@
  */
 import type { ProjectCheck } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { cloneName, preparationOf } from "./add-project-model";
 import { useClient, usePlatform } from "./context";
+import { Icon } from "./icons";
+import { PLAIN_TEXT } from "./prompt";
 
 type Mode = "choose" | "folder" | "clone";
-
-/** What the node will do to the folder, in words; empty when it adds it as it is. */
-export function preparationOf(check: ProjectCheck): string[] {
-  const steps: string[] = [];
-  if (check.init?.git) steps.push("make it a git repository (git init)");
-  if (check.init?.kodel) steps.push("write a basic .kodel/config.yaml");
-  return steps;
-}
-
-/** The folder name a clone takes when none is given: the last part of the address, without `.git`. */
-export function cloneName(url: string): string {
-  const tail = url
-    .trim()
-    .replace(/[/\\]+$/, "")
-    .split(/[/:]/)
-    .pop();
-  return (tail ?? "").replace(/\.git$/i, "");
-}
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -48,6 +33,7 @@ function FolderField(props: {
       <span class="ws-ap-lbl">{props.label}</span>
       <span class="ws-ap-row">
         <input
+          {...PLAIN_TEXT}
           id={props.id}
           class="ws-ap-input ws-mono"
           type="text"
@@ -115,7 +101,7 @@ function CheckView(props: { check: ProjectCheck }) {
  * The screen of adding a project. `onAdded` gets the id the node registered it under; the node opens it within a
  * few seconds, and its pages answer from then on.
  */
-export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: () => void }) {
+export function AddProject(props: { onAdded?: (id: string) => void }) {
   const api = useClient();
   const [mode, setMode] = useState<Mode>("choose");
   const [path, setPath] = useState("");
@@ -126,7 +112,6 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
   const [nameTouched, setNameTouched] = useState(false);
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [added, setAdded] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     if (!nameTouched) setName(cloneName(url));
@@ -157,11 +142,12 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
     setError(undefined);
     try {
       const { project } = await api.addProject(folder);
-      setAdded(project.id);
-      props.onAdded?.(project.id);
+      // The board shows it once the node has opened it, within a few seconds.
+      setBusy(`Opening ${project.id}…`);
+      if (props.onAdded) props.onAdded(project.id);
+      else location.hash = "#/";
     } catch (e) {
       setError(messageOf(e));
-    } finally {
       setBusy(undefined);
     }
   };
@@ -185,38 +171,24 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
     await add(folder);
   };
 
-  if (added !== undefined) {
-    return (
-      <div class="ws-ap" id="ws-add-project" data-added={added}>
-        <h2>Project added</h2>
-        <p>
-          <b>{added}</b> is on the node. It appears on the board in a few seconds.
-        </p>
-        <div class="ws-ap-acts">
-          <a class="ws-btn primary" href="#/">
-            Go to the board
-          </a>
-          <button
-            type="button"
-            class="ws-btn"
-            onClick={() => {
-              setAdded(undefined);
-              setPath("");
-              setUrl("");
-              setParent("");
-              setNameTouched(false);
-              reset("choose");
-            }}
-          >
-            Add another
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div class="ws-ap" id="ws-add-project" data-mode={mode}>
+      <div class="ws-ap-top">
+        <h1>
+          {mode === "clone"
+            ? "Clone a repository"
+            : mode === "folder"
+              ? "Open a folder"
+              : "Add a project"}
+        </h1>
+        <p class="ws-faint">
+          {mode === "clone"
+            ? "The node clones it with git on this machine, then adds the folder."
+            : mode === "folder"
+              ? "Choose the folder of the project: the node checks it before it adds it."
+              : "Kodel works in a git repository on the node's machine."}
+        </p>
+      </div>
       {mode === "choose" ? (
         <div class="ws-ap-choices">
           <button
@@ -225,6 +197,9 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
             id="ws-ap-open"
             onClick={() => reset("folder")}
           >
+            <span class="ws-ap-icon">
+              <Icon name="folder" />
+            </span>
             <b>Open a folder</b>
             <span class="ws-faint">
               A project on this computer. An empty folder is set up as a new one.
@@ -236,6 +211,9 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
             id="ws-ap-clone"
             onClick={() => reset("clone")}
           >
+            <span class="ws-ap-icon">
+              <Icon name="branch" />
+            </span>
             <b>Clone a repository</b>
             <span class="ws-faint">From GitHub, GitLab or any git host, into a folder here.</span>
           </button>
@@ -254,7 +232,6 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
             else void runCheck(path);
           }}
         >
-          <h2>Open a folder</h2>
           <FolderField
             id="ws-ap-path"
             label="Folder"
@@ -304,10 +281,10 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
             void cloneAndAdd();
           }}
         >
-          <h2>Clone a repository</h2>
           <label class="ws-ap-field">
             <span class="ws-ap-lbl">Repository</span>
             <input
+              {...PLAIN_TEXT}
               id="ws-ap-url"
               class="ws-ap-input ws-mono"
               type="text"
@@ -330,6 +307,7 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
           <label class="ws-ap-field">
             <span class="ws-ap-lbl">Folder name</span>
             <input
+              {...PLAIN_TEXT}
               id="ws-ap-name"
               class="ws-ap-input ws-mono"
               type="text"
@@ -369,18 +347,11 @@ export function AddProject(props: { onAdded?: (id: string) => void; onCancel?: (
           </div>
         </form>
       )}
-      {busy !== undefined ? <p class="ws-faint">{busy}</p> : null}
+      {busy !== undefined ? <p class="ws-faint ws-ap-status">{busy}</p> : null}
       {error !== undefined ? (
-        <p class="ws-bad" id="ws-ap-error">
+        <p class="ws-bad ws-ap-status" id="ws-ap-error">
           {error}
         </p>
-      ) : null}
-      {props.onCancel !== undefined && mode === "choose" ? (
-        <div class="ws-ap-acts">
-          <button type="button" class="ws-btn" onClick={props.onCancel}>
-            Cancel
-          </button>
-        </div>
       ) : null}
     </div>
   );

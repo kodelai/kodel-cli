@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { PLAIN_TEXT } from "./prompt";
 import { clock, Modal, TextBox } from "./ui";
 
 function RefCard(props: { r: AskRef; onRemove?: () => void }) {
@@ -208,6 +209,7 @@ export function AskPanel(props: {
         ) : null}
         <div class="ask-box">
           <textarea
+            {...PLAIN_TEXT}
             rows={2}
             value={question}
             placeholder={
