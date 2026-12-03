@@ -88,14 +88,14 @@ class RuleCheckingLauncher extends ScriptedLauncher {
 
 describe("fhxb the engine of a serve rule", () => {
   test("fhxb_t47_serve_rule_engine_is_used_only_as_committed", async () => {
-    // The key is read and held to the engines that can be a worker: with no profile that can be one it is refused.
+    // The key is read and held to the engines that can be a worker: one this build has no profile for is refused.
     await mkdir(storeRoot(), { recursive: true });
     await writeFile(
       join(storeRoot(), "config.yaml"),
-      configText(["    - pipeline: gated", "      engine: codex"]),
+      configText(["    - pipeline: gated", "      engine: nope"]),
     );
     await expect(loadConfig(storeRoot())).rejects.toThrow(
-      'serve.start[0].engine: "codex" has no profile in engines that can be a worker',
+      'serve.start[0].engine: "nope" has no profile in engines that can be a worker',
     );
     await writeFile(
       join(storeRoot(), "config.yaml"),

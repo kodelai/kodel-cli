@@ -150,8 +150,9 @@ binary has `gate`, `resume`, `ack`, `seal`, `migrate` (takes a run to the newest
 `discard`) for a pipeline the agent proposed outside a run, and `daemon run`, one process for every project the
 person registered (`project add`): it serves the web UI and, where the person turned it on (`project serve on`
 and the `serve` block of the project config), starts matching tasks in background agents and resumes them after
-a decision (`docs/daemon.md`, `docs/serve.md`; off by default). A background agent runs in a terminal of its own by default (`kodel agent attach kw-<run>`, or `o` in `kodel tui`, opens it and `Ctrl+\` leaves it running; the committed
-line `engines: { claude: { worker: print } }` keeps `claude -p`), and `agent start`, `agent prune` and `agent doctor` start one by hand, remove
+a decision (`docs/daemon.md`, `docs/serve.md`; off by default). A background agent is driven by kodel over its engine's own protocol by default (`worker: sdk`, with nothing in the
+project's config; `worker: terminal` gives it a terminal of its own, which `kodel agent attach kw-<run>` or `o` in `kodel tui` opens and `Ctrl+\` leaves
+running, and the committed line `engines: { claude: { worker: print } }` keeps `claude -p`), and `agent start`, `agent prune` and `agent doctor` start one by hand, remove
 the finished ones and say whether one can start here. With `decisions: { dialog: true }` in the project
 config (off by default), a client that can show a form (MCP elicitation) is also asked there at a gate, a
 pause, a change of the pipeline of a run and a state changed outside kodel, and the person's answer in that

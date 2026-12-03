@@ -47,6 +47,8 @@ export interface Fake {
   stops: string[];
   /** What the next `engines()` returns, or throws. */
   engines: { found: EnginesAgainstHead | Error };
+  /** The engines found on the machine. */
+  installed: string[];
   /** The open runs of each task. */
   runs: Record<string, { runId: string; workdir?: string }[]>;
   tasks: Set<string> | "off";
@@ -72,6 +74,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
     interrupts: [],
     stops: [],
     engines: { found: COMMITTED },
+    installed: ["claude", "codex"],
     runs: {},
     tasks: new Set(["T-1", "T-2"]),
     worktree: { mode: "own" },
@@ -167,6 +170,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
       if (f.engines.found instanceof Error) throw f.engines.found;
       return f.engines.found;
     },
+    installed: async () => f.installed,
     redact: (text) => text.replace(/sk-[A-Za-z0-9-]{12,}/g, "[REDACTED:api-key]"),
     ...over,
   };

@@ -1259,6 +1259,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             return "found";
           },
           engines: () => enginesAgainstHead({ root, storeRoot: dataDir }),
+          installed: async () => {
+            const { probeEngines } = await import("./engine-probe");
+            const found = await probeEngines({
+              environment: process.env,
+              platform: process.platform,
+            });
+            return found.filter((e) => e.found).map((e) => e.name);
+          },
           redact: (text) => h.historyRedact(text),
         }),
       };

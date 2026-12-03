@@ -237,7 +237,7 @@ const idle = (w: ReturnType<typeof world>, runId: string, turns: number) =>
 async function atGate(w: ReturnType<typeof world>, launcher: WorkerLauncher = w.launcher) {
   const run = (await w.host.start({ pipeline: "demo", task: "greet", restart: false }))
     .run as LocalRun;
-  expect(await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).toEqual({
+  expect(await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).toMatchObject({
     ok: true,
   });
   await launcher.start({ runId: run.runId, workdir: w.root, title: "greet" });
@@ -545,7 +545,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           pipelines: 1,
           engine: "codex",
         });
-        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex"] });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex", "opencode"] });
         await w.launcher.start({
           runId: run.runId,
           workdir: w.root,
@@ -629,7 +629,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           pipelines: 1,
           engine: "opencode",
         });
-        expect(preflight).toEqual({ ok: true, engines: ["claude", "opencode"] });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex", "opencode"] });
         await w.launcher.start({
           runId: run.runId,
           workdir: w.root,

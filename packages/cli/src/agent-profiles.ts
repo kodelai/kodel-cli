@@ -27,13 +27,10 @@ import { opencodeProfile } from "./opencode-worker";
 import type { WorkerDecision } from "./worker-launcher";
 
 /**
- * What an absent `worker:` key means: a worker in a terminal of its own, which a person can open and
- * which stays alive at a wait. Where no terminal can run the start is refused, with the line that keeps
- * print workers (`WORKER_PRINT_MIGRATION_LINE`); nothing falls back. It could become the default only
- * once the serve rule knew such a worker (it holds no `max_workers` place at a gate, is not called
- * stalled there, and is not a death when its session ends at a wait).
+ * What an absent `worker:` key means: kodel drives the agent over the engine's own protocol, with no terminal.
+ * It needs nothing in the project's config, so a project the node has just added can start an agent.
  */
-export const DEFAULT_WORKER_MECHANISM: WorkerMechanism = "terminal";
+export const DEFAULT_WORKER_MECHANISM: WorkerMechanism = "sdk";
 
 /**
  * The line a project commits to keep its workers as print processes, where no terminal can run. The
@@ -196,9 +193,13 @@ export const settingsFor = (
   name: string,
 ): WorkerSettings | undefined => (Object.hasOwn(engines, name) ? engines[name] : undefined);
 
-/** How the workers of this project are started: the profile's `worker:` key, else the default. */
+/**
+ * How the workers of this project are started: the profile's `worker:` key; a profile that gives a
+ * `terminal` block and no key means a terminal; else the default.
+ */
 export function workerMechanismOf(settings: WorkerSettings | undefined): WorkerMechanism {
-  return settings?.worker ?? DEFAULT_WORKER_MECHANISM;
+  if (settings?.worker !== undefined) return settings.worker;
+  return settings?.terminal !== undefined ? "terminal" : DEFAULT_WORKER_MECHANISM;
 }
 
 /**

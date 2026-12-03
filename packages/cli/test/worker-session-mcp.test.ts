@@ -148,9 +148,6 @@ describe("a session started by hand", () => {
     expect(await refused({}, input({ settings: { worker: "print" } }))).toContain(
       "is not set to worker: sdk",
     );
-    expect(await refused({}, input({ settings: undefined }))).toContain(
-      "is not set to worker: sdk",
-    );
     expect(await refused({}, input({ engine: "nonesuch" }))).toContain("no profile");
     expect(
       await refused({

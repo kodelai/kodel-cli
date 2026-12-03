@@ -196,10 +196,10 @@ describe("fhxb the codex profile", () => {
     });
     expect(profile.env).toBe(codexEnv);
 
-    // A profile in the table: the engine is offered where the block makes it a worker, never without.
+    // A profile in the table: a worker with no profile (sdk is the default).
     expect(Object.keys(AGENT_PROFILES)).toContain("codex");
-    expect(workerEngines({})).toEqual(["claude"]);
-    expect(workerEngines({ codex: { worker: "sdk" } })).toEqual(["claude", "codex"]);
+    expect(workerEngines({})).toEqual(["claude", "codex", "opencode"]);
+    expect(workerEngines({ codex: { worker: "sdk" } })).toEqual(["claude", "codex", "opencode"]);
     expect(profile.attachHint({ name: "kw-r_x", session: "t-1", workdir: "/w" })).toBe(
       "kw-r_x is driven by kodel over codex's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop kw-r_x, then codex resume t-1 in /w. kodel agent logs kw-r_x shows what it does",
     );

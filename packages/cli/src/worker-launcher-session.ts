@@ -844,7 +844,19 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       }
     }
     // The engines a person may choose among; the default one first, whatever this preflight asked about.
-    const engines = workerEngines(found.engines, { ...profiles, [defaultName]: defaultOwn });
+    const offered = workerEngines(found.engines, { ...profiles, [defaultName]: defaultOwn });
+    // Only the engines this machine has: the default one is checked above, the others are looked up here.
+    const engines: string[] = [];
+    for (const name of offered) {
+      const program = name === defaultName ? undefined : profiles[name]?.program;
+      if (
+        program === undefined ||
+        program.includes("/") ||
+        (await deps.which(program)) !== undefined
+      ) {
+        engines.push(name);
+      }
+    }
     return {
       ok: true,
       ...(notes.length === 0 ? {} : { note: notes.join("; ") }),

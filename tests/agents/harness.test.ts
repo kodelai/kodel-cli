@@ -224,7 +224,7 @@ describe("the engine under test comes from outside (TASK-FHXB, D-8)", () => {
         });
         expect(
           await launcher.preflight({ dialog: false, taskLink: false, noTask: true, pipelines: 1 }),
-        ).toEqual({ ok: true });
+        ).toMatchObject({ ok: true });
       }
 
       // Without the variable, the engine's own name on PATH.

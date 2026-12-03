@@ -181,7 +181,11 @@ describe("t47 kodel agent doctor: the seven checks", () => {
   test("t47_doctor_terminal_can_run", async () => {
     expect((await doctor()).answer("a terminal session can run")).toBe("yes");
     const reason = "a terminal session cannot run under Bun: use the built kodel on Node";
-    const none = await doctor({ pty: { ok: false, reason } });
+    // Only a terminal worker needs one: the person chose it.
+    const none = await doctor({
+      pty: { ok: false, reason },
+      engines: { state: "committed", engines: { claude: { worker: "terminal" } } },
+    });
     expect(none.answer("a terminal session can run")).toBe(`no (${reason})`);
     expect(none.fix("a terminal session can run")).toContain("engines.claude.worker: print");
     // The check says what it found; whether a worker can start is the verdict's (a print worker can).
@@ -329,7 +333,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
   });
 
   test("t47_doctor_engines_block_and_head", async () => {
-    expect((await doctor()).answer("engines block as committed")).toBe("yes (worker: terminal)");
+    expect((await doctor()).answer("engines block as committed")).toBe("yes (worker: sdk)");
     const print = await doctor({
       engines: { state: "committed", engines: { claude: { worker: "print" } } },
     });

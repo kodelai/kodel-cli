@@ -6,8 +6,16 @@
  * or a port cannot be bound or inside a kodel agent session; `KODEL_REQUIRE_NODE=1` makes a skip a failure.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { ApiError, createNodeClient } from "@kodel-ai/node-client";
@@ -86,8 +94,19 @@ describe("the desktop window's path against a real node", () => {
       const main = join(import.meta.dir, "..", "src", "main.ts");
       const folder = join(outside, "app");
       mkdirSync(folder);
+      // A claude the node finds on its PATH, which says its version and starts nothing real.
+      const bin = join(outside, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "claude"),
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.330 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
+        { mode: 0o755 },
+      );
+      // bun alone from its folder: other engines may be installed beside it.
+      symlinkSync(process.execPath, join(bin, "bun"));
+      const path = [bin, "/usr/bin", "/bin"].join(":");
       child = spawn("bun", [main, "daemon", "run", "--port", "0", "--host", "127.0.0.1"], {
-        env: { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir },
+        env: { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir, PATH: path },
         stdio: "pipe",
       });
       let out = "";
@@ -123,6 +142,26 @@ describe("the desktop window's path against a real node", () => {
           throw error;
         }
       });
+      // A session works in a worktree of the project's commit: the person makes the first one (an unborn branch has
+      // none to cut it from).
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: folder,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@t",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@t",
+          },
+        });
+      mkdirSync(join(folder, ".kodel", "pipelines"), { recursive: true });
+      copyFileSync(
+        join(import.meta.dir, "..", "..", "..", "examples", "pipelines", "feature.yaml"),
+        join(folder, ".kodel", "pipelines", "feature.yaml"),
+      );
+      git("add", "-A");
+      git("commit", "-qm", "Start");
       const set = await node.setProjectSettings("app", { tasks: true });
       expect(set.settings).toEqual({ tasks: true });
       node.setProject("app");
@@ -140,19 +179,30 @@ describe("the desktop window's path against a real node", () => {
       await node.commentTask(key, "Mention the board.");
       expect(JSON.stringify(await node.task(key))).toContain("Mention the board.");
 
-      // A fresh project cannot start anything yet: its engines block is empty, so the pipeline's start needs a
-      // terminal (refused under Bun) and no engine can open a session. The main scenario lifts both.
-      const start = await node.startTask(key, {});
-      expect(start.step === "done" && start.result.status).toBe("refused");
-      expect(await node.workerEngines()).toEqual([]);
-      const session = await node
-        .startWorker({ text: "Say hello.", task: key, request_id: "e2e-1" })
-        .catch((error: unknown) => error);
-      expect(session instanceof ApiError && session.message).toContain("worker: sdk");
+      // A fresh project starts agents with nothing in its config: the engines found on the node's machine, driven
+      // over their own protocol (worker: sdk).
+      expect(await node.workerEngines()).toEqual([{ name: "claude", default: true }]);
+      // "Run pipeline": the start asks first, with the project's pipeline and no choice of engine (one is found).
+      const asked = await node.startTask(key, {});
+      if (asked.step !== "confirm")
+        throw new Error(`no confirmation asked: ${JSON.stringify(asked)}`);
+      expect(asked.pipelines).toEqual(["feature"]);
+      expect(asked.engines).toBeUndefined();
+      const started = await node.startTask(key, { flow: asked.flow });
+      expect(started.step === "done" && started.result.status).toBe("started");
+
+      // "Open session": a session on the task, with no pipeline.
+      const opened = await node.startWorker({ text: "Say hello.", task: key, request_id: "e2e-1" });
+      if (!("worker" in opened)) throw new Error(`no session: ${JSON.stringify(opened)}`);
+      expect([opened.worker.mode, opened.worker.engine, opened.worker.task]).toEqual([
+        "sdk",
+        "claude",
+        key,
+      ]);
+      expect((await node.workers()).map((w) => w.wid)).toContain(opened.worker.wid);
 
       // The reads of the workspace answer.
       expect(Array.isArray((await node.sessions()).sessions)).toBe(true);
-      expect(Array.isArray(await node.workers())).toBe(true);
       expect(Array.isArray(await node.inbox())).toBe(true);
     },
     120_000,

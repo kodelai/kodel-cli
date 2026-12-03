@@ -625,7 +625,7 @@ describe("fhxb codex and opencode as workers", () => {
     });
     expect(WORKER_ENGINES.codex).toEqual({
       terminalFlags: [],
-      withoutProfile: false,
+      withoutProfile: true,
       mechanisms: ["sdk"],
     });
     // A step profile named codex, with no worker key, loads as before.
@@ -652,10 +652,10 @@ describe("fhxb codex and opencode as workers", () => {
     });
     expect(WORKER_ENGINES.opencode).toEqual({
       terminalFlags: [],
-      withoutProfile: false,
+      withoutProfile: true,
       mechanisms: ["sdk"],
     });
-    expect(canBeWorkerEngine("opencode", {})).toBe(false);
+    expect(canBeWorkerEngine("opencode", {})).toBe(true);
     expect(canBeWorkerEngine("opencode", { opencode: { worker: "sdk" } })).toBe(true);
   });
 });

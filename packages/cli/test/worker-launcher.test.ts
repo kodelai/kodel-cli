@@ -2476,7 +2476,7 @@ describe("t47 the launcher on the profile", () => {
 });
 
 describe("t47 the default mechanism", () => {
-  test("t47_default_is_terminal_only_after_the_rule", async () => {
+  test("t47_default_is_sdk_and_a_terminal_is_chosen", async () => {
     // The serve rule knows a worker that stays alive at a wait: it holds a run place and no worker
     // place there, and its session ending at the wait is no death.
     const waiting = {
@@ -2505,9 +2505,9 @@ describe("t47 the default mechanism", () => {
         { refuseMoved: true },
       ),
     ).toEqual({ kind: "no", why: "waiting_person" });
-    // So the absent key means `terminal`: with no `engines` block at all, and with a `claude` profile
-    // that names no `worker`.
-    expect(DEFAULT_WORKER_MECHANISM).toBe("terminal");
+    // The absent key means `sdk` (a project needs nothing in its config to start an agent): with no
+    // `engines` block at all, and with a `claude` profile that names no `worker`.
+    expect(DEFAULT_WORKER_MECHANISM).toBe("sdk");
     for (const engines of [
       undefined,
       async (): Promise<UnattendedEngines> => ({ ok: true, engines: {} }),
@@ -2519,16 +2519,14 @@ describe("t47 the default mechanism", () => {
       );
       await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
       const spec = adapter.specs[0];
-      expect(spec?.mode).toBe("pty");
-      expect(spec?.timeoutMs).toBe(WORKER_TERMINAL_TIMEOUT_MS);
-      expect(spec?.argv).not.toContain("-p");
-      expect(spec?.agent).toEqual({ engine: "claude", session: UUID });
+      expect(spec?.mode).toBe("sdk");
+      expect(spec?.agent?.engine).toBe("claude");
     }
-    // Where no terminal runs (here, under Bun) the start is refused and spells the line to commit;
-    // with that line the worker is today's.
+    // A terminal is the person's choice: where none runs (here, under Bun) it is refused and spells the
+    // line to commit; with that line the worker is today's.
     const refused = new ScriptedSessionAdapter();
     const real = createSessionWorkerLauncher(
-      deps(refused, { engines: undefined } as Partial<SessionLauncherDeps>),
+      deps(refused, { engines: enginesOf("terminal") } as Partial<SessionLauncherDeps>),
     );
     const check = await real.preflight({ dialog: false, taskLink: true, pipelines: 1 });
     expect(check.ok ? "" : check.reason).toContain("a terminal session cannot run under Bun");

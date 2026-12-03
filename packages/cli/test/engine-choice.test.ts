@@ -264,18 +264,21 @@ const startOf = (m: Model) =>
 
 describe("fhxb the engine of a run's agent", () => {
   test("fhxb_engine_choice_is_fixed_for_a_run", async () => {
-    // Which engines can be the agent: claude always (a terminal needs no profile), another only where its
-    // profile in `engines` says how; the default first.
-    expect(workerEngines({}, PROFILES)).toEqual(["claude"]);
+    // Which engines can be the agent: every one whose mechanisms take the profile's `worker:` (sdk when it is
+    // absent); the default first.
+    expect(workerEngines({}, PROFILES)).toEqual(["claude", "fake"]);
     expect(workerEngines({ fake: { worker: "terminal" } }, PROFILES)).toEqual(["claude"]);
     expect(workerEngines({ fake: { worker: "sdk" } }, PROFILES)).toEqual(["claude", "fake"]);
-    expect(workerEngines({ fake: { worker: "sdk" } })).toEqual(["claude"]);
+    expect(workerEngines({ fake: { worker: "sdk" } })).toEqual(["claude", "codex", "opencode"]);
 
     // The preflight offers the engines a person may choose among, and only when there is a choice.
     const adapter = new NamedAdapter();
     const launcher = createSessionWorkerLauncher(deps(adapter, BOTH));
     expect(await launcher.preflight(CHECK)).toEqual({ ok: true, engines: ["claude", "fake"] });
-    const alone = createSessionWorkerLauncher(deps(adapter, { claude: { worker: "sdk" } }));
+    // A profile that names another mechanism takes an engine out of the choice.
+    const alone = createSessionWorkerLauncher(
+      deps(adapter, { claude: { worker: "sdk" }, fake: { worker: "terminal" } }),
+    );
     expect(await alone.preflight(CHECK)).toEqual({ ok: true });
     expect(await launcher.preflight({ ...CHECK, engine: "fake" })).toMatchObject({ ok: true });
     expect(await launcher.preflight({ ...CHECK, engine: "nope" })).toEqual({

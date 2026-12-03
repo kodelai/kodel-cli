@@ -48,10 +48,15 @@ This part of the block is **on** in this build, whatever the flag of engine step
 `claude` also says how kodel starts Claude Code as the background agent of a run (`s` in `kodel tui`,
 `kodel daemon`, `kodel agent start --pipeline`). Decision T-47 (`docs/decisions.md`).
 
+**With no profile, an engine is a `worker: sdk` agent.** A project needs nothing in its config to start one: claude,
+codex and opencode are all started over their own protocol where the block does not name them. A session started
+by hand (the desktop's and the web page's Worker mode) is offered only the engines found on the node's `PATH`, and
+so is the choice of engine of a task's start.
+
 ```yaml
 engines:
   claude:
-    worker: terminal            # or print, or sdk; terminal when the key is absent
+    worker: terminal            # or print, or sdk; sdk when the key is absent
     terminal:
       command: [claude, --model, opus]
 ```
@@ -335,7 +340,7 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 |---|---|---|---|
 | Checked version | 2.1.332 | 0.165.0 | 2.0.32 |
 | Recorded streams | `claude/v2.1.332/`: gate, permission, interrupt, resume; unknown by hand | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
-| Mechanisms | `terminal` (default), `print`, `sdk` | `sdk` only | `sdk` only |
+| Mechanisms | `sdk` (default), `terminal`, `print` | `sdk` only | `sdk` only |
 | Protocol | `claude -p` stream-json on stdin and stdout | `codex app-server`, JSON-RPC over a WebSocket on a loopback port, bearer token | `opencode serve --stdio`, HTTP and server-sent events on a loopback port, Basic auth |
 | Conversation id | chosen by kodel (`--session-id`) | named by codex (`agent.json` written by the holder, `source: "observed"`) | chosen by kodel (`ses_<uuid>`) |
 | `model` | `--model` | `thread/start` | `provider/model` of the session (required: a model without a provider fails the start) |

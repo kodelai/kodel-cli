@@ -119,6 +119,8 @@ export interface WorkerSessionsDeps {
   taskExists(key: string): Promise<"found" | "missing" | "off">;
   /** The `engines` block of the working copy against the commit. Throws when the working copy does not load. */
   engines(): Promise<EnginesAgainstHead>;
+  /** The engines found on the node's machine; absent: every engine counts as found. */
+  installed?(): Promise<string[]>;
   /** The project's redaction. */
   redact: (text: string) => string;
   /** A new id; random unless a test gives one. */
@@ -231,12 +233,14 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   };
 
   /** The engines of the working copy that are `worker: sdk`, the default first. */
-  const sdkEngines = (found: EnginesAgainstHead): string[] => {
+  const sdkEngines = async (found: EnginesAgainstHead): Promise<string[]> => {
+    const installed = deps.installed === undefined ? undefined : new Set(await deps.installed());
     const usable = Object.values(AGENT_PROFILES)
       .filter(
         (p) =>
           p.mechanisms.includes("sdk") &&
-          workerMechanismOf(settingsFor(found.engines, p.name)) === "sdk",
+          workerMechanismOf(settingsFor(found.engines, p.name)) === "sdk" &&
+          (installed === undefined || installed.has(p.name)),
       )
       .map((p) => p.name);
     return [
@@ -285,7 +289,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         return { ok: false, reason: plain(deps.redact(messageOf(error))) };
       }
       const asking = new Set(engineDiffs(found).map((d) => d.engine));
-      const names = sdkEngines(found);
+      const names = await sdkEngines(found);
       const first = names.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : names[0];
       return {
         ok: true,
@@ -317,7 +321,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           message: `the engines block of the working copy cannot be loaded: ${plain(deps.redact(messageOf(error)))}`,
         };
       }
-      const names = sdkEngines(found);
+      const names = await sdkEngines(found);
       const engine =
         input.engine ?? (names.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : names[0]);
       if (engine === undefined || !names.includes(engine)) {
@@ -326,7 +330,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           code: "bad_request",
           message:
             engine === undefined
-              ? "no engine has worker: sdk in the engines block of the config"
+              ? "no engine that can start a session is installed on the node's machine (claude, codex or opencode)"
               : `${engine} is not an engine a session can be started with (worker: sdk)`,
         };
       }
