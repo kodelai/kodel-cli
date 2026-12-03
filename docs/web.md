@@ -439,7 +439,7 @@ The page is the same code the desktop app will use, in two packages of this repo
   task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. In the Manager mode the input
   starts a manager session of the node (`/v1/managers`, TASK-W6WY) with the tasks picked with ○ on the board in its
   context; the session is in the history with a diamond and opens in the centre (`manager.tsx`), its events read
-  as a run's agent chat reads them. A node without manager sessions answers 404 there, and the input says so. The engines a conversation can start on are `/v1/managers/engines` (a conversation is continued by a message after a stop or a restart of the node; `docs/daemon.md`). A narrower screen (a phone) keeps
+  as a run's agent chat reads them. A node with no manager engine answers an empty list and, to a start or a message, 503 `no_manager_engine` with the reason, and the input says so. The engines a conversation can start on are `/v1/managers/engines` (a conversation is continued by a message after a stop or a restart of the node; `docs/daemon.md`). A narrower screen (a phone) keeps
   the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).
