@@ -370,6 +370,15 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return { kind: "above", root: found.root };
   }
 
+  /** Whether the folder is a repository now or within about two seconds: a `git init` of another add is on its way. */
+  async function repositoryAppears(folder: string): Promise<boolean> {
+    for (let i = 0; i < 20; i += 1) {
+      if ((await gitState(folder)).kind === "repository") return true;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
+  }
+
   /** AC-5: a repository, "not a repository" by git's own answer, or anything else, which is refused. */
   async function gitState(folder: string): Promise<GitState> {
     const answer = await runGit(["rev-parse", "--show-toplevel"], folder, gitTimeoutMs);
@@ -660,8 +669,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         if (again.kind === "none") {
           const made = await runGit(["init", "--quiet"], root, gitTimeoutMs);
           const ok = made.kind === "exit" && made.code === 0;
-          // Two adds at once may both run it; the one that loses finds the repository made.
-          if (!ok && (await gitState(folder.path)).kind !== "repository") {
+          // Two adds at once may both run it; the one that loses finds the repository made, once the other
+          // `git init` has written it (a moment in which the folder is not yet a repository).
+          if (!ok && !(await repositoryAppears(folder.path))) {
             return fail(
               422,
               "init_failed",

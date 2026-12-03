@@ -178,7 +178,10 @@ describe("onboard the desktop's first steps against a real node", () => {
         off = await call(socket, "GET", "/v1/projects/app/tasks");
         return off.json.code !== "unknown_project";
       });
-      expect([off.status, off.json.code]).toEqual([404, "tasks_off"]);
+      expect([off.status, (off.json.tasks as { status?: string } | undefined)?.status]).toEqual([
+        200,
+        "off",
+      ]);
 
       // A manager session opens on the new project (its MCP endpoint takes the token).
       const manager = new Client({ name: "test", version: "1" });
@@ -209,7 +212,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect([set.status, set.json.settings]).toEqual([200, { tasks: true }]);
       await until("the tasks answer", async () => {
         const tasks = await call(socket, "GET", "/v1/projects/app/tasks");
-        return tasks.status === 200;
+        return (tasks.json.tasks as { status?: string } | undefined)?.status === "on";
       });
 
       const on = await call(socket, "POST", "/v1/projects/app/serve", { on: true });

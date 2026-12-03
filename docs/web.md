@@ -338,7 +338,7 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   `config_unusable` 422 (no config to edit, a link, or a form that cannot be edited byte for byte),
   `settings_busy` 409 (the file changed or was busy at the moment of the write: ask again) and
   `registry_unreadable` 503. The node does not announce the change: it rebuilds the project at its next look, so a
-  client asks `GET /v1/projects/<project>/tasks` until it answers (`404 tasks_off` before).
+  client asks `GET /v1/projects/<project>/tasks` until its `tasks.status` is `on` (it says `off` before).
 
 **A local call** is one that reaches the node by its unix socket (below), or by TCP from the machine itself: the peer
 address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), the request has none of the headers
