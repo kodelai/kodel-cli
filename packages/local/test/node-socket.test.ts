@@ -235,7 +235,8 @@ describe("lsok the bind of the node's socket", () => {
     const one = await bindNodeSocket(first, { base });
     if (!one.ok) throw new Error(one.reason);
     first.close();
-    rmSync(one.path);
+    // Closing the server may already have removed the file (Linux does it at once).
+    rmSync(one.path, { force: true });
     const second = createServer();
     const two = await bindNodeSocket(second, { base });
     if (!two.ok) throw new Error(two.reason);

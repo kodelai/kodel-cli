@@ -69,7 +69,7 @@ export interface FileInfo {
 
 /** The file system as this module uses it; a test replaces a part (`EACCES`, `EPERM`, a race). */
 export interface AdminFs {
-  realpath(path: string): Promise<string>;
+  realPath(path: string): Promise<string>;
   stat(path: string): Promise<FileInfo>;
   lstat(path: string): Promise<FileInfo>;
   readdir(path: string): Promise<string[]>;
@@ -186,7 +186,7 @@ export function gitRunner(environment: Record<string, string | undefined>): GitR
 }
 
 const realFs: AdminFs = {
-  realpath: realPath,
+  realPath,
   stat: (path) => stat(path),
   lstat: (path) => lstat(path),
   readdir: (path) => readdir(path),
@@ -234,7 +234,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
 
   const realOrSelf = async (path: string): Promise<string> => {
     try {
-      return await fs.realpath(path);
+      return await fs.realPath(path);
     } catch {
       return paths.resolve(path);
     }
@@ -303,7 +303,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     if (syntax !== undefined) return { ok: false, problem: syntax };
     let real: string;
     try {
-      real = await fs.realpath(paths.resolve(given));
+      real = await fs.realPath(paths.resolve(given));
     } catch (error) {
       const code = errorCode(error);
       if (code === "ENOENT" || code === "ENOTDIR") {
