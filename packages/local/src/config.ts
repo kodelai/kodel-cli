@@ -1,7 +1,8 @@
 /**
  * The project config: `config.yaml` in the store root (by default `<root>/.kodel`). It is the
  * person's file, like the pipelines: it is not an MCP tool and the agent has no way to change it.
- * Without the file everything has its default.
+ * The node makes one allow-listed edit in it, of `tasks.enabled`, when the person asks for it in a
+ * window (`config-edit.ts`, `docs/daemon.md`). Without the file everything has its default.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -516,14 +517,21 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
     }
     throw error;
   }
+  return parseConfigText(text, file);
+}
+
+/**
+ * The config as `loadConfig` reads it, from the text of the file: the one parser of both. `file`, when
+ * given, starts every message, as `loadConfig` names the file it read.
+ */
+export function parseConfigText(text: string, file?: string): ProjectConfig {
+  const refused = (message: string) =>
+    new KodelError("CONFIG_INVALID", file === undefined ? message : `${file}: ${message}`);
   let raw: unknown;
   try {
     raw = parse(text);
   } catch (error) {
-    throw invalid(
-      file,
-      `not valid YAML: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw refused(`not valid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   const parsed = configSchema.safeParse(raw ?? {});
   if (!parsed.success) {
@@ -534,12 +542,11 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
     // A key of the top level that this engine does not know may belong to a newer one: say that
     // too, so a person with an older build knows what to do (upgrade, or remove the key).
     if (first && "keys" in first && first.path.length === 0) {
-      throw invalid(
-        file,
+      throw refused(
         `unknown key${(first.keys as string[]).length > 1 ? "s" : ""}${keys}; is the file written for a newer kodel? upgrade kodel or remove the key`,
       );
     }
-    throw invalid(file, `${first?.message ?? "invalid"}${keys}${where ? ` (at "${where}")` : ""}`);
+    throw refused(`${first?.message ?? "invalid"}${keys}${where ? ` (at "${where}")` : ""}`);
   }
   // The hook reads these two keys with a line matcher (it cannot load this file within its budget),
   // so a spelling the matcher cannot read is refused here: the hook and the server then cannot
@@ -568,27 +575,27 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
       );
     }
   } catch (error) {
-    if (error instanceof StoragePathsError) throw invalid(file, error.message);
+    if (error instanceof StoragePathsError) throw refused(error.message);
     throw error;
   }
   const mcpRoles = mcpRolesOf(parsed.data.mcp);
   const mcpProblem = roleOverridesProblem(mcpRoles);
-  if (mcpProblem !== undefined) throw invalid(file, mcpProblem);
+  if (mcpProblem !== undefined) throw refused(mcpProblem);
   const engineProblem = serveEngineProblem(
     parsed.data.serve?.start ?? [],
     parsed.data.engines ?? {},
   );
-  if (engineProblem !== undefined) throw invalid(file, engineProblem);
+  if (engineProblem !== undefined) throw refused(engineProblem);
   let version: { version: string; major: number };
   try {
     version = parseVersion(parsed.data.version ?? 1);
   } catch (error) {
-    throw invalid(file, error instanceof Error ? error.message : String(error));
+    throw refused(error instanceof Error ? error.message : String(error));
   }
   if (version.major > MAX_SUPPORTED_MAJOR) {
     throw new KodelError(
       "UNSUPPORTED_FORMAT",
-      `${file}: version ${version.version} is newer than this engine supports (max major ${MAX_SUPPORTED_MAJOR}); upgrade kodel`,
+      `${file === undefined ? "" : `${file}: `}version ${version.version} is newer than this engine supports (max major ${MAX_SUPPORTED_MAJOR}); upgrade kodel`,
     );
   }
   return {

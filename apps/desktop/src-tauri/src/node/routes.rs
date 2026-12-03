@@ -321,12 +321,33 @@ mod tests {
         "POST /v1/managers/{mgr}/stop",
     ];
 
+    /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts: engines, check, add, remove, serve, settings).
+    /// They are in the node's table, but the window's allow-list takes them in with TASK-WAMV.
+    const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
+        "GET /v1/engines",
+        "POST /v1/projects/check",
+        "POST /v1/projects",
+        "DELETE /v1/projects/{id}",
+        "POST /v1/projects/{id}/serve",
+        "POST /v1/projects/{id}/settings",
+    ];
+
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {
         let Some((device, streams)) = device_routes_of_the_node() else {
             panic!("packages/cli/src/web/scope.ts must be readable from the checkout");
         };
         assert!(device.len() > 20, "read too few routes: {device:?}");
+        for local in LOCAL_ONLY_NOT_IN_THE_WINDOW_YET {
+            assert!(
+                device.contains(*local),
+                "scope.ts no longer has {local}: drop it from LOCAL_ONLY_NOT_IN_THE_WINDOW_YET"
+            );
+        }
+        let device: BTreeSet<String> = device
+            .into_iter()
+            .filter(|r| !LOCAL_ONLY_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
+            .collect();
         for pending in NOT_IN_THE_NODE_YET {
             assert!(
                 !device.contains(*pending),

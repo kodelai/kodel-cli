@@ -33,7 +33,7 @@ import {
   type WebResponse,
 } from "../src/web/handler";
 import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
-import { isMcpRoute, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
+import { isMcpRoute, LOCAL_ONLY_ROUTES, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
 import { type McpToken, TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
@@ -413,6 +413,12 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects device",
       "GET /v1/inbox device",
       "GET /v1/events device",
+      "GET /v1/engines device",
+      "POST /v1/projects/check device",
+      "POST /v1/projects device",
+      "DELETE /v1/projects/{id} device",
+      "POST /v1/projects/{id}/serve device",
+      "POST /v1/projects/{id}/settings device",
       "GET /v1/projects/{id}/me device",
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
@@ -470,7 +476,8 @@ describe("jegn the node's /v1 API", () => {
       const answer = await handler.handle(request(route.method, path, { cookie }));
       expect([key, String(answer.body).includes("No such thing.")]).toEqual([key, false]);
     }
-    // What no table names is not found: the old paths, and any way to the registry, devices or tokens.
+    // What no table names is not found: the old paths, and any way to the registry file, devices or tokens. The
+    // person's commands about the projects are in the table, and a node with no admin (this one) finds none of them.
     for (const [method, path] of [
       ["GET", "/api/me"],
       ["GET", "/api/sessions"],
@@ -481,6 +488,9 @@ describe("jegn the node's /v1 API", () => {
       ["POST", "/v1/logout"],
       ["POST", "/v1/projects"],
       ["DELETE", "/v1/projects/a"],
+      ["GET", "/v1/projects/a"],
+      ["PUT", "/v1/projects/a"],
+      ["POST", at("a", "/config")],
       ["GET", "/v1/devices"],
       ["POST", "/v1/devices"],
       ["GET", "/v1/tokens"],
@@ -500,7 +510,10 @@ describe("jegn the node's /v1 API", () => {
       const path: string = route.path;
       expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
       if (path.includes("pair")) expect(`${route.method} ${path}`).toBe("POST /v1/pair");
-      if (path === "/v1/projects" || path === "/v1/projects/{id}") expect(route.method).toBe("GET");
+      // A path that changes the projects of this machine is one of the person's commands, answered locally only.
+      if (route.method !== "GET" && (path === "/v1/projects" || path === "/v1/projects/{id}")) {
+        expect(LOCAL_ONLY_ROUTES.has(routeKey(route))).toBe(true);
+      }
     }
     // Another version of the API is named as such; every answer says which one this is.
     const v2 = await handler.handle(request("GET", "/v2/projects", { cookie }));

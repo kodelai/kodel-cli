@@ -18,14 +18,19 @@ import type {
   Comment,
   DecisionOutcome,
   DecisionRef,
+  EngineView,
   GateDetail,
   InboxView,
   ManagerRef,
   ManagerView,
   Me,
   NewTaskInput,
+  ProjectCheck,
+  ProjectSettings,
+  ProjectSettingsPatch,
   ProjectView,
   Session,
+  SettingsWarning,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
@@ -164,6 +169,38 @@ export function createNodeClient(options: NodeClientOptions) {
     /** The node's registered projects, with what each is doing. */
     projects: () =>
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
+    /**
+     * The person's commands about the projects of the node's machine (`kodel agent doctor`, `kodel project
+     * add|rm|serve`, the project's settings): answered to a call from that machine only, else `local_only` (403).
+     */
+    engines: () => call<{ engines: EngineView[] }>("GET", "/v1/engines").then((r) => r.engines),
+    /** What the folder is and what adding it would do; writes nothing. */
+    checkProject: (path: string) =>
+      call<{ check: ProjectCheck }>("POST", "/v1/projects/check", { path }).then((r) => r.check),
+    /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
+    addProject: (path: string, serve?: boolean, id?: string) =>
+      call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(
+        "POST",
+        "/v1/projects",
+        {
+          path,
+          ...(serve === undefined ? {} : { serve }),
+          ...(id === undefined ? {} : { id }),
+        },
+      ).then((r) => ({ project: r.project, init: r.init })),
+    removeProject: (id: string) =>
+      call<{ ok: true }>("DELETE", `/v1/projects/${encodeURIComponent(id)}`),
+    serveProject: (id: string, on: boolean) =>
+      call<{ project: ProjectView }>("POST", `/v1/projects/${encodeURIComponent(id)}/serve`, {
+        on,
+      }).then((r) => r.project),
+    /** The node rebuilds the project at its next look and says nothing of it: read the tasks again until they answer. */
+    setProjectSettings: (id: string, settings: ProjectSettingsPatch) =>
+      call<{ settings: ProjectSettings; warnings: SettingsWarning[] }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/settings`,
+        settings,
+      ).then((r) => ({ settings: r.settings, warnings: r.warnings })),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */

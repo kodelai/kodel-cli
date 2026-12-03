@@ -229,14 +229,15 @@ export function startWebServer(options: WebServerOptions): WebServer {
   ping.unref?.();
 
   // On the socket there is no peer address and no header that means anything: the request is `local` because of
-  // the server it came in at, and nothing a client sends can make a TCP request local.
+  // the server it came in at, and nothing a client sends can make a TCP request local. A TCP request carries its raw
+  // peer besides the forwarded address: the rule of a local call (`handler.ts`) believes no forwarded one.
   const requestOf = (req: IncomingMessage, url: URL, local: boolean): WebRequest => ({
     method: req.method ?? "GET",
     path: url.pathname,
     query: url.searchParams,
     headers: headersOf(req),
     ip: local ? "" : clientAddress(req),
-    ...(local ? { local: true as const } : {}),
+    ...(local ? { local: true as const } : { peer: req.socket.remoteAddress ?? "" }),
   });
 
   const events = async (req: IncomingMessage, res: ServerResponse, url: URL, local: boolean) => {

@@ -4,8 +4,8 @@
  * person's own lines stay. `--dry-run` lists what would change without writing.
  */
 import { stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
-import { generateProjectId, linesToAdd, loadConfig } from "@kodel-ai/local";
+import { join } from "node:path";
+import { loadConfig } from "@kodel-ai/local";
 import { defaultHookRegistry, hookCommand } from "@kodel-ai/local/hooks";
 import {
   AGENT_IDS,
@@ -15,6 +15,7 @@ import {
   onPath,
   type ServerCommand,
 } from "./agents";
+import { newConfigText } from "./basic";
 import { type Change, type Context, editFile, readIfExists } from "./files";
 import { registerHooks } from "./hooks";
 import { installSkills } from "./skills";
@@ -62,17 +63,6 @@ export interface InitOptions {
 
 const KODEL_DIR = ".kodel";
 
-function configText(tasks: boolean, storageLines: string[]): string {
-  return [
-    "# The Kodel project config. Every key is optional.",
-    "version: 1",
-    ...storageLines,
-    "tasks:",
-    `  enabled: ${tasks}`,
-    "",
-  ].join("\n");
-}
-
 function parseAgents(requested: string[]): AgentAdapter[] {
   if (requested.includes("all")) return [...AGENTS];
   const picked: AgentAdapter[] = [];
@@ -117,6 +107,10 @@ async function chooseTasks(opts: InitOptions, io: InitIO, canAsk: boolean): Prom
   );
 }
 
+/** The keys of the new config that the person adds by hand to an existing one. */
+const storageLinesOf = (text: string) =>
+  text.split("\n").filter((line) => /^(storage|project_id):/.test(line));
+
 async function setUpConfig(
   ctx: Context,
   tasks: boolean,
@@ -124,14 +118,10 @@ async function setUpConfig(
   asked: boolean,
 ) {
   const existed = (await readIfExists(join(ctx.root, KODEL_DIR, "config.yaml"))) !== undefined;
-  // `home` (the default of init; a config without the keys still means `project`) writes the two keys
-  // that put the history under `~/.kodel/projects/<id>`: the id is made here, once, and committed
-  // with the config, so a moved project keeps its history.
-  const projectId = generateProjectId(basename(resolve(ctx.root)));
-  const storageLines = storage === "home" ? linesToAdd(projectId).split("\n") : [];
+  const fresh = newConfigText(ctx.root, { tasks, storage });
   // The file is the person's and may carry comments: an existing one is not rewritten.
   await editFile(ctx, `${KODEL_DIR}/config.yaml`, (previous) => ({
-    text: previous ?? configText(tasks, storageLines),
+    text: previous ?? fresh,
   }));
   // An existing config is the person's: left alone, and said so only when `--storage home` was asked for.
   if (storage === "home" && (asked || !existed)) {
@@ -141,7 +131,7 @@ async function setUpConfig(
     // A note, not a second entry for the file: it is listed once, as unchanged, above.
     if (existed) {
       ctx.hints.push(
-        `.kodel/config.yaml is not rewritten; add these lines yourself: ${storageLines.join(" / ")}`,
+        `.kodel/config.yaml is not rewritten; add these lines yourself: ${storageLinesOf(fresh).join(" / ")}`,
       );
     }
   }

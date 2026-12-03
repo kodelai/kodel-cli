@@ -5,6 +5,7 @@ export * from "./attach-server";
 export * from "./attachments";
 export * from "./command";
 export * from "./config";
+export * from "./config-edit";
 export * from "./engines";
 export * from "./engines-head";
 export * from "./event-hints";

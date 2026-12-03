@@ -165,6 +165,8 @@ jobs:
           KODEL_REQUIRE_SOCKET: "1"
           # The files of a shard run in parallel processes; a runner has 4 CPUs on Linux and 3 on macOS.
           KODEL_TEST_JOBS: ${{ runner.os == 'macOS' && '2' || '3' }}
+          # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
+          KODEL_REQUIRE_NODE: "1"
 
   # The desktop app (docs/desktop.md): the Rust shell, its tests at every level, the release bundle and its
   # smoke check, and the end-to-end tests in a real window. Only this job needs Rust.

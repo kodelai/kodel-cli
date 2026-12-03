@@ -12,6 +12,11 @@
  * socket marks `local` passes as the device `local`, with no cookie and no `Origin` (a write still has to be JSON).
  * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
  * never local, and the marker is set by the server alone, never read from a header.
+ *
+ * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, adding and removing a
+ * project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
+ * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
+ * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
 import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
@@ -21,6 +26,7 @@ import {
   KodelError,
   redactText,
 } from "@kodel-ai/pipeline-core";
+import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
@@ -37,6 +43,8 @@ import type {
   Session,
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
+import { LOOPBACK } from "./address";
+import type { AdminFailure, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -49,7 +57,15 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, type RouteKey, routeKey, SCOPE, STREAM_ROUTES } from "./scope";
+import {
+  isMcpRoute,
+  LOCAL_ONLY_ROUTES,
+  matchRoute,
+  type RouteKey,
+  routeKey,
+  SCOPE,
+  STREAM_ROUTES,
+} from "./scope";
 import type { WorkerSessions } from "./workers";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
@@ -85,6 +101,8 @@ export interface WebRequest {
   body?: string;
   /** The peer's address, as the socket has it; empty on the unix socket. */
   ip: string;
+  /** The raw TCP peer (`req.socket.remoteAddress`), never a forwarded one; absent on the unix socket. */
+  peer?: string;
   /** Set by the server of the node's unix socket and by nothing else: no cookie and no `Origin` are asked. */
   local?: true;
 }
@@ -176,6 +194,10 @@ export interface HandlerOptions {
   /** One line about what a device did (paired, decided, commented), with the project it did it in. */
   audit(line: string, project?: string): void;
   clock?: () => number;
+  /** The person's commands about the projects of this machine; absent (the demo) those routes are not found. */
+  admin?: NodeAdmin;
+  /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
+  remoteUrl?: boolean;
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -293,6 +315,17 @@ const startWorkerBody = z.object({
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 
+const folderBody = z.object({ path: z.string() }).strict();
+const addBody = z
+  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
+  .strict();
+const serveBody = z.object({ on: z.boolean() }).strict();
+/** Only the keys the window may change (TASK-WAMV adds to them), and at least one. */
+const settingsBody = z
+  .object({ tasks: z.boolean().optional() })
+  .strict()
+  .refine((b) => Object.keys(b).length > 0);
+
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 /** The page may load only what this server serves, and nothing may frame it. */
@@ -344,6 +377,49 @@ function parse<T>(schema: z.ZodType<T>, body: string | undefined): T | undefined
   } catch {
     return undefined;
   }
+}
+
+/** Whether a JSON text names one key twice in one object, which `JSON.parse` takes silently (the last one wins). */
+export function repeatsAKey(text: string): boolean {
+  const keys: (Set<string> | undefined)[] = [];
+  let atKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      const seen = keys.at(-1);
+      if (atKey && seen !== undefined) {
+        let key: string;
+        try {
+          key = JSON.parse(text.slice(i, end + 1)) as string;
+        } catch {
+          return true;
+        }
+        if (seen.has(key)) return true;
+        seen.add(key);
+        atKey = false;
+      }
+      i = end;
+    } else if (c === "{") {
+      keys.push(new Set());
+      atKey = true;
+    } else if (c === "[") {
+      keys.push(undefined);
+      atKey = false;
+    } else if (c === "}" || c === "]") {
+      keys.pop();
+    } else if (c === ",") {
+      atKey = keys.at(-1) !== undefined;
+    }
+  }
+  return false;
+}
+
+/** A body of a person's command: also refused when it names a key twice, so what is read is what was sent. */
+function parseStrict<T>(schema: z.ZodType<T>, body: string | undefined): T | undefined {
+  const found = parse(schema, body);
+  return found === undefined || repeatsAKey(body ?? "") ? undefined : found;
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -1057,6 +1133,35 @@ const LOCAL_NO_TOKEN =
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
   "A token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
+const LOCAL_ONLY =
+  "Projects of this machine are changed only from this machine: by the desktop app or the page opened at its own address (docs/web.md)";
+const NO_ADMIN = "This node does not change its projects.";
+const NO_PROJECT = "No project is registered under this id.";
+
+/** The headers a proxy adds: a call that carries one came through it, whatever its peer. */
+const FORWARDING = new Set(["x-forwarded-for", "forwarded", "x-real-ip", "via"]);
+
+/** A project id as an audit line may name it: only one that is an id, never what a caller made up. */
+const auditId = (id: string | undefined) =>
+  id !== undefined && PROJECT_ID_PATTERN.test(id) ? id : "<invalid>";
+
+/** What a call of a person's command was about, for the line of its refusal. */
+function whatOf(key: RouteKey, id: string | undefined): string {
+  switch (key) {
+    case "GET /v1/engines":
+      return "list engines";
+    case "POST /v1/projects/check":
+      return "check a folder";
+    case "POST /v1/projects":
+      return "add a project";
+    case "DELETE /v1/projects/{id}":
+      return `remove project ${auditId(id)}`;
+    case "POST /v1/projects/{id}/serve":
+      return `turn serve for ${auditId(id)}`;
+    default:
+      return `set tasks for ${auditId(id)}`;
+  }
+}
 
 export function createHandler(options: HandlerOptions): Handler {
   const { source, devices, assets } = options;
@@ -1069,6 +1174,50 @@ export function createHandler(options: HandlerOptions): Handler {
     local === true
       ? Promise.resolve(LOCAL_DEVICE)
       : devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
+
+  /** D-2: the socket; or TCP from the loopback, forwarded by no proxy, to a node not opened from outside. */
+  const isLocalCall = (request: WebRequest): boolean =>
+    request.local === true ||
+    (options.remoteUrl !== true &&
+      LOOPBACK.has(request.peer ?? "") &&
+      !Object.entries(request.headers).some(
+        ([name, value]) => value !== undefined && FORWARDING.has(name.toLowerCase()),
+      ));
+
+  /** Who a line of a person's command names: the socket, or a device and whether it called from this machine. */
+  const callerOf = (device: Device, request: WebRequest) =>
+    isLocal(device)
+      ? "local"
+      : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
+
+  /**
+   * A person's command, once the device is known: refused to a call from elsewhere before anything is looked up,
+   * so a remote device learns nothing of the registry; then the project, by the registry and not by the runtimes,
+   * so a project the node has not opened (or cannot) is still removed, served or set.
+   */
+  const localOnly = async (
+    request: WebRequest,
+    key: RouteKey,
+    params: Record<string, string>,
+    device: Device,
+  ): Promise<Gate> => {
+    const admin = options.admin;
+    if (!admin) return { ok: false, response: fail(404, "not_found", NO_ADMIN) };
+    const refused = (status: number, code: string, message: string): Gate => {
+      options.audit(
+        `${callerOf(device, request)} was refused: ${code} (${whatOf(key, params.id)})`,
+      );
+      return { ok: false, response: fail(status, code, redactText(message)) };
+    };
+    if (!isLocalCall(request)) return refused(403, "local_only", LOCAL_ONLY);
+    if (params.id !== undefined) {
+      if (!PROJECT_ID_PATTERN.test(params.id)) return refused(404, "unknown_project", NO_PROJECT);
+      const known = await admin.has(params.id);
+      if (!known.ok) return refused(known.status, known.code, known.message);
+      if (!known.known) return refused(404, "unknown_project", NO_PROJECT);
+    }
+    return { ok: true, key, params, device };
+  };
 
   /** A write from a page of another site, or not as JSON, is refused before anything is read. */
   const sameOrigin = (request: WebRequest): boolean =>
@@ -1224,13 +1373,18 @@ export function createHandler(options: HandlerOptions): Handler {
           response: fail(403, "foreign_origin", "Requests from other sites are refused."),
         };
       }
-      if (!(request.headers["content-type"] ?? "").startsWith("application/json")) {
+      // A project is removed by its address alone: that call has no body to be JSON.
+      if (
+        key !== "DELETE /v1/projects/{id}" &&
+        !(request.headers["content-type"] ?? "").startsWith("application/json")
+      ) {
         return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
       }
     }
     if (route.auth === "none") return { ok: true, key, params };
     const device = await authenticate(request.headers, local);
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
+    if (LOCAL_ONLY_ROUTES.has(key)) return await localOnly(request, key, params, device);
     if (params.id === undefined) return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -1246,6 +1400,97 @@ export function createHandler(options: HandlerOptions): Handler {
       device,
       project: { id: params.id, api: found.api, redact: found.redact },
     };
+  };
+
+  /** A person's command, past `localOnly`: the admin does it, the answer and its line say what was done. */
+  const command = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const admin = options.admin;
+    if (!admin) return fail(404, "not_found", NO_ADMIN);
+    const who = callerOf(device, request);
+    const id = params.id ?? "";
+    const what = whatOf(key, params.id);
+    const done = (line: string, value: Record<string, unknown>) => {
+      options.audit(`${who} ${line}`);
+      return json(200, { ok: true, ...redactAll(value, (t) => redactText(t)) });
+    };
+    const refused = (failure: AdminFailure) => {
+      options.audit(`${who} was refused: ${failure.code} (${what})`);
+      return fail(failure.status, failure.code, redactText(failure.message));
+    };
+    const bad = () =>
+      refused({
+        ok: false,
+        status: 400,
+        code: "bad_request",
+        message: "The request is not understood.",
+      });
+    try {
+      switch (key) {
+        case "GET /v1/engines": {
+          const r = await admin.engines();
+          return r.ok ? done("listed engines", { engines: r.engines }) : refused(r);
+        }
+        case "POST /v1/projects/check": {
+          const body = parseStrict(folderBody, request.body);
+          if (!body) return bad();
+          const r = await admin.check(body.path);
+          return r.ok ? done("checked a folder", { check: r.check }) : refused(r);
+        }
+        case "POST /v1/projects": {
+          const body = parseStrict(addBody, request.body);
+          if (!body) return bad();
+          const r = await admin.add({
+            path: body.path,
+            ...(body.serve === undefined ? {} : { serve: body.serve }),
+            ...(body.id === undefined ? {} : { id: body.id }),
+          });
+          if (!r.ok) return refused(r);
+          const prepared = [r.init.git ? "git" : "", r.init.kodel ? "config" : ""].filter(
+            (p) => p !== "",
+          );
+          return done(
+            `added project ${auditId(r.project.id)}${body.serve === true ? " with serve on" : ""}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
+            { project: r.project, init: r.init },
+          );
+        }
+        case "DELETE /v1/projects/{id}": {
+          const r = await admin.remove(id);
+          return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
+        }
+        case "POST /v1/projects/{id}/serve": {
+          const body = parseStrict(serveBody, request.body);
+          if (!body) return bad();
+          const r = await admin.serve(id, body.on);
+          return r.ok
+            ? done(`turned serve ${body.on ? "on" : "off"} for ${auditId(id)}`, {
+                project: r.project,
+              })
+            : refused(r);
+        }
+        case "POST /v1/projects/{id}/settings": {
+          const body = parseStrict(settingsBody, request.body);
+          if (body?.tasks === undefined) return bad();
+          const r = await admin.settings(id, { tasks: body.tasks });
+          return r.ok
+            ? done(`set tasks ${body.tasks ? "on" : "off"} for ${auditId(id)}`, {
+                settings: r.settings,
+                warnings: r.warnings,
+              })
+            : refused(r);
+        }
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      // Answered as any failure is (500, redacted); the line names no message, which may hold a path.
+      options.audit(`${who} was refused: failed (${what})`);
+      throw error;
+    }
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
@@ -1270,6 +1515,7 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/inbox":
           return await inbox();
       }
+      if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);
