@@ -1,7 +1,7 @@
 /**
  * The MCP server of a manager session of the node (`kodel mcp --role manager --node --session-required`, TASK-JEGN
  * stage 4). The tools are those of the manager server of one project, each with a `project` argument, plus
- * `manager_projects`. Every call:
+ * `manager_projects` and the task tools of a project whose config turns tasks on. Every call:
  *
  *  1. checks that the holder of this server's session is alive (closed: no holder, no answer);
  *  2. names the project from the registry as it is now (`PROJECT_REQUIRED`, `UNKNOWN_PROJECT`);
@@ -21,9 +21,18 @@ import {
   type NodeProjectRef,
   type RightsCheck,
   resolveNodeProject,
+  TASK_TOOL_NAMES,
+  type TaskAdapterCapabilities,
+  type TaskService,
   type ToolResult,
 } from "@kodel-ai/pipeline-core";
-import { invokeManagerTool, MANAGER_TOOLS } from "@kodel-ai/pipeline-core/mcp";
+import {
+  buildTaskTools,
+  invokeManagerTool,
+  invokeTaskTool,
+  MANAGER_TOOLS,
+  taskInstructions,
+} from "@kodel-ai/pipeline-core/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -33,6 +42,8 @@ export interface ManagerNodeDeps {
   projects(): Promise<NodeProjectRef[]>;
   /** The manager host of one project (reads and the two acting tools); its keys are replaced by the rights. */
   hostFor(project: NodeProjectRef): Promise<ManagerHost>;
+  /** The task service of one project, as its own manager server has it; nothing when its tasks are off. */
+  tasksFor?(project: NodeProjectRef): Promise<TaskService | undefined>;
   /** The one place that says what the manager may do in a project. */
   rights: RightsCheck;
   /** Why this server must serve nothing now (its holder is gone, no session is found); nothing when it may. */
@@ -61,10 +72,32 @@ const rightsLine = (rights: ManagerRights): Record<string, boolean> => ({
 export const MANAGER_NODE_TOOL_NAMES: readonly string[] = [
   ...MANAGER_TOOLS.map((tool) => tool.name),
   MANAGER_PROJECTS_TOOL,
+  ...TASK_TOOL_NAMES,
 ];
 
+/**
+ * What a tracker of any project may take: the task tools are registered once with every parameter, and a call is
+ * checked against the tools of its project's own tracker, which refuses a parameter that tracker lacks.
+ */
+const EVERY_CAPABILITY: TaskAdapterCapabilities = {
+  subtasks: true,
+  runs: "full",
+  comment: "append",
+  fields: true,
+  priority: true,
+  types: true,
+  provenance: true,
+  links: true,
+};
+
+/** The task tools as registered: the parameters of every tracker. */
+const NODE_TASK_TOOLS = buildTaskTools(EVERY_CAPABILITY, MANAGER_NODE_TOOL_NAMES);
+
+/** The task tools that read and, without a `project`, answer for every project whose tasks are on. */
+const TASK_FAN_OUT = new Set(["task_list"]);
+
 export const managerNodeInstructions = (): string =>
-  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project.`;
+  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
 
 /** One call, whole: the answer the model reads. Never throws for a bad call. */
 export async function callManagerNodeTool(
@@ -91,12 +124,14 @@ export async function callManagerNodeTool(
       );
       return { ok: true, projects: rows, rules: MANAGER_NODE_RULES };
     }
-    const tool = MANAGER_TOOLS.find((candidate) => candidate.name === name);
-    if (tool === undefined) return failure("INVALID_ARGUMENTS", `there is no tool "${name}"`);
     const { project: named, ...input } = raw;
     if (named !== undefined && typeof named !== "string") {
       return failure("INVALID_ARGUMENTS", "project is the id of a project of the node");
     }
+    if (TASK_TOOL_NAMES.includes(name))
+      return await callTaskTool(deps, projects, name, named, input);
+    const tool = MANAGER_TOOLS.find((candidate) => candidate.name === name);
+    if (tool === undefined) return failure("INVALID_ARGUMENTS", `there is no tool "${name}"`);
     const runOne = async (project: NodeProjectRef): Promise<ToolResult> => {
       const { rights, note } = await deps.rights(project.id);
       const host = { ...(await deps.hostFor(project)) } as ManagerHost;
@@ -137,7 +172,41 @@ export async function callManagerNodeTool(
   }
 }
 
-/** The server: every manager tool with `project` added, plus `manager_projects`. */
+/** A task tool in one project, or `task_list` in every project whose tasks are on. */
+async function callTaskTool(
+  deps: ManagerNodeDeps,
+  projects: NodeProjectRef[],
+  name: string,
+  named: string | undefined,
+  input: Record<string, unknown>,
+): Promise<ToolResult> {
+  const off = (project: NodeProjectRef) =>
+    failure(
+      "INVALID_ARGUMENTS",
+      `tasks are off in project ${project.id}: the person turns them on (tasks.enabled in its config)`,
+    );
+  const runOne = async (project: NodeProjectRef): Promise<ToolResult | undefined> => {
+    const service = await deps.tasksFor?.(project);
+    if (service === undefined) return undefined;
+    const tools = buildTaskTools(service.capabilities, MANAGER_NODE_TOOL_NAMES);
+    return invokeTaskTool(service, tools, name, input);
+  };
+  if (named === undefined && TASK_FAN_OUT.has(name) && projects.length > 1) {
+    const by: Record<string, ToolResult> = {};
+    for (const project of projects) {
+      const answer = await runOne(project);
+      if (answer !== undefined) by[project.id] = answer;
+    }
+    if (Object.keys(by).length === 0) {
+      return failure("INVALID_ARGUMENTS", "no project of the node has its tasks on");
+    }
+    return { ok: true, by_project: by };
+  }
+  const project = resolveNodeProject(projects, named);
+  return (await runOne(project)) ?? off(project);
+}
+
+/** The server: every manager tool with `project` added, plus `manager_projects` and the task tools. */
 export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
   const server = new McpServer(
     { name: "kodel", version: deps.version },
@@ -165,6 +234,24 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
       {
         title: tool.title,
         description: `${tool.description} Takes \`project\`.`,
+        inputSchema: z
+          .object({
+            project: z.string().describe("The id of a project of the node.").optional(),
+            ...tool.shape,
+          })
+          .strict(),
+        annotations: { readOnlyHint: tool.readOnly, idempotentHint: tool.idempotent },
+      } as never,
+      (async (args: Record<string, unknown>, extra: { signal: AbortSignal }) =>
+        text(await callManagerNodeTool(deps, tool.name, args, extra.signal))) as never,
+    );
+  }
+  for (const tool of NODE_TASK_TOOLS) {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: `${tool.description} Takes \`project\`${TASK_FAN_OUT.has(tool.name) ? " (without it: every project whose tasks are on)" : ""}.`,
         inputSchema: z
           .object({
             project: z.string().describe("The id of a project of the node.").optional(),

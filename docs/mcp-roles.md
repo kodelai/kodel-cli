@@ -482,9 +482,13 @@ differences are meant:
   outlived its holder gets a refusal with the reason;
 - the agents it starts, and the sessions it opens by hand, carry `parent` = the id of the manager session (the
   wake-up follows that link: a gate or the end of such a run, the turn end or the end of such a session);
-- the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) and the task tools are **not
-  served** here in this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting
-  session tools.
+- the task tools (`task_schema`, `task_create`, `task_list`, `task_get`, `task_update`) are served as the manager of one
+  project has them, each with `project`, in a project whose config turns tasks on (elsewhere the refusal says tasks
+  are off there); `task_list` without `project` lists the tasks of every such project. They are registered with the
+  parameters of every tracker, and a call is checked against its project's own tracker, which refuses what it lacks.
+  As for any agent, a task made or changed here is not started by `kodel daemon` until the person approves it;
+- the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) are **not served** here in
+  this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting session tools.
 
 `--role manager` without `--node --session-required` still refuses under `KODEL_ENGINE`; the servers of runs' workers are
 unchanged, and none of them decides anything (`5M9D`, `T-47`).

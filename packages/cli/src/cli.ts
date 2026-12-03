@@ -1417,34 +1417,41 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (!own.ok) return own.reason;
       return holderAlive(own.session.holder) ? undefined : holderGone(own.session.id).message;
     };
-    const hosts = new Map<string, Promise<ManagerHost>>();
+    // What the manager server of one project has: its manager host and, when its tasks are on, its task service.
+    type ProjectParts = { host: ManagerHost; tasks: TaskService | undefined };
+    const parts = new Map<string, Promise<ProjectParts>>();
+    const partsOf = (entry: { id: string; path: string }): Promise<ProjectParts> => {
+      const key = `${entry.id}\0${entry.path}`;
+      let found = parts.get(key);
+      if (found === undefined) {
+        const scope = scopeOfEntry({ id: entry.id, path: entry.path, serve: false });
+        found = (async () => {
+          const made = await projectMcp(await scope.project(), {
+            role: "manager",
+            readOnly: false,
+            decisions: true,
+            waitHint: false,
+            noEngine: true,
+            noDialog: true,
+            toolSet: toolSetFor("manager", false),
+            scope,
+          });
+          return {
+            host: (made.options.manager ?? {}) as ManagerHost,
+            tasks: made.tasks,
+          };
+        })();
+        found.catch(() => parts.delete(key));
+        parts.set(key, found);
+      }
+      return found;
+    };
     const server = createManagerNodeServer({
       version: pkg.version,
       projects: async () =>
         (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
-      hostFor: (entry) => {
-        const key = `${entry.id}\0${entry.path}`;
-        let host = hosts.get(key);
-        if (host === undefined) {
-          const scope = scopeOfEntry({ id: entry.id, path: entry.path, serve: false });
-          host = (async () => {
-            const parts = await projectMcp(await scope.project(), {
-              role: "manager",
-              readOnly: false,
-              decisions: true,
-              waitHint: false,
-              noEngine: true,
-              noDialog: true,
-              toolSet: toolSetFor("manager", false),
-              scope,
-            });
-            return (parts.options.manager ?? {}) as ManagerHost;
-          })();
-          host.catch(() => hosts.delete(key));
-          hosts.set(key, host);
-        }
-        return host;
-      },
+      hostFor: async (entry) => (await partsOf(entry)).host,
+      tasksFor: async (entry) => (await partsOf(entry)).tasks,
       rights: async (id) => {
         const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
         if (entry === undefined)

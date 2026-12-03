@@ -158,3 +158,76 @@ describe("jegn manager server of the node (stage 4)", () => {
     }
   });
 });
+
+describe("the node manager's task tools", () => {
+  /** A project with the local tracker on (`tasks.enabled`), and one with tasks off. */
+  async function withTasks() {
+    const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { openTaskService } = await import("@kodel-ai/local");
+    const root = await mkdtemp(join(tmpdir(), "kodel-node-tasks-"));
+    const store = join(root, ".kodel");
+    await mkdir(store, { recursive: true });
+    await writeFile(join(store, "config.yaml"), "version: 1\ntasks: { enabled: true }\n");
+    const opened = await openTaskService({ storeRoot: store });
+    if (opened === undefined) throw new Error("tasks did not open");
+    return make(
+      {},
+      { tasksFor: async (project) => (project.id === "etude" ? opened.service : undefined) },
+    );
+  }
+
+  test("node_manager_creates_lists_reads_and_changes_tasks_in_a_project", async () => {
+    const { deps } = await withTasks();
+    expect(MANAGER_NODE_TOOL_NAMES).toEqual(
+      expect.arrayContaining([
+        "task_schema",
+        "task_create",
+        "task_list",
+        "task_get",
+        "task_update",
+      ]),
+    );
+    const made = (await callManagerNodeTool(deps, "task_create", {
+      project: "etude",
+      title: "Write the docs",
+    })) as { ok: boolean; task?: { key: string } };
+    expect(made.ok).toBe(true);
+    const key = made.task?.key ?? "";
+    expect(key).not.toBe("");
+    const listed = await callManagerNodeTool(deps, "task_list", { project: "etude" });
+    expect(JSON.stringify(listed)).toContain("Write the docs");
+    const got = await callManagerNodeTool(deps, "task_get", { project: "etude", key });
+    expect(got).toMatchObject({ ok: true });
+    const changed = await callManagerNodeTool(deps, "task_update", {
+      project: "etude",
+      key,
+      title: "Write the user docs",
+    });
+    expect(changed).toMatchObject({ ok: true });
+    expect(
+      JSON.stringify(await callManagerNodeTool(deps, "task_get", { project: "etude", key })),
+    ).toContain("Write the user docs");
+  });
+
+  test("node_manager_task_tools_say_where_tasks_are_off_and_list_every_project_without_one", async () => {
+    const { deps } = await withTasks();
+    const off = await callManagerNodeTool(deps, "task_list", { project: "docs" });
+    expect(off).toMatchObject({ ok: false });
+    expect(String(off.message)).toContain("tasks are off in project docs");
+    // a write names its project: with several, none is guessed
+    const unnamed = await callManagerNodeTool(deps, "task_create", { title: "x" });
+    expect(String(unnamed.message)).toContain("PROJECT_REQUIRED");
+    // a list without a project covers the projects whose tasks are on
+    const all = (await callManagerNodeTool(deps, "task_list", {})) as {
+      ok: boolean;
+      by_project: Record<string, unknown>;
+    };
+    expect(all.ok).toBe(true);
+    expect(Object.keys(all.by_project)).toEqual(["etude"]);
+    // a parameter no tool takes is refused, not dropped
+    const bad = await callManagerNodeTool(deps, "task_list", { project: "etude", nope: 1 });
+    expect(bad).toMatchObject({ ok: false });
+  });
+});
