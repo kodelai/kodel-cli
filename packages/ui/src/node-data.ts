@@ -176,12 +176,13 @@ export function useNodeData(): NodeData {
       .catch(() => undefined);
   }, [project]);
 
-  // A server that could not be reached is asked again until it answers.
+  // A server that could not be reached is asked again until it answers; a node with no project yet, until one is
+  // added (the page has no stream open until then, so nothing else would tell it).
   useEffect(() => {
-    if (!unreachable) return;
+    if (!unreachable && !noProject) return;
     const t = setInterval(whoami, 3_000);
     return () => clearInterval(t);
-  }, [unreachable, whoami]);
+  }, [unreachable, noProject, whoami]);
 
   const signedIn = me !== null && me !== undefined;
   useEffect(() => {
