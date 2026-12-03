@@ -1,0 +1,159 @@
+/**
+ * The MCP server of a manager session of the node (`kodel mcp --role manager --node --session-required`, TASK-JEGN
+ * stage 4). The tools are those of the manager server of one project, each with a `project` argument, plus
+ * `manager_projects`. Every call:
+ *
+ *  1. checks that the holder of this server's session is alive (closed: no holder, no answer);
+ *  2. names the project from the registry as it is now (`PROJECT_REQUIRED`, `UNKNOWN_PROJECT`);
+ *  3. asks the one rights check what the manager may do there (`decisions.agent` of the committed config);
+ *  4. runs the tool of that project's manager host, whose acting keys are what the check returned.
+ *
+ * This module imports no reader of configuration: rights come in through `deps.rights` and nowhere else.
+ */
+import {
+  failure,
+  KodelError,
+  MANAGER_NODE_RULES,
+  MANAGER_PROJECTS_TOOL,
+  type ManagerHost,
+  type ManagerRights,
+  type NodeProjectRef,
+  type RightsCheck,
+  resolveNodeProject,
+  type ToolResult,
+} from "@kodel-ai/pipeline-core";
+import { invokeManagerTool, MANAGER_TOOLS } from "@kodel-ai/pipeline-core/mcp";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+export interface ManagerNodeDeps {
+  version: string;
+  /** The registry as it is now: read at every call. */
+  projects(): Promise<NodeProjectRef[]>;
+  /** The manager host of one project (reads and the two acting tools); its keys are replaced by the rights. */
+  hostFor(project: NodeProjectRef): Promise<ManagerHost>;
+  /** The one place that says what the manager may do in a project. */
+  rights: RightsCheck;
+  /** Why this server must serve nothing now (its holder is gone, no session is found); nothing when it may. */
+  refusal(): string | undefined;
+}
+
+/** Tools that read and cover every project when no project is named. */
+const FAN_OUT = new Set(["manager_inbox", "manager_agents", "manager_serve_status"]);
+
+const rightsLine = (rights: ManagerRights): Record<string, boolean> => ({
+  decide_gate: rights.gate,
+  accept_pipeline_change: rights.pipelineChange,
+  cancel_run: rights.cancelRun,
+  start_task: rights.startTask,
+  stop_agent: rights.stopAgent,
+});
+
+/** The tools the node's manager server serves. A fixed list: a project's rights are checked at each call. */
+export const MANAGER_NODE_TOOL_NAMES: readonly string[] = [
+  ...MANAGER_TOOLS.map((tool) => tool.name),
+  MANAGER_PROJECTS_TOOL,
+];
+
+export const managerNodeInstructions = (): string =>
+  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools (\`manager_start_task\`, \`manager_stop_agent\`) work only where the project's committed config allows them. The tools that read without a \`project\` answer for every project.`;
+
+/** One call, whole: the answer the model reads. Never throws for a bad call. */
+export async function callManagerNodeTool(
+  deps: ManagerNodeDeps,
+  name: string,
+  raw: Record<string, unknown>,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<ToolResult> {
+  const refused = deps.refusal();
+  if (refused !== undefined)
+    return failure("INVALID_ARGUMENTS", `no manager tool is served: ${refused}`);
+  try {
+    const projects = await deps.projects();
+    if (name === MANAGER_PROJECTS_TOOL) {
+      const rows = await Promise.all(
+        projects.map(async (project) => {
+          const { rights, note } = await deps.rights(project.id);
+          return {
+            project: project.id,
+            rights: rightsLine(rights),
+            ...(note === undefined ? {} : { note }),
+          };
+        }),
+      );
+      return { ok: true, projects: rows, rules: MANAGER_NODE_RULES };
+    }
+    const tool = MANAGER_TOOLS.find((candidate) => candidate.name === name);
+    if (tool === undefined) return failure("INVALID_ARGUMENTS", `there is no tool "${name}"`);
+    const { project: named, ...input } = raw;
+    if (named !== undefined && typeof named !== "string") {
+      return failure("INVALID_ARGUMENTS", "project is the id of a project of the node");
+    }
+    const runOne = async (project: NodeProjectRef): Promise<ToolResult> => {
+      const { rights, note } = await deps.rights(project.id);
+      const host = { ...(await deps.hostFor(project)) } as ManagerHost;
+      host.agentKeys = async () => ({ start_task: rights.startTask, stop_agent: rights.stopAgent });
+      const answer = await invokeManagerTool(host, name, input, MANAGER_TOOLS, signal);
+      if (!answer.ok && /there is no tool/.test(String(answer.message ?? ""))) {
+        const key = name === "manager_start_task" ? "start_task" : "stop_agent";
+        return failure(
+          "INVALID_ARGUMENTS",
+          `${name} is refused in project ${project.id}: decisions.agent.${key} is not on in its committed config${note === undefined ? "" : ` (${note})`}`,
+        );
+      }
+      return answer;
+    };
+    if (named === undefined && FAN_OUT.has(name) && projects.length > 1) {
+      const by: Record<string, ToolResult> = {};
+      for (const project of projects) by[project.id] = await runOne(project);
+      return { ok: true, by_project: by };
+    }
+    return await runOne(resolveNodeProject(projects, named));
+  } catch (error) {
+    if (error instanceof KodelError) return failure(error.code, error.message);
+    throw error;
+  }
+}
+
+/** The server: every manager tool with `project` added, plus `manager_projects`. */
+export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
+  const server = new McpServer(
+    { name: "kodel", version: deps.version },
+    { instructions: managerNodeInstructions() },
+  );
+  const text = (result: ToolResult) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+    isError: !result.ok,
+  });
+  server.registerTool(
+    MANAGER_PROJECTS_TOOL,
+    {
+      title: "The projects of the node and what you may do in each",
+      description:
+        "List the projects the node serves and, for each, what a manager may do there (the keys of decisions.agent in its committed config), with the rules of this session.",
+      inputSchema: z.object({}).strict(),
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    } as never,
+    (async (_args: unknown, extra: { signal: AbortSignal }) =>
+      text(await callManagerNodeTool(deps, MANAGER_PROJECTS_TOOL, {}, extra.signal))) as never,
+  );
+  for (const tool of MANAGER_TOOLS) {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: `${tool.description} Takes \`project\`.`,
+        inputSchema: z
+          .object({
+            project: z.string().describe("The id of a project of the node.").optional(),
+            ...tool.shape,
+          })
+          .strict(),
+        annotations: { readOnlyHint: tool.readOnly, idempotentHint: tool.idempotent },
+      } as never,
+      (async (args: Record<string, unknown>, extra: { signal: AbortSignal }) =>
+        text(await callManagerNodeTool(deps, tool.name, args, extra.signal))) as never,
+    );
+  }
+  return server;
+}
