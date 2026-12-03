@@ -442,3 +442,12 @@ it with this build. The feed is a file such a build never opens.
 `events-sdk.jsonl`, and `agent-observed.json` for the one replacement of `agent.json`. The tests open each one,
 write it back byte for byte, refuse a newer `v` (`fhxb_sdk_record_and_events_round_trip`), and check that the
 golden files of the other modes are unchanged (`fhxb_older_session_goldens_are_unchanged`).
+
+## The manager of the node (stage 4)
+
+`spec.parent` of a manager's agent is the id of the **session of the manager** that started it (never the name `km-<n>`).
+A conversation with a manager is a chain of records linked by `agent.resumes`; the first session has none. The `message.person`
+event of a manager session is what the person said, with the lines about attached tasks, **not** the rules or the recap the
+engine is given beside it: they are in the prompt only, which is never stored. The record of a conversation is
+`origin: cli` (a session the person started through the window), which is what lets the existing move of a name
+(`takeName`) hand the name `km-<n>` to the next session and lock the continuation.

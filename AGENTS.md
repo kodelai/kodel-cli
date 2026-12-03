@@ -93,6 +93,10 @@ This repository adds these rules:
   background) and end your turn, whatever `agent_hints.wait` says for other agents, and you go on when it
   reports. You cannot decide: your server serves no decision tool, and the person's commands refuse inside
   your session (`docs/decisions.md`).
+- A **manager session of the node** (`docs/daemon.md`) is the one place an agent decides across projects: its server
+  is `kodel mcp --role manager --node --session-required`, which serves only inside the process of a live manager session,
+  takes `project` in every tool and reads the rights from the **committed** `decisions.agent` of that project at every
+  call. The `manager:` block of the node's `projects.yaml` is the person's like the rest of the registry: do not write it.
 - A background agent of `worker: sdk` (`docs/engines.md`) is driven by kodel over its engine's own protocol, with
   no terminal, and lives at a gate like one in a terminal. Its engine is claude, codex or opencode. It never starts
   `kodel wait`, and no answer of its server names one (where its engine has a deny list, that refuses it too): at a

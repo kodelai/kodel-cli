@@ -43,6 +43,71 @@ added. A running node picks a change up at its next cycle (5 seconds). A file it
 `version` or key, a bad value) leaves a running node on the last one it read, and a node started with it
 refuses with 78; the message names the key.
 
+### The `manager:` block
+
+An optional block says which model each engine uses for a manager conversation (below). A file with it is
+`version: 2`; one without stays `version: 1`, and `kodel project add|rm|serve` never raise the version and keep the block
+word for word (a wrong one too: it is yours):
+
+```yaml
+version: 2
+manager:
+  engines:
+    claude:   { model: opus }                          # optional; the engine's own default without it
+    opencode: { model: anthropic/claude-sonnet-5-5 }   # opencode needs it
+projects:
+  - { id: etude, path: /home/me/code/etude }
+```
+
+A mistake inside the block (an unknown key, a model that is not `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`, the block
+under `version: 1`) switches only the managers off: the projects go on, and the reason is in `kodel daemon status`
+and in the answer of `POST /v1/managers`. A build that reads only version 1 refuses a version-2 file with "upgrade
+kodel". A running node of such a build would stay on the last registry it read and ignore what you change, so the
+node writes the newest registry version it reads (`registry`) in its record, and `kodel project add|rm|serve`
+refuse (`restart the node first: kodel daemon stop, then kodel daemon run`) when the registry has a `manager:` block
+and a node that does not read version 2 runs **or its liveness cannot be checked** (no recorded identity, no process
+table). `kodel daemon status` warns of such a node. Editing the file by hand is yours.
+
+## Managers of the node
+
+The node serves **conversations with a manager**: an agent without a terminal, a run or a worktree, driven over its
+engine's own protocol (`worker: sdk`, see `docs/engines.md`), that reads the tasks and runs of every project of the
+node and acts in each with the rights of the manager of that project. The window starts, reads and continues them:
+
+```
+GET  /v1/managers/engines          the engines a conversation can be started with: [{name, default?}]
+GET  /v1/managers                  the conversations, finished ones too
+POST /v1/managers                  {text, refs?: [{project, task}], engine?}   start one
+GET  /v1/managers/{id}             one conversation
+GET  /v1/managers/{id}/events      server-sent events through every session of the conversation, id: <session>:<seq>
+POST /v1/managers/{id}/send        {text, refs?}   a message; it continues a conversation that is over
+POST /v1/managers/{id}/interrupt   ends the turn that runs
+POST /v1/managers/{id}/stop        ends the conversation's session
+GET  /v1/events                    also `event: managers` when the list changed
+```
+
+They are a paired device's only (a person's); an MCP token opens none of them. Errors are `no_manager_engine`,
+`not_found`, `not_running` (`interrupt`, `stop`), `cannot_resume` (`send`), `bad_request`, `read_only`.
+
+- **Rights.** In a project the manager may do what the manager server of that project may, by the keys of
+  `decisions.agent` **as committed** (a key on only in the working copy gives nothing, a project whose config is not in git
+  gives nothing): `manager_start_task` and `manager_stop_agent` need their key, and `force` the word of the person in
+  the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
+  there. One check reads the rights, at every call.
+- **A conversation** is one session or a chain of them, each continuing the one before; all carry one name
+  `km-<n>` (`kodel agent ls` lists them under "manager sessions of the node"), and the window's `id` is the id of the
+  first. A message to a conversation that is not running continues it with the same engine, after a stop, a death of
+  its process, a restart of the machine or of the node; if the engine no longer has its conversation, a new one starts
+  with a recap of what was said (the person's and the manager's words, at most 24 KiB, as quoted history). Two
+  messages at once make one new session. If the engine cannot run now (the program is gone, no sign-in, no model for
+  opencode), `send` says `no_manager_engine` and the history stays readable.
+- **Wake-up.** The holder of a conversation looks at the agents it started every 10 s and, when a gate waits or a run
+  ended, gives the manager one fixed message (no text of the events), at most once in 30 s and 20 in an hour, never
+  during a turn, and writes a line to `web/audit.log`. A conversation that is not running is woken by nobody.
+- **Limits.** The engine is listed only when its closure is built and a real run of its scenario is recorded
+  (`docs/engines.md`). `kodel daemon stop` leaves the conversations running and says how many. After a continuation the
+  wake-up announces the state of the agents once more, instead of starting from the last turn of the earlier session.
+
 ## Two switches
 
 The node starts and resumes agents in a project only when **both** are on:

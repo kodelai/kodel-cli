@@ -319,3 +319,14 @@ the port and the person's MCP servers (TC-22, TC-23, TC-24) and of the open netw
 its rules and of the hole itself (TC-26, TC-27), all in `tests/agents/sdk-engines.test.ts`, outside a sandbox
 (`tests/README.md`); `fhxb_chat_leaves_no_decision_in_the_journal` (TC-47, `tests/e2e/sdk-worker.test.ts`) for the web UI. The decision is refuted
 if an sdk agent decides a gate, gets more than TASK-3BXC names, or writes a file that this section says is closed.
+
+## A manager of the node (decision 5M9D revisited, stage 4)
+
+A manager session of the node (`docs/daemon.md`) decides in **several projects** with one agent, so its rights are not
+read from one config at start. They are, at every call and in the project asked about, the keys of `decisions.agent`
+**as committed** (`HEAD` of the checkout): a key turned on only in the working copy, where a worker's shell could have
+written it, gives the manager nothing, and a project whose config is not in git gives it no right at all. The keys mean
+what they mean for the manager of one project (`start_task`, `stop_agent`; `force` only on the person's word in the
+conversation); the other keys are not served to a manager of the node in this build. Everything else of 5M9D holds:
+the servers of the agents a run is worked with decide nothing, and a manager's server starts only inside the process
+of a live manager session.

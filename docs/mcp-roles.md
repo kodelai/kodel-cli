@@ -442,6 +442,29 @@ format, no journal event, no config key. `tools_hash` and the instructions' hash
   already decided.
 - After the machine slept, a process started afresh may call a working agent stalled once (`docs/serve.md`).
 
+## The manager server of the node (`--role manager --node --session-required`)
+
+A manager conversation of the node (`docs/daemon.md`) has one MCP server, started by its engine, that serves the manager
+tools of **every project of the registry**. It is a different server from the manager of one project, and the
+differences are meant:
+
+- every tool takes `project` (optional when the node serves one project; `PROJECT_REQUIRED` and `UNKNOWN_PROJECT`
+  otherwise); `manager_inbox`, `manager_agents` and `manager_serve_status` without it answer for every project; the
+  registry is read at every call;
+- `manager_projects` lists the projects, what the manager may do in each and the rules of the session;
+- the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
+  (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
+  manager no rights; the refusal names the project and the key;
+- the server serves nothing unless the holder of a manager session is above it (it walks up its parents, as
+  `kodel agent` does, and reads no variable), and it checks that the holder lives at **every call**: an engine process that
+  outlived its holder gets a refusal with the reason;
+- the agents it starts carry `parent` = the id of the manager session;
+- the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) and the task tools are **not
+  served** here in this build; the manager acts through `manager_start_task` and `manager_stop_agent`.
+
+`--role manager` without `--node --session-required` still refuses under `KODEL_ENGINE`; the servers of runs' workers are
+unchanged, and none of them decides anything (`5M9D`, `T-47`).
+
 ## Decision 5M9D
 
 *An agent connected to `kodel mcp` can call exactly the tools chosen by the role, the person's `mcp.roles` block
