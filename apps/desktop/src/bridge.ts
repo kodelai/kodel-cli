@@ -75,6 +75,8 @@ export function nodeStart(): Promise<NodeStarted> {
 export type HeaderPair = [string, string];
 
 export interface NodeFetchRequest {
+  /** The node: `local` (or absent) for this machine's, else the id of a remote node (`nodesList`). */
+  node?: string;
   method: string;
   /** The path with its query; only the node's paths for a device are sent (`src-tauri/src/node/routes.rs`). */
   path: string;
@@ -90,9 +92,10 @@ export interface NodeFetchAnswer {
 }
 
 /**
- * One call to the node over its unix socket (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401,
- * 404) are answers; the command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`,
- * `NODE_PATH_REFUSED`, `NODE_REQUEST_INVALID` or `BAD_NODE_SOCKET`.
+ * One call to a node: this machine's over its unix socket, a remote one over HTTPS with the app's credential there,
+ * which Rust adds (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401, 404) are answers; the
+ * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
+ * `NODE_REQUEST_INVALID`, `BAD_NODE_SOCKET`, `NODE_UNKNOWN`, `NODE_NOT_PAIRED` or a `SECRET_*` code of the keychain.
  */
 export function nodeFetch(request: NodeFetchRequest): Promise<NodeFetchAnswer> {
   return call<NodeFetchAnswer>("node_fetch", { request });
@@ -118,13 +121,70 @@ export function nodeStreamOpen(
   path: string,
   headers: HeaderPair[],
   channel: Channel<NodeStreamMessage>,
+  node?: string,
 ): Promise<NodeStreamAnswer> {
-  return call<NodeStreamAnswer>("node_stream_open", { path, headers, channel });
+  return call<NodeStreamAnswer>("node_stream_open", {
+    path,
+    headers,
+    channel,
+    ...(node === undefined ? {} : { node }),
+  });
 }
 
 /** Stops a stream; closing one that is not open is no error. */
 export function nodeStreamClose(id: number): Promise<void> {
   return call<void>("node_stream_close", { id });
+}
+
+/** The id of this machine's node. */
+export const LOCAL_NODE = "local";
+
+/** A node the window can open (`src-tauri/src/commands/nodes_list.rs`). */
+export interface NodeEntry {
+  id: string;
+  /** `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with. */
+  kind: "local" | "remote";
+  name: string;
+  /** The socket of this machine's node, or the address of a remote one. */
+  address: string;
+  /** On a remote node, the id of the app's device there: `kodel web revoke <device>` unpairs it. */
+  device?: string;
+}
+
+export interface NodesAnswer {
+  /** The id of the open node. */
+  current: string;
+  /** This machine's node first. */
+  nodes: NodeEntry[];
+}
+
+/** The nodes the window can open, and the open one. */
+export function nodesList(): Promise<NodesAnswer> {
+  return call<NodesAnswer>("nodes_list");
+}
+
+/** Opens another node, kept for the next start of the app. Rejects with `NODE_UNKNOWN`. */
+export function nodeSelect(id: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_select", { id });
+}
+
+/**
+ * Pairs a remote node with a code of `kodel web pair` there and opens it. Rust redeems the code and keeps the
+ * device's credential in the keychain; the window never gets it. Rejects with `BAD_NODE_ADDRESS` (only https, or
+ * http on a local network), `NODE_PAIR_REFUSED` (a wrong, used or old code), `NODE_UNREACHABLE`, `NODE_TIMEOUT`,
+ * `NODE_BAD_ANSWER` (not a Kodel node) or a `SECRET_*` code of the keychain.
+ */
+export function nodePair(address: string, code: string, name?: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_pair", {
+    address,
+    code,
+    ...(name === undefined || name.trim() === "" ? {} : { name }),
+  });
+}
+
+/** Forgets a remote node and its credential; its device stays paired there until `kodel web revoke`. */
+export function nodeForget(id: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_forget", { id });
 }
 
 /** The `kodel` command in the PATH, as `src-tauri/src/cli_link.rs` sees it. */

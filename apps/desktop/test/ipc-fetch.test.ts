@@ -271,3 +271,27 @@ test("the wait a client asks for goes to node_fetch as its timeout, not to the n
   expect(request.timeoutMs).toBe(120_000);
   expect(request.headers.map(([name]) => name)).toEqual(["content-type"]);
 });
+
+test("a remote node's calls and streams name it, and this machine's name none", async () => {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    if (cmd === "node_stream_open") return { id: 1, status: 200, headers: [] };
+    return { status: 200, headers: [], body: "{}" };
+  });
+  await ipcFetch(undefined, "build-box")(`${NODE_ORIGIN}/v1/projects`);
+  const stream = await ipcFetch(undefined, "build-box")(`${NODE_ORIGIN}/v1/events`, {
+    headers: { accept: "text/event-stream" },
+  });
+  await stream.body?.cancel();
+  await ipcFetch(undefined, "local")(`${NODE_ORIGIN}/v1/projects`);
+  expect(calls[0]).toEqual({
+    cmd: "node_fetch",
+    args: { request: { node: "build-box", method: "GET", path: "/v1/projects", headers: [] } },
+  });
+  expect(calls[1]?.cmd).toBe("node_stream_open");
+  expect(calls[1]?.args.node).toBe("build-box");
+  expect(calls[1]?.args.path).toBe("/v1/events");
+  const local = calls.find((c, i) => i > 1 && c.cmd === "node_fetch");
+  expect(local?.args).toEqual({ request: { method: "GET", path: "/v1/projects", headers: [] } });
+});

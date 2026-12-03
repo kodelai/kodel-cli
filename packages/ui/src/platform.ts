@@ -19,6 +19,11 @@ export interface Platform {
   titleBarInset?: number;
   /** What the app puts at the foot of the workspace's left column (the desktop: its kodel and the kodel command). */
   sideFooter?: ComponentChildren;
+  /**
+   * The nodes of the left column, in place of "This node": the desktop lists the nodes it can open (this machine's
+   * and the remote ones it paired) and switches between them. `live` says whether the open node's stream is up.
+   */
+  nodes?(state: { live: boolean }): ComponentChildren;
 }
 
 /** The web UI's platform: the browser itself, nothing more. */
