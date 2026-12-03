@@ -1,8 +1,8 @@
 /**
  * The calls of a screen to one node: JSON in and out, and the node's event streams. A client is made with the
  * node's address and the way in: the cookie of a paired device that the page's own origin carries (the web UI a
- * node serves), or a device token sent as `Authorization: Bearer` (a client the node does not serve, such as the
- * desktop app). The client keeps no state of its own besides the open streams it was asked for and the
+ * node serves), a device token sent as `Authorization: Bearer`, or a transport that is the way in itself (the
+ * desktop app, whose `fetch` reaches the node's unix socket). The client keeps no state of its own besides the open streams it was asked for and the
  * project the screen has open (`setProject`): a node serves every registered project (TASK-JEGN), and every call
  * but the node's own is about that one.
  */
@@ -20,6 +20,8 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerRef,
+  ManagerView,
   Me,
   NewTaskInput,
   ProjectView,
@@ -40,7 +42,12 @@ export type NodeAuth =
   /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
   | { kind: "cookie" }
   /** A device token (`kodel web token add`), sent with every call and every stream. */
-  | { kind: "bearer"; token: string };
+  | { kind: "bearer"; token: string }
+  /**
+   * The `fetch` given is the way in: it reaches the node by a path only the person has (the desktop app's IPC to
+   * the node's unix socket, TASK-E63M). Nothing is added to a call, and the streams are read over that `fetch`.
+   */
+  | { kind: "transport" };
 
 /** The browser's `EventSource`, or a stand-in with the same surface (tests). */
 export type EventSourceLike = new (
@@ -90,12 +97,13 @@ export function createNodeClient(options: NodeClientOptions) {
   /** The project the screen has open; set before the first call about one. */
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
-  const projectApi = () => `/v1/projects/${encodeURIComponent(current)}`;
+  const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
   const workersApi = () => `${projectApi()}/workers`;
   const worker = (wid: string) => `${workersApi()}/${encodeURIComponent(wid)}`;
-  const tasksApi = () => `${projectApi()}/tasks`;
-  const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
+  const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
+  const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
+  const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -127,7 +135,7 @@ export function createNodeClient(options: NodeClientOptions) {
    * header; with a token it is read over `fetch`, and reconnects the way an `EventSource` does.
    */
   function events(path: string, handlers: EventHandlers): EventStream {
-    if (auth.kind === "bearer") {
+    if (auth.kind !== "cookie") {
       return fetchEvents(doFetch, url(path), authHeaders(), handlers);
     }
     const Source = options.EventSource ?? globalThis.EventSource;
@@ -146,7 +154,7 @@ export function createNodeClient(options: NodeClientOptions) {
     auth: auth.kind,
     /** Whether this client can open a stream here at all (a cookie client needs the browser's `EventSource`). */
     canStream:
-      auth.kind === "bearer" || (options.EventSource ?? globalThis.EventSource) !== undefined,
+      auth.kind !== "cookie" || (options.EventSource ?? globalThis.EventSource) !== undefined,
     events,
     /** Opens a project: the calls below but the node's own are about it from now on. */
     setProject: (id: string) => {
@@ -186,12 +194,17 @@ export function createNodeClient(options: NodeClientOptions) {
         decision,
         ...(reason === undefined ? {} : { reason }),
       }),
-    tasks: () => call<{ tasks: TasksLoad }>("GET", tasksApi()).then((r) => r.tasks),
-    task: (key: string) => call<{ task: CardSlot }>("GET", task(key)).then((r) => r.task),
+    /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
+    tasks: (project?: string) =>
+      call<{ tasks: TasksLoad }>("GET", tasksApi(project)).then((r) => r.tasks),
+    /** The card of a task of the open project, or of `project`. */
+    task: (key: string, project?: string) =>
+      call<{ task: CardSlot }>("GET", task(key, project)).then((r) => r.task),
     commentTask: (key: string, text: string) =>
       call<{ ok: true }>("POST", `${task(key)}/comments`, { text }),
-    createTask: (input: NewTaskInput) =>
-      call<{ key: string }>("POST", tasksApi(), input).then((r) => r.key),
+    /** Creates a task in the open project, or in `project`; answers its key. */
+    createTask: (input: NewTaskInput, project?: string) =>
+      call<{ key: string }>("POST", tasksApi(project), input).then((r) => r.key),
     askThread: (id: string) =>
       call<{ thread: AskThread }>("GET", `${run(id)}/ask`).then((r) => r.thread),
     ask: (id: string, question: string, refs: AskRef[] = []) =>
@@ -213,6 +226,21 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
+    // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
+    managers: () =>
+      call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** Starts a manager session with its first message; `refs` are tasks put into its context. */
+    startManager: (text: string, refs: ManagerRef[] = []) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", { text, refs }).then((r) => r.manager),
+    manager: (id: string) =>
+      call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
+    managerEvents: (id: string, handlers: EventHandlers) =>
+      events(`${managerApi(id)}/events`, handlers),
+    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     agentSession: (id: string) =>
       call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
     /**

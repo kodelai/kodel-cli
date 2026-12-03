@@ -1,0 +1,344 @@
+//! The paths the window may ask of its node: the `device` routes of the node's route table
+//! (`packages/cli/src/web/scope.ts`) and its health check, nothing else. Not the pairing, not the MCP endpoints,
+//! not the page's own files. A test reads that table and fails when the two part.
+
+/// How a route answers: a JSON body read whole, or a stream of server-sent events read as it comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Json,
+    Stream,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub kind: Kind,
+}
+
+const fn json(method: &'static str, path: &'static str) -> Route {
+    Route {
+        method,
+        path,
+        kind: Kind::Json,
+    }
+}
+
+const fn stream(path: &'static str) -> Route {
+    Route {
+        method: "GET",
+        path,
+        kind: Kind::Stream,
+    }
+}
+
+/// Spelled as the node spells them; `{name}` is one segment.
+pub const ROUTES: &[Route] = &[
+    json("GET", "/healthz"),
+    json("GET", "/v1/node"),
+    json("GET", "/v1/projects"),
+    json("GET", "/v1/inbox"),
+    stream("/v1/events"),
+    json("GET", "/v1/projects/{id}/me"),
+    json("GET", "/v1/projects/{id}/runs"),
+    json("GET", "/v1/projects/{id}/runs/{run}"),
+    json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    json("GET", "/v1/projects/{id}/runs/{run}/ask"),
+    json("POST", "/v1/projects/{id}/runs/{run}/ask"),
+    json("POST", "/v1/projects/{id}/runs/{run}/comments"),
+    json("DELETE", "/v1/projects/{id}/runs/{run}/comments"),
+    json("POST", "/v1/projects/{id}/runs/{run}/decisions/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/decisions"),
+    json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
+    json("GET", "/v1/projects/{id}/runs/{run}/agent"),
+    stream("/v1/projects/{id}/runs/{run}/agent/events"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/interrupt"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/send"),
+    json("GET", "/v1/projects/{id}/tasks"),
+    json("POST", "/v1/projects/{id}/tasks"),
+    json("GET", "/v1/projects/{id}/tasks/{key}"),
+    json("POST", "/v1/projects/{id}/tasks/{key}/comments"),
+    json("POST", "/v1/projects/{id}/tasks/{key}/start"),
+    // Manager sessions of the node (TASK-W6WY).
+    json("GET", "/v1/managers"),
+    json("POST", "/v1/managers"),
+    json("GET", "/v1/managers/{mgr}"),
+    stream("/v1/managers/{mgr}/events"),
+    json("POST", "/v1/managers/{mgr}/send"),
+    json("POST", "/v1/managers/{mgr}/interrupt"),
+    json("POST", "/v1/managers/{mgr}/stop"),
+];
+
+/// Why a request is not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a path the window may ask for, or not with that method.
+    NotAllowed,
+    /// A path of a stream asked as JSON, or the other way round.
+    WrongKind(Kind),
+    /// Not a request target at all (no leading slash, a fragment, a space or a control character, ...).
+    Malformed(&'static str),
+}
+
+/// The route a request is for. `target` is the path with its query, as it goes on the request line.
+pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
+    if !target.starts_with('/') {
+        return Err(Refusal::Malformed("it does not start with /"));
+    }
+    if target.len() > 8 * 1024 {
+        return Err(Refusal::Malformed("it is too long"));
+    }
+    // A request target is visible ASCII; anything else is percent-encoded by the caller.
+    if !target.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Refusal::Malformed(
+            "it holds a space, a control character or a non-ASCII character",
+        ));
+    }
+    if target.contains('#') {
+        return Err(Refusal::Malformed("it holds a fragment"));
+    }
+    // The node reads its paths as a URL parser does, where `\` is `/` and dot segments then fold: `..\..\mcp` in
+    // one segment here would be `/mcp` there.
+    if target.contains('\\') {
+        return Err(Refusal::Malformed("it holds a backslash"));
+    }
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let parts: Vec<&str> = segments(path);
+    for part in &parts {
+        match decode(part) {
+            Some(value)
+                if !value.is_empty()
+                    && value != "."
+                    && value != ".."
+                    && !value.contains(['/', '\\']) => {}
+            _ => return Err(Refusal::NotAllowed),
+        }
+    }
+    let found = ROUTES.iter().find(|route| {
+        route.method == method && {
+            let pattern = segments(route.path);
+            pattern.len() == parts.len()
+                && pattern
+                    .iter()
+                    .zip(&parts)
+                    .all(|(want, got)| want.starts_with('{') || want == got)
+        }
+    });
+    found.ok_or(Refusal::NotAllowed)
+}
+
+fn segments(path: &str) -> Vec<&str> {
+    if path == "/" {
+        Vec::new()
+    } else {
+        path[1..].split('/').collect()
+    }
+}
+
+/// The percent-decoded text of a segment, or `None` when it is not valid percent-encoded UTF-8.
+fn decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3)?;
+            let text = std::str::from_utf8(hex).ok()?;
+            out.push(u8::from_str_radix(text, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    #[test]
+    fn takes_the_device_paths_with_their_methods() {
+        assert_eq!(check("GET", "/healthz").unwrap().path, "/healthz");
+        assert_eq!(check("GET", "/v1/projects").unwrap().kind, Kind::Json);
+        assert_eq!(check("GET", "/v1/events").unwrap().kind, Kind::Stream);
+        let route = check("POST", "/v1/projects/etude/runs/r_1/decisions").unwrap();
+        assert_eq!(route.path, "/v1/projects/{id}/runs/{run}/decisions");
+        let route = check("GET", "/v1/projects/my%20app/runs/r_1/diff?path=src%2Fa.ts").unwrap();
+        assert_eq!(route.path, "/v1/projects/{id}/runs/{run}/diff");
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/agent/events")
+                .unwrap()
+                .kind,
+            Kind::Stream
+        );
+        assert_eq!(
+            check("GET", "/v1/managers/km-1/events").unwrap().kind,
+            Kind::Stream
+        );
+        assert_eq!(
+            check("POST", "/v1/managers/km-1/send").unwrap().path,
+            "/v1/managers/{mgr}/send"
+        );
+    }
+
+    #[test]
+    fn refuses_every_other_path_and_method() {
+        for (method, target) in [
+            ("POST", "/v1/pair"),
+            ("POST", "/mcp"),
+            ("GET", "/v1/projects/etude/mcp"),
+            ("GET", "/"),
+            ("GET", "/app.js"),
+            ("DELETE", "/v1/projects"),
+            ("POST", "/v1/projects/etude/runs/r_1"),
+            ("GET", "/v1/projects/etude/runs/r_1/decisions"),
+            ("GET", "/v1/projects//runs"),
+            ("GET", "/v1/projects/../runs"),
+            ("GET", "/v1/projects/%2e%2e/runs"),
+            ("GET", "/v1/projects/%zz/runs"),
+            ("GET", "/v1/projects/%ff/runs"),
+            ("GET", "/v1/projects/a%2f..%2f..%2fmcp/runs"),
+            ("GET", "/v1/projects/a%5c..%5c..%5cmcp/runs"),
+            ("GET", "/v1/projects/"),
+            ("GET", "/v1/projects/a/b/c/d/e/f/g"),
+            ("HEAD", "/healthz"),
+            ("get", "/healthz"),
+        ] {
+            assert_eq!(
+                check(method, target),
+                Err(Refusal::NotAllowed),
+                "{method} {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_request_target() {
+        for target in [
+            "v1/projects",
+            "http://evil/v1/projects",
+            "/v1/projects#x",
+            "/v1/projects x",
+            "/v1/projects\r\nCookie: a",
+            "/v1/projécts",
+            // Allowed in this shape, but the node would read `/mcp`.
+            "/v1/projects/a/tasks/..\\..\\..\\..\\mcp",
+            "/v1/projects/a/runs/b\\..\\..\\..\\..\\v1\\events",
+        ] {
+            assert!(
+                matches!(check("GET", target), Err(Refusal::Malformed(_))),
+                "{target:?}"
+            );
+        }
+        assert!(matches!(
+            check("GET", &format!("/v1/projects?{}", "a".repeat(9000))),
+            Err(Refusal::Malformed(_))
+        ));
+    }
+
+    /// The `device` routes of the node's table, read from its source, as `METHOD path`.
+    fn device_routes_of_the_node() -> Option<(BTreeSet<String>, BTreeSet<String>)> {
+        let scope =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts");
+        let text = std::fs::read_to_string(scope).ok()?;
+        let constant = |name: &str| -> String {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(&format!("const {name} = ")))
+                .unwrap_or_else(|| panic!("scope.ts has no `const {name}`"));
+            line.split_once(" = ")
+                .unwrap()
+                .1
+                .trim_end_matches(';')
+                .trim_matches(|c| c == '"' || c == '`')
+                .to_owned()
+        };
+        let p = constant("P");
+        let r = constant("R").replace("${P}", &p);
+        let expand = |s: &str| {
+            s.trim_matches(|c| c == '"' || c == '`')
+                .replace("${R}", &r)
+                .replace("${P}", &p)
+        };
+        let field = |line: &str, name: &str| -> Option<String> {
+            let start = line.find(&format!("{name}: "))? + name.len() + 2;
+            // A quoted string: up to the quote that opened it (a template's `${R}` holds a brace).
+            let rest = &line[start..];
+            let quote = rest.chars().next()?;
+            if quote != '"' && quote != '`' {
+                // A bare constant (`path: R`).
+                let name = &rest[..rest.find(',')?];
+                return Some(expand(&format!("${{{name}}}")));
+            }
+            let end = rest[1..].find(quote)? + 2;
+            Some(expand(&rest[..end]))
+        };
+        let mut device = BTreeSet::new();
+        for line in text.lines().filter(|l| l.contains("auth: \"device\"")) {
+            device.insert(format!(
+                "{} {}",
+                field(line, "method")?,
+                field(line, "path")?
+            ));
+        }
+        let streams_from = text.find("STREAM_ROUTES")?;
+        let streams_to = streams_from + text[streams_from..].find("]);")?;
+        let streams = text[streams_from..streams_to]
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                (l.starts_with('"') || l.starts_with('`')).then(|| expand(l))
+            })
+            .collect();
+        Some((device, streams))
+    }
+
+    /// Paths the window already asks for and the node serves only once TASK-W6WY lands: the manager sessions,
+    /// built in the window against the fake node. When scope.ts has them, the test below says to drop them here.
+    const NOT_IN_THE_NODE_YET: &[&str] = &[
+        "GET /v1/managers",
+        "POST /v1/managers",
+        "GET /v1/managers/{mgr}",
+        "GET /v1/managers/{mgr}/events",
+        "POST /v1/managers/{mgr}/send",
+        "POST /v1/managers/{mgr}/interrupt",
+        "POST /v1/managers/{mgr}/stop",
+    ];
+
+    #[test]
+    fn the_paths_are_the_device_paths_of_the_node_route_table() {
+        let Some((device, streams)) = device_routes_of_the_node() else {
+            panic!("packages/cli/src/web/scope.ts must be readable from the checkout");
+        };
+        assert!(device.len() > 20, "read too few routes: {device:?}");
+        for pending in NOT_IN_THE_NODE_YET {
+            assert!(
+                !device.contains(*pending),
+                "the node serves {pending} now: drop it from NOT_IN_THE_NODE_YET"
+            );
+        }
+        let pending = |r: &&Route| {
+            !NOT_IN_THE_NODE_YET.contains(&format!("{} {}", r.method, r.path).as_str())
+        };
+        let ours: BTreeSet<String> = ROUTES
+            .iter()
+            .filter(|r| r.path != "/healthz")
+            .filter(pending)
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect();
+        assert_eq!(ours, device, "the allow-list and scope.ts part");
+        let our_streams: BTreeSet<String> = ROUTES
+            .iter()
+            .filter(|r| r.kind == Kind::Stream)
+            .filter(pending)
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect();
+        assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");
+    }
+}

@@ -1936,6 +1936,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           startWeb: async (node) => {
             const opened = await startNodeWeb(io, {
               ...listen,
+              announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],
                 project: (id) =>
