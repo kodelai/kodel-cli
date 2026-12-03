@@ -57,7 +57,7 @@ class Fake {
         mode: "sdk" as const,
         agent: row.agent,
       })),
-    status: async (id) => {
+    status: async (id: string) => {
       const row = this.rows.get(id);
       if (row === undefined) throw new SessionError("NOT_FOUND", id);
       return {
@@ -65,13 +65,14 @@ class Fake {
         ...(row.stoppedBy === undefined ? {} : { stoppedBy: row.stoppedBy }),
       };
     },
-    feed: async (id, from = 0) => (this.rows.get(id)?.feed ?? []).filter((e) => e.seq > from),
-    send: async (id, text) => {
+    feed: async (id: string, from = 0) =>
+      (this.rows.get(id)?.feed ?? []).filter((e) => e.seq > from),
+    send: async (id: string, text: string) => {
       this.sent.push({ id, text });
       return { bytes: text.length };
     },
     interrupt: async () => {},
-    stop: async (id) => {
+    stop: async (id: string) => {
       const row = this.rows.get(id);
       if (row === undefined) throw new SessionError("NOT_FOUND", id);
       row.state = "killed";
@@ -79,7 +80,7 @@ class Fake {
       row.childAlive = false;
       return { state: "killed" };
     },
-    start: async (spec, options) => {
+    start: async (spec: SessionSpec, options?: { takeName?: string }) => {
       const name = spec.name;
       if (name !== undefined) {
         const holder = this.names.get(name);
