@@ -235,7 +235,8 @@ describe("lsok the bind of the node's socket", () => {
     const one = await bindNodeSocket(first, { base });
     if (!one.ok) throw new Error(one.reason);
     first.close();
-    rmSync(one.path);
+    // Closing a listener removes its socket file on Linux and not everywhere else.
+    rmSync(one.path, { force: true });
     const second = createServer();
     const two = await bindNodeSocket(second, { base });
     if (!two.ok) throw new Error(two.reason);
