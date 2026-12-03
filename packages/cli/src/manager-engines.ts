@@ -98,7 +98,9 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
       if (probe.known && !probe.loggedIn) return `claude is not signed in: ${profile.auth.login}`;
       return undefined;
     },
-    spec: (input) => {
+    spec: async (input) => {
+      // the person's choice in the manager: block; one value for the argv and for the sdk, so they agree
+      const model = (await deps.registry()).manager?.engines.claude?.model;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
         args: deps.self.args,
@@ -107,6 +109,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
       const argv = claudeManagerArgv({
         mcpConfig,
         served: MANAGER_NODE_TOOL_NAMES,
+        ...(model === undefined ? {} : { model }),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.resume === undefined ? {} : { resume: input.resume }),
       });
@@ -123,6 +126,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
         sdk: {
           engine: "claude",
           permissions: "dontAsk",
+          ...(model === undefined ? {} : { model }),
           prompt: input.prompt,
           personText: input.personText,
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),

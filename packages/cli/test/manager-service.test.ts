@@ -136,7 +136,7 @@ class Fake {
 const engine = (over: Partial<ManagerEngineDef> = {}): ManagerEngineDef => ({
   name: "claude",
   unavailable: async () => undefined,
-  spec: (input) => ({
+  spec: async (input) => ({
     argv: ["claude", "-p"],
     env: {},
     sdk: {
@@ -229,7 +229,7 @@ describe("jegn manager conversations (stage 4)", () => {
     });
     const ok = await service.start({ text: "hi", refs: [{ project: "etude", task: "TASK-1" }] });
     expect(fake.started.at(-1)?.sdk?.personText).toContain(
-      "пользователь приложил задачу etude/TASK-1",
+      "the person attached the task etude/TASK-1",
     );
     expect(ok.title).toContain("hi");
   });

@@ -93,7 +93,7 @@ export function findOwnManagerSession(
 export function holderAlive(holder: OwnManagerSession["holder"]): boolean {
   const now = processIdentity(holder.pid);
   if (now === undefined) return false;
-  return sameIdentity(holder.identity, now) !== false;
+  return sameIdentity(holder.identity, now) === true;
 }
 
 export const holderGone = (id: string): SessionError =>

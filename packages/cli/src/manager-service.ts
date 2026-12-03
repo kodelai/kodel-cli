@@ -91,7 +91,7 @@ export interface ManagerEngineDef {
     /** A new conversation of the engine (the id this node chose), or the one to continue. */
     sessionId?: string;
     resume?: string;
-  }): Pick<SessionSpec, "argv" | "env" | "sdk" | "agent">;
+  }): Promise<Pick<SessionSpec, "argv" | "env" | "sdk" | "agent">>;
 }
 
 export type ManagerSessions = SessionAdapter & {
@@ -209,7 +209,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       if (!(await deps.taskExists(ref.project, ref.task))) {
         throw new ManagerError("bad_request", `no task ${ref.project}/${ref.task}`);
       }
-      lines.push(`пользователь приложил задачу ${ref.project}/${ref.task}`);
+      lines.push(`the person attached the task ${ref.project}/${ref.task}`);
     }
     return `\n\n${lines.join("\n")}`;
   };
@@ -334,7 +334,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     previous?: SessionListEntry;
   }): Promise<StartResult> => {
     const sessionId = input.resume === undefined ? deps.uuid() : undefined;
-    const built = input.engine.spec({
+    const built = await input.engine.spec({
       prompt: promptOf(input.text, input.recap),
       personText: input.text,
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -441,15 +441,14 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       const lost = await diedBeforeFirstTurn(head);
       let started: StartResult;
       try {
+        const recap = lost || conversation === undefined ? await recapOf(chain) : undefined;
         started =
           lost || conversation === undefined
             ? await launch({
                 engine,
                 text: person,
                 previous: head,
-                ...((await recapOf(chain)) === undefined
-                  ? {}
-                  : { recap: (await recapOf(chain)) as string }),
+                ...(recap === undefined ? {} : { recap }),
               })
             : await launch({ engine, text: person, previous: head, resume: conversation });
       } catch (error) {

@@ -156,10 +156,10 @@ describe("jegn the claude manager (stage 4)", () => {
     expect(broken).toContain("manager.engines: bad");
   });
 
-  test("jegn_claude_manager_spec_passes_no_secret_and_no_kodel_variable_to_the_engine", () => {
+  test("jegn_claude_manager_spec_passes_no_secret_and_no_kodel_variable_to_the_engine", async () => {
     const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
     const engine = claudeManagerEngine(engineDeps({ profile: () => ready }));
-    const spec = engine.spec({ prompt: "rules\n\nhi", personText: "hi", sessionId: UUID });
+    const spec = await engine.spec({ prompt: "rules\n\nhi", personText: "hi", sessionId: UUID });
     // the engine's environment is the worker profile's: no KODEL_* variable (the mark is added by the holder)
     expect(Object.keys(spec.env ?? {}).some((name) => name.startsWith("KODEL_"))).toBe(false);
     // the MCP server gets the state base and the non-secret variables, never a key
@@ -178,5 +178,24 @@ describe("jegn the claude manager (stage 4)", () => {
     expect(spec.sdk?.wake?.kind).toBe("children");
     expect(spec.sdk?.wake?.argv.at(-1)).toBe("manager-children");
     expect(JSON.stringify(spec.sdk?.wake)).not.toContain("sk-secret");
+  });
+
+  test("jegn_claude_manager_model_comes_from_the_manager_block_to_argv_and_sdk", async () => {
+    const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
+    const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
+    const none = await claudeManagerEngine(engineDeps({ profile: () => ready })).spec(input);
+    expect(none.argv).not.toContain("--model");
+    expect(none.sdk?.model).toBeUndefined();
+    const set = await claudeManagerEngine(
+      engineDeps({
+        profile: () => ready,
+        registry: async () => ({
+          projects: [],
+          manager: { engines: { claude: { model: "opus" } } },
+        }),
+      }),
+    ).spec(input);
+    expect(set.argv?.[(set.argv?.indexOf("--model") ?? -2) + 1]).toBe("opus");
+    expect(set.sdk?.model).toBe("opus");
   });
 });
