@@ -56,7 +56,7 @@ describe("the home", () => {
     await expect($("#ws-board")).toBeDisplayed();
   });
 
-  it("makes a task for a worker in the chosen project and opens a session on it", async () => {
+  it("opens a session for a worker in the chosen project, with no task", async () => {
     await $("#ws-mode-worker").click();
     await expect($("#ws-new-send")).toBeDisabled();
     // The driver's own select sends no event, so the page would not see the choice: pick as a person does.
@@ -66,19 +66,19 @@ describe("the home", () => {
       select.dispatchEvent(new Event("input", { bubbles: true }));
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await $("#ws-new-text").setValue("Speed up the tests\nThey take too long.");
+    await $("#ws-new-text").setValue("Why are the tests slow?");
     await $("#ws-new-send").click();
-    // The session on the new task is the centre, with the task as its first message.
+    // The session is the centre, with what was written as its first message, and no task was made.
     await expect($("#ws-worker")).toBeDisplayed();
-    await expect($("#ws-worker-where")).toHaveText(expect.stringContaining("T-5"));
     await expect($("#ws-worker-feed")).toHaveText(
-      expect.stringContaining("Work on task T-5: Speed up the tests"),
+      expect.stringContaining("Why are the tests slow?"),
     );
+    await expect($("#ws-worker-where")).not.toHaveText(expect.stringContaining("T-5"));
     await browser.execute(() => {
       location.hash = "#/";
     });
     await expect($("#ws-new-text")).toHaveValue("");
-    // A person made it, so it needs no approval: etude's serve starts it when a place is free.
-    await expect(column("queue").$('[data-card="T-5"]')).toBeDisplayed();
+    await expect(column("backlog").$('[data-card="T-5"]')).not.toBeExisting();
+    await expect(column("queue").$('[data-card="T-5"]')).not.toBeExisting();
   });
 });

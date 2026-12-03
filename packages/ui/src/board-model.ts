@@ -104,13 +104,3 @@ export function cardNote(c: Card): string {
   if (r.status === "running") return r.step;
   return r.status === "canceled" ? "canceled" : "done";
 }
-
-/** What a new session's text makes of a task: the first line is its title, the rest its body. */
-export function taskFromText(text: string): { title: string; body?: string } | undefined {
-  const trimmed = text.trim();
-  if (trimmed === "") return undefined;
-  const cut = trimmed.indexOf("\n");
-  if (cut < 0) return { title: trimmed };
-  const body = trimmed.slice(cut + 1).trim();
-  return { title: trimmed.slice(0, cut).trim(), ...(body === "" ? {} : { body }) };
-}

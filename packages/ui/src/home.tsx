@@ -12,14 +12,13 @@ import {
   COLUMNS,
   type Column,
   cardNote,
-  taskFromText,
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { SessionButton, StartButton, sessionText } from "./start";
+import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
@@ -264,7 +263,6 @@ function Composer(props: {
   engines: readonly ManagerEngine[] | undefined;
   engine: string | undefined;
   setEngine: (name: string) => void;
-  onCreated: (project: string, key: string) => void;
   onManager: (id: string) => void;
 }) {
   const api = useClient();
@@ -280,16 +278,21 @@ function Composer(props: {
   }, [filter]);
 
   const worker = mode === "worker";
-  const task = taskFromText(text);
+  // A worker is a session of its own, in a worktree of its own: no task and no pipeline unless the person asks it.
+  const session = useOpenSession(undefined, project, text.trim(), data.notify, (opened) => {
+    setText("");
+    data.refreshWorkers(project);
+    location.hash = workerHash(project, opened.wid);
+  });
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
   const managers = data.managers !== null && !noEngine;
   const canSend =
-    !busy && (worker ? task !== undefined && project !== "" : managers && text.trim() !== "");
+    !busy && !session.busy && text.trim() !== "" && (worker ? project !== "" : managers);
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
-      : `Makes a task in ${project} from what you write (the first line is its title) and opens a session on it.`
+      : `Opens a session in ${project}, in a worktree of its own. It makes a task or runs a pipeline only if you ask it to.`
     : data.managers === null
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
@@ -305,30 +308,7 @@ function Composer(props: {
     setBusy(true);
     try {
       if (worker) {
-        if (task === undefined) return;
-        const key = await api.createTask(task, project);
-        setText("");
-        data.refreshWorkers(project);
-        // The session on the new task; where the node asks first (the engine's settings are not the committed
-        // ones), the task's window has the button that asks.
-        const r = await api
-          .startWorker(
-            { text: sessionText(key, task.title, task.body), task: key, request_id: `new-${key}` },
-            project,
-          )
-          .catch((e: Error) => e);
-        if (!(r instanceof Error) && "worker" in r) {
-          data.refreshWorkers(project);
-          location.hash = workerHash(project, r.worker.wid);
-          return;
-        }
-        data.notify(
-          r instanceof Error
-            ? `Created ${key} in ${project}; no session: ${r.message}`
-            : `Created ${key} in ${project}; open its session from the task`,
-          !(r instanceof Error),
-        );
-        props.onCreated(project, key);
+        session.open();
       } else {
         const manager = await api.startManager(text.trim(), [...refs], engine);
         setText("");
@@ -343,6 +323,7 @@ function Composer(props: {
 
   return (
     <div class="ws-composer">
+      {session.sheet}
       <div class="ws-comp">
         <div class="ws-newrow">
           <fieldset class="ws-chips" aria-label="Who the session is with">
@@ -493,7 +474,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks, reread] = useTasks(data, projects);
+  const [tasks] = useTasks(data, projects);
   const [mode, setMode] = useState<Mode>("manager");
   const [refs, setRefs] = useState<ManagerRef[]>([]);
   const [view, setViewState] = useState<BoardView>(() => {
@@ -558,10 +539,6 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         engines={engines}
         engine={engine}
         setEngine={setEngine}
-        onCreated={(project, key) => {
-          reread();
-          location.hash = taskHash(key, project);
-        }}
         onManager={(id) => {
           setRefs([]);
           location.hash = `#/manager/${encodeURIComponent(id)}`;
