@@ -20,6 +20,9 @@ import type {
   DecisionRef,
   GateDetail,
   InboxView,
+  ManagerEngine,
+  ManagerRef,
+  ManagerView,
   Me,
   NewTaskInput,
   ProjectView,
@@ -90,6 +93,7 @@ export function createNodeClient(options: NodeClientOptions) {
   const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
   const tasksApi = () => `${projectApi()}/tasks`;
   const task = (key: string) => `${tasksApi()}/${encodeURIComponent(key)}`;
+  const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -206,6 +210,29 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id)}/agent/stop`,
         flow === undefined ? {} : { flow },
       ),
+    // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
+    /** The engines a conversation can be started with; empty when this node has none (`startManager` says why). */
+    engines: () =>
+      call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
+    managers: () =>
+      call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
+    /** Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks one of `engines()`. */
+    startManager: (text: string, refs: ManagerRef[] = [], engine?: string) =>
+      call<{ manager: ManagerView }>("POST", "/v1/managers", {
+        text,
+        refs,
+        ...(engine === undefined ? {} : { engine }),
+      }).then((r) => r.manager),
+    manager: (id: string) =>
+      call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`; the feed runs through every session of the conversation. */
+    managerEvents: (id: string, handlers: EventHandlers) =>
+      events(`${managerApi(id)}/events`, handlers),
+    /** A message to the conversation; one that is over is continued by it (`cannot_resume` says why not). */
+    managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
+    managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
     agentSession: (id: string) =>
       call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
