@@ -266,6 +266,18 @@ describe("the watcher of an sdk session (TASK-FHXB, D-10)", () => {
     expect(t.watch.live).toBe(0);
   });
 
+  test("ph1stop_a_run_stopped_after_its_step_ends_the_session_as_its_end_does", async () => {
+    const t = setup();
+    t.watcher.start();
+    t.watch.answer({ run: RUN, outcome: "not_waiting", run_over: false, stopped: true });
+    await flush();
+    expect(t.ends).toEqual([{ code: 0 }]);
+    expect(t.watch.live).toBe(0);
+    expect(
+      parseWatchLine('{"run":"r","outcome":"not_waiting","run_over":false,"stopped":true}'),
+    ).toEqual({ run: "r", outcome: "not_waiting", run_over: false, stopped: true });
+  });
+
   test("fhxb_idle_holder_turn_or_watcher_failure_ends_the_session: the line of kodel wait --json", () => {
     expect(parseWatchLine(`${JSON.stringify(decided(1, 2))}\n`)).toEqual(decided(1, 2) as never);
     expect(parseWatchLine('{"run":"r","outcome":"not_waiting","run_over":false}')).toEqual({

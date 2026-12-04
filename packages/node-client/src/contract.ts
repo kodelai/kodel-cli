@@ -116,6 +116,11 @@ export interface Session {
   moved?: boolean;
   /** The latest background worker of the run that `kodel serve` saw gone (`worker_note`). */
   workerGone?: WorkerGone;
+  /**
+   * The run was asked to stop after its current step (`kodel run stop`): `marked` while a step still
+   * runs to its end, `stopped` once it stands and waits for `kodel resume`.
+   */
+  stopAfterStep?: "marked" | "stopped";
   steps: StepLine[];
   log: string[];
 }
@@ -527,6 +532,8 @@ export interface Me {
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;
+  /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
+  canStopRun?: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
   canChat: boolean;
   /** Sessions started by hand with no run: off in the demo, on Windows and where the server writes nothing. */
@@ -552,6 +559,10 @@ export type ActionAnswer<R> =
 export type StartResultView =
   | { status: "started"; run_id: string; agent: string; pipeline: string; forced?: string[] }
   | { status: "refused"; why: string; reason: string; hint?: string; retry?: true };
+/** What a stop of a run after its step did (`kodel run stop`, the page's button). */
+export type RunStopView =
+  | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
+  | { status: "refused"; code: string; reason: string };
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };

@@ -319,6 +319,20 @@ canceled through a manager's server, and one canceled by the person), made by th
 `bun scripts/take-cancel-fixtures.mjs`: each opens, is written back as it was read, reports the agent's cancel
 in `agent_decisions`, and reads as `canceled` with the new fields taken out of its `run_finished`.
 
+## Stop after the step
+
+A run of format 2 can be marked to stop after its current step (`kodel run stop`, `docs/decisions.md`). Format 2 is
+amended in place:
+
+- the state may carry `stopAfterStep: {at, reason?}`; a visit may carry `stopped: true` (an open agent step set aside
+  at the mark); a pause may have the reason `stop`, with the held route in `blocked`, or none for a step set aside;
+- the journal has `stop_marked` (`reason?`, `set_aside`: the steps set aside, `decided_via?`), `stop_cleared` (the
+  mark taken off before any step stood) and `run_paused` / `run_resumed` lines with `reason: "stop"`.
+
+A run of format 1 has no place for any of it: marking one is refused with `UNSUPPORTED_FORMAT_FEATURE`, and
+`kodel migrate` takes it to format 2 first. An engine from before this change reads a marked run of format 2 but does
+not know the reason `stop`: as nothing is released yet, such a run is cleared rather than read by an older engine.
+
 ## How a run was started, and who stopped its agent (manager_start_task, manager_stop_agent)
 
 `run_started` may carry `origin: {by, via, agent_instruction?, forced?}`: `by` is `person` or `agent`, `via` is `tui`,

@@ -48,6 +48,7 @@ function shortState(step: Record<string, unknown>): Record<string, unknown> {
   const at = (value: unknown) =>
     typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   if ("done" in step) return { status: step.run_status };
+  if ("stopped" in step) return { stopped_after_step: true, node_slug: at(step.stopped).node_slug };
   if ("waiting" in step) {
     const waiting = at(step.waiting);
     return { waits_for_person: waiting.reason, node_slug: waiting.node_slug };

@@ -69,6 +69,7 @@ export const SCOPE = [
   { method: "POST", path: `${R}/decisions`, auth: "device" },
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
+  { method: "POST", path: `${R}/stop`, auth: "device" },
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },

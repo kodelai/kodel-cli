@@ -4099,6 +4099,23 @@ export class LocalRun {
       : decision;
   }
 
+  /**
+   * Marks the run to stop after its current step: a person's `kodel run stop`, the node's API for a
+   * person, and the host itself before a move of the project or a change of executor (`reason`). No
+   * agent's tool comes here. The agent that completes a step from now on is told to stop, and the run
+   * holds with a `stop` pause until `resume`. A run already marked answers as it is (`noop`).
+   */
+  async stopAfterStep(
+    options: { reason?: string; source?: DecidedVia } = {},
+  ): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({
+      type: "stop_after_step",
+      ...(options.reason === undefined ? {} : { reason: options.reason }),
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+  }
+
   /** Where the session of an open record stands, for a person's resume. */
   private async lookUpSession(record: {
     id?: string;

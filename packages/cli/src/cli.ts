@@ -57,6 +57,7 @@ import {
   needsApproval,
   RECORD_VERSION,
   type RunState,
+  runStands,
   type RunTaskLink,
   redactText,
   runSlug,
@@ -110,6 +111,7 @@ import {
   WORK_WAIT_MS,
 } from "./gate-decision";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
+import { stopRunAfterStep } from "./stop-run";
 import { type Choice, InitError, runInit } from "./init";
 import {
   dialogTimeoutFrom,
@@ -335,6 +337,16 @@ function describeWhere(state: RunState): string {
   return parts.length > 0 ? parts.join(", ") : plain(String(state.status));
 }
 
+/** What `kodel run stop` prints once the mark is on: whether the run already stands, and where. */
+function stopLine(state: RunState): string {
+  if (!runStands(state)) {
+    return `marked to stop after its current step; ${describeRun(state)}`;
+  }
+  const at = [...new Set(state.pauses.filter((p) => p.reason === "stop").map((p) => p.node))];
+  const where = at.length === 0 ? "" : ` at ${at.map((n) => `"${plain(n)}"`).join(", ")}`;
+  return `stopped${where}; kodel resume ${state.runId} lets it go on`;
+}
+
 function describeRun(
   state: RunState | undefined,
   unreadable?: { code: string; format?: number },
@@ -345,7 +357,8 @@ function describeRun(
   if (state.status === "completed" && failedBranches(state))
     return "completed with failed branches";
   const held = paused ? ` (paused: ${paused})` : "";
-  return `${describeWhere(state)}${held}`;
+  const marked = state.stopAfterStep === undefined ? "" : ", stops after its current step";
+  return `${describeWhere(state)}${held}${marked}`;
 }
 
 /** The journal events that are a decision of a person (or of whoever the project lets decide). */
@@ -367,6 +380,8 @@ export interface WaitResult {
   text: string;
   /** The run is over (no longer running or paused). */
   runOver: boolean;
+  /** The run was stopped after its step and stands: the agent's work on it is over until a person resumes it. */
+  stopped?: boolean;
   /** The last decision of the run's journal, if it has one. */
   lastDecision?: { seq: number; at: number; what: string };
 }
@@ -379,12 +394,14 @@ export function waitJson(
   run: string;
   outcome: WaitResult["outcome"];
   run_over: boolean;
+  stopped?: true;
   last_decision?: { seq: number; at: number; what: string };
 } {
   return {
     run: runId,
     outcome: result.outcome,
     run_over: result.runOver,
+    ...(result.stopped === true ? { stopped: true as const } : {}),
     ...(result.lastDecision === undefined ? {} : { last_decision: result.lastDecision }),
   };
 }
@@ -405,12 +422,17 @@ async function watchRun(
   const { limitS, pollMs, pause } = opts;
   const lastSeq = async () => (await run.journal()).reduce((last, r) => Math.max(last, r.seq), 0);
   /** The last decision and whether the run is over, read when the answer is ready. */
-  const closing = async (): Promise<Pick<WaitResult, "runOver" | "lastDecision">> => {
+  const closing = async (): Promise<Pick<WaitResult, "runOver" | "stopped" | "lastDecision">> => {
     const journal = await run.journal();
     const last = journal.filter((r) => DECISION_EVENTS.includes(r.event)).at(-1);
     const state = await run.state();
     return {
       runOver: state.status !== "running" && state.status !== "paused",
+      // What the agent would be told: to stop, with the run standing (a gate that waits is not this).
+      ...(await run.inspect().then(
+        (step) => ("stopped" in step && step.stopped.standing ? { stopped: true } : {}),
+        () => ({}),
+      )),
       ...(last === undefined
         ? {}
         : { lastDecision: { seq: last.seq, at: last.ts, what: decisionWords(last) } }),
@@ -1304,6 +1326,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           version: pkg.version,
         },
       }),
+    };
+    // Stop after the step: the same engine call as `kodel run stop`.
+    api = {
+      ...api,
+      stopRun: async (runId, source) => {
+        const run = await h.open(runId).catch(() => undefined);
+        if (!run) return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        return stopRunAfterStep(run, source === undefined ? {} : { source });
+      },
     };
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
@@ -2677,8 +2708,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       // The session of an engine step whose outcome was unknown could not be judged: the person is told.
       if (resumed.warning !== undefined) env.err(`kodel: ${plain(resumed.warning)}\n`);
       // The paused node's branch: a fork held back before it fired, or the join, stands outside
-      // every branch, so the resume waits for every head it entered.
-      await afterDecision(run, [prepared.node]);
+      // every branch, so the resume waits for every head it entered. A stop lifted goes on at every
+      // step the run held after.
+      await afterDecision(run, prepared.stop ?? [prepared.node]);
     });
 
   program
@@ -3075,8 +3107,39 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (cancel ends one that will not go on)",
+    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on)",
   );
+
+  runGroup
+    .command("stop <run>")
+    .description(
+      "Stop a run after its current step: the agent finishes the step and is told to stop, and the run holds until kodel resume (a person's command)",
+    )
+    .action(async (runId: string) => {
+      requireHuman();
+      const run = await openRun(await host(), runId);
+      const owner = await run.foreignRoot().catch(() => undefined);
+      if (owner !== undefined) {
+        throw new UserError(
+          `run ${plain(runId)} belongs to the checkout at ${plain(owner)}; it is stopped from there`,
+        );
+      }
+      const seen = await run.state();
+      if (seen.status !== "running" && seen.status !== "paused") {
+        throw new UserError(`run ${plain(runId)} is over (${plain(seen.status)}); nothing to stop`);
+      }
+      if (seen.stopAfterStep !== undefined) {
+        env.out(`${runId}: already marked to stop after its step; ${describeRun(seen)}\n`);
+        return;
+      }
+      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      await mustConfirm(
+        `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
+      );
+      const decision = await run.stopAfterStep();
+      if (!decision.ok) throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
+      env.out(`${runId}: ${stopLine(decision.state)}\n`);
+    });
 
   runGroup
     .command("cancel <run>")

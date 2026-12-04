@@ -268,6 +268,11 @@ export interface PreparedResume {
   /** The paused step. */
   node: string;
   question: string;
+  /**
+   * The resume lifts a stop after the step: every step the run holds after (`stop` pauses), none when
+   * no step had settled yet and only the mark goes.
+   */
+  stop?: string[];
 }
 
 export async function prepareResume(run: DecisionRun, input: ResumeInput): Promise<PreparedResume> {
@@ -280,6 +285,20 @@ export async function prepareResume(run: DecisionRun, input: ResumeInput): Promi
   }
   await refuseWhilePending(run, input.ignorePendingChange === true, input.offerIgnore !== false);
   const state = await run.state();
+  const stop = liftsStop(state, input.node);
+  if (stop !== undefined) {
+    const named = stop.length === 0 ? "" : ` after "${stop.map(plain).join('", "')}"`;
+    return {
+      runId: run.runId,
+      argNode: input.node,
+      node: stop[0] ?? input.node ?? "",
+      stop,
+      question:
+        stop.length === 0
+          ? `Run ${run.runId} is marked to stop after its current step. Take the mark off and let it go on?`
+          : `Run ${run.runId} stopped${named}, as it was asked to. Let it go on?`,
+    };
+  }
   if (state.pauses.length === 0 || (state.status !== "running" && state.status !== "paused")) {
     throw new DecisionRefused(`run ${run.runId} is not paused`);
   }
@@ -303,6 +322,22 @@ export async function prepareResume(run: DecisionRun, input: ResumeInput): Promi
   };
 }
 
+/**
+ * The steps a resume lifts a stop after, when it lifts one: the run is marked to stop after its step
+ * and the person names no pause but a `stop` one (or none, when every pause is one). `undefined`: an
+ * ordinary resume.
+ */
+export function liftsStop(state: RunState, node: string | undefined): string[] | undefined {
+  if (state.stopAfterStep === undefined) return undefined;
+  if (state.status !== "running" && state.status !== "paused") return undefined;
+  const stops = state.pauses.filter((p) => p.reason === "stop");
+  const lifts =
+    node === undefined
+      ? state.pauses.every((p) => p.reason === "stop")
+      : stops.some((p) => p.node === node);
+  return lifts ? [...new Set(stops.map((p) => p.node))] : undefined;
+}
+
 export async function commitResume(
   run: DecisionRun,
   prepared: PreparedResume,
@@ -320,7 +355,11 @@ export async function commitResume(
     if (state.status !== "running" && state.status !== "paused") {
       throw new DecisionRefused(`run ${run.runId} is not paused any more; look again`);
     }
-    if (!state.pauses.some((p) => p.node === prepared.node)) {
+    if (prepared.stop !== undefined) {
+      if (state.stopAfterStep === undefined) {
+        throw new DecisionRefused(`run ${run.runId} is no longer marked to stop; look again`);
+      }
+    } else if (!state.pauses.some((p) => p.node === prepared.node)) {
       throw new DecisionRefused(
         `run ${run.runId} is no longer paused at "${plain(prepared.node)}"; look again`,
       );
