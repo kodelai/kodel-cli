@@ -91,6 +91,7 @@ describe("fhxb the recorded streams of the engines", () => {
       "claude/v2.1.332: no call of a kodel tool by a subagent is found",
       "claude/v2.1.332: nothing the engine asked or refused is found",
       "claude/v2.1.332: the capability interrupt is declared and no event shows it",
+      "claude/v2.1.332: the capability setModel is declared and no event shows it",
       "claude/v2.1.332: the capability usageLimits is declared and no event shows it",
     ]);
   });

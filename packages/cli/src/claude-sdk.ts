@@ -473,6 +473,8 @@ export interface StreamReplay {
   steered?: number;
   /** What made the adapter end the session (opencode: its rules or servers changed from outside kodel). */
   failed?: string[];
+  /** The models the engine listed in its answers (claude: to `initialize`), which a change of the model picks from. */
+  models?: number;
 }
 
 /**
@@ -515,6 +517,10 @@ export function replayClaudeStream(
     const sent = sentOf(line);
     if (sent === undefined) {
       reader.line(line);
+      const { item } = parseClaudeLine(line);
+      if (item.kind === "response" && item.models !== undefined) {
+        out.models = (out.models ?? 0) + item.models.length;
+      }
       continue;
     }
     const request = sent.request as { subtype?: unknown } | undefined;
