@@ -3,12 +3,14 @@
  * The workspace of a wide screen: the projects, the places and the sessions on the left, the place itself in the
  * centre, and the windows the person opened (tasks for now) on the right. A narrow screen keeps the tabs of `App`.
  */
+
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
 import { usePlatform } from "./context";
 import { Home } from "./home";
+import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
@@ -250,18 +252,32 @@ function ProjectSwitch(props: {
             <span class="ws-lbl">All projects</span>
           </button>
           {data.projects.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              data-project={p.id}
-              aria-current={!filter.all && filter.project === p.id}
-              onClick={() => pick({ all: false, project: p.id })}
-            >
-              <span class="ws-lbl">{p.id}</span>
-              {p.state === "error" || p.state === "missing" ? (
-                <span class="ws-faint">{p.state}</span>
-              ) : null}
-            </button>
+            <div key={p.id} class="ws-projrow">
+              <button
+                type="button"
+                data-project={p.id}
+                aria-current={!filter.all && filter.project === p.id}
+                onClick={() => pick({ all: false, project: p.id })}
+              >
+                <span class="ws-lbl">{p.id}</span>
+                {p.state === "error" || p.state === "missing" ? (
+                  <span class="ws-faint">{p.state}</span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                class="ws-projgear"
+                data-settings={p.id}
+                title={`Settings of ${p.id}`}
+                aria-label={`Settings of ${p.id}`}
+                onClick={() => {
+                  setOpen(false);
+                  location.hash = settingsHash(p.id);
+                }}
+              >
+                <Icon name="gear" size={15} />
+              </button>
+            </div>
           ))}
         </div>
       ) : null}
@@ -306,8 +322,6 @@ function Left(props: {
         ? `${route.project}/${route.wid}`
         : undefined;
   const platform = usePlatform();
-  // The settings of the project the left column is narrowed to, else of the one open.
-  const settingsOf = filter.all ? data.project : filter.project;
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
       {platform.titleBarInset ? (
@@ -325,15 +339,6 @@ function Left(props: {
         <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
           Tasks
         </NavLink>
-        {settingsOf === undefined ? null : (
-          <NavLink
-            id="ws-settings-link"
-            href={settingsHash(settingsOf)}
-            on={route.kind === "settings"}
-          >
-            Project settings
-          </NavLink>
-        )}
       </nav>
       <div class="ws-hist" id="ws-sessions">
         {column.managers.length > 0 ? (

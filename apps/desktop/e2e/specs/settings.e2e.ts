@@ -1,6 +1,12 @@
-// The settings of a project (packages/ui/src/settings.tsx) against the fake node: reached from the left column,
+// The settings of a project (packages/ui/src/settings.tsx) against the fake node: reached from the gear of a project in the project menu,
 // they show where the tasks are kept and the adapter, and a change is saved to the node and read back.
 import { $, browser, expect } from "@wdio/globals";
+
+// The gear of a project in the project menu at the top of the left column.
+const openSettings = async (project: string) => {
+  await $("#ws-project").click();
+  await $(`#ws-project-menu button[data-settings="${project}"]`).click();
+};
 
 const go = (hash: string) =>
   browser.execute((h: string) => {
@@ -13,8 +19,8 @@ describe("the settings of a project", () => {
     await go("#/");
   });
 
-  it("opens from the left column and shows where the tasks are kept", async () => {
-    await $("#ws-settings-link").click();
+  it("opens from the gear in the project menu and shows where the tasks are kept", async () => {
+    await openSettings("etude");
     await expect($(".ws")).toHaveAttribute("data-route", "settings");
     await expect($("#ws-set-tasks")).toBeDisplayed();
     await expect($('input[data-store="home"]')).toBeSelected();
@@ -31,7 +37,7 @@ describe("the settings of a project", () => {
     await expect($("#ws-set-folder")).toHaveText(expect.stringContaining(".kodel/tasks"));
     // Read again from the node: leave and come back.
     await go("#/");
-    await $("#ws-settings-link").click();
+    await openSettings("etude");
     await expect($('input[data-store="project"]')).toBeSelected();
     await expect($("#ws-set-prefix")).toHaveValue("ETU");
   });

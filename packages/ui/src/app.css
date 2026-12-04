@@ -1829,6 +1829,23 @@ body.ws-resizing {
 .ws-projmenu button[aria-current="true"] {
   font-weight: 600;
 }
+.ws-projrow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ws-projrow > button[data-project] {
+  flex: 1;
+  min-width: 0;
+}
+.ws-projmenu .ws-projgear {
+  flex: none;
+  padding: 5px;
+  color: var(--ws-faint);
+}
+.ws-projmenu .ws-projgear:hover {
+  color: var(--ws-ink);
+}
 .ws-lbl {
   flex: 1;
   overflow: hidden;
@@ -2824,6 +2841,7 @@ body:has(.ws) {
   margin: 0;
   padding: 0;
   border: 0;
+  gap: 8px;
 }
 .ws-set-store {
   display: flex;
@@ -2835,8 +2853,20 @@ body:has(.ws) {
   background: var(--ws-bg);
   cursor: pointer;
 }
+/* Not the page's text input (the global `input` rule): a plain radio beside its text. */
 .ws-set-store input {
-  margin-top: 3px;
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  padding: 0;
+  border: 0;
+  accent-color: var(--ws-ink);
+}
+.ws-set-store > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
 }
 .ws-set .ws-ap-acts {
   align-items: center;
