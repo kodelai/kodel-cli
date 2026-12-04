@@ -1147,8 +1147,8 @@ export function RunScreen(props: {
           }
         >
           <p class="muted small">
-            The agent finishes the step it is on and is told to stop; no next step is started. A gate
-            or a pause that waits stays as it is. Resume the run to go on.
+            The agent finishes the step it is on and is told to stop; no next step is started. A
+            gate or a pause that waits stays as it is. Resume the run to go on.
           </p>
         </Modal>
       ) : null}

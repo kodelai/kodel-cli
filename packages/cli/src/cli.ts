@@ -57,10 +57,10 @@ import {
   needsApproval,
   RECORD_VERSION,
   type RunState,
-  runStands,
   type RunTaskLink,
   redactText,
   runSlug,
+  runStands,
   type ServerRole,
   type SessionAdapter,
   SessionError,
@@ -111,7 +111,6 @@ import {
   WORK_WAIT_MS,
 } from "./gate-decision";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
-import { stopRunAfterStep } from "./stop-run";
 import { type Choice, InitError, runInit } from "./init";
 import {
   dialogTimeoutFrom,
@@ -135,6 +134,7 @@ import {
 } from "./monitor-command";
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import { plain, UNSAFE_CODES } from "./plain";
+import { stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
   formatFailure,
@@ -1332,7 +1332,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...api,
       stopRun: async (runId, source) => {
         const run = await h.open(runId).catch(() => undefined);
-        if (!run) return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+        if (!run)
+          return { status: "refused", code: "unknown_run", reason: "There is no such run." };
         return stopRunAfterStep(run, source === undefined ? {} : { source });
       },
     };
@@ -3137,7 +3138,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
       const decision = await run.stopAfterStep();
-      if (!decision.ok) throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
+      if (!decision.ok)
+        throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
       env.out(`${runId}: ${stopLine(decision.state)}\n`);
     });
 

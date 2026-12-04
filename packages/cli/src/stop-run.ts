@@ -5,8 +5,9 @@
  * tool of an agent comes here (Principle 6). The later move of a project calls the host's
  * `stopAfterStep` with its own reason.
  */
-import { type DecidedVia, type Decision, type RunState, runStands } from "@kodel-ai/pipeline-core";
+
 import type { RunStopView } from "@kodel-ai/node-client";
+import { type DecidedVia, type Decision, type RunState, runStands } from "@kodel-ai/pipeline-core";
 
 export interface StoppableRun {
   state(): Promise<RunState>;
@@ -34,10 +35,16 @@ export async function stopRunAfterStep(
   });
   const owner = await run.foreignRoot?.().catch(() => undefined);
   if (owner !== undefined) {
-    return refused("WORKDIR_INVALID", `This run belongs to the checkout at ${owner}; it is stopped from there.`);
+    return refused(
+      "WORKDIR_INVALID",
+      `This run belongs to the checkout at ${owner}; it is stopped from there.`,
+    );
   }
   if (before.status !== "running" && before.status !== "paused") {
-    return refused("RUN_FINISHED", `This run is over (${before.status}); there is nothing to stop.`);
+    return refused(
+      "RUN_FINISHED",
+      `This run is over (${before.status}); there is nothing to stop.`,
+    );
   }
   if (before.stopAfterStep !== undefined) {
     return { status: "already", run_id: runId, at: stopNodes(before) };

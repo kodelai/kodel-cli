@@ -4105,9 +4105,7 @@ export class LocalRun {
    * agent's tool comes here. The agent that completes a step from now on is told to stop, and the run
    * holds with a `stop` pause until `resume`. A run already marked answers as it is (`noop`).
    */
-  async stopAfterStep(
-    options: { reason?: string; source?: DecidedVia } = {},
-  ): Promise<Decision> {
+  async stopAfterStep(options: { reason?: string; source?: DecidedVia } = {}): Promise<Decision> {
     await this.assertOurs();
     return this.apply({
       type: "stop_after_step",

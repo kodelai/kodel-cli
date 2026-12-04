@@ -508,7 +508,8 @@ export function runStands(state: RunState): boolean {
   if (state.stopAfterStep === undefined) return false;
   if (state.status !== "running" && state.status !== "paused") return false;
   return state.active.every(
-    (v) => v.phase === "human" || (v.phase === "agent" && v.stopped === true) || v.suspended === true,
+    (v) =>
+      v.phase === "human" || (v.phase === "agent" && v.stopped === true) || v.suspended === true,
   );
 }
 
