@@ -342,7 +342,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | --- | --- | --- |
 | `/healthz` | GET | anyone |
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
-| `/v1/node`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
+| `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
@@ -354,6 +354,11 @@ A project in `/v1/projects` (and in the answers of `POST /v1/projects` and of it
 `{id, uuid, repositories?, state, reason?, serve?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
 repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
+
+`/v1/node/readiness` says whether the node can work on its own (`docs/daemon.md`, "On a server"): `{ready, checked_at,
+groups}`, each group `{title, project?, items}`, each item `{id, label, state, value?, fix?}` with `state` one of `ok`,
+`problem`, `unknown`, `off`. It only reads, so every paired device may ask, a remote one too; it runs the engines'
+own sign-in probes and git, at most one check at a time, and an answer is kept ten seconds.
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an

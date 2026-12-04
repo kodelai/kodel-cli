@@ -35,6 +35,8 @@ export const SCOPE = [
   { method: "GET", path: "/healthz", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
   { method: "GET", path: "/v1/node", auth: "device" },
+  // Whether the node can work on its own (`node/readiness.ts`): it only reads, so every paired device may ask.
+  { method: "GET", path: "/v1/node/readiness", auth: "device" },
   { method: "GET", path: "/v1/projects", auth: "device" },
   { method: "GET", path: "/v1/inbox", auth: "device" },
   { method: "GET", path: "/v1/events", auth: "device" },

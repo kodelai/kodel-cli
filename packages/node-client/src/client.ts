@@ -26,6 +26,7 @@ import type {
   ManagerView,
   Me,
   NewTaskInput,
+  NodeReadiness,
   ProjectCheck,
   ProjectSettingsPatch,
   ProjectSettingsView,
@@ -86,6 +87,8 @@ export interface NodeClientOptions {
 export const WAIT_HEADER = "x-kodel-wait-ms";
 /** A clone is given two minutes, a little more than the node lets git take. */
 const CLONE_WAIT_MS = 120_000;
+/** The readiness check runs the engines and git on the node; it gives up on each well within this. */
+const READINESS_WAIT_MS = 60_000;
 
 export class ApiError extends Error {
   constructor(
@@ -186,6 +189,17 @@ export function createNodeClient(options: NodeClientOptions) {
       current = id;
     },
     project: () => current,
+    /**
+     * Whether the node can work on its own: its engines installed and signed in, git's access to the repositories
+     * of its projects, the folders the agents work in trusted. Open to every paired device, a remote one too.
+     */
+    readiness: () =>
+      call<{ readiness: NodeReadiness }>(
+        "GET",
+        "/v1/node/readiness",
+        undefined,
+        READINESS_WAIT_MS,
+      ).then((r) => r.readiness),
     /** The node's registered projects, with what each is doing. */
     projects: () =>
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),

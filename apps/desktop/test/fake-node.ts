@@ -440,6 +440,29 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (req.method === "GET" && path === "/v1/node") {
       return json(200, { ok: true, node: { name: "fake", version: "0.0.0-fake" } });
     }
+    if (req.method === "GET" && path === "/v1/node/readiness") {
+      return json(200, {
+        ok: true,
+        readiness: {
+          ready: false,
+          checked_at: 0,
+          groups: [
+            {
+              title: "Engines",
+              items: [
+                { id: "engine:claude", label: "claude", state: "ok", value: "2.1.0" },
+                {
+                  id: "signed_in:claude",
+                  label: "claude signed in",
+                  state: "problem",
+                  fix: "on the node, as the user it runs as: `claude auth login`",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
     if (req.method === "GET" && path === "/v1/projects") {
       return json(200, { ok: true, projects: state.projects });
     }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Session } from "@kodel-ai/node-client";
+import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
+import { readinessSummary } from "@kodel-ai/ui/readiness-model";
 import {
   closeWindow,
   dotOf,
@@ -36,6 +37,7 @@ describe("ws the places of the workspace", () => {
       { kind: "step", id: "r1", index: "journal" },
       { kind: "manager", id: "m1" },
       { kind: "tasks" },
+      { kind: "readiness" },
       { kind: "onboarding" },
     ];
     for (const place of places) expect(targetOf(hashOf(place))).toEqual({ route: place });
@@ -143,5 +145,31 @@ describe("ws the windows of the right column", () => {
     wins = closeWindow(wins, task("A"));
     expect(ids(wins)).toEqual(["B"]);
     expect(ids(toggleWindow(wins, task("nope")))).toEqual(["B"]);
+  });
+});
+
+describe("the readiness screen", () => {
+  const view = (states: ReadinessState[]): NodeReadiness => ({
+    ready: !states.includes("problem"),
+    checked_at: 0,
+    groups: [
+      {
+        title: "Engines",
+        items: states.map((state, i) => ({ id: `i${i}`, label: `i${i}`, state })),
+      },
+    ],
+  });
+
+  test("server_node_readiness_summary_counts_problems_and_what_is_not_known", () => {
+    expect(readinessSummary(view(["ok", "off"]))).toEqual({ ready: true, text: "Ready" });
+    expect(readinessSummary(view(["ok", "unknown", "unknown"]))).toEqual({
+      ready: true,
+      text: "Ready · 2 not known",
+    });
+    expect(readinessSummary(view(["problem", "unknown"]))).toEqual({
+      ready: false,
+      text: "1 problem to fix",
+    });
+    expect(readinessSummary(view(["problem", "problem"])).text).toBe("2 problems to fix");
   });
 });

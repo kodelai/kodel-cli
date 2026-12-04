@@ -413,7 +413,7 @@ What a unit needs:
 - **A terminal worker needs the built kodel on Node** with `@lydell/node-pty`.
 - **Linger** for a systemd user unit (`loginctl enable-linger $USER`).
 
-systemd (Linux):
+systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
 
 ```ini
 # ~/.config/systemd/user/kodel-daemon.service   (systemctl --user enable --now kodel-daemon; loginctl enable-linger $USER)
@@ -445,6 +445,63 @@ launchd (macOS):
 
 On Windows the node runs without agents: it serves the web UI, the API and MCP, and the status of each
 project says `no agents run on Windows`.
+
+## On a server
+
+A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each
+project whose serve is on, the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
+shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one
+user for the node, its agents and their sign-ins):
+
+1. **Install** Node 22.19 or newer, git and kodel, and the engines your projects use (`claude`, `codex`,
+   `opencode`). Sign each one in on the server (`claude auth login`, ...): the node never signs in for you.
+2. **Give git access** to the repositories: a deploy key or an SSH key in `~/.ssh` with its host in `known_hosts`, or
+   a credential helper. The node asks for no password and accepts no host key: a prompt would wait forever.
+3. **Add the projects**: clone each repository and `kodel project add --serve` in it (or `kodel project serve on`
+   later). The window cannot add a project on another machine; it says so.
+4. **Check**: `kodel daemon check` says, a line each, whether the node can work on its own here, and what to do
+   about each thing that stops it (below). It only reads; it exits 1 while something is marked `✗`.
+5. **Run it as a service**: `kodel daemon unit` prints a systemd unit for this machine, with the absolute path of
+   this kodel and a `PATH` that has git and the engines found here; it writes nothing.
+
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   kodel daemon unit --host 100.101.102.103 > ~/.config/systemd/user/kodel-daemon.service
+   systemctl --user daemon-reload && systemctl --user enable --now kodel-daemon
+   loginctl enable-linger $USER    # so it runs with nobody signed in
+   ```
+
+   `--host` is the address the node listens on: a Tailscale address (recommended), or `127.0.0.1` behind a TLS proxy
+   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask` and `--mcp` go to `kodel daemon run` as they
+   are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
+   user). A `KODEL_STATE_DIR` set when you run it is kept in the unit. Run `kodel daemon unit` again after you
+   install an engine elsewhere: the `PATH` is the one it found.
+6. **Pair the desktop**: on the server, `kodel web pair` prints a code for five minutes (a terminal over SSH is
+   enough); in the app, "Add a remote node…" with the address and the code. The app's "Node readiness" then shows the
+   same check as `kodel daemon check`, from the laptop.
+
+### The readiness check
+
+`kodel daemon check` and `GET /v1/node/readiness` (every paired device, a remote one too: it only reads) run the
+same probes as `kodel agent doctor`, for the whole node:
+
+| Group | Line | `✗` when | What to do |
+| --- | --- | --- | --- |
+| This machine | Platform | Windows | run the node on Linux or macOS (WSL on Windows) |
+| | git | not on the node's `PATH` | install git; put it on the unit's `PATH` |
+| Engines | each engine | (`·` when not installed: not needed unless a project uses it) | install it on the node's `PATH` |
+| | signed in | the engine says it is signed out | its login command, as the node's user |
+| | an engine to start agents with | none is installed and signed in | install and sign one in |
+| each project | the project opens | its folder or config cannot be read | `kodel daemon status` says why |
+| | Git reaches origin | `git ls-remote origin` fails: no sign-in, host unreachable, no such repository, no answer in 15 s | a deploy key or credential helper; the address; the network |
+| | the node can start an agent | the launcher's own check for a start nobody watches refuses | `kodel --root <project> agent doctor` names each thing |
+
+`?` is what cannot be told from here and does not stop the node: an engine that does not say whether it is signed in,
+a project with no `origin` (agents work, nothing is pushed), and the trust of the folder the worktrees are made in,
+which only an agent in a terminal of its own asks about (`worker: terminal`; the node refuses to start one there
+until you start the engine in the project once and accept). The words are kodel's: nothing a program printed is
+passed on (a sign-in probe names an account; git's errors may hold an address with a credential), and an `https://`
+address is shown without its user and password. The node runs one check at a time and keeps an answer ten seconds.
 
 ## Moving from `kodel serve` and `kodel web`
 

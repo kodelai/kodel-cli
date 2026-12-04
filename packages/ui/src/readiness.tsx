@@ -1,0 +1,147 @@
+/** @jsxImportSource preact */
+/**
+ * Whether the node can work on its own, with the laptop closed (`GET /v1/node/readiness`, `docs/daemon.md`, "On a
+ * server"): its engines installed and signed in, git's access to the repositories of its projects, the folders the
+ * agents work in trusted, and whether it can start an agent in each project. One compact row a thing, with what to
+ * do about it on the node's machine. It only reads, so a remote node answers it too.
+ */
+import type { NodeReadiness, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
+import { useEffect, useState } from "preact/hooks";
+import { useClient, usePlatform } from "./context";
+import { readinessSummary } from "./readiness-model";
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const DOT: Record<ReadinessState, string> = {
+  ok: "d-done",
+  problem: "d-fail",
+  unknown: "d-wait",
+  off: "d-none",
+};
+
+const SAID: Record<ReadinessState, string> = {
+  ok: "holds",
+  problem: "a problem",
+  unknown: "not known",
+  off: "not set up",
+};
+
+export function ReadinessScreen() {
+  const api = useClient();
+  const platform = usePlatform();
+  const [view, setView] = useState<NodeReadiness | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(true);
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    setBusy(true);
+    setError(undefined);
+    api.readiness().then(
+      (r) => {
+        if (!live) return;
+        setView(r);
+        setBusy(false);
+      },
+      (e) => {
+        if (!live) return;
+        const code = (e as { code?: string }).code;
+        setError(
+          code === "not_found"
+            ? "This node does not check its readiness: update kodel on its machine."
+            : messageOf(e),
+        );
+        setBusy(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [round]);
+
+  const summary = view === undefined ? undefined : readinessSummary(view);
+  const node =
+    platform.remoteNode === undefined ? "This node" : `The node at ${platform.remoteNode}`;
+  return (
+    <div class="ws-view ws-set-place" id="ws-readiness">
+      <div class="ws-set">
+        <header class="ws-set-head">
+          <div>
+            <h1>Node readiness</h1>
+            <p class="ws-faint">
+              {node}: can it run tasks on its own, with nobody at its machine? What to do is done
+              there.
+            </p>
+          </div>
+          <div class="ws-set-acts">
+            {summary !== undefined ? (
+              <span
+                class={summary.ready ? "ws-rd-ok" : "ws-bad"}
+                id="ws-rd-verdict"
+                data-ready={summary.ready}
+              >
+                {summary.text}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              class="ws-btn"
+              id="ws-rd-again"
+              disabled={busy}
+              onClick={() => setRound((n) => n + 1)}
+            >
+              {busy ? "Checking…" : "Check again"}
+            </button>
+          </div>
+        </header>
+        {error !== undefined ? (
+          <p class="ws-bad" id="ws-rd-error">
+            {error}
+          </p>
+        ) : view === undefined ? (
+          <p class="ws-faint">Checking the engines, git and the projects on the node…</p>
+        ) : (
+          view.groups.map((group) => (
+            <section
+              key={group.project ?? group.title}
+              class="ws-set-sec"
+              data-group={group.project ?? group.title}
+            >
+              <h2 class="ws-set-h">
+                {group.project === undefined ? group.title : `Project ${group.title}`}
+              </h2>
+              {group.items.map((it) => (
+                <Item key={it.id} item={it} />
+              ))}
+            </section>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Item(props: { item: ReadinessItem }) {
+  const { item } = props;
+  const showFix = item.fix !== undefined && (item.state === "problem" || item.state === "unknown");
+  return (
+    <div class="ws-srow ws-rd-row" data-item={item.id} data-state={item.state}>
+      <div class="ws-srow-name">
+        <span class={`ws-dot ${DOT[item.state]}`} title={SAID[item.state]} />
+        <span>{item.label}</span>
+      </div>
+      <div class="ws-rd-val">
+        {item.value !== undefined ? <span class="ws-rd-found">{withCode(item.value)}</span> : null}
+        {showFix ? <span class="ws-faint ws-rd-fix">{withCode(item.fix ?? "")}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** The node writes a command between backticks: shown as code, the rest as text. */
+function withCode(text: string) {
+  return text.split("`").map((part, i) =>
+    i % 2 === 1 ? <code key={i}>{part}</code> : part,
+  );
+}

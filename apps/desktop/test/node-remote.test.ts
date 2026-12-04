@@ -70,3 +70,16 @@ test("a device revoked there, or a wrong credential, is told to pair again", asy
   const wrong = await probeNode(address(), withCredential("nope"), undefined, true);
   expect(wrong.kind === "error" && wrong.code).toBe("not_paired");
 });
+
+test("a remote node's readiness reads with the credential, every line with what to do there", async () => {
+  const client = createNodeClient({
+    baseUrl: NODE_ORIGIN,
+    auth: { kind: "transport" },
+    fetch: withCredential(REMOTE.credential),
+  });
+  const readiness = await client.readiness();
+  expect(readiness.ready).toBe(false);
+  const signedIn = readiness.groups.flatMap((g) => g.items).find((i) => i.state === "problem");
+  expect(signedIn?.id).toBe("signed_in:claude");
+  expect(signedIn?.fix).toContain("claude auth login");
+});

@@ -22,7 +22,13 @@
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
-import type { ProjectSettingsPatch, RunStopView, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
+import type {
+  NodeReadiness,
+  ProjectSettingsPatch,
+  RunStopView,
+  WebDiff,
+  WebDiffRow,
+} from "@kodel-ai/node-client";
 import {
   type DecidedVia,
   type ForcedWarning,
@@ -206,6 +212,8 @@ export interface HandlerOptions {
   admin?: NodeAdmin;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
   remoteUrl?: boolean;
+  /** Whether the node can work on its own; absent (the demo) the route is not found. */
+  readiness?: { check(): Promise<NodeReadiness> };
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -1694,6 +1702,10 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/node":
           return json(200, { ok: true, node: source.node() });
+        case "GET /v1/node/readiness":
+          return options.readiness === undefined
+            ? fail(404, "not_found", "This node does not check its readiness.")
+            : json(200, { ok: true, readiness: await options.readiness.check() });
         case "GET /v1/projects":
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":

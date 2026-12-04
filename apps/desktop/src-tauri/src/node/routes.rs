@@ -36,6 +36,8 @@ const fn stream(path: &'static str) -> Route {
 pub const ROUTES: &[Route] = &[
     json("GET", "/healthz"),
     json("GET", "/v1/node"),
+    // Whether the node can work on its own: it only reads, so a remote node answers it too.
+    json("GET", "/v1/node/readiness"),
     json("GET", "/v1/projects"),
     json("GET", "/v1/inbox"),
     stream("/v1/events"),
