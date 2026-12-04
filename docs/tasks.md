@@ -25,7 +25,15 @@ They are kept under the state base (`~/.kodel`, or `KODEL_STATE_DIR`), in the fo
   (a worktree counts as its main checkout).
 
 ```yaml
-version: 1
+version: 2
+project:                 # who the project is: made by kodel the first time it is needed, never by hand
+  uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b   # the global id; never made from the path or the folder
+  epoch: 1               # the epoch of the host that holds the project (1 until it moves to another host)
+  repositories:          # one today: the checkout, by its origin (without a user or a token in it)
+    - name: etude
+      clone_url: https://github.com/kodelai/kodel-cli.git   # absent for a checkout with no origin
+      default_branch: main
+      primary: true      # the one that holds .kodel/; exactly one is
 tasks:
   store: home            # home (the default) or project
   adapter: local         # the kind of adapter; default local
@@ -41,7 +49,10 @@ tasks:
   block (a misspelled key is an error); the blocks of other adapters are ignored, so switching `adapter`
   does not mean rewriting them.
 - No file means the defaults: kept in home, adapter `local`. A project that no node knows has these
-  settings too.
+  settings too. The `project:` block is added by kodel the first time a run, a session or `kodel project add`
+  needs the project's identity; changing the settings from the page keeps it as it is. A `clone_url` with a user,
+  a password or a token in it is refused: credentials stay with the machine. A file of version 1 is not read
+  (remove it and set the tasks up again).
 - The desktop app and the page change them in the settings of the project (`GET` and
   `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
   may edit the file yourself as well. The node opens the project again when the file changes; an MCP

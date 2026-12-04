@@ -612,6 +612,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
 
   const viewOf = (entry: RegistryEntry, reason: string): ProjectView => ({
     id: entry.id,
+    uuid: entry.uuid,
     state: "off",
     reason,
     serve: entry.serve === true,
@@ -779,6 +780,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       try {
         entry = await addProject(options.base, {
           root: canonical,
+          env: environment,
           id,
           ...(serve === undefined ? {} : { serve }),
         });
@@ -946,6 +948,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
         const next: ProjectSettings = parseProjectSettings({
           version: current.version,
+          // who the project is is the machine's, never a setting: it is kept as it was
+          ...(current.project === undefined ? {} : { project: current.project }),
           tasks: {
             store: change.store ?? current.tasks.store,
             adapter: change.adapter ?? current.tasks.adapter,

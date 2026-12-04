@@ -141,14 +141,6 @@ describe("ph1stop: the mark", () => {
     expect(late.ok).toBe(false);
     if (!late.ok) expect(late.error.code).toBe("NODE_NOT_RUNNING");
   });
-
-  test("ph1stop_a_run_of_format_1_has_no_place_for_the_mark", () => {
-    const h = drive(LINE);
-    const old = { ...structuredClone(h.state), v: 1 as const };
-    const result = decide(LINE, old, MARK, 1_000);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.code).toBe("UNSUPPORTED_FORMAT_FEATURE");
-  });
 });
 
 describe("ph1stop: the step in flight", () => {

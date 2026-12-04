@@ -1572,7 +1572,7 @@ describe("wait", () => {
 });
 
 describe("a store made from the golden runs of the stored formats", () => {
-  const V1 = resolve(
+  const V3 = resolve(
     fileURLToPath(import.meta.url),
     "..",
     "..",
@@ -1580,10 +1580,10 @@ describe("a store made from the golden runs of the stored formats", () => {
     "..",
     "fixtures",
     "formats",
-    "v1",
+    "v3",
   );
-  /** Two finished runs written in run-state format 1, which this kodel reads and writes in that format. */
-  const RUNS = ["r_0mviewgvl_i1ig", "r_0mvimyn54_tc9o"];
+  /** Finished runs of run-state format 3: two of the `dev` pipeline, then two of fork pipelines. */
+  const RUNS = ["r_0mvu1vxry_4ggv", "r_0mvu1w1ng_dk6c", "r_0mvu1w2tp_ssyf", "r_0mvu1w4w6_w0iy"];
 
   let outer: string;
   beforeEach(async () => {
@@ -1591,7 +1591,7 @@ describe("a store made from the golden runs of the stored formats", () => {
     // The directory of the repository has a space in its name on purpose.
     dir = join(await mkdtemp(join(tmpdir(), "kodel formats-")), "a repo");
     for (const id of RUNS) {
-      await cp(join(V1, id), join(dir, ".kodel", "runs", id), { recursive: true });
+      await cp(join(V3, id), join(dir, ".kodel", "runs", id), { recursive: true });
     }
     // A store is a project only with the marker, which the golden runs do not carry; the demo
     // pipeline and a repository let a run of the current format be made beside them.
@@ -1609,92 +1609,16 @@ describe("a store made from the golden runs of the stored formats", () => {
     dir = outer;
   });
 
-  /** What a command says about a run of format 1: whatever it says, it is not a refusal of the format. */
-  const expectNotFormatRefusal = (result: { code: number; out: string; err: string }) => {
-    expect(result.err).not.toContain("run-state format 1");
-    expect(result.err).not.toContain("older kodel");
-    expect(result.err).not.toContain("modified");
-    expect(result.err).not.toContain("TypeError");
-  };
-
-  test("t41_status_lists_v1_runs_like_others", async () => {
-    const list = await cli("status");
-    expect(list.code).toBe(0);
-    for (const id of RUNS) expect(list.out).toContain(id);
-    expect(list.out.match(/ dev /g)?.length).toBe(2);
-    expect(list.out.match(/completed/g)?.length).toBe(2);
-    expect(list.out).not.toContain("format 1");
-    expect(list.out).not.toContain("unreadable");
-  });
-
-  test("t41_status_json_lists_v1_runs_by_status", async () => {
-    const parsed = JSON.parse((await cli("status", "--json")).out) as {
-      runId: string;
-      status: string;
-    }[];
-    expect(parsed.map((r) => r.status)).toEqual(["completed", "completed"]);
-    expect(parsed.map((r) => r.runId).sort()).toEqual([...RUNS].sort());
-  });
-
-  test("t41_v1_run_opens_where_it_was_refused", async () => {
-    for (const id of RUNS) {
-      for (const args of [
-        ["status", id],
-        ["report", id],
-        ["report", id, "--json"],
-      ]) {
-        const result = await cli(...args);
-        expect(result.code, args.join(" ")).toBe(0);
-        expectNotFormatRefusal(result);
-      }
-      // the run is over: these say so, they do not say "format 1"
-      const resumed = await cli("resume", id);
-      expect(resumed.code).toBe(1);
-      expect(resumed.err).toContain("is not paused");
-      const gated = await cli("gate", "approve", id);
-      expect(gated.code).toBe(1);
-      expect(gated.err).toContain("is not waiting for a decision");
-    }
-  });
-
-  test("t41_v1_run_accepts_ack_seal_wait_changes", async () => {
-    // there is no command that cancels a run (TASK-9JTV); each of these answers as it does for a run
-    // of the current format, with its own exit code and words
-    const id = RUNS[0] as string;
-    const done = async (code: number, outPart: string, errPart: string, ...args: string[]) => {
-      const result = await cliAs({ pollMs: 10 }, ...args);
-      expect(result.code, args.join(" ")).toBe(code);
-      expect(result.out + result.err, args.join(" ")).toContain(outPart || errPart);
-      expectNotFormatRefusal(result);
-    };
-    await done(0, `${id}: accepted`, "", "ack", id);
-    await done(0, `${id}: sealed`, "", "seal", id);
-    await done(0, "no change of the pipeline waits", "", "pipeline", "changes", "show", id);
-    await done(0, "started with", "", "pipeline", "changes", "history", id);
-    await done(1, "", "its pipeline cannot change now", "pipeline", "changes", "apply", id);
-    await done(1, "", "is not paused", "resume", id);
-    await done(1, "", "is not waiting for a decision", "gate", "approve", id);
-    const waited = await cliAs({ pollMs: 10 }, "wait", id, "--timeout", "1");
-    expect(waited.code).toBe(0);
-    expect(waited.out + waited.err).not.toBe("");
-    expectNotFormatRefusal(waited);
-  });
-
-  test("t41_v2_fixtures_open_beside_v1_runs", async () => {
-    // the real runs of this engine beside the runs of format 1: `status`, `report` and the history of
-    // the pipeline read them, and the accepted change is shown with what it redid
-    const V2 = join(V1, "..", "v2");
-    const ids = ["r_0mvu1vxry_4ggv", "r_0mvu1w1ng_dk6c"];
-    const forks = ["r_0mvu1w2tp_ssyf", "r_0mvu1w4w6_w0iy"];
-    for (const id of [...ids, ...forks]) {
-      await cp(join(V2, id), join(dir, ".kodel", "runs", id), { recursive: true });
-    }
+  test("ph1ids_format_3_fixtures_open_in_status_and_report", async () => {
+    // the golden runs of format 3: `status`, `report` and the history of the pipeline read them, and
+    // the accepted change is shown with what it redid
+    const ids = RUNS.slice(0, 2);
+    const forks = RUNS.slice(2);
     const list = await cli("status");
     expect(list.code).toBe(0);
     for (const id of [...ids, ...forks]) expect(list.out).toContain(id);
-    // the four of the current format and the two of format 1 beside them
-    expect(list.out.match(/completed/g)?.length).toBe(6);
-    expect(list.out).not.toContain("format 1");
+    expect(list.out.match(/completed/g)?.length).toBe(4);
+    expect(list.out).not.toContain("format");
     // the fork runs: the trail of the fork, and the pause of the branch that was resumed
     const [fork, paused] = forks as [string, string];
     expect((await cli("status", fork)).out).toContain(
@@ -1759,10 +1683,10 @@ describe("a store made from the golden runs of the stored formats", () => {
   });
 
   test("t41_report_without_run_picks_the_latest", async () => {
-    // with only runs of format 1 `report` reads the latest of them
+    // with only the golden runs `report` reads the latest of them
     const first = await cli("report");
     expect(first.code).toBe(0);
-    expect(first.out).toMatch(/run r_0mv(iewgvl_i1ig|imyn54_tc9o) {2}completed/);
+    expect(first.out).toMatch(/run r_0mvu1w(4w6_w0iy|2tp_ssyf|1ng_dk6c) {2}completed/);
     // a run of the current format beside them is the latest one
     const id = await runAtGate();
     const report = await cli("report");
@@ -1770,7 +1694,7 @@ describe("a store made from the golden runs of the stored formats", () => {
     expect(report.out).toContain(`run ${id}  running`);
     const list = await cli("status");
     expect(list.out).toContain(`${id}`);
-    expect(list.out).not.toContain("format 1");
+    expect(list.out).not.toContain("format");
     // a run at a gate reads as waiting, not running
     expect(list.out).toContain("waiting at approve#1 (gate)");
     expect(list.out).not.toContain("running at approve#1");

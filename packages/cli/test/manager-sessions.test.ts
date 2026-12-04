@@ -56,7 +56,13 @@ const call = (host: ManagerHost, name: string, args: Record<string, unknown> = {
   invokeManagerTool(host, name, args) as Promise<Record<string, unknown>>;
 
 const event = (seq: number, body: Record<string, unknown>): SessionEvent =>
-  ({ v: 1, seq, ts: 1_795_000_000_000 + seq, ...body }) as SessionEvent;
+  ({
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
+    seq,
+    ts: 1_795_000_000_000 + seq,
+    ...body,
+  }) as SessionEvent;
 
 describe("w6wy the manager's tools of the sessions started by hand", () => {
   test("w6wy_acting_session_tools_are_served_only_under_their_key", async () => {

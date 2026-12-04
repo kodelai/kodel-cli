@@ -22,7 +22,7 @@ const feature = parsePipeline(
 );
 const START: RunEvent = { type: "start", runId: "r1", task: "add a thing", specHash: "h" };
 
-function host(spec: PipelineSpec, answer: (effect: Effect) => RunEvent | undefined, v = 2) {
+function host(spec: PipelineSpec, answer: (effect: Effect) => RunEvent | undefined) {
   let state: RunState | undefined;
   const journal: JournalRecord[] = [];
   const send = (first: RunEvent) => {
@@ -32,14 +32,6 @@ function host(spec: PipelineSpec, answer: (effect: Effect) => RunEvent | undefin
       const result = decide(spec, state, event, 0);
       if (!result.ok) throw result.error;
       state = result.state;
-      if (event === START && v === 1) {
-        // What a run that began in format 1 looks like: no pipeline version on the work in flight.
-        state = {
-          ...state,
-          v: 1,
-          active: state.active.map(({ spec: _spec, ...visit }) => visit),
-        } as RunState;
-      }
       journal.push(...result.journal);
       for (const effect of result.effects) {
         const next = answer(effect);
@@ -143,26 +135,6 @@ describe("lsok the source of a person's decision in the journal", () => {
       decided_by: "agent",
       decided_via: "manager",
     });
-  });
-
-  test("lsok_format_1_writes_no_mark", () => {
-    expect(capabilitiesOf(2).decisionSource).toBe(true);
-    expect(capabilitiesOf(1).decisionSource).toBe(false);
-    const gate = host(feature, passAll, 1);
-    gate.send(START);
-    gate.send({
-      type: "human_decided",
-      node: "plan-approval",
-      decision: "approved",
-      source: "local",
-    });
-    const record = last(gate.journal, "gate_decided");
-    expect(record).toBeDefined();
-    expect(record).not.toHaveProperty("decided_via");
-    const cancel = host(feature, passAll, 1);
-    cancel.send(START);
-    cancel.send({ type: "cancel", reason: "a duplicate", source: "local" });
-    expect(last(cancel.journal, "run_finished")).not.toHaveProperty("decided_via");
   });
 
   test("lsok_the_mark_decides_nothing", () => {

@@ -35,7 +35,9 @@ const S1 = "11111111-1111-4111-8111-111111111111";
 const S2 = "22222222-2222-4222-8222-222222222222";
 
 const rec = (event: string, rest: Record<string, unknown> = {}, minutesAgo = 5): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: "00000000-0000-7000-8000-000000000000",
+  epoch: 1,
   seq: 1,
   ts: NOW - minutesAgo * MIN,
   event,
@@ -187,8 +189,9 @@ describe("session_label the session and its name in the journal", () => {
 
 function state(): RunState {
   return {
-    v: 2,
+    v: 3,
     runId: "r_1",
+    epoch: 1,
     task: "fix the wait timeout",
     specHash: "h",
     status: "running",

@@ -2,15 +2,18 @@
  * The settings of one project that belong to the person, not to the project's repository: kept by the
  * machine under the state base (`<base>/projects/<project_id>/settings.yaml` or
  * `<base>/checkouts/<key>/settings.yaml`, `docs/tasks.md`), never committed. They say where the
- * tasks are kept and which adapter keeps them, and the limits of the project's agents at the host
- * (`docs/serve.md`, "The limits"). A user-written file with a `version`, read strictly; a missing file
- * is the defaults.
+ * tasks are kept and which adapter keeps them, the limits of the project's agents at the host
+ * (`docs/serve.md`, "The limits"), and who the project is (`project:`, its uuid, the host's epoch and its
+ * repositories, `project.ts`), made once by the machine and never by hand. A user-written file with a `version`,
+ * read strictly; a missing file is the defaults, with no identity yet. Version 2 brought `project:`; a file of
+ * version 1 is not read.
  */
 import { stringify } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
+import { type ProjectIdentity, parseProjectIdentity } from "../project";
 
-export const PROJECT_SETTINGS_VERSION = 1;
+export const PROJECT_SETTINGS_VERSION = 2;
 export const PROJECT_SETTINGS_FILE = "settings.yaml";
 
 /** Where the files of the `local` task adapter are kept: under the state base, or in the project's `.kodel`. */
@@ -55,6 +58,8 @@ export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = { max_runs: 1,
 
 export interface ProjectSettings {
   version: number;
+  /** Who the project is; absent until the machine first needs it (`ensureProjectIdentity` of the adapter). */
+  project?: ProjectIdentity;
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
 }
@@ -72,6 +77,8 @@ const blockSchema = z.record(z.unknown());
 const settingsSchema = z
   .object({
     version: z.literal(PROJECT_SETTINGS_VERSION),
+    // read apart, by the codec of the identity, so a refusal names its key the same way everywhere
+    project: z.unknown().optional(),
     tasks: z
       .object({
         store: z.enum(TASK_STORES).optional(),
@@ -106,13 +113,18 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
   if (raw === null || raw === undefined) return defaultProjectSettings();
   if (typeof raw !== "object" || Array.isArray(raw)) throw invalid("not a mapping");
   const version = (raw as { version?: unknown }).version;
-  if (version === undefined) throw invalid(`version: missing; add "version: 1"`);
-  if (
-    typeof version === "number" &&
-    Number.isInteger(version) &&
-    version > PROJECT_SETTINGS_VERSION
-  ) {
-    throw invalid(`version ${version}: written by a newer kodel, upgrade kodel`);
+  if (version === undefined) {
+    throw invalid(`version: missing; add "version: ${PROJECT_SETTINGS_VERSION}"`);
+  }
+  if (typeof version === "number" && Number.isInteger(version)) {
+    if (version > PROJECT_SETTINGS_VERSION) {
+      throw invalid(`version ${version}: written by a newer kodel, upgrade kodel`);
+    }
+    if (version < PROJECT_SETTINGS_VERSION) {
+      throw invalid(
+        `version ${version}: this kodel reads version ${PROJECT_SETTINGS_VERSION} only; remove the file and set the project up again`,
+      );
+    }
   }
   const parsed = settingsSchema.safeParse(raw);
   if (!parsed.success) {
@@ -129,6 +141,9 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
   const defaults = defaultProjectSettings().tasks;
   return {
     version: parsed.data.version,
+    ...(parsed.data.project === undefined
+      ? {}
+      : { project: parseProjectIdentity(parsed.data.project) }),
     tasks: {
       store: tasks?.store ?? defaults.store,
       adapter: tasks?.adapter ?? defaults.adapter,
@@ -158,12 +173,14 @@ function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | u
 export function projectSettingsText(settings: ProjectSettings): string {
   const checked = parseProjectSettings({
     version: settings.version,
+    ...(settings.project === undefined ? {} : { project: settings.project }),
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
   });
   const agents = agentsText(checked.agents);
   return stringify({
     version: checked.version,
+    ...(checked.project === undefined ? {} : { project: identityText(checked.project) }),
     tasks: {
       store: checked.tasks.store,
       adapter: checked.tasks.adapter,
@@ -174,3 +191,15 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(agents === undefined ? {} : { agents }),
   });
 }
+
+/** The identity in the order it is written: the uuid first, the repositories last. */
+const identityText = (identity: ProjectIdentity): Record<string, unknown> => ({
+  uuid: identity.uuid,
+  epoch: identity.epoch,
+  repositories: identity.repositories.map((repo) => ({
+    name: repo.name,
+    ...(repo.clone_url === undefined ? {} : { clone_url: repo.clone_url }),
+    default_branch: repo.default_branch,
+    primary: repo.primary,
+  })),
+});

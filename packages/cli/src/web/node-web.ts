@@ -7,7 +7,11 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { bindNodeSocket } from "@kodel-ai/local";
-import { type InboxItem, redactText } from "@kodel-ai/pipeline-core";
+import {
+  type InboxItem,
+  type Repository as RepositoryView,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
@@ -43,6 +47,9 @@ export interface NodeWebProject {
 
 export interface NodeProjectView {
   id: string;
+  /** The project's global id; absent only in a source that does not know it (a demo, a test). */
+  uuid?: string;
+  repositories?: RepositoryView[];
   path: string;
   state: "active" | "idle" | "off" | "error" | "missing";
   /** Why a project is `error` or `missing`, in the node's own fixed words. */

@@ -526,7 +526,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
           workersGone.push({
             at: typeof record.at === "number" ? record.at : record.ts,
             worker: record.worker,
-            ...(typeof record.id === "string" ? { id: record.id } : {}),
+            ...(typeof record.session_id === "string" ? { id: record.session_id } : {}),
             reason: typeof record.reason === "string" ? record.reason : "unknown",
             ...(typeof record.exit_code === "number" ? { exit_code: record.exit_code } : {}),
           });

@@ -1,0 +1,18 @@
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":1,"ts":1700000000000,"type":"session.started","engine":"claude","nativeId":"00000000-0000-4000-8000-000000000000","permissions":"dontAsk","model":"opus","engineVersion":"1.0.0","capabilities":{"interrupt":true,"steer":false,"setModel":true,"rewind":false,"fork":false,"compact":false,"turnDiff":false,"todo":false,"usageLimits":true,"nativeAttach":"sequential"}}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":2,"ts":1700000000000,"type":"turn.started","turn":1,"origin":"start"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":3,"ts":1700000000000,"type":"session.status","status":"working"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":4,"ts":1700000000000,"type":"tool.started","turn":1,"tool":"kodel_1_0","name":"mcp__kodel__pipeline_next_step","summary":"run r_000000000_0000"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":5,"ts":1700000000000,"type":"tool.completed","turn":1,"tool":"kodel_1_0","ok":true}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":6,"ts":1700000000000,"type":"permission.denied","turn":1,"name":"Bash","by":"holder","detail":"kodel gate approve r_000000000_0000"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":7,"ts":1700000000000,"type":"message.completed","turn":1,"text":"The plan is written: [REDACTED:github-token] stays out."}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":8,"ts":1700000000000,"type":"usage.limits","windows":[{"name":"five_hour","used":0.25,"resets_at":1700018000000},{"name":"seven_day","used":0.1}]}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":9,"ts":1700000000000,"type":"turn.completed","turn":1,"status":"ok","cost":{"usd":0.42},"tokens":{"input":1200,"output":310,"cache_read":800}}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":10,"ts":1700000000000,"type":"session.status","status":"idle"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":11,"ts":1700000000000,"type":"session.model","model":"sonnet"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":12,"ts":1700000000000,"type":"turn.started","turn":2,"origin":"person"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":13,"ts":1700000000000,"type":"message.person","turn":2,"text":"go on"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":14,"ts":1700000000000,"type":"session.status","status":"working"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":15,"ts":1700000000000,"type":"tool.started","turn":2,"tool":"tool_2_0","name":"Read"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":16,"ts":1700000000000,"type":"tool.completed","turn":2,"tool":"tool_2_0","ok":true,"summary":"plan.md"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":17,"ts":1700000000000,"type":"error","message":"the engine went away"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":18,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}

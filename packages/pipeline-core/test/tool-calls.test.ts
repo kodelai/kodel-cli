@@ -61,7 +61,9 @@ describe("zkrh names of tools", () => {
 // ── where a call belongs ────────────────────────────────────────────────────
 
 const entry = (node: string, attempt: number, at: number): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: "00000000-0000-7000-8000-000000000000",
+  epoch: 1,
   seq: 0,
   ts: T0 + at,
   event: "node_entered",
@@ -69,7 +71,9 @@ const entry = (node: string, attempt: number, at: number): JournalRecord => ({
   attempt,
 });
 const done = (node: string, attempt: number, at: number): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: "00000000-0000-7000-8000-000000000000",
+  epoch: 1,
   seq: 0,
   ts: T0 + at,
   event: "agent_completed",
@@ -206,7 +210,9 @@ describe("zkrh where a call belongs", () => {
     const superseded = [
       entry("impl", 1, 0),
       {
-        v: 2,
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
         seq: 0,
         ts: T0 + 500,
         event: "node_superseded",
@@ -464,7 +470,9 @@ describe("zkrh the account of tool calls in the run machine", () => {
 /** The journal records a run with the given payloads would have, in order. */
 function journalOf(...payloads: ToolCallsPayload[]): JournalRecord[] {
   return payloads.map((calls, i) => ({
-    v: 2,
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
     seq: i,
     ts: T0 + i,
     event: "tool_calls_recorded",
@@ -649,7 +657,9 @@ describe("zkrh the report of tool calls", () => {
 
   test("zkrh_unknown_failed_reason_reads_cannot_read", () => {
     const record: JournalRecord = {
-      v: 2,
+      v: 3,
+      id: "00000000-0000-7000-8000-000000000000",
+      epoch: 1,
       seq: 0,
       ts: T0,
       event: "tool_calls_failed",

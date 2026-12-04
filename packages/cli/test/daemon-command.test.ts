@@ -143,7 +143,7 @@ describe("the node's commands", () => {
     await cli({ yes: true }, ["project", "add", "--id", "etude", "--serve"]);
     await writeFile(
       join(state, "projects.yaml"),
-      `version: 1\nprojects:\n  - id: etude\n    path: ${dir}\n    serve: true\n  - id: my-app\n    path: ${dir}-other\n  - id: docs\n    path: ${dir}-docs\n`,
+      `version: 3\nprojects:\n  - id: etude\n    uuid: 00000000-0000-7000-8000-000000000001\n    path: ${dir}\n    serve: true\n  - id: my-app\n    uuid: 00000000-0000-7000-8000-000000000002\n    path: ${dir}-other\n  - id: docs\n    uuid: 00000000-0000-7000-8000-000000000003\n    path: ${dir}-docs\n`,
     );
     // No node.
     let out = "";

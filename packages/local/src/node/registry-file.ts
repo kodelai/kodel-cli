@@ -19,6 +19,7 @@ import {
 import { parse } from "yaml";
 import { loadConfig } from "../config";
 import { processIdentity } from "../process-table";
+import { ensureProjectIdentity } from "../project-identity";
 import { canonicalRoot, DATA_DIR } from "../project-locate";
 import { type NodeProcessCheck, nodePlace, readNodeRecord } from "./record-file";
 
@@ -200,10 +201,12 @@ export interface AddProjectInput {
   /** The id; by default made from the folder's name. */
   id?: string;
   serve?: boolean;
+  /** The environment the settings of the project are found with; the state base is always `base`. */
+  env?: Record<string, string | undefined>;
 }
 
 /**
- * Register a checkout. Refuses one already registered (under any spelling `canonicalRoot` brings to
+ * Register a checkout. The project gets its uuid from its settings under `base`, made there the first time. Refuses one already registered (under any spelling `canonicalRoot` brings to
  * one), a taken or empty id, and a second checkout of one `storage: home` project (their histories
  * would be one).
  */
@@ -225,8 +228,13 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
     );
   }
   const chosen = id;
+  const identity = await ensureProjectIdentity(path, {
+    ...(input.env ?? process.env),
+    KODEL_STATE_DIR: base,
+  });
   const entry: RegistryEntry = {
     id: chosen,
+    uuid: identity.uuid,
     path,
     serve: input.serve ?? false,
     ...(input.serve === true ? { serve_on_at: Date.now() } : {}),
@@ -252,6 +260,13 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
           );
         }
       }
+    }
+    const twin = registry.projects.find((other) => other.uuid === entry.uuid);
+    if (twin !== undefined) {
+      throw refused(
+        "same_history",
+        `${twin.id} (${twin.path}) is the same project (uuid ${entry.uuid}): one checkout of it is served; remove it first`,
+      );
     }
     return { ...registry, projects: [...registry.projects, entry] };
   });

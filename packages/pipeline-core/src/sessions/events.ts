@@ -3,13 +3,17 @@
  * file `events.jsonl` (completed events only, one JSON per line) and the `EVENT` frames of the holder's socket.
  * Like the session records this is machine-local state: `decode` is tolerant (an unknown key is dropped, an
  * unknown `type` or a line that does not fit is skipped), `encode` is an allow-list, and a line of a newer `v`
- * stops the reading ("written by a newer kodel, upgrade kodel"). Pure: no file is read or written here.
+ * stops the reading ("written by a newer kodel, upgrade kodel"). Version 2 gave every event a globally unique
+ * `id`; a line of version 1 is skipped. No event may carry a credential (`secret-fields.ts`). Pure: no file is read
+ * or written here.
  */
 import { z } from "zod";
+import { UUID_PATTERN } from "../project";
 // The pattern itself, not `session.ts`: the frames of the socket import this module, and `session.ts` imports them.
 import { ENGINE_PROFILE_NAME as AGENT_ENGINE_PATTERN } from "../registry";
+import { assertNoSecrets } from "../secret-fields";
 
-export const SESSION_EVENT_VERSION = 1;
+export const SESSION_EVENT_VERSION = 2;
 
 /** The ten keys every `session.started` carries (D-12), in this order. */
 export const SDK_CAPABILITY_KEYS = [
@@ -87,6 +91,8 @@ const label = z.string().max(512);
 
 const base = {
   v: z.literal(SESSION_EVENT_VERSION),
+  /** Globally unique (a uuid), so a copy of the feed elsewhere can be added to by id. */
+  id: z.string().regex(UUID_PATTERN),
   seq: z.number().int().positive(),
   ts: z.number().int().nonnegative(),
 };
@@ -235,6 +241,9 @@ export function decodeEvent(raw: unknown): DecodeEventResult {
   if (v > SESSION_EVENT_VERSION) {
     return { ok: false, code: "NEWER_FORMAT", why: `${NEWER_EVENTS_TEXT} (v ${v})` };
   }
+  if (v < SESSION_EVENT_VERSION) {
+    return { ok: false, code: "SKIP", why: `v ${v} is a format this kodel does not read` };
+  }
   if (!isType(type)) return { ok: false, code: "SKIP", why: `unknown type ${String(type)}` };
   const parsed = readSchemas[type].safeParse(raw);
   if (!parsed.success) {
@@ -288,7 +297,10 @@ export function decodeEvents(text: string): DecodeEventsResult {
 export function encodeEvent(event: SessionEvent): string {
   const type = (event as { type?: unknown }).type;
   if (!isType(type)) throw new Error(`unknown event type ${String(type)}`);
-  return JSON.stringify(writeSchemas[type].parse(event));
+  const parsed = writeSchemas[type].parse(event);
+  // The raw event of an engine goes to live readers only, redacted, and is never stored: it is not judged here.
+  if (type !== "native") assertNoSecrets(parsed, `the session event ${type}`);
+  return JSON.stringify(parsed);
 }
 
 /** One line of the feed file. */
@@ -307,7 +319,7 @@ const utf8 = new TextEncoder();
  */
 export function capEventsLog(
   text: string,
-  next: { seq: number; ts: number },
+  next: { id: string; seq: number; ts: number },
   limit: number = EVENTS_LOG_LIMIT,
 ): { text: string; dropped: number } | undefined {
   const bytes = utf8.encode(text);
@@ -333,6 +345,7 @@ export function capEventsLog(
   }
   const marker = eventLine({
     v: SESSION_EVENT_VERSION,
+    id: next.id,
     seq: next.seq,
     ts: next.ts,
     type: "log.truncated",

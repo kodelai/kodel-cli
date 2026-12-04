@@ -12,8 +12,9 @@ const MIN = 60_000;
 
 function state(over: Partial<RunState> = {}): RunState {
   return {
-    v: 2,
+    v: 3,
     runId: "r_1",
+    epoch: 1,
     task: "fix the wait timeout",
     specHash: "h",
     status: "running",
@@ -35,7 +36,9 @@ const record = (
   minutesAgo: number,
   rest: Record<string, unknown> = {},
 ): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: "00000000-0000-7000-8000-000000000000",
+  epoch: 1,
   seq: 1,
   ts: NOW - minutesAgo * MIN,
   event,

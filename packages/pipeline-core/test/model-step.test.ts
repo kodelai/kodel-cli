@@ -305,57 +305,6 @@ describe("t43 a fork", () => {
   });
 });
 
-describe("t43 the format", () => {
-  const model = parsePipeline(one("    model: sonnet"));
-  const plain = parsePipeline(one(""));
-
-  test("t43_model_pipeline_feature_is_in_format_2_only", () => {
-    expect(capabilitiesOf(1).pipelineFeatures).not.toContain("model");
-    expect(capabilitiesOf(2).pipelineFeatures).toContain("model");
-  });
-
-  test("t43_format_1_run_refuses_model_step", () => {
-    const started = must(decide(plain, undefined, START, 1)).state;
-    const old = { ...started, v: 1 } as RunState;
-    const accept = decide(
-      model,
-      old,
-      { type: "pipeline_accepted", from: "h", to: "h2", source: "file", before: plain },
-      2,
-    );
-    expect(accept.ok).toBe(false);
-    if (!accept.ok) {
-      expect(accept.error.code).toBe("UNSUPPORTED_FORMAT_FEATURE");
-      expect(accept.error.message).toContain("kodel migrate");
-      expect(accept.error.message).toContain("asks for a model");
-    }
-  });
-
-  test("t43_format_1_run_without_model_steps_unaffected", () => {
-    const started = must(decide(plain, undefined, START, 1)).state;
-    const old = { ...started, v: 1 } as RunState;
-    const changed = parsePipeline(one("").replace("prompt: x", "prompt: y"));
-    const accept = decide(
-      changed,
-      old,
-      { type: "pipeline_accepted", from: "h", to: "h2", source: "file", before: plain },
-      2,
-    );
-    if (!accept.ok) expect(accept.error.code).not.toBe("UNSUPPORTED_FORMAT_FEATURE");
-  });
-
-  test("t43_model_step_runs_with_engine_steps_off", () => {
-    // no `engineSteps` option: the switch is off; a model step is not an engine step
-    const started = must(decide(model, undefined, START, 1));
-    expect(started.state.status).toBe("running");
-    const answer = nextStep(model, started.state, 2_000);
-    expect(nodeOf(answer).execution?.instruction).toContain("`sonnet`");
-    // the control: an engine step is refused by the same options
-    const engine = parsePipeline(one("    engine: rev"));
-    expect(decide(engine, undefined, START, 1).ok).toBe(false);
-  });
-});
-
 describe("t43 the docs", () => {
   const read = (path: string) =>
     readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8").replace(/\s+/g, " ");

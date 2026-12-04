@@ -22,8 +22,6 @@ import {
   roleOverridesProblem,
   secretPathReason,
   servedUnderKeys,
-  V1_EVENTS,
-  V2_ONLY_EVENTS,
   WORKSPACE_TOOL_NAMES,
   type WorkspaceRef,
   workspacePath,
@@ -482,12 +480,5 @@ describe("wspc the journal event of a manager's command", () => {
     expect(late.ok && late.noop).toBe(true);
     const bad = decide(SPEC, state, event({ exit: "1" }), 9);
     expect(bad.ok && bad.noop).toBe(true);
-  });
-
-  test("wspc_manager_command_is_v2_only", () => {
-    expect(V2_ONLY_EVENTS).toContain("manager_command");
-    expect(V1_EVENTS).not.toContain("manager_command");
-    expect(capabilitiesOf(1).managerCommands).toBe(false);
-    expect(capabilitiesOf(2).managerCommands).toBe(true);
   });
 });

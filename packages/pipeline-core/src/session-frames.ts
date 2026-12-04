@@ -9,6 +9,7 @@ import {
   decodeEvent,
   encodeEvent,
   type SdkCapabilities,
+  SESSION_EVENT_VERSION,
   type SessionEvent,
 } from "./sessions/events";
 
@@ -355,6 +356,9 @@ export const encodeSdkWelcome = (opts: {
     }),
   );
 
+/** The id of the event the capabilities of a welcome are read through; it is never stored. */
+const PROBE_ID = "00000000-0000-7000-8000-000000000000";
+
 /** `undefined` for a welcome that is not an sdk holder's. Capabilities are read as a `session.started` reads them. */
 export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => {
   const value = parse(payload);
@@ -363,7 +367,8 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
   if (typeof v !== "number" || !Number.isInteger(v) || mode !== "sdk") return undefined;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return undefined;
   const started = decodeEvent({
-    v: 1,
+    v: SESSION_EVENT_VERSION,
+    id: PROBE_ID,
     seq: 1,
     ts: 0,
     type: "session.started",

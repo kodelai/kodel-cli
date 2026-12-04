@@ -46,6 +46,8 @@ import type { BoundSocket, SocketBinder } from "../src/session-socket";
 import { FakeChild, ManualTimers, type MemoryEnd, memoryPair } from "./helpers/attach-fakes";
 import { shortDir, uid } from "./helpers/socket-env";
 
+const EID = "00000000-0000-7000-8000-000000000000";
+
 const ID = "a_000000000_0000";
 const SECRET = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
 const HALF_A = SECRET.slice(0, 20);
@@ -156,7 +158,7 @@ const start = (
     };
   };
   const input: HolderInput = {
-    v: 1,
+    v: 2,
     dir,
     argv: ["sleep", "600"],
     cwd: base,
@@ -454,7 +456,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     // a frame only the holder may send ends that client only
     const rude = world.connect();
     await eventually(() => rude.welcome !== undefined);
-    rude.write(encodeEventFrame({ v: 1, seq: 1, ts: 1, type: "error", message: "x" }));
+    rude.write(encodeEventFrame({ v: 2, id: EID, seq: 1, ts: 1, type: "error", message: "x" }));
     await eventually(() => rude.bye !== undefined);
     expect(rude.bye?.reason).toBe("protocol");
     expect(world.adapter.calls.filter((c) => c.kind === "interrupt").length).toBe(1);
@@ -574,7 +576,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
   test("fhxb_events_log_cap_and_cursor: a reader of a replaced file", () => {
     const path = join(dir, FEED_FILE);
     const line = (seq: number) =>
-      eventLine({ v: 1, seq, ts: 1, type: "error", message: `m${seq}` });
+      eventLine({ v: 2, id: EID, seq, ts: 1, type: "error", message: `m${seq}` });
     writeFileSync(path, line(1) + line(2));
     const follower = new FeedFollower(path);
     expect(follower.read().map((e) => e.seq)).toEqual([1, 2]);
@@ -586,14 +588,16 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     appendFileSync(path, line(5));
     writeFileSync(
       `${path}.tmp`,
-      eventLine({ v: 1, seq: 6, ts: 1, type: "log.truncated", dropped: 3 }) + line(4) + line(5),
+      eventLine({ v: 2, id: EID, seq: 6, ts: 1, type: "log.truncated", dropped: 3 }) +
+        line(4) +
+        line(5),
     );
     renameSync(`${path}.tmp`, path);
     appendFileSync(path, line(7));
     expect(follower.read().map((e) => e.seq)).toEqual([4, 5, 7]);
     appendFileSync(
       path,
-      `${JSON.stringify({ v: 2, seq: 8, ts: 1, type: "error", message: "x" })}\n`,
+      `${JSON.stringify({ v: 3, seq: 8, ts: 1, type: "error", message: "x" })}\n`,
     );
     expect(follower.read()).toEqual([]);
     expect(follower.newer).toContain("upgrade kodel");
@@ -640,7 +644,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
   };
   /** What `kodel agent stop` does: the stop record, then the engine's group is signalled. */
   const stopLikeAPerson = (): void => {
-    writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 1, by: "stop", at: 1 }));
+    writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 2, by: "stop", at: 1, epoch: 1 }));
     process.kill(-enginePid(), "SIGTERM");
   };
 
@@ -922,16 +926,16 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
   });
 
   test("fhxb_observed_conversation_id_is_written_once_by_the_holder: in this process", async () => {
-    writeFileSync(join(dir, "agent.json"), JSON.stringify({ v: 1, engine: "codex" }));
+    writeFileSync(join(dir, "agent.json"), JSON.stringify({ v: 2, engine: "codex" }));
     const world = start(
       { observed: true, nativeId: "thread-0001", readyMs: 300 },
       { sdk: { engine: "fake" } },
     );
     await eventually(() => world.lines.includes("ready"));
     const read = () => JSON.parse(readFileSync(join(dir, "agent.json"), "utf8")) as object;
-    expect(read()).toEqual({ v: 1, engine: "codex" });
+    expect(read()).toEqual({ v: 2, engine: "codex" });
     await eventually(() => "session" in read());
-    expect(read()).toEqual({ v: 1, engine: "codex", session: "thread-0001", source: "observed" });
+    expect(read()).toEqual({ v: 2, engine: "codex", session: "thread-0001", source: "observed" });
     expect(ofType(world.feed(), "session.started")[0]?.nativeId).toBe("thread-0001");
     world.signal();
     await world.done;

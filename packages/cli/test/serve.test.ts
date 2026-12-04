@@ -277,7 +277,9 @@ function realRuntime(opened: string[]) {
         redact: (text) => text,
       }),
       platform: process.platform,
-      environment: {},
+      // the node's own environment: its state base is where the registry and the project's identity are
+      environment: { KODEL_STATE_DIR: stateDir },
+      base: stateDir,
       launcher: { exec: process.execPath, args: [] },
       version: "0.0.0-test",
       log,
@@ -342,7 +344,14 @@ describe("t44 kodel serve refuses what a restart does not fix", () => {
       // The node starts and serves the web over the project, but runs no serve cycle there.
       await until("the project is seen", () => node.projects()[0]?.state === "idle");
       expect(node.projects()).toEqual([
-        { id: "one", path: dir, state: "idle", serve: true, reason: "no agents run on Windows" },
+        expect.objectContaining({
+          id: "one",
+          uuid: expect.any(String),
+          path: dir,
+          state: "idle",
+          serve: true,
+          reason: "no agents run on Windows",
+        }),
       ]);
       expect(built).toEqual(["one"]);
       expect(node.web.started).toBe(1);
@@ -1093,7 +1102,7 @@ describe("t44 the real session adapter", () => {
         expect(await daemon.cycle()).toEqual({ kind: "active" });
         const notes = (await run.journal()).filter((r) => r.event === "worker_note");
         expect(notes, lines.join("\n")).toHaveLength(1);
-        expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, id, reason: "lost" });
+        expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, session_id: id, reason: "lost" });
         expect(lines.some((l) => l.startsWith(`noted: run ${runId}`))).toBe(true);
       } finally {
         // The holder's child outlives the holder and is stopped here, by its pid: its group may have no leader.

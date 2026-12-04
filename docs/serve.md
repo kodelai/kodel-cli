@@ -234,7 +234,7 @@ written by the page (`POST /v1/projects/{id}/settings` with `agents`) or by hand
 
 ```yaml
 # <state base>/checkouts/<key>/settings.yaml, or <state base>/projects/<project_id>/settings.yaml
-version: 1
+version: 2
 agents:
   max: 3            # 1..64; absent: only the executor's max_agents holds
   max_runs: 4       # 1..64, default 1

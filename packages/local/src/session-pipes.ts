@@ -26,6 +26,7 @@ import {
   encodeSdkHello,
   encodeSend,
   encodeSetModel,
+  FIRST_EPOCH,
   FRAME,
   type Frame,
   foldSessionName,
@@ -71,6 +72,7 @@ import {
   sameProcess,
   systemProcesses,
 } from "./process-table";
+import { ensureProjectIdentity } from "./project-identity";
 import { sessionEnv } from "./session-env";
 import {
   BOOT_FILE,
@@ -118,6 +120,11 @@ import {
 export interface PipesAdapterOptions {
   base: string;
   root: string;
+  /**
+   * The project the sessions work in and the epoch this host holds. By default read from the project's settings
+   * under `base` (made there the first time); a root no settings can be placed for names no project, epoch 1.
+   */
+  project?: { uuid?: string; epoch: number };
   uid?: number;
   /** How to run the holder entry: `exec args... holder`; the intermediate gets this as JSON. */
   holder: { exec: string; args: string[] };
@@ -179,6 +186,21 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 export class PipesSessionAdapter implements SessionAdapter {
   readonly place: SessionPlace;
+  private heldProject: Promise<{ uuid?: string; epoch: number }> | undefined;
+
+  /** The project of the sessions and the epoch held, read once (`PipesAdapterOptions.project`). */
+  private held(): Promise<{ uuid?: string; epoch: number }> {
+    const given = this.opts.project;
+    if (given !== undefined) return Promise.resolve(given);
+    this.heldProject ??= ensureProjectIdentity(this.opts.root, {
+      ...process.env,
+      KODEL_STATE_DIR: this.opts.base,
+    }).then(
+      (identity) => ({ uuid: identity.uuid, epoch: identity.epoch }),
+      () => ({ epoch: FIRST_EPOCH }),
+    );
+    return this.heldProject;
+  }
   private readonly now: () => number;
   private readonly graceMs: number;
   private readonly poll: number;
@@ -357,6 +379,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     ensurePrivateDir(this.place.dir);
     ensurePrivateDir(this.place.namesDir);
 
+    const held = await this.held();
     const started = this.now();
     let id = newSessionId(started);
     while (existsSync(sessionDirOf(this.place, id))) id = newSessionId(started);
@@ -472,6 +495,8 @@ export class PipesSessionAdapter implements SessionAdapter {
       ...(startedBy === undefined ? {} : { startedBy }),
       root: this.opts.root,
       ...(machineId() ? { machine: machineId() as string } : {}),
+      ...(held.uuid === undefined ? {} : { project: held.uuid }),
+      epoch: held.epoch,
     };
     try {
       publishSession(dir, record, agentRecord, workerRecord);
@@ -744,7 +769,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       // A manager's stop of an agent that already ended at a wait (a print worker has exited by then) is still
       // the person's word that nothing resumes it: the record is left, and `writeStop` keeps an earlier one.
       if (via !== undefined && isTerminalState(before.state)) {
-        writeStop(dir, by, this.now(), undefined, via);
+        writeStop(dir, by, this.now(), undefined, via, (await this.held()).epoch);
         return this.settle(id);
       }
       return before;
@@ -769,7 +794,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     }
     // Another process has the pid now: the session's child is gone (the group rule then finds a stranger).
     if (!same) return this.stopGroup(id, child, by, via);
-    writeStop(dir, by, this.now(), now, via);
+    writeStop(dir, by, this.now(), now, via, (await this.held()).epoch);
     // The group as it is while its leader is known to live: its members are the session's.
     const group = (this.processes.rows() ?? []).filter(
       (row) => row.pgid === child.pid && row.pid !== child.pid && !row.state.startsWith("Z"),
@@ -870,7 +895,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (typeof record === "string") return status;
     const answer = groupMembers(child.pid, record.started, child.identity, this.processes);
     if (!answer.known || answer.stranger || answer.members.length === 0) return this.settle(id);
-    writeStop(dir, by, this.now(), undefined, via);
+    writeStop(dir, by, this.now(), undefined, via, (await this.held()).epoch);
     const after = this.settle(id);
     if (after.leftover !== undefined) {
       after.leftover = after.leftover.map((left) => {

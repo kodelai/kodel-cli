@@ -1,8 +1,7 @@
 /**
  * The resume offer (TASK-9PNS, Decision 1c): pure rules over the journal, the run as the screen sees it
- * and the worker's records. The golden journals are real format-2 runs (copied from `fixtures/formats/v2`:
- * a rejected gate and an accepted proposal, a hand-edited pipeline accepted, a pause and its resume), and
- * the format-1 fixture is read as it is.
+ * and the worker's records. The golden journals are real format-3 runs (copied from `fixtures/formats/v3`:
+ * a rejected gate and an accepted proposal, a hand-edited pipeline accepted, a pause and its resume).
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -19,7 +18,6 @@ import {
 import type { WorkerDecision, WorkerStatus } from "../src/worker-launcher";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "journals");
-const V1 = join(import.meta.dir, "../../../fixtures/formats/v1/r_0mviewgvl_i1ig/journal.jsonl");
 
 function journalOf(path: string, upTo = Number.POSITIVE_INFINITY): JournalRecord[] {
   return readFileSync(path, "utf8")
@@ -34,7 +32,9 @@ const golden = (name: string, upTo?: number) => journalOf(join(FIXTURES, `${name
 /** A journal built line by line: seq and ts grow together (a second apart), unless a line says otherwise. */
 function build(lines: Partial<JournalRecord>[]): JournalRecord[] {
   return lines.map((l, i) => ({
-    v: 2,
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
     seq: i + 1,
     ts: 1_000 + (i + 1) * 1_000,
     event: "node_entered",
@@ -134,11 +134,6 @@ describe("task_9pns decisionOf over the golden journals", () => {
     const last = decisionOf(golden("rejected-gate-and-accepted-change"));
     expect(last.decision).toMatchObject({ seq: 73, node: "final-approval", outcome: "approved" });
     expect(last.lastWait).toMatchObject({ seq: 72 });
-    // The format-1 fixture reads through the same loader.
-    const v1 = decisionOf(journalOf(V1));
-    expect(v1.decision?.kind).toBe("gate");
-    expect(v1.lastWait?.kind).toBe("gate");
-    expect(v1.decision?.seq).toBeGreaterThan(v1.lastWait?.seq ?? Number.POSITIVE_INFINITY);
   });
 
   test("task_9pns_decision_of_built_lines", () => {

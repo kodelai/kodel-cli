@@ -48,19 +48,15 @@ describe("the golden runs in a home tree", () => {
     await writeFile(join(project, ".kodel", "config.yaml"), `storage: home\nproject_id: ${ID}\n`);
     const runs = join(base, "projects", ID, "runs");
     await mkdir(runs, { recursive: true });
-    // Format 2 is what this engine reads; the format-1 runs are refused by format (T-40), from a home
-    // tree as from `.kodel/runs`, and never called modified.
+    // Format 3 is what this engine reads, from a home tree as from `.kodel/runs`.
     const runIds = async (format: string) =>
       (await readdir(join(FORMATS, format), { withFileTypes: true }))
         .filter((e) => e.isDirectory() && e.name.startsWith("r_"))
         .map((e) => e.name)
         .sort();
-    const ids = await runIds("v2");
-    const old = await runIds("v1");
+    const ids = await runIds("v3");
     expect(ids.length).toBeGreaterThan(0);
-    expect(old.length).toBeGreaterThan(0);
-    for (const id of ids) await cp(join(FORMATS, "v2", id), join(runs, id), { recursive: true });
-    for (const id of old) await cp(join(FORMATS, "v1", id), join(runs, id), { recursive: true });
+    for (const id of ids) await cp(join(FORMATS, "v3", id), join(runs, id), { recursive: true });
     const before = await hashTree(runs);
 
     const storage = await resolveStoragePlace({
@@ -75,13 +71,8 @@ describe("the golden runs in a home tree", () => {
       storage,
     });
     const summaries = await host.runSummaries();
-    expect(summaries.map((s) => s.meta.runId).sort()).toEqual([...ids, ...old].sort());
-    // runs of format 1 are read and written in that format: they open like the others
-    for (const summary of summaries.filter((s) => old.includes(s.meta.runId))) {
-      expect(summary.state?.v).toBe(1);
-      expect(summary.unreadable).toBeUndefined();
-    }
-    for (const id of [...old, ...ids]) {
+    expect(summaries.map((s) => s.meta.runId).sort()).toEqual([...ids].sort());
+    for (const id of ids) {
       const run = await host.open(id);
       expect(run).toBeDefined();
       expect((await run?.state())?.status).toBe("completed");

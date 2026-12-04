@@ -181,10 +181,10 @@ describe("t44 the resume verdicts", () => {
   });
 
   test("t44_5m9d_manager_decision_fixture_is_resumed_like_a_persons", () => {
-    // The same rule over the runs real servers wrote (`fixtures/formats/v2-manager/`,
+    // The same rule over the runs real servers wrote (`fixtures/formats/v3-manager/`,
     // `scripts/take-v2-manager-fixture.mjs`): the stored key is what the daemon reads.
     const load = (id: string) => {
-      const dir = new URL(`../../../fixtures/formats/v2-manager/${id}/`, import.meta.url).pathname;
+      const dir = new URL(`../../../fixtures/formats/v3-manager/${id}/`, import.meta.url).pathname;
       const state = readRunState(readFileSync(`${dir}state.json`, "utf8"), id);
       const journal = readFileSync(`${dir}journal.jsonl`, "utf8")
         .split("\n")

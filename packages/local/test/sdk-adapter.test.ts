@@ -530,10 +530,10 @@ console.log(sign);`,
     const read = () =>
       JSON.parse(readFileSync(join(dir, "agent.json"), "utf8")) as Record<string, unknown>;
     // before the engine answered: no id
-    expect(read()).toEqual({ v: 1, engine: "codex" });
+    expect(read()).toEqual({ v: 2, engine: "codex" });
     const before = statSync(join(dir, "agent.json")).ino;
     await eventually(() => read().session !== undefined);
-    expect(read()).toEqual({ v: 1, engine: "codex", session: "thread-0001", source: "observed" });
+    expect(read()).toEqual({ v: 2, engine: "codex", session: "thread-0001", source: "observed" });
     expect(statSync(join(dir, "agent.json")).ino).not.toBe(before);
     // once: a record that names a conversation is never replaced
     const after = readFileSync(join(dir, "agent.json"), "utf8");
@@ -544,7 +544,7 @@ console.log(sign);`,
     // the golden the fixtures script takes from a real holder
     const golden = JSON.parse(
       readFileSync(
-        join(import.meta.dir, "../../../fixtures/session-formats/v1/agent-observed.json"),
+        join(import.meta.dir, "../../../fixtures/session-formats/v2/agent-observed.json"),
         "utf8",
       ),
     ) as Record<string, unknown>;

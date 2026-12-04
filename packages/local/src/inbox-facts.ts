@@ -146,7 +146,7 @@ function agentOf(state: RunState, journal: readonly JournalRecord[]): RunExam["a
           gone: {
             seq: note.seq,
             worker: String(note.worker ?? ""),
-            ...(typeof note.id === "string" ? { id: note.id } : {}),
+            ...(typeof note.session_id === "string" ? { id: note.session_id } : {}),
             reason: typeof note.reason === "string" ? note.reason : "unknown",
             ...(typeof note.at === "number" ? { at: note.at } : {}),
             ts: note.ts,

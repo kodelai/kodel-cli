@@ -126,30 +126,30 @@ describe("ph1exec the limits live at the host", () => {
   test("ph1exec_project_settings_keep_the_agent_limits", () => {
     expect(parseProjectSettings(undefined).agents).toEqual(DEFAULT_AGENT_LIMITS);
     const read = parseProjectSettings({
-      version: 1,
+      version: 2,
       agents: { max: 3, max_runs: 4, max_parallel: 2 },
     });
     expect(read.agents).toEqual({ max: 3, max_runs: 4, max_parallel: 2 });
     expect(parseProjectSettings(parse(projectSettingsText(read))).agents).toEqual(read.agents);
     // Defaults are not written.
-    expect(projectSettingsText(parseProjectSettings({ version: 1 }))).not.toContain("agents");
+    expect(projectSettingsText(parseProjectSettings({ version: 2 }))).not.toContain("agents");
     for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_parallel: 1.5 }, { cap: 2 }]) {
-      expect(() => parseProjectSettings({ version: 1, agents })).toThrow(/agents/);
+      expect(() => parseProjectSettings({ version: 2, agents })).toThrow(/agents/);
     }
   });
 
   test("ph1exec_registry_keeps_the_executor_limit", () => {
-    const none = parseRegistry({ version: 1, projects: [] });
+    const none = parseRegistry({ version: 3, projects: [] });
     expect(maxAgentsOf(none)).toBe(DEFAULT_MAX_AGENTS);
     expect(registryText(none)).not.toContain("executor");
-    const set = parseRegistry({ version: 1, executor: { max_agents: 8 }, projects: [] });
+    const set = parseRegistry({ version: 3, executor: { max_agents: 8 }, projects: [] });
     expect(maxAgentsOf(set)).toBe(8);
     expect(maxAgentsOf(parseRegistry(JSON.parse(JSON.stringify(set))))).toBe(8);
     expect(registryText(set)).toContain("max_agents: 8");
-    expect(() => parseRegistry({ version: 1, executor: { max_agents: 0 }, projects: [] })).toThrow(
+    expect(() => parseRegistry({ version: 3, executor: { max_agents: 0 }, projects: [] })).toThrow(
       /executor\.max_agents/,
     );
-    expect(() => parseRegistry({ version: 1, executor: { slots: 2 }, projects: [] })).toThrow(
+    expect(() => parseRegistry({ version: 3, executor: { slots: 2 }, projects: [] })).toThrow(
       /executor\.slots/,
     );
   });

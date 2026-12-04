@@ -50,7 +50,7 @@ import {
   validateSpec,
 } from "../src";
 
-const v1 = join(import.meta.dir, "../../../fixtures/session-formats/v1");
+const v1 = join(import.meta.dir, "../../../fixtures/session-formats/v2");
 /** The goldens of an sdk session, taken from a real holder with the scripted engine (`scripts/take-session-fixtures.mjs`). */
 const sdkDir = v1;
 const loadSdk = (file: string): Record<string, unknown> =>
@@ -94,9 +94,9 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     expect("engine" in (loadSdk("session-sdk.json").spec as object)).toBe(false);
     expect(loadSdk("status-running-sdk.json").sock).toBeDefined();
     expect("sock" in loadSdk("status-exited-sdk.json")).toBe(false);
-    expect(SESSION_RECORD_CAPABILITIES[1].sdk).toBe(true);
-    expect(SESSION_RECORD_CAPABILITIES[1].events).toBe(true);
-    expect(SESSION_FORMAT_VERSION).toBe(1);
+    expect(SESSION_RECORD_CAPABILITIES[2].sdk).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].events).toBe(true);
+    expect(SESSION_FORMAT_VERSION).toBe(2);
 
     // the feed: every line is read and written back byte for byte
     const text = readFileSync(join(sdkDir, "events-sdk.jsonl"), "utf8").replace(/\r\n/g, "\n");
@@ -111,7 +111,7 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     );
     // a newer line stops the reading, with what came before it
     const lines = text.split("\n");
-    const newer = [lines[0], JSON.stringify({ ...JSON.parse(lines[1] as string), v: 2 }), lines[2]];
+    const newer = [lines[0], JSON.stringify({ ...JSON.parse(lines[1] as string), v: 3 }), lines[2]];
     const stopped = decodeEvents(`${newer.join("\n")}\n`);
     expect(stopped).toMatchObject({ ok: false, code: "NEWER_FORMAT" });
     if (!stopped.ok) {
@@ -139,12 +139,41 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     if (tolerated.ok) expect(encodeEvent(tolerated.event)).toBe(encodeEvent(event));
     // an unknown type and a broken line are skipped, not fatal
     const mixed = [
-      JSON.stringify({ v: 1, seq: 1, ts: 1, type: "session.status", status: "idle" }),
-      JSON.stringify({ v: 1, seq: 2, ts: 1, type: "turn.teleported", turn: 1 }),
+      JSON.stringify({
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 1,
+        ts: 1,
+        type: "session.status",
+        status: "idle",
+      }),
+      JSON.stringify({
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 2,
+        ts: 1,
+        type: "turn.teleported",
+        turn: 1,
+      }),
       "{ not json",
-      JSON.stringify({ v: 1, seq: 3, ts: 1, type: "turn.completed", turn: "one", status: "ok" }),
+      JSON.stringify({
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 3,
+        ts: 1,
+        type: "turn.completed",
+        turn: "one",
+        status: "ok",
+      }),
       JSON.stringify({ seq: 4, ts: 1, type: "session.status", status: "idle" }),
-      JSON.stringify({ v: 1, seq: 5, ts: 1, type: "error", message: "boom" }),
+      JSON.stringify({
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 5,
+        ts: 1,
+        type: "error",
+        message: "boom",
+      }),
     ];
     const read = decodeEvents(`${mixed.join("\n")}\n`);
     expect(read).toMatchObject({ ok: true, skipped: 4, torn: false });
@@ -152,39 +181,46 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     // strict on write: an unknown key or a missing one is refused
     expect(() => encodeEvent({ ...event, extra: 1 } as never)).toThrow();
     expect(() =>
-      encodeEvent({ v: 1, seq: 1, ts: 1, type: "message.completed", turn: 1 } as never),
+      encodeEvent({
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 1,
+        ts: 1,
+        type: "message.completed",
+        turn: 1,
+      } as never),
     ).toThrow();
     expect(() =>
       encodeEvent({ v: 2, seq: 1, ts: 1, type: "error", message: "x" } as never),
     ).toThrow();
-    expect(SESSION_EVENT_VERSION).toBe(1);
+    expect(SESSION_EVENT_VERSION).toBe(2);
   });
 
   test("fhxb_older_session_goldens_are_unchanged", () => {
     // The goldens of the pipes and terminal sessions, and the print worker from before T-47: the sdk mode left
     // every byte of them as it was.
     const pinned: Record<string, string> = {
-      "agent-chosen.json": "ef9050e23423fdb74573f925b45df875a298ec7623793d7253404c488ae605a2",
-      "agent-resumed.json": "3ac2a95675ff10090885e674007b2be30d56989ec99304a26fbc80bbd5ffa1b9",
-      "name.json": "2441458cc350458109119d2e638c0ac982fb64dbce0f7f6b5e4a4ac33f45b9b0",
-      "session-pty.json": "e4ce169e62e1df9bc6e8a8bc66d2e7c734df51304cec2ee9c160dff938f53822",
-      "session-started.json": "9a47d8d1d9a10c8574d0d23b6e826f93703c740faf4484c2a55112caafa2a539",
-      "session.json": "48b370024b29c1510b79a85cc17ba20976945a1f0f07d9692b97ebce5e69cf42",
-      "status-exited-pty.json": "cb53c8b844ac8ce1eeccc19884382a3f6175de94639dcb5908abe3e911fec106",
-      "status-exited.json": "cb53c8b844ac8ce1eeccc19884382a3f6175de94639dcb5908abe3e911fec106",
-      "status-killed-pty.json": "d91da2e9d176ed20682d2a794161c6822259a7cb4ffe52f30ab579cf1182d76a",
-      "status-killed.json": "9ba58aa0c589e5aa5dbd378c6f58f500cafcdb3be4ce8bacc09a3ecdec0bd96a",
-      "status-lost.json": "4bcac44e0092a2ecb79a625d9e6ac069f36dc0dd4f374446b243dbf849418052",
-      "status-running-pty.json": "655cd71594727d1a1c7966293bc2ed2b1a34a7b2c941498eb370153f4977cef0",
-      "status-running.json": "dacd64e5591d13885eb991a54315aeb7ce4865880ccf3a0f5997a5a7d30adbe5",
-      "status-stopped-pty.json": "9ba58aa0c589e5aa5dbd378c6f58f500cafcdb3be4ce8bacc09a3ecdec0bd96a",
-      "stop-manager.json": "2fb11ad2a3aa183c0b13a944cbd03e1d174de8f4c3e7ab10e5841e98af032257",
-      "stop.json": "525d124846be46113236c65c25e0b79f602bea38ce225a580e9e0d916369cbd3",
-      "worker.json": "52d5270c50d8d8d06d1cac5ff52c0c489c53a75ecca9c0c31a803eba33aa84e4",
+      "agent-chosen.json": "e73b71aad284c9b0ce0442dc8e7a8b8c58597d33e37db5633ba53051721836b9",
+      "agent-resumed.json": "dc7a7e3549e360f878b338eb5cfd8a5c92d0753a35dee8c37e3186361b37c5e8",
+      "name.json": "6aa96d41e5c913e2698d972eea5919745c67af9cf1dbefd4670c801f60ce38bc",
+      "session-pty.json": "470c57c671930c1c845a17e58a38e27dee4ccf59b9133e6a9c05acfe653b30ca",
+      "session-started.json": "fee640a26a589f35add113564a63844236fcc4ba75911ebbfc57f2902a4917e7",
+      "session.json": "2cb3ae56a650f5acf8005b6091f11edd1e84123b134c2ac18697474e1359bc92",
+      "status-exited-pty.json": "eaec92647954c555ff5eb82941fcde408d5f9bd934e411c44993f520c7feb9af",
+      "status-exited.json": "eaec92647954c555ff5eb82941fcde408d5f9bd934e411c44993f520c7feb9af",
+      "status-killed-pty.json": "5bbdedcce067419880a4b71767944dd4c9ab2e02413dd517c20c069bb82f256a",
+      "status-killed.json": "e8abef96ba6024d32a48f83b16c3bdef6c4cf7bd74a988566f79ae73a748098e",
+      "status-lost.json": "c347d56ff9b077f5786d28006e5f2af741c1a47b6c11ebf23dab633c62fbb8b9",
+      "status-running-pty.json": "56875b3da85a584e4cf601060eec1f021341be4fc673f999ffd2a18ce842a88c",
+      "status-running.json": "a75869117bd7f555c0ca7243bbe6b20349512c602b4c3bc6c01070b008ccdd3c",
+      "status-stopped-pty.json": "e8abef96ba6024d32a48f83b16c3bdef6c4cf7bd74a988566f79ae73a748098e",
+      "stop-manager.json": "aaeb68f6e5c1135a19b8dc9631ccb5bc3f125bfd57b8e032e79e6de36f48f1a5",
+      "stop.json": "540ae1adde67750639c7e138ab95b39c0dd32c5a885f9fadb3f2332125d06d06",
+      "worker.json": "1318aaea68a252cc95eff7bfffc02fea426b549d4a19adbe324377293dc2019f",
       "worker-print-before-t47/session.json":
-        "1ccb97a36f40da7d9057a570b3a99dfd26edf1de8bd43191774961d6365a7074",
+        "f20be12a107b79ed05375bc96a530da0a189a97fe53b6f574f5163ef6c3b13d9",
       "worker-print-before-t47/status.json":
-        "cb53c8b844ac8ce1eeccc19884382a3f6175de94639dcb5908abe3e911fec106",
+        "eaec92647954c555ff5eb82941fcde408d5f9bd934e411c44993f520c7feb9af",
     };
     const older = readdirSync(v1).filter(
       (f) => f.endsWith(".json") && !f.includes("-sdk") && f !== "agent-observed.json",
@@ -200,7 +236,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
   test("fhxb_events_log_cap_and_cursor: the codec part", () => {
     const line = (seq: number) =>
       eventLine({
-        v: 1,
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
         seq,
         ts: 1_700_000_000_000 + seq,
         type: "message.completed",
@@ -213,8 +250,14 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     while (text.length <= EVENTS_LOG_LIMIT) text += line(++seq);
     expect(EVENTS_LOG_LIMIT).toBe(4 * 1024 * 1024);
     // under the limit nothing is cut
-    expect(capEventsLog(line(1), { seq: 2, ts: 5 })).toBeUndefined();
-    const cut = capEventsLog(text, { seq: seq + 1, ts: 9 });
+    expect(
+      capEventsLog(line(1), { id: "00000000-0000-7000-8000-000000000000", seq: 2, ts: 5 }),
+    ).toBeUndefined();
+    const cut = capEventsLog(text, {
+      id: "00000000-0000-7000-8000-000000000000",
+      seq: seq + 1,
+      ts: 9,
+    });
     if (cut === undefined) throw new Error("not cut");
     expect(new TextEncoder().encode(cut.text).length).toBeLessThanOrEqual(
       EVENTS_LOG_LIMIT / 2 + 512,
@@ -224,7 +267,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     const [first, ...rest] = read.events;
     // the first line says how much went, under the next seq: seq is never reset
     expect(first).toEqual({
-      v: 1,
+      v: 2,
+      id: expect.any(String),
       seq: seq + 1,
       ts: 9,
       type: "log.truncated",
@@ -240,7 +284,11 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     let again = cut.text;
     let next = seq + 1;
     while (again.length <= EVENTS_LOG_LIMIT) again += line(++next);
-    const second = capEventsLog(again, { seq: next + 1, ts: 10 });
+    const second = capEventsLog(again, {
+      id: "00000000-0000-7000-8000-000000000000",
+      seq: next + 1,
+      ts: 10,
+    });
     if (second === undefined) throw new Error("not cut");
     const reread = decodeEvents(second.text);
     if (!reread.ok) throw new Error("cannot read");
@@ -256,8 +304,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     if (torn.ok) expect(torn.events.map((e) => e.seq)).toEqual([1]);
     const finished = decodeEvents(whole);
     if (finished.ok) expect(finished.events.map((e) => e.seq)).toEqual([1, 2]);
-    // a line of v 2 stops the reading: what came before is given, with the newer-format answer
-    const newer = `${line(1)}${JSON.stringify({ v: 2, seq: 2, ts: 1, type: "session.status", status: "idle" })}\n${line(3)}`;
+    // a line of v 3 stops the reading: what came before is given, with the newer-format answer
+    const newer = `${line(1)}${JSON.stringify({ v: 3, seq: 2, ts: 1, type: "session.status", status: "idle" })}\n${line(3)}`;
     expect(decodeEvents(newer)).toMatchObject({ ok: false, code: "NEWER_FORMAT" });
     // the file replacement and a reader that reopens the new file belong to the holder: tested there
   });
@@ -300,7 +348,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     });
     // a session.started without one of the keys is not written; one read without it says off
     const started = {
-      v: 1,
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
       seq: 1,
       ts: 1,
       type: "session.started",
@@ -348,7 +397,8 @@ describe("sdk session records and feed (TASK-FHXB)", () => {
     expect(NATIVE_EVENT_LIMIT).toBe(32 * 1024);
     // what goes to the socket is the redacted event
     const frame = encodeEventFrame({
-      v: 1,
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
       seq: 4,
       ts: 1,
       type: "native",
@@ -470,7 +520,15 @@ describe("sdk socket frames (TASK-FHXB)", () => {
     ]);
 
     const caps = sdkCapabilities({ interrupt: true, usageLimits: true });
-    const event: SessionEvent = { v: 1, seq: 7, ts: 1, type: "message.delta", turn: 2, text: "he" };
+    const event: SessionEvent = {
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
+      seq: 7,
+      ts: 1,
+      type: "message.delta",
+      turn: 2,
+      text: "he",
+    };
     const all = [
       encodeSdkHello({ from: 6, native: true }),
       encodeSdkHello({}),

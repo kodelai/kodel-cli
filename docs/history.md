@@ -267,7 +267,7 @@ is only as good as its row of the price table.
    and refuses a ref outside the project.
 2. Declare a profile per log format with `FormatProfile`; check them with `checkProfiles` (the contract suite does).
 3. Add sanitized logs of each version under `fixtures/history/<agent>/<version>/` and the expected events under
-   `fixtures/formats/v1/history/`.
+   `fixtures/agent-history/`.
 4. Run `agentHistoryContract` on it, as `packages/testkit/test/agent-history.test.ts` does for Claude Code and for a
    fake agent whose files look nothing like Claude Code's.
 5. Register it in `defaultHistoryRegistry`.

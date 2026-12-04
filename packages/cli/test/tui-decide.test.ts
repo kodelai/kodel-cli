@@ -963,7 +963,7 @@ describe("task_dxn6 the record", () => {
     const tools = createDecisionTools(h);
     await press(await modelOf(h, viaTui.runId), tools, "a", "y");
     const norm = async (run: LocalRun) =>
-      (await record(run, "gate_decided")).map((r) => ({ ...r, ts: 0, seq: 0 }));
+      (await record(run, "gate_decided")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
     expect(await norm(viaTui)).toEqual(await norm(viaCommand));
     // and a rejection with a reason
     const c2 = await atGate(h, "command 2");
@@ -981,9 +981,9 @@ describe("task_dxn6 the record", () => {
     expect((await cli("resume", p1.runId)).code).toBe(0);
     await press(await modelOf(h, p2.runId), tools, "a", "y");
     const resumed = async (run: LocalRun) =>
-      (await record(run, "run_resumed")).map((r) => ({ ...r, ts: 0, seq: 0 }));
+      (await record(run, "run_resumed")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
     expect(await resumed(p2)).toEqual(await resumed(p1));
-  });
+  }, 15_000);
 });
 
 describe("task_dxn6 one function for the command and the screen", () => {

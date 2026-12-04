@@ -1,6 +1,6 @@
 # Session record fixtures
 
-Golden files of the session record format (`v1`), taken from a real holder by `scripts/take-session-fixtures.mjs`
+Golden files of the session record format (`v2`; converted from the `v1` files when the format changed: `v` became 2, `session*.json` and `stop*.json` got `epoch: 1`, every line of `events-sdk.jsonl` got an `id`), taken from a real holder by `scripts/take-session-fixtures.mjs`
 with ids, pids, paths, times and identity values masked. `status-lost.json` is the one synthetic file: it is the
 tombstone a reader writes when no holder ever answered. Tests open every file, write it back as it was read and
 check that a newer `v` is refused. Records are machine-local state, not history; see AGENTS.md.

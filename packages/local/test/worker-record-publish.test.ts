@@ -29,6 +29,7 @@ const record: SessionRecord = {
   spec: { argv: ["claude"], cwd: "/work", envNames: [] },
   started: 1,
   root: "/work",
+  epoch: 1,
 };
 const worker = { v: SESSION_FORMAT_VERSION, title: "t", branch: "kodel/w1", shared: false };
 

@@ -216,6 +216,7 @@ function realOpen(projects: Map<string, Wired>) {
       }),
       platform: process.platform,
       environment: {},
+      base: stateDir,
       launcher: { exec: process.execPath, args: [] },
       version: "0.0.0-test",
       log,

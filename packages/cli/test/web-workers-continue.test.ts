@@ -10,7 +10,8 @@ const WORKER = { title: "Fix the login", branch: `kodel/${WID}`, shared: false }
 
 const said = (seq: number, text: string): SessionEvent =>
   ({
-    v: 1,
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
     seq,
     ts: 1_795_000_000_000 + seq,
     type: "message.person",
@@ -160,7 +161,8 @@ describe("the model of a session by hand", () => {
     const { f, continued, sessions } = asleepWorker();
     const feed = [
       {
-        v: 1,
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
         seq: 1,
         ts: 1,
         type: "session.started",
@@ -170,7 +172,14 @@ describe("the model of a session by hand", () => {
         model: "opus",
         capabilities: {},
       },
-      { v: 1, seq: 2, ts: 2, type: "session.model", model: "haiku" },
+      {
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
+        seq: 2,
+        ts: 2,
+        type: "session.model",
+        model: "haiku",
+      },
     ] as never as SessionEvent[];
     f.deps.adapter.feed = async () => feed;
     await sessions.send(WID, "go on");

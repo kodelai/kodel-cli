@@ -435,8 +435,25 @@ describe("usage pass", () => {
     await install(log);
     const at = Date.parse("2026-10-21T10:00:01.000Z");
     const journal = async (): Promise<JournalRecord[]> => [
-      { v: 2, seq: 1, ts: at, event: "gate_waiting", node: "g", attempt: 1 },
-      { v: 2, seq: 2, ts: at + 1_000, event: "gate_decided", node: "g" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: at,
+        event: "gate_waiting",
+        node: "g",
+        attempt: 1,
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: at + 1_000,
+        event: "gate_decided",
+        node: "g",
+      },
     ];
     const done = await r.writer.capture(runWith(r, journal), { node: "a", attempt: 1 }, held);
     expect(done.recorded).toBeGreaterThan(0);
@@ -457,8 +474,26 @@ describe("usage pass", () => {
     await install(log);
     const at = Date.parse("2026-10-21T10:00:01.000Z");
     const journal = async (): Promise<JournalRecord[]> => [
-      { v: 2, seq: 1, ts: at - 500, event: "node_entered", node: "a", attempt: 1 },
-      { v: 2, seq: 2, ts: at, event: "gate_waiting", node: "g", attempt: 1 },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: at - 500,
+        event: "node_entered",
+        node: "a",
+        attempt: 1,
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: at,
+        event: "gate_waiting",
+        node: "g",
+        attempt: 1,
+      },
     ];
     const done = await r.writer.capture(runWith(r, journal), { node: "a", attempt: 1 }, held);
     expect(done.recorded).toBeGreaterThan(0);
@@ -731,7 +766,8 @@ describe("usage pass around the step end", () => {
     const state = await run.state();
     expect(state.status).toBe("completed");
     expect(state.usage?.failed).toContain("unreadable");
-  });
+    // two step ends that each wait for the hand-in call (`STEP_END_LOG_WAIT_MS`): close to the default 5 s
+  }, 20_000);
 
   test("t9jrs_ticker_and_step_pass_interleaved", async () => {
     const r = await rig();
@@ -1289,7 +1325,8 @@ describe("usage pass: edges of the log and of the run", () => {
     expect(Object.keys(usage?.attempts ?? {}).sort()).toEqual(["write:1", "write:2"]);
     expect(tokensOf(usage?.attempts["write:1"] ?? emptyUsage().unattributed).input).toBe(300);
     expect(tokensOf(usage?.attempts["write:2"] ?? emptyUsage().unattributed).input).toBe(40);
-  });
+    // two step ends that each wait for the hand-in call (`STEP_END_LOG_WAIT_MS`): close to the default 5 s
+  }, 20_000);
 
   test("t9jrs_superseded_or_canceled_attempt_usage_not_lost", async () => {
     const r = await rig({ task: "canceled" });
@@ -1648,8 +1685,25 @@ describe("usage pass: the fifth review", () => {
     }
     const at = Date.parse("2026-10-21T10:00:01.000Z");
     const journal = async (): Promise<JournalRecord[]> => [
-      { v: 2, seq: 1, ts: at, event: "gate_waiting", node: "g", attempt: 1 },
-      { v: 2, seq: 2, ts: at + 1_000, event: "gate_decided", node: "g" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: at,
+        event: "gate_waiting",
+        node: "g",
+        attempt: 1,
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: at + 1_000,
+        event: "gate_decided",
+        node: "g",
+      },
     ];
     const done = await r.writer.capture(runWith(r, journal), { node: "a", attempt: 1 }, held);
     expect(done.recorded).toBe(1);

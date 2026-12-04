@@ -413,13 +413,45 @@ const sdkEntry = (over: Partial<SessionListEntry["status"]> = {}): SessionListEn
 
 const NOW = 10_000_000;
 const gateWaiting = [
-  { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-  { v: 2, seq: 2, ts: 2_000, event: "node_entered", node: "plan" },
-  { v: 2, seq: 3, ts: 4_000, event: "gate_waiting", node: "g" },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 1,
+    ts: 1_000,
+    event: "run_started",
+  },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 2,
+    ts: 2_000,
+    event: "node_entered",
+    node: "plan",
+  },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 3,
+    ts: 4_000,
+    event: "gate_waiting",
+    node: "g",
+  },
 ] as const;
 const gateDecided = [
   ...gateWaiting,
-  { v: 2, seq: 4, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 4,
+    ts: 5_000,
+    event: "gate_decided",
+    node: "g",
+    decision: "approved",
+  },
 ] as const;
 
 const serveInput = (runs: ServeRunView[]): ServeInput => ({

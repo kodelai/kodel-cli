@@ -13,7 +13,12 @@ import type {
   ServeRecordHandle,
 } from "@kodel-ai/local";
 import { NodeRecordRefused, ServeRecordRefused } from "@kodel-ai/local";
-import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
+import {
+  type HostQueue,
+  type ProjectIdentity,
+  type Repository,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import type { NODE_PROJECT_STATES, NodeRecord, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 
@@ -31,6 +36,8 @@ export const NODE_EXIT_REFUSED = 78;
 
 /** What the node keeps of one project: built from its config, built again when the config changes. */
 export interface ProjectRuntime {
+  /** Who the project is, as its settings say (the same uuid as the registry's). */
+  identity?: ProjectIdentity;
   /** The serve cycle of the project, holding the given record; never on Windows. */
   serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined): ServeDaemon;
   /** Takes no new call; waits for the calls and the engine work in hand, at most `drainMs`. */
@@ -44,6 +51,10 @@ export interface ProjectRuntime {
 
 export interface NodeProjectView {
   id: string;
+  /** The project's global id, from the registry. */
+  uuid: string;
+  /** Its repositories, once the project is open. */
+  repositories?: Repository[];
   path: string;
   state: ProjectState;
   reason?: string;
@@ -536,6 +547,10 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         return [
           {
             id,
+            uuid: slot.entry.uuid,
+            ...(slot.runtime?.identity === undefined
+              ? {}
+              : { repositories: slot.runtime.identity.repositories }),
             path: slot.entry.path,
             state: slot.state,
             serve: slot.entry.serve,

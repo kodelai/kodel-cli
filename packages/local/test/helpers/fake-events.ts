@@ -77,8 +77,9 @@ export function fakeHost(runs: FakeRun[], link?: RunTaskLink): FakeHost {
           if (run.broken !== undefined) return { meta, state: undefined, unreadable: run.broken };
           const open = run.status === "running" || run.status === "paused";
           const state = {
-            v: 2,
+            v: 3,
             runId: run.id,
+            epoch: 1,
             task: "a task",
             status: run.status,
             startedAt: 1_000,

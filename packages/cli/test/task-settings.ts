@@ -17,7 +17,7 @@ export async function writeTaskSettings(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   await writeProjectSettings(await projectHome(root, env), {
-    version: 1,
+    version: 2,
     agents: { ...DEFAULT_AGENT_LIMITS },
     tasks: {
       store: tasks.store ?? "project",
@@ -44,7 +44,7 @@ export function writeKdlTasksSync(
   writeFileSync(
     join(folder, "settings.yaml"),
     projectSettingsText({
-      version: 1,
+      version: 2,
       agents: { ...DEFAULT_AGENT_LIMITS },
       tasks: { store: "project", adapter: "local", adapters: { local: { prefix: "KDL" } } },
     }),

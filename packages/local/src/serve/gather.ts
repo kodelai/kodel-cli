@@ -248,7 +248,7 @@ export function createRunGatherer(deps: {
             marks: decisionOf(journal),
             noted: journal
               .filter((r) => r.event === "worker_note")
-              .map((r) => (typeof r.id === "string" ? r.id : String(r.worker))),
+              .map((r) => (typeof r.session_id === "string" ? r.session_id : String(r.worker))),
             ...(lastAgentAt === undefined ? {} : { lastAgentAt }),
           };
         }

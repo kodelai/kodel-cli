@@ -17,8 +17,7 @@ type Loose = any;
 const FIXTURES = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..", "fixtures");
 const DEV = "r_0mvu1vxry_4ggv"; // format 2, finished, several attempts, gates
 const DEV_OTHER = "r_0mvu1w1ng_dk6c"; // format 2, finished
-const V1 = ["r_0mviewgvl_i1ig", "r_0mvimyn54_tc9o"]; // format 1, finished
-const LOG_RUN = "r_0mvqeq4tq_fsjv"; // format 1, two nodes, a main session and a subagent's
+const LOG_RUN = "r_0mvqeq4tq_fsjv"; // two nodes, a main session and a subagent's
 
 let tmp: string;
 let root: string;
@@ -37,8 +36,7 @@ beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "kodel-history-tools-"));
   root = join(tmp, "project");
   await mkdir(runsDir(), { recursive: true });
-  for (const id of [DEV, DEV_OTHER]) await put("formats/v2", id);
-  for (const id of V1) await put("formats/v1", id);
+  for (const id of [DEV, DEV_OTHER]) await put("formats/v3", id);
   await put("agent-log", LOG_RUN);
   host = new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir: join(tmp, "integrity") });
   service = new PipelineService(host);
@@ -65,9 +63,9 @@ async function snapshot(dir: string, base = dir): Promise<Record<string, string>
 describe("history_runs over a store", () => {
   test("history_tools_runs_lists_the_runs_of_the_store", async () => {
     const answer = await call("history_runs", { limit: 100 });
-    expect(answer.page.total).toBe(5);
+    expect(answer.page.total).toBe(3);
     const ids = answer.runs.map((r: Loose) => r.run_id).sort();
-    expect(ids).toEqual([DEV, DEV_OTHER, LOG_RUN, ...V1].sort());
+    expect(ids).toEqual([DEV, DEV_OTHER, LOG_RUN].sort());
     const dev = answer.runs.find((r: Loose) => r.run_id === DEV);
     expect(dev).toMatchObject({ pipeline: "dev", status: "completed" });
     expect(dev.slug.length).toBeGreaterThan(0);
@@ -84,8 +82,8 @@ describe("history_runs over a store", () => {
       seen.push(...answer.runs.map((r: Loose) => r.run_id));
       cursor = answer.page.next;
     } while (cursor);
-    expect(seen.length).toBe(5);
-    expect(new Set(seen).size).toBe(5);
+    expect(seen.length).toBe(3);
+    expect(new Set(seen).size).toBe(3);
   });
 
   test("history_tools_unreadable_runs_keep_their_own_error", async () => {
@@ -119,7 +117,7 @@ describe("history_runs over a store", () => {
 describe("history_run_details over a store", () => {
   test("history_tools_details_levels_over_a_finished_run", async () => {
     const run = await call("history_run_details", { run_id: DEV, limit: 100 });
-    expect(run).toMatchObject({ ok: true, level: "run", run: { status: "completed", format: 2 } });
+    expect(run).toMatchObject({ ok: true, level: "run", run: { status: "completed", format: 3 } });
     expect(run.integrity.seal).toMatch(/^(sealed|modified|unsealed|open)$/);
     expect(run.integrity.files).toMatch(/^(ok|modified|unknown)$/);
     const names = run.nodes.map((n: Loose) => n.node);
@@ -167,11 +165,6 @@ describe("history_run_details over a store", () => {
       cursor = answer.page.next;
     } while (cursor);
     expect(seen).toEqual(all.nodes.map((n: Loose) => n.node));
-  });
-
-  test("history_tools_a_run_of_format_1_is_read", async () => {
-    const answer = await call("history_run_details", { run_id: V1[0] as string });
-    expect(answer).toMatchObject({ ok: true, run: { format: 1 } });
   });
 
   test("history_tools_an_edited_pipeline_copy_does_not_hide_the_history", async () => {

@@ -8,6 +8,7 @@ import {
   createManagerReads,
   createRunGatherer,
   createServeDaemon,
+  ensureProjectIdentity,
   type LocalPipelineHost,
   openTaskService,
   type ProjectRoot,
@@ -55,6 +56,8 @@ export interface OpenRuntimeInput<S extends RuntimeScope> {
   web(scope: S): Promise<BuiltWeb>;
   platform: NodeJS.Platform;
   environment: Record<string, string | undefined>;
+  /** The node's state base: where the project's settings, and the uuid in them, are kept. */
+  base: string;
   launcher: { exec: string; args: string[] };
   version: string;
   log(line: string): void;
@@ -96,6 +99,17 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const built = await input.web(scope);
   const host = await scope.host();
   const { root, dataDir } = await scope.project();
+  // The settings and the registry name one project: a uuid that differs is a registry written by hand, or
+  // settings that were replaced; the project is not opened until a person sets it right.
+  const identity = await ensureProjectIdentity(root, {
+    ...input.environment,
+    KODEL_STATE_DIR: input.base,
+  });
+  if (identity.uuid !== entry.uuid) {
+    throw new Error(
+      `the project's settings name it ${identity.uuid}, the registry ${entry.uuid}; remove it and add it again (kodel project rm, kodel project add)`,
+    );
+  }
   const place = await scope.storagePlace().catch(() => undefined);
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
@@ -163,6 +177,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           grant: (report) => queue.report(entry.id, report),
         };
   return {
+    identity,
     serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined) {
       if (launcher === undefined) throw new Error("no agents run on Windows");
       return createServeDaemon({

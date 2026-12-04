@@ -58,7 +58,7 @@ describe("zkrh the golden run with tool calls", () => {
     const run = await host.open(id);
     const state = await run?.state();
     expect(state?.status).toBe("completed");
-    expect(state?.v).toBe(2);
+    expect(state?.v).toBe(3);
     expect(state?.toolCalls?.events).toBe(2);
 
     // report: the calls of the two steps, the hand-in call of `a` put with `a` although the pass of `b` read it

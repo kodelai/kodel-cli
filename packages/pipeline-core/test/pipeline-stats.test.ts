@@ -411,7 +411,9 @@ describe("summarizeRun reads usage and a person's decision", () => {
     usage,
   } as unknown as RunState;
   const at = (ts: number, event: string, rest: Record<string, unknown> = {}): JournalRecord => ({
-    v: 2,
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
     seq: ts,
     ts,
     event,

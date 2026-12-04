@@ -146,18 +146,19 @@ describe("T-42: kodel mcp inside an engine step serves no tools", () => {
     ensurePrivateDir(place.runDir);
     ensurePrivateDir(place.dir);
     publishSession(join(place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [], origin, timeoutMs: 10_000 },
       started: Date.now(),
       root,
+      epoch: 1,
     });
     const identity = processIdentity(process.pid);
     replaceRecord(
       join(place.dir, id, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: { pid: process.pid },

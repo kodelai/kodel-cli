@@ -22,8 +22,6 @@ import {
   readRunState,
   STOP_INSTRUCTION_MAX,
   summarizeRun,
-  V1_EVENTS,
-  V2_ONLY_EVENTS,
 } from "../src";
 
 const FORMATS = new URL("../../../fixtures/formats/", import.meta.url).pathname;
@@ -40,15 +38,6 @@ function started(event: RunEvent): { state: RunState; journal: JournalRecord[] }
   const result = decide(SPEC, undefined, event, 0);
   if (!result.ok) throw result.error;
   return { state: result.state, journal: result.journal };
-}
-
-function v1State(): RunState {
-  const { state } = started(start());
-  const raw = JSON.parse(JSON.stringify(encodeRunState(state))) as Record<string, unknown>;
-  raw.v = 1;
-  delete raw.pauses;
-  for (const visit of (raw.active as Record<string, unknown>[]) ?? []) delete visit.spec;
-  return readRunState(JSON.stringify(raw), "r1");
 }
 
 function refusal(fn: () => unknown): KodelError {
@@ -69,7 +58,7 @@ const canonical = (value: unknown): string =>
   );
 
 function fixtureRun(id: string) {
-  const dir = join(FORMATS, "v2-origin", id);
+  const dir = join(FORMATS, "v3-origin", id);
   return {
     state: readFileSync(join(dir, "state.json"), "utf8"),
     journal: readFileSync(join(dir, "journal.jsonl"), "utf8")
@@ -133,38 +122,11 @@ describe("mstart the origin of a run", () => {
     expect(normalizeOrigin({ by: "person" })).toBeUndefined();
   });
 
-  test("mstart_origin_format1_refuses", () => {
-    expect(capabilitiesOf(1).origin).toBe(false);
-    expect(capabilitiesOf(2).origin).toBe(true);
-    const record = {
-      v: 1,
-      seq: 1,
-      ts: 1,
-      event: "run_started",
-      run: "r1",
-      origin: { by: "person", via: "tui" },
-    } as JournalRecord;
-    expect(refusal(() => encodeJournalRecord(record)).code).toBe("UNSUPPORTED_FORMAT_FEATURE");
-    expect(encodeJournalRecord({ ...record, v: 2 })).toEqual({ ...record, v: 2 });
-    // without the field the same record is format 1 as it stands
-    const { origin: _origin, ...plain } = record;
-    expect(encodeJournalRecord(plain as JournalRecord)).toEqual(plain);
-  });
-
-  test("mstart_origin_is_a_quiet_no_op_where_a_format_cannot_hold_it", () => {
-    // A run of format 1 is never started with one (a new run is format 2); the engine leaves it out all the same.
-    const state = v1State();
-    expect(state.v).toBe(1);
-    const stopped = decide(SPEC, state, { type: "agent_stopped", instruction: "x" } as RunEvent, 5);
-    expect(stopped.ok && stopped.noop).toBe(true);
-    expect(stopped.ok && stopped.journal).toEqual([]);
-  });
-
   test("mstart_origin_fixture_roundtrip", () => {
     for (const id of [OPEN_RUN, DONE_RUN]) {
       const run = fixtureRun(id);
       const state = readRunState(run.state, id);
-      expect(state.v).toBe(2);
+      expect(state.v).toBe(3);
       expect(canonical(encodeRunState(state))).toBe(canonical(JSON.parse(run.state)));
       for (const line of run.journal) {
         const raw = JSON.parse(line) as JournalRecord;
@@ -206,7 +168,7 @@ describe("mstart the origin of a run", () => {
   });
 
   test("t41_origin_fixture_directory_is_two_runs", () => {
-    const runs = readdirSync(join(FORMATS, "v2-origin"), { withFileTypes: true })
+    const runs = readdirSync(join(FORMATS, "v3-origin"), { withFileTypes: true })
       .filter((e) => e.isDirectory())
       .map((e) => e.name)
       .sort();
@@ -223,7 +185,7 @@ describe("mstart the event that an agent stopped the run's agent", () => {
     expect(result.noop).not.toBe(true);
     expect(result.journal).toHaveLength(1);
     expect(result.journal[0]).toMatchObject({
-      v: 2,
+      v: 3,
       event: "agent_stopped",
       by: "agent",
       via: "manager",
@@ -269,16 +231,5 @@ describe("mstart the event that an agent stopped the run's agent", () => {
     });
     if (stop === undefined) return;
     expect(canonical(encodeJournalRecord(decodeJournalRecord(stop)))).toBe(canonical(stop));
-    // format 1 has no place for it and says so before anything is written
-    expect(refusal(() => encodeJournalRecord({ ...stop, v: 1 })).code).toBe(
-      "UNSUPPORTED_FORMAT_FEATURE",
-    );
-  });
-
-  test("t41_stop_event_is_v2_only", () => {
-    expect(V2_ONLY_EVENTS).toContain("agent_stopped");
-    expect(V1_EVENTS).not.toContain("agent_stopped");
-    expect(capabilitiesOf(1).agentStops).toBe(false);
-    expect(capabilitiesOf(2).agentStops).toBe(true);
   });
 });

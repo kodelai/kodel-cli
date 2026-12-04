@@ -27,7 +27,7 @@ const required = process.env.KODEL_REQUIRE_PTY === "1";
 const entry = new URL("../packages/local/src/session-holder-entry.ts", import.meta.url).pathname;
 const artifact = new URL("../packages/cli/dist/kodel.js", import.meta.url).pathname;
 const host = new URL("../tests/pty/host.mjs", import.meta.url).pathname;
-const out = new URL("../fixtures/session-formats/v1/", import.meta.url).pathname;
+const out = new URL("../fixtures/session-formats/v2/", import.meta.url).pathname;
 const uid = typeof process.getuid === "function" ? process.getuid() : 0;
 
 const temps = [];
@@ -57,7 +57,13 @@ const maskFor = (adapter, root) => (value) => {
     .replace(/"value":"[^"]*"/g, '"value":"MASKED"')
     .replace(/"boot":"[^"]*"/g, '"boot":"MASKED"')
     .replace(/"build":"[^"]*"/g, '"build":"MASKED"')
-    .replace(/"machine":"[^"]*"/g, '"machine":"MASKED"');
+    .replace(/"machine":"[^"]*"/g, '"machine":"MASKED"')
+    // The global ids a host makes (an event's id, the project's uuid) are new every time.
+    .replace(
+      /"id":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/g,
+      '"id":"00000000-0000-7000-8000-000000000000"',
+    )
+    .replace(/"project":"[0-9a-f-]{36}"/g, '"project":"00000000-0000-7000-8000-000000000001"');
   return JSON.parse(masked);
 };
 
@@ -184,7 +190,7 @@ async function pipesPart() {
   // The tombstone a reader writes when no holder ever answered: the same record, written by a reader.
   put(
     "status-lost.json",
-    mask({ v: 1, state: "lost", by: "reader", reason: "no_status", since: 1 }),
+    mask({ v: 2, state: "lost", by: "reader", reason: "no_status", since: 1 }),
   );
   statusRecordSchema.parse(read(done.id, "status.json"));
 }
@@ -261,7 +267,7 @@ async function ptyPart() {
     }
     spawnSync(holder.exec, holder.args, {
       input: frameInput({
-        v: 1,
+        v: 2,
         dir: join(adapter.place.dir, id),
         argv: ["kodel-fixture-no-such-command"],
         cwd: root,

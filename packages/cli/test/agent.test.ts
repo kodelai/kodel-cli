@@ -1132,19 +1132,20 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
     const folder = sessionDirOf(place(), id);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const record = {
-      v: 1,
+      v: 2,
       id,
       name: "future",
       mode: "hologram",
       spec: { argv: ["claude"], cwd: dir, name: "future", mode: "hologram", envNames: [] },
       started: Date.now(),
       root: dir,
+      epoch: 1,
     };
     writeFileSync(join(folder, "session.json"), JSON.stringify(record));
     replaceRecord(
       join(folder, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: { pid: holderPid },
@@ -1154,7 +1155,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
     );
     mkdirSync(place().namesDir, { recursive: true, mode: 0o700 });
     const marker = join(place().namesDir, "future.json");
-    writeFileSync(marker, JSON.stringify({ v: 1, name: "future", id, started: record.started }));
+    writeFileSync(marker, JSON.stringify({ v: 2, name: "future", id, started: record.started }));
     return { folder, marker };
   };
 
@@ -1234,16 +1235,17 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         publishSession(
           folder,
           {
-            v: 1,
+            v: 2,
             id,
             name,
             mode: "sdk",
             spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
             started: Date.now() - 60_000,
             root: dir,
+            epoch: 1,
           },
           {
-            v: 1,
+            v: 2,
             engine: "claude",
             session: "00000000-0000-4000-8000-000000000000",
             source: "chosen",
@@ -1252,7 +1254,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         replaceRecord(
           join(folder, "status.json"),
           encodeRecord("status", {
-            v: 1,
+            v: 2,
             state: "exited",
             by: "holder",
             holder: { pid: 2 ** 22 + 99 },
@@ -1263,7 +1265,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         );
         writeFileSync(
           join(folder, "events.jsonl"),
-          `${JSON.stringify({ v: 1, seq: 1, ts: 1, type: "session.status", status: "idle" })}\n`,
+          `${JSON.stringify({ v: 2, id: "00000000-0000-7000-8000-000000000000", seq: 1, ts: 1, type: "session.status", status: "idle" })}\n`,
         );
         writeFileSync(join(folder, "tail.txt"), "idle\n");
         return folder;
@@ -1295,20 +1297,21 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
       publishSession(
         folder,
         {
-          v: 1,
+          v: 2,
           id,
           name,
           mode: "sdk",
           spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
           started: Date.now() - 60_000,
           root: dir,
+          epoch: 1,
         },
-        { v: 1, engine: "claude", session: conversation, source: "chosen" },
+        { v: 2, engine: "claude", session: conversation, source: "chosen" },
       );
       replaceRecord(
         join(folder, "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           state: "exited",
           by: "holder",
           holder: { pid: 2 ** 22 + 97 },

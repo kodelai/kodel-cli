@@ -1531,7 +1531,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const key = `${entry.id}\0${entry.path}`;
       let found = parts.get(key);
       if (found === undefined) {
-        const scope = scopeOfEntry({ id: entry.id, path: entry.path, serve: false });
+        const scope = scopeOfEntry({ id: entry.id, path: entry.path });
         found = (async () => {
           const made = await projectMcp(await scope.project(), {
             role: "manager",
@@ -2085,7 +2085,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     });
 
   /** The scope of a registered project: its root is the registry's, never the command's folder. */
-  const scopeOfEntry = (entry: RegistryEntry) =>
+  const scopeOfEntry = (entry: Pick<RegistryEntry, "id" | "path">) =>
     scopeOf(
       () => findProjectRoot(entry.path, { explicit: entry.path, env: env.environment ?? {} }),
       entry.id,
@@ -2243,6 +2243,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 projectWeb(scope, { base, ask: opts.ask === true, mcp: opts.mcp === true }),
               platform,
               environment,
+              base,
               launcher: env.sessionLauncher ?? {
                 exec: process.execPath,
                 args: [process.argv[1] ?? "kodel"],
@@ -2417,6 +2418,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       }
       const added = await addProject(base, {
         root,
+        env: env.environment ?? process.env,
         ...(opts.id === undefined ? {} : { id: opts.id }),
         ...(opts.serve === true ? { serve: true } : {}),
       });

@@ -185,7 +185,7 @@ export class MemoryEngine implements ScenarioEngine {
         }
         const after = this.state ?? result.state;
         const ours = (n: RunState["nodes"][string] | undefined) =>
-          liveClaim(n, this.clock)?.token === hash;
+          liveClaim(n, this.clock)?.tokenHash === hash;
         // Without a slug the step is the one the machine renewed or claimed, not the first held in
         // node order: a worker holding two steps renews the one the machine picked.
         const picked = node ?? result.claimed?.node;
