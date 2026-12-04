@@ -4,10 +4,15 @@
  * remote one the app paired with a code of `kodel web pair`), whether it is there and speaks this API; then the
  * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to that node
  * (`node/ipc-fetch.ts`). One node is open at a time; the list holds every node the person paired, and the left
- * column switches between them (`node/picker.tsx`).
+ * column switches between them (`node/picker.tsx`). Every paired node is watched, the open one through its screens'
+ * stream and the others in the background (`node/background.ts`): what waits or failed on any of them is told in a
+ * system notification and counted in the tray, also while the window is hidden, and a click on a notification opens
+ * the run (`node/open.ts`).
  */
-import { createNodeClient } from "@kodel-ai/node-client";
+
+import { createNodeClient, type Session } from "@kodel-ai/node-client";
 import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
+import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -18,22 +23,26 @@ import {
   LOCAL_NODE,
   type NodeEntry,
   type NodesAnswer,
+  type NoteTarget,
   nodeConfig,
   nodeForget,
   nodePair,
   nodeSelect,
   nodeStart,
   nodesList,
+  notifyListen,
   traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
+import { BackgroundWatch } from "./node/background.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
+import { openTarget } from "./node/open.ts";
 import { NodePicker, PairScreen } from "./node/picker.tsx";
-import { type NodeWatch, watchedClient } from "./node/watch.ts";
-import { DESKTOP_PLATFORM } from "./platform.ts";
+import { type NodeWatch, teeHandlers, watchedClient } from "./node/watch.ts";
+import { DESKTOP_PLATFORM, tell } from "./platform.ts";
 
 /** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
 const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
@@ -264,6 +273,22 @@ function NodeNotice(props: {
   }
 }
 
+/** The key of a project of a node in the tray's count: two nodes may each have a project of the same id. */
+const countKey = (node: string, project: string): string => `${node}\u0000${project}`;
+const ofNode = (key: string, node: string): boolean => key.startsWith(`${node}\u0000`);
+
+/** The counts without those of `node`. */
+const withoutNode = (counts: Record<string, number>, node: string): Record<string, number> =>
+  Object.fromEntries(Object.entries(counts).filter(([key]) => !ofNode(key, node)));
+
+/** A client of node `id` for the shell itself, its calls over the IPC. */
+const clientOf = (id: string) =>
+  createNodeClient({
+    baseUrl: NODE_ORIGIN,
+    auth: { kind: "transport" },
+    fetch: ipcFetch(undefined, id),
+  });
+
 /** This machine's node alone: the list before it is read, or where it cannot be. */
 const LOCAL_ONLY: NodesAnswer = {
   current: LOCAL_NODE,
@@ -361,22 +386,38 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // Each new thing that waits at a gate or a pause while the app runs is told once (`node/notes.ts`), for as long as
-  // the app runs: a new stream or a node that came back does not tell it again.
+  // Each new thing that waits at a gate or a pause, and each run that fails, while the app runs is told once
+  // (`node/notes.ts`), for as long as the app runs: a new stream or a node that came back does not tell it again.
   // One memory per node: two nodes may each have a project of the same id.
   const notes = useRef(new Map<string, WaitNotes>());
-  // The tray counts what waits in every project of the open node, from the node's stream that `App` opens
-  // (`node/watch.ts`); the same stream tells the shell when the node changed or went away, and the shell checks it.
+  // The tray counts what waits in every project of every node (`countKey`): the open one's from the stream that `App`
+  // opens (`node/watch.ts`), which also tells the shell when the node changed or went away, and the others' from
+  // their streams in the background.
   const [waiting, setWaiting] = useState<Record<string, number>>({});
 
-  /** Opens another node: what waits is counted again from its stream. */
+  /** What a `runs` event of `node` says: the count for the tray, and what is new for a notification. */
+  const watchOf = useCallback(
+    (node: string, changed: () => void): NodeWatch => ({
+      waiting: (project, count) => setWaiting((w) => ({ ...w, [countKey(node, project)]: count })),
+      runs: (project: string, sessions: Session[]) => {
+        let seen = notes.current.get(node);
+        if (seen === undefined) {
+          seen = new WaitNotes();
+          notes.current.set(node, seen);
+        }
+        for (const note of seen.next(project, sessions)) tell(note, { node, run: note.runId });
+      },
+      changed,
+    }),
+    [],
+  );
+
+  /** Opens another node: its counts stay, and the one it replaces is watched in the background from now on. */
   const choose = useCallback(
     async (id: string) => {
       if (id === currentId) return;
       try {
-        const next = await nodeSelect(id);
-        setWaiting({});
-        setList(next);
+        setList(await nodeSelect(id));
       } catch (e) {
         console.warn("node:", e);
       }
@@ -386,34 +427,65 @@ export function Shell() {
 
   const forget = useCallback(async (id: string) => {
     const next = await nodeForget(id);
-    setWaiting({});
+    setWaiting((w) => withoutNode(w, id));
     setList(next);
   }, []);
 
   const paired = useCallback((next: NodesAnswer) => {
-    setWaiting({});
     setList(next);
     setAdding(false);
   }, []);
 
+  // A click on a notification of a run opens it, on its node; Rust has brought the window back already.
+  const opening = useRef({ current: currentId, choose });
+  opening.current = { current: currentId, choose };
+  useEffect(() => {
+    const channel = new Channel<NoteTarget>();
+    channel.onmessage = (target) => {
+      setAdding(false);
+      openTarget(target, {
+        current: opening.current.current,
+        select: (node) => void opening.current.choose(node),
+        go: (hash) => {
+          location.hash = hash;
+        },
+      });
+    };
+    notifyListen(channel).catch((e: unknown) => console.warn("notify:", e));
+  }, []);
+
+  // Every paired node but the open one, in the background; a stream that fails drops its node's counts until it is
+  // back (its first event then counts them again).
+  const background = useRef<BackgroundWatch | undefined>(undefined);
+  useEffect(() => {
+    const watcher = new BackgroundWatch((node) =>
+      clientOf(node).nodeEvents(
+        teeHandlers(
+          {
+            events: {},
+            error: () => setWaiting((w) => withoutNode(w, node)),
+          },
+          watchOf(node, () => {}),
+        ),
+      ),
+    );
+    background.current = watcher;
+    return () => watcher.close();
+  }, [watchOf]);
+  useEffect(() => {
+    if (list === undefined) return;
+    background.current?.sync(list.nodes.map((n) => n.id).filter((id) => id !== currentId));
+  }, [list, currentId]);
+
   const ready = node.kind === "ready" && shownFor === currentId;
   const watch = useMemo<NodeWatch>(
-    () => ({
-      waiting: (project, count) => setWaiting((w) => ({ ...w, [project]: count })),
-      runs: (project, sessions) => {
-        const id = currentId ?? LOCAL_NODE;
-        let seen = notes.current.get(id);
-        if (seen === undefined) {
-          seen = new WaitNotes();
-          notes.current.set(id, seen);
-        }
-        for (const note of seen.next(project, sessions)) DESKTOP_PLATFORM.notify?.(note);
-      },
-      changed: () => void check(),
-    }),
-    [check, currentId],
+    () => watchOf(currentId ?? LOCAL_NODE, () => void check()),
+    [watchOf, check, currentId],
   );
-  const waitingAll = ready ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
+  // The open node counts only while its screens show it: one that went away is not known to wait for anything.
+  const waitingAll = Object.entries(waiting)
+    .filter(([key]) => ready || currentId === undefined || !ofNode(key, currentId))
+    .reduce((sum, [, count]) => sum + count, 0);
   useEffect(() => {
     // The tray is a hint: a failure is only logged.
     traySetWaiting(waitingAll).catch((e: unknown) => console.warn("tray:", e));

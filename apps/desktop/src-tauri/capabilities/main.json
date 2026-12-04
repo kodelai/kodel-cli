@@ -17,6 +17,7 @@
     "allow-cli-command-status",
     "allow-install-cli-command",
     "allow-notify",
+    "allow-notify-listen",
     "allow-pick-folder",
     "allow-tray-set-waiting",
     "core:window:allow-start-dragging",

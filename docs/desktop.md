@@ -149,7 +149,8 @@ stream. One client serves every project (`setProject`), and the `Platform` of `s
 notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the
 client it hands `App` (`src/node/watch.ts`): the `runs` events give the count of what waits in every project,
 which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's failure makes the shell check the
-node again, so a node that goes away shows "Kodel is not running" again.
+node again, so a node that goes away shows "Kodel is not running" again. Every other paired node is watched in the
+background by a stream of its own ("Notifications and the tray" below).
 
 ### Starting the node
 
@@ -238,7 +239,8 @@ until a person there runs `kodel web revoke <device>`, which the window names.
   `Platform.nodes`), with the open one's live state, and under every notice of a node that is not there, so the
   person can always go back to this machine's. A remote node is never started by the app: when it does not answer
   the window says so with its address and asks again every 3 s. Switching nodes remounts the screens on a client of
-  the other node; the tray counts what waits on the open node only.
+  the other node. The nodes that are not open are still watched (a stream of each): what waits on them is counted in
+the tray and told in notifications ("Notifications and the tray" below).
 - **Development and the tests** keep the secrets in the file with `KODEL_DESKTOP_SECRET_STORE=file` (an unsigned
   development build is asked by the macOS Keychain again after each build); the end-to-end tests set it and a data
   folder of their own, so they never touch the person's list or keychain.
@@ -316,24 +318,55 @@ bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later ste
 
 ## Notifications and the tray
 
-The desktop tells the person when something waits for them (a gate, a pause) even while its window is hidden.
-What triggers it comes from the node layer; the shell only gives the screens two commands:
+The desktop tells the person when something waits for them (a gate, a pause) or a run failed, on any node it is
+paired with, this machine's or a remote one, even while its window is hidden: the factory on a server works with
+the window closed, and the person learns of it from the system's notifications and the tray. What triggers it comes
+from the nodes' streams, watched in the frontend; the shell only gives it three commands:
 
-- **What is told**: the shell watches the `runs` events of the node's stream (`src/node/watch.ts`) and tells, once, each
-  new thing that waits for the person at a gate (`need: approve`) or a pause (`paused`) while the app runs
-  (`src/node/notes.ts`): "Waits for your decision: <run>" or "Paused: <run>", with the project and the step. A wait is
-  the run, what it waits for and since when, so the next gate of the same run is told again and the same wait sent
-  again (a reconnect, a reload of the node) is not. The first snapshot of each project after the window opens is
-  only taken in: what already waited then is shown in the window and the tray, not notified. Other waits (a hand
-  edit, a change of the pipeline) are not notified yet.
-- **`notify(title, body)`**: a system notification, through the `tauri-plugin-notification` crate called from Rust.
-  The window is granted no permission of the plugin: its narrowest one, `allow-notify`, takes every option of a
-  notification (an icon path, a sound, actions) unchecked. The app's own command takes two strings and refuses,
-  with `NOTIFY_INVALID`, an empty title, a title over 120 or a body over 1000 characters, and any control
-  character (a line break is allowed in the body). `src/platform.ts` cleans and cuts what it sends to those
-  limits, so text from a node never makes it refuse; a failure is logged, never shown.
+- **Which nodes**: every node of `nodes_list`. The open one through the stream its screens open (`src/node/watch.ts`),
+  each other one through a stream of its own that the shell keeps open in the background (`src/node/background.ts`):
+  one stream per node, never two, opened when the node is paired or stops being the open one and closed when it is
+  forgotten or opened. `fetchEvents` reconnects a stream that broke off (a remote node that went offline, a laptop that
+  slept) by itself; one the node refuses (a device revoked there: 401) stays closed until the app starts again.
+- **What is told**: the shell reads the `runs` events of those streams and tells, once, each new thing that waits for
+  the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs
+  (`src/node/notes.ts`): "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
+  the step (and, for a failure, the engine's reason when it says more than the step). A wait is the run, what it waits
+  for and since when, so the next gate of the same run is told again and the same wait sent again (a reconnect, a
+  reload of the node) is not; a failure is the run and when it ended, so a run resumed and failing again is told
+  again. The first snapshot of each project of each node after the app starts (or after a node is paired) is only
+  taken in: what already waited or had failed then is shown in the window and the tray, not notified. The memory is
+  per node, since two nodes may each have a project of the same id. Other waits (a hand edit, a change of the
+  pipeline) are not notified yet.
+- **What the tray counts**: what waits in every project of every node. A node's count is dropped while its stream is
+  down and counted again from its first event; the open node counts only while its screens are shown.
+- **A click on a notification** brings the main window back (shown, not minimized, focused) and opens the run it is
+  about, on its node: the window's address becomes `#/run/<run>` and, for a run of another node, that node is opened.
+  The system is handed only a number (the plugin's notification id); Rust keeps which node and run each of the last
+  256 notifications was about and maps the click back. A click while no page listens (a page that is loading) is
+  handed to the page as soon as it does.
+- **`notify(title, body, target?)`**: a system notification, through the `tauri-plugin-notification` crate called
+  from Rust. The window is granted no permission of the plugin: its narrowest one, `allow-notify`, takes every option
+  of a notification (an icon path, a sound, actions) unchecked. The app's own command takes two strings and,
+  optionally, the run a click opens (`{ node, run }`), and refuses, with `NOTIFY_INVALID`, an empty title, a title
+  over 120 or a body over 1000 characters, any control character (a line break is allowed in the body), and a node
+  or a run that is empty, over 256 characters or has a control character. `src/platform.ts` cleans and cuts what it
+  sends to those limits, so text from a node never makes it refuse; a failure is logged, never shown. The screens'
+  own `Platform.notify` sends no target: they do not know which node they show.
+- **`notify_listen(channel)`**: the channel on which the window is handed the `{ node, run }` of a clicked
+  notification; the page that called it last is told.
 - **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
   beside the icon, `99+` above 99) shows it when it is not 0.
+
+How a click is reported depends on the system: on macOS every notification is watched by a thread of its own until it
+is clicked or dismissed (`mac-notification-sys`); on Linux the notification offers the server's `default` action,
+which is how a click on it is reported there (a server that does not report it only shows the notification); on
+Windows a click is reported only while the toast is on screen, not from the Action Center. A notification shown
+before the app's setup registered the click handler reports nothing.
+
+The window stays alive while it is hidden, so its streams and the notifications go on; they stop when the app quits
+(Quit in the tray menu, or closing the window where there is no tray: below). The node itself keeps working, and
+what waited meanwhile is in the window and the tray when the app starts again, without a notification.
 
 The tray icon has a menu: open the window, quit. Where the icon is shown, closing the main window does not quit the app:
 
@@ -354,7 +387,7 @@ So a notification is only a hint: the tray and the window show what waits whatev
 build notifies as Terminal (it has no bundle of its own); a bundle notifies as `ai.kodel.desktop`.
 
 The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform.ts`: `notify` sends through the
-command above (the `runId` of a note is not used yet), `pickFolder` through `pick_folder` (below), and
+command above (with no target: a click on it only brings the window back), `pickFolder` through `pick_folder` (below), and
 `openInTerminal` is not offered yet, so the screens show no control for it.
 
 ## Adding a project
@@ -459,7 +492,7 @@ projects and runs. A second fake node also listens on a loopback TCP port as a n
 code, its credential as `Authorization: Bearer`, `revoked` through its test handle); the app keeps its list of nodes
 in a temporary data folder (`KODEL_DESKTOP_DATA_DIR`) and the secrets in a file there (`KODEL_DESKTOP_SECRET_STORE=file`),
 in both configurations. An e2e build with `KODEL_DESKTOP_E2E_NOTIFY_LOG` set writes each notification to that file as a
-JSON line instead of showing it, so a spec reads what was sent; the variable does nothing in a release build. `bun run
+JSON line (`title`, `body` and the `target` a click opens) instead of showing it, so a spec reads what was sent; the variable does nothing in a release build. `bun run
 test` then runs a second configuration, `wdio.start.conf.ts`: no socket is named, `KODEL_STATE_DIR` is a temporary
 folder and `kodel` is the fake of `test/fake-kodel.ts`, which serves the fake node on that state base's socket once
 the spec lets it; the configuration stops that node at the end. The e2e tools are installed apart from the workspace (their
