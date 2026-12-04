@@ -7,7 +7,7 @@
  * never with an external diff or a text conversion, and every command is bounded in time and in output.
  */
 import { spawn } from "node:child_process";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import {
   type CommitRow,
@@ -38,6 +38,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
 import { git, SAFE_CONFIG } from "./git";
+import { realPath } from "./real-path";
 
 /** A workspace other than the main checkout, as the host found it (a run's state, a session's record). */
 export interface WorkspaceLocation {
@@ -200,7 +201,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       path = location.path;
     }
     try {
-      const real = await realpath(path);
+      const real = await realPath(path);
       if (!(await stat(real)).isDirectory()) throw new Error("not a folder");
       return { path: real, ...(location === undefined ? {} : { location }) };
     } catch {
@@ -219,7 +220,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     const lexical = join(base, ...rel.split("/"));
     let real: string;
     try {
-      real = await realpath(lexical);
+      real = await realPath(lexical);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new KodelError("FILE_NOT_FOUND", `${rel} is not in the workspace`);
