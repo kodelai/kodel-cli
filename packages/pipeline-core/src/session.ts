@@ -12,7 +12,7 @@ import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
 import type { SessionEvent } from "./sessions/events";
 
-export const SESSION_FORMAT_VERSION = 1;
+export const SESSION_FORMAT_VERSION = 2;
 
 export const SESSION_ERROR_CODES = [
   "UNKNOWN",

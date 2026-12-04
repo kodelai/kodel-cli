@@ -201,7 +201,7 @@ class FakeRun implements RunHandle {
     if (slug === undefined) return { status: "none", next: await this.nextStep(wait) };
     const token = input.token ?? `tok-${++this.tokens}`;
     const hash = `hash:${token}`;
-    const renewed = liveClaim(state.nodes[slug], 0)?.token === hash;
+    const renewed = liveClaim(state.nodes[slug], 0)?.tokenHash === hash;
     const decision = await this.send({
       type: "step_claimed",
       node: slug,
@@ -214,7 +214,7 @@ class FakeRun implements RunHandle {
     if (!visit)
       throw new KodelError("NODE_NOT_RUNNING", `node "${slug}" is not an open agent step`);
     const claim = liveClaim(after.nodes[slug], 0);
-    if (claim === undefined || claim.token !== hash) {
+    if (claim === undefined || claim.tokenHash !== hash) {
       return {
         status: "taken",
         node_slug: slug,

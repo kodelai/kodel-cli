@@ -19,7 +19,7 @@ import {
   workerRecordSchema,
 } from "../src";
 
-const dir = join(import.meta.dir, "../../../fixtures/session-formats/v1");
+const dir = join(import.meta.dir, "../../../fixtures/session-formats/v2");
 const kindOf = (name: string): RecordKind => {
   // the goldens of a terminal session and of an sdk session are the same records, taken from their holders
   const file = name.replace("-pty.json", ".json").replace("-sdk.json", ".json");
@@ -73,18 +73,18 @@ describe("session record codec (format v1)", () => {
 
   test("tA_pipes_goldens_byte_identical: taking the goldens of a terminal session left the others as they were", () => {
     const pinned: Record<string, string> = {
-      "agent-chosen.json": "ef9050e23423fdb74573f925b45df875a298ec7623793d7253404c488ae605a2",
-      "agent-resumed.json": "3ac2a95675ff10090885e674007b2be30d56989ec99304a26fbc80bbd5ffa1b9",
-      "name.json": "2441458cc350458109119d2e638c0ac982fb64dbce0f7f6b5e4a4ac33f45b9b0",
-      "session-started.json": "9a47d8d1d9a10c8574d0d23b6e826f93703c740faf4484c2a55112caafa2a539",
-      "session.json": "48b370024b29c1510b79a85cc17ba20976945a1f0f07d9692b97ebce5e69cf42",
-      "status-exited.json": "cb53c8b844ac8ce1eeccc19884382a3f6175de94639dcb5908abe3e911fec106",
-      "status-killed.json": "9ba58aa0c589e5aa5dbd378c6f58f500cafcdb3be4ce8bacc09a3ecdec0bd96a",
-      "status-lost.json": "4bcac44e0092a2ecb79a625d9e6ac069f36dc0dd4f374446b243dbf849418052",
-      "status-running.json": "dacd64e5591d13885eb991a54315aeb7ce4865880ccf3a0f5997a5a7d30adbe5",
-      "stop-manager.json": "2fb11ad2a3aa183c0b13a944cbd03e1d174de8f4c3e7ab10e5841e98af032257",
-      "stop.json": "525d124846be46113236c65c25e0b79f602bea38ce225a580e9e0d916369cbd3",
-      "worker.json": "52d5270c50d8d8d06d1cac5ff52c0c489c53a75ecca9c0c31a803eba33aa84e4",
+      "agent-chosen.json": "e73b71aad284c9b0ce0442dc8e7a8b8c58597d33e37db5633ba53051721836b9",
+      "agent-resumed.json": "dc7a7e3549e360f878b338eb5cfd8a5c92d0753a35dee8c37e3186361b37c5e8",
+      "name.json": "6aa96d41e5c913e2698d972eea5919745c67af9cf1dbefd4670c801f60ce38bc",
+      "session-started.json": "fee640a26a589f35add113564a63844236fcc4ba75911ebbfc57f2902a4917e7",
+      "session.json": "2cb3ae56a650f5acf8005b6091f11edd1e84123b134c2ac18697474e1359bc92",
+      "status-exited.json": "eaec92647954c555ff5eb82941fcde408d5f9bd934e411c44993f520c7feb9af",
+      "status-killed.json": "e8abef96ba6024d32a48f83b16c3bdef6c4cf7bd74a988566f79ae73a748098e",
+      "status-lost.json": "c347d56ff9b077f5786d28006e5f2af741c1a47b6c11ebf23dab633c62fbb8b9",
+      "status-running.json": "a75869117bd7f555c0ca7243bbe6b20349512c602b4c3bc6c01070b008ccdd3c",
+      "stop-manager.json": "aaeb68f6e5c1135a19b8dc9631ccb5bc3f125bfd57b8e032e79e6de36f48f1a5",
+      "stop.json": "540ae1adde67750639c7e138ab95b39c0dd32c5a885f9fadb3f2332125d06d06",
+      "worker.json": "1318aaea68a252cc95eff7bfffc02fea426b549d4a19adbe324377293dc2019f",
     };
     // the goldens of the terminal and the sdk holders (`agent-observed.json` is the sdk holder's) are taken apart
     const pipes = files.filter(
@@ -250,7 +250,7 @@ describe("session record codec (format v1)", () => {
         startedBy: { by: "agent", via: "manager", text: "start it" },
       } as never),
     ).toThrow();
-    expect(SESSION_RECORD_CAPABILITIES[1].startedBy).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].startedBy).toBe(true);
   });
 
   test("tA_mstart_old_build_reads_started_record", () => {
@@ -274,7 +274,7 @@ describe("session record codec (format v1)", () => {
     expect(stopAskerOf(oldStop.by as string)).toBe("person");
     const decoded = decodeRecord("stop", stop);
     expect(decoded.ok && decoded.record.via).toBe("manager");
-    expect(SESSION_RECORD_CAPABILITIES[1].stopVia).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].stopVia).toBe(true);
     // a newer path's value is read, not refused
     expect(decodeRecord("stop", { ...stop, via: "server" }).ok).toBe(true);
     expect(decodeRecord("session", { ...raw, startedBy: { by: "person", via: "server" } }).ok).toBe(
@@ -285,7 +285,7 @@ describe("session record codec (format v1)", () => {
   test("tA_agent_record_round_trips", () => {
     // The two goldens a real starter wrote, and a record this run never writes: another engine, whose id was
     // read after the start. The schema holds it now so that such an engine needs no change of the format.
-    const observed = { v: 1, engine: "codex", session: "thread_0a1b:2", source: "observed" };
+    const observed = { v: 2, engine: "codex", session: "thread_0a1b:2", source: "observed" };
     for (const raw of [load("agent-chosen.json"), load("agent-resumed.json"), observed]) {
       const decoded = decodeRecord("agent", raw);
       expect(decoded.ok).toBe(true);
@@ -295,26 +295,26 @@ describe("session record codec (format v1)", () => {
     expect(load("agent-chosen.json")).toMatchObject({ engine: "claude", source: "chosen" });
     expect(load("agent-resumed.json").resumes).toBe("a_000000000_0000");
     // an engine alone is a record: the id may not be known
-    expect(decodeRecord("agent", { v: 1, engine: "claude" }).ok).toBe(true);
+    expect(decodeRecord("agent", { v: 2, engine: "claude" }).ok).toBe(true);
     // tolerant on read, strict on write
     const future = decodeRecord("agent", { ...observed, futureField: 1 });
     expect(future.ok && "futureField" in future.record).toBe(false);
     expect(() => encodeRecord("agent", { ...observed, prompt: "do it" } as never)).toThrow();
     expect(() => encodeRecord("agent", { v: 1 } as never)).toThrow();
     for (const bad of [
-      { v: 1, engine: "Claude Code" },
-      { v: 1, engine: "claude", session: "--resume x" },
-      { v: 1, engine: "claude", session: "a b" },
-      { v: 1, engine: "claude", session: "id", source: "guessed" },
-      { v: 1, engine: "claude", resumes: "../x" },
+      { v: 2, engine: "Claude Code" },
+      { v: 2, engine: "claude", session: "--resume x" },
+      { v: 2, engine: "claude", session: "a b" },
+      { v: 2, engine: "claude", session: "id", source: "guessed" },
+      { v: 2, engine: "claude", resumes: "../x" },
     ]) {
       expect(decodeRecord("agent", bad), JSON.stringify(bad)).toMatchObject({
         ok: false,
         code: "CANNOT_READ",
       });
     }
-    expect(SESSION_RECORD_CAPABILITIES[1].kinds).toContain("agent");
-    expect(SESSION_RECORD_CAPABILITIES[1].agent).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].kinds).toContain("agent");
+    expect(SESSION_RECORD_CAPABILITIES[2].agent).toBe(true);
   });
 
   test("tA_agent_record_newer_format_is_refused", () => {
@@ -359,8 +359,8 @@ describe("session record codec (format v1)", () => {
       ok: false,
       code: "NEWER_FORMAT",
     });
-    expect(SESSION_RECORD_CAPABILITIES[1].sock).toBe(true);
-    expect(SESSION_RECORD_CAPABILITIES[1].pty).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].sock).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].pty).toBe(true);
   });
 
   test("tA_status_sock_ignored_same_status", () => {

@@ -79,7 +79,13 @@ const status = (over: Partial<WorkerStatus> = {}): WorkerStatus => ({
 });
 
 const event = (seq: number, rest: Record<string, unknown>): SessionEvent =>
-  ({ v: 1, seq, ts: 1_795_000_000_000 + seq, ...rest }) as SessionEvent;
+  ({
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
+    seq,
+    ts: 1_795_000_000_000 + seq,
+    ...rest,
+  }) as SessionEvent;
 
 const started = (seq: number, capabilities: SdkCapabilities = CLAUDE_CAPABILITIES) =>
   event(seq, {

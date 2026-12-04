@@ -131,8 +131,8 @@ describe("ph1exec the executor in the node's process", () => {
     const records: { agents?: unknown; projects?: { id: string; working?: number }[] }[] = [];
     const registry: { entries: RegistryEntry[] } = {
       entries: [
-        { id: "a", path: "/code/a", serve: true },
-        { id: "b", path: "/code/b", serve: false },
+        { id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a", serve: true },
+        { id: "b", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b", path: "/code/b", serve: false },
       ],
     };
     const reported: string[] = [];
@@ -190,7 +190,9 @@ describe("ph1exec the executor in the node's process", () => {
       ["b", 1],
     ]);
     // Taken out of the registry: its places are free.
-    registry.entries = [{ id: "a", path: "/code/a", serve: true }];
+    registry.entries = [
+      { id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a", serve: true },
+    ];
     await node.tick();
     expect(queue.load().projects.b).toBeUndefined();
     await node.stop();

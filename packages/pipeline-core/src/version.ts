@@ -8,15 +8,14 @@ import { KodelError } from "./errors";
  * The stored formats of a run: the `v` of `state.json` and of the journal records. A run is read and
  * written in the format it started with (`formats/`); a new run starts in `RECORD_VERSION`.
  */
-export type RecordVersion = 1 | 2;
+export type RecordVersion = 3;
 
 /**
- * The format a new run starts in. Format 2 brought forks: `pauses[]` instead of `pause`, `forks`, a
- * fork attribution on visits. Format 1 is still read and written, by its own codec (AGENTS.md,
- * "Stored data and compatibility"). The seal, the served answers, proposals and `meta.json` have
- * their own versions.
+ * The format every run is in. Format 3 gave every journal record a globally unique id and the epoch of the host
+ * that wrote it, and names the run's project by uuid; formats 1 and 2 are not read (no compatibility before the
+ * first release). The seal, the served answers, proposals and `meta.json` have their own versions.
  */
-export const RECORD_VERSION: RecordVersion = 2;
+export const RECORD_VERSION: RecordVersion = 3;
 
 /** Used when no `version` is given anywhere: a frozen baseline, not "current". */
 export const BASELINE_VERSION = "1.0.0";

@@ -93,8 +93,9 @@ const node = (slug: string, status: string, attempt = 1) => ({
 
 function state(over: Partial<RunState> = {}): RunState {
   return {
-    v: 2,
+    v: 3,
     runId: "r_1",
+    epoch: 1,
     status: "running",
     startedAt: NOW - 90 * MIN,
     trail: ["plan", "plan-approval", "impl", "test", "impl", "test", "review", "final-approval"],
@@ -112,7 +113,15 @@ function state(over: Partial<RunState> = {}): RunState {
 }
 
 const rec = (event: string, minutesAgo: number, rest: Record<string, unknown> = {}) =>
-  ({ v: 2, seq: 1, ts: NOW - minutesAgo * MIN, event, ...rest }) as JournalRecord;
+  ({
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 1,
+    ts: NOW - minutesAgo * MIN,
+    event,
+    ...rest,
+  }) as JournalRecord;
 
 const JOURNAL: JournalRecord[] = [
   rec("node_entered", 80, { node: "plan", attempt: 1, rework: false }),

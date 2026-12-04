@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addProject, readRegistry } from "@kodel-ai/local";
+import { addProject, readProjectIdentity, readRegistry } from "@kodel-ai/local";
 import type { BasicConfigOptions } from "../src/init/basic";
 import {
   type AdminFs,
@@ -336,6 +336,7 @@ describe("add", () => {
       ok: true,
       project: {
         id: "new-app",
+        uuid: expect.any(String),
         state: "off",
         reason: "the node has not looked at it yet",
         serve: false,
@@ -350,7 +351,7 @@ describe("add", () => {
     expect(await readdir(join(empty, ".kodel"))).toEqual(["config.yaml"]);
     expect(() => git(empty, "rev-parse", "HEAD")).toThrow();
     expect((await readRegistry(base)).projects).toEqual([
-      { id: "new-app", path: empty, serve: false },
+      { id: "new-app", uuid: expect.any(String), path: empty, serve: false },
     ]);
   });
 
@@ -805,6 +806,8 @@ describe("settings", () => {
 
   test("task_scvh_settings_default_to_home_and_local_with_no_file", async () => {
     await registered();
+    // the registration wrote the project's identity there; a read writes nothing more
+    const before = await tree(base);
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({
       ok: true,
@@ -812,7 +815,27 @@ describe("settings", () => {
       adapters: ["local"],
     });
     expect(answer.ok && answer.tasks_folder).toContain(join(base, "checkouts"));
-    expect(await tree(base)).not.toContain("checkouts/");
+    expect(await tree(base)).toEqual(before);
+  });
+
+  test("ph1ids_v1_projects_carry_uuid_and_repositories", async () => {
+    const root = await registered();
+    const [entry] = (await readRegistry(base)).projects;
+    expect(entry?.uuid).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    // the settings under the state base hold the same uuid, the host's first epoch and the checkout as its one repository
+    const identity = await readProjectIdentity(root, { ...process.env, KODEL_STATE_DIR: base });
+    expect(identity).toMatchObject({
+      uuid: entry?.uuid,
+      epoch: 1,
+      repositories: [{ name: "app", primary: true }],
+    });
+    // the answers of the node that describe the project carry it
+    expect(await admin().serve("app", false)).toMatchObject({
+      ok: true,
+      project: { id: "app", uuid: entry?.uuid },
+    });
   });
 
   test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {
@@ -874,11 +897,13 @@ describe("settings", () => {
     await admin().setSettings("app", { tasks: { adapters: { local: { prefix: "APP" } } } });
     const text = await readFile(join(base, "projects", "app-k3f9a2x1", "settings.yaml"), "utf8");
     expect(text).toContain("prefix: APP");
-    expect(text).toContain("version: 1");
+    expect(text).toContain("version: 2");
   });
 
   test("task_scvh_settings_refuse_what_the_tracker_would_not_read_and_write_nothing", async () => {
     await registered();
+    // the registration wrote the project's identity; a refused change writes nothing more
+    const before = await tree(base);
     const a = admin();
     for (const patch of [
       { tasks: { adapter: "trello" } },
@@ -903,7 +928,7 @@ describe("settings", () => {
         answer: await a.setSettings("app", patch as never),
       }).toMatchObject({ patch, answer: { ok: false, status: 400, code: "bad_request" } });
     }
-    expect(await tree(base)).not.toContain("checkouts/");
+    expect(await tree(base)).toEqual(before);
   });
 
   test("task_scvh_settings_of_an_unknown_project_are_refused", async () => {
@@ -920,7 +945,7 @@ describe("settings", () => {
     const [folder] = await readdir(join(base, "checkouts"));
     await writeFile(
       join(base, "checkouts", folder ?? "", "settings.yaml"),
-      "version: 1\ntasks:\n  enabled: true\n",
+      "version: 2\ntasks:\n  enabled: true\n",
     );
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });

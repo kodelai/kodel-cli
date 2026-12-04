@@ -2,16 +2,18 @@
  * The registry of the node (`kodel daemon`): `<state base>/projects.yaml`, the projects one node
  * serves (TASK-JEGN). A user-written file with a `version`: a person may edit it, so it is read
  * strictly and every refusal names the key. `kodel project add|rm|serve` rewrite it; comments are not
- * kept.
+ * kept. Version 3 gave every project its `uuid` (the one of its settings, `project.ts`); a file of an older
+ * version is not read.
  */
 import { stringify } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
 import { MANAGER_MODEL_ID } from "../model-id";
+import { UUID_PATTERN } from "../project";
 
-/** The newest version this build reads; a file without a `manager:` block stays at 1 (no build refuses it). */
-export const REGISTRY_VERSION = 2;
-export const REGISTRY_VERSIONS = [1, 2] as const;
+/** The one version this build reads and writes. */
+export const REGISTRY_VERSION = 3;
+export const REGISTRY_VERSIONS = [3] as const;
 /** What a node of this build tells its record it reads (`registry` of the node record). */
 export const REGISTRY_READ_VERSION = REGISTRY_VERSION;
 
@@ -43,6 +45,8 @@ const entrySchema = z
         PROJECT_ID_PATTERN,
         "must be lowercase letters, digits and -, at most 40, not starting with -",
       ),
+    /** The project's global id, the same as in its settings; never derived from the path or the id. */
+    uuid: z.string().regex(UUID_PATTERN, "must be a lowercase uuid"),
     path: z.string().min(1).refine(isAbsolutePath, "must be an absolute path"),
     serve: z.boolean().optional(),
     /**
@@ -79,7 +83,10 @@ const registrySchema = z
   .strict();
 
 export interface RegistryEntry {
+  /** The short handle the person and the URLs use; unique on this node. */
   id: string;
+  /** The project's global id (its settings hold the same one). */
+  uuid: string;
   /** The canonical path of the checkout (`canonicalRoot`). */
   path: string;
   /** Whether the node starts its tasks on its own; `false` when absent. */
@@ -89,7 +96,7 @@ export interface RegistryEntry {
 }
 
 export interface Registry {
-  /** The version as the file said it; a write never raises it. A new file is version 1. */
+  /** The version as the file said it. */
   version: number;
   projects: RegistryEntry[];
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
@@ -102,18 +109,14 @@ export interface Registry {
   managerRaw?: unknown;
 }
 
-export const emptyRegistry = (): Registry => ({ version: 1, projects: [] });
+export const emptyRegistry = (): Registry => ({ version: REGISTRY_VERSION, projects: [] });
 
 /** The agents the node's executor runs at work at once: the registry's `executor.max_agents`, else the default. */
 export const maxAgentsOf = (registry: Pick<Registry, "executor">): number =>
   registry.executor?.max_agents ?? DEFAULT_MAX_AGENTS;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
-const managerBlock = (
-  raw: unknown,
-  version: number,
-): { manager: ManagerConfig } | { problem: string } => {
-  if (version < 2) return { problem: 'manager: needs "version: 2" in projects.yaml' };
+const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
   const parsed = managerSchema.safeParse(raw);
   if (parsed.success) return { manager: { engines: parsed.data.engines } };
   const first = parsed.error.issues[0];
@@ -142,14 +145,19 @@ export function parseRegistry(raw: unknown): Registry {
   if (raw === null || raw === undefined) return emptyRegistry();
   if (typeof raw !== "object" || Array.isArray(raw)) throw invalid("not a mapping");
   const version = (raw as { version?: unknown }).version;
-  if (version === undefined) throw invalid(`version: missing; add "version: 1"`);
+  if (version === undefined) throw invalid(`version: missing; add "version: ${REGISTRY_VERSION}"`);
   if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
     throw invalid(
-      `version: ${JSON.stringify(version)} is not a version; write "version: 1" (or 2 with a manager: block)`,
+      `version: ${JSON.stringify(version)} is not a version; write "version: ${REGISTRY_VERSION}"`,
     );
   }
   if (version > REGISTRY_VERSION) {
     throw invalid(`version ${version}: written by a newer kodel, upgrade kodel`);
+  }
+  if (version < REGISTRY_VERSION) {
+    throw invalid(
+      `version ${version}: this kodel reads version ${REGISTRY_VERSION} only (every project has a uuid); remove the file and register the projects again with kodel project add`,
+    );
   }
   const parsed = registrySchema.safeParse(raw);
   if (!parsed.success) {
@@ -164,14 +172,23 @@ export function parseRegistry(raw: unknown): Registry {
   const projects = parsed.data.projects.map(
     (entry): RegistryEntry => ({
       id: entry.id,
+      uuid: entry.uuid,
       path: entry.path,
       serve: entry.serve ?? false,
       ...(entry.serve_on_at === undefined ? {} : { serve_on_at: entry.serve_on_at }),
     }),
   );
   const ids = new Map<string, number>();
+  const uuids = new Map<string, number>();
   const paths = new Map<string, number>();
   projects.forEach((entry, index) => {
+    const uuid = uuids.get(entry.uuid);
+    if (uuid !== undefined) {
+      throw invalid(
+        `projects[${index}].uuid: "${entry.uuid}" is already the uuid of projects[${uuid}]`,
+      );
+    }
+    uuids.set(entry.uuid, index);
     const id = ids.get(entry.id);
     if (id !== undefined) {
       throw invalid(`projects[${index}].id: "${entry.id}" is already the id of projects[${id}]`);
@@ -194,7 +211,7 @@ export function parseRegistry(raw: unknown): Registry {
   };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
-    const block = managerBlock(parsed.data.manager, version);
+    const block = managerBlock(parsed.data.manager);
     if ("manager" in block) registry.manager = block.manager;
     else registry.managerProblem = block.problem;
   }
@@ -234,11 +251,12 @@ export function registryText(registry: Registry): string {
       entry.serve
         ? {
             id: entry.id,
+            uuid: entry.uuid,
             path: entry.path,
             serve: true,
             ...(entry.serve_on_at === undefined ? {} : { serve_on_at: entry.serve_on_at }),
           }
-        : { id: entry.id, path: entry.path },
+        : { id: entry.id, uuid: entry.uuid, path: entry.path },
     ),
   });
 }

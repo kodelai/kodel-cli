@@ -2620,9 +2620,33 @@ describe("t47 the id of a worker's conversation", () => {
     // From the records to the daemon's rule, through every layer between: the decision table of the session
     // records, `kodel agent ls --json` and its reader, the worker status and the view the daemon reads.
     const journal = [
-      { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 4_000, event: "gate_waiting", node: "g" },
-      { v: 2, seq: 3, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 4_000,
+        event: "gate_waiting",
+        node: "g",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 3,
+        ts: 5_000,
+        event: "gate_decided",
+        node: "g",
+        decision: "approved",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const waiting = journal.slice(0, 2);
     const run = (records: typeof journal, waitsForPerson = false) => ({
@@ -2785,9 +2809,33 @@ describe("t47 the id of a worker's conversation", () => {
     if (!none) throw new Error("no status");
     expect(none.sessionId).toBeUndefined();
     const journal = [
-      { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 4_000, event: "gate_waiting", node: "g" },
-      { v: 2, seq: 3, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 4_000,
+        event: "gate_waiting",
+        node: "g",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 3,
+        ts: 5_000,
+        event: "gate_decided",
+        node: "g",
+        decision: "approved",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const verdict = resumeVerdict(
       { runId: RUN, status: "running", waitsForPerson: false, marks: decisionOf(journal) },
@@ -2801,7 +2849,7 @@ describe("t47 the id of a worker's conversation", () => {
     // A `claude -p` worker record as a build before T-47 wrote it (no `agent.json`), exited at its gate.
     const fixture = join(
       import.meta.dir,
-      "../../../fixtures/session-formats/v1/worker-print-before-t47",
+      "../../../fixtures/session-formats/v2/worker-print-before-t47",
     );
     expect(readdirSync(fixture).sort()).toEqual(["session.json", "status.json"]);
     const stateBase = mkdtempSync(join(tmpdir(), "kodel-worker-old-"));
@@ -2842,8 +2890,23 @@ describe("t47 the id of a worker's conversation", () => {
     if (!status) throw new Error("no status");
     // Decided after the update: resumed, once, with that id.
     const journal = [
-      { v: 2, seq: 1, ts: 1_700_000_001_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 1_700_000_050_000, event: "gate_waiting", node: "g" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_700_000_001_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 1_700_000_050_000,
+        event: "gate_waiting",
+        node: "g",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const view = serveWorkerOf(status);
     const run = (records: typeof journal, waitsForPerson: boolean) => ({
@@ -2860,7 +2923,9 @@ describe("t47 the id of a worker's conversation", () => {
     const decided = [
       ...journal,
       {
-        v: 2,
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
         seq: 3,
         ts: 1_700_000_900_000,
         event: "gate_decided",

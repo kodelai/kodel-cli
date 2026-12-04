@@ -187,7 +187,8 @@ const CAPABILITIES: SdkCapabilities = sdkCapabilities({ interrupt: true });
 
 export const started = (seq: number): SessionEvent =>
   ({
-    v: 1,
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
     seq,
     ts: 1_795_000_000_000 + seq,
     type: "session.started",

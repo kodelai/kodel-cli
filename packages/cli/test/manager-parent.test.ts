@@ -79,7 +79,7 @@ describe("jegn the parent link of an agent a manager started (stage 4)", () => {
 
 describe("w6wy the sessions a manager opened by hand", () => {
   const ev = (seq: number, body: Record<string, unknown>): SessionEvent =>
-    ({ v: 1, seq, ts: seq, ...body }) as SessionEvent;
+    ({ v: 2, id: "00000000-0000-7000-8000-000000000000", seq, ts: seq, ...body }) as SessionEvent;
 
   test("w6wy_child_sessions_are_the_kx_records_whose_parent_is_in_the_conversation", () => {
     const running = { state: "running" as const };

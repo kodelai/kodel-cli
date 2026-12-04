@@ -1,7 +1,6 @@
 /**
  * A project whose runs stand in the states a reader must leave alone (decision 5M9D): engine work whose
- * owner is dead, a gate, a pause, an open change of the pipeline, a fork with a claim, an open run of
- * format 1, and a run that finished for a task the engine does not close. Made with the real host; the
+ * owner is dead, a gate, a pause, an open change of the pipeline, a fork with a claim, and a run that finished for a task the engine does not close. Made with the real host; the
  * tests of the manager's reads and of `kodel mcp --read-only` look at it and compare every byte.
  */
 import { execFileSync } from "node:child_process";
@@ -10,20 +9,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunTaskLink } from "@kodel-ai/pipeline-core";
 import { LocalPipelineHost } from "../../src";
-
-const FORMATS = resolve(
-  fileURLToPath(import.meta.url),
-  "..",
-  "..",
-  "..",
-  "..",
-  "..",
-  "fixtures",
-  "formats",
-);
-
-/** An open run of run-state format 1, at a gate (see `fixtures/formats/README.md`). */
-export const V1_GATE = "r_0mvxulus6_0m28";
 
 const GATE = [
   "name: gated",
@@ -124,7 +109,6 @@ export interface States {
     change: string;
     fork: string;
     orphan: string;
-    v1: string;
     tasked: string;
   };
   /** The hash of the proposed change of the `change` run. */
@@ -228,16 +212,6 @@ export async function makeStates(tmp: string): Promise<States> {
   must((await tasked.state()).status === "completed", "tasked");
   await writer.settle(5_000);
 
-  const v1Dir = join(root, ".kodel", "runs", V1_GATE);
-  await cp(join(FORMATS, "v1-open", V1_GATE), v1Dir, { recursive: true });
-  for (const file of ["state.json", "meta.json"]) {
-    const path = join(v1Dir, file);
-    const value = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
-    if (typeof value.workdir === "string") {
-      await writeFile(path, `${JSON.stringify({ ...value, workdir: root }, null, 2)}\n`);
-    }
-  }
-
   return {
     root,
     integrityDir,
@@ -247,7 +221,6 @@ export async function makeStates(tmp: string): Promise<States> {
       change: changed.runId,
       fork: fork.runId,
       orphan: orphan.runId,
-      v1: V1_GATE,
       tasked: tasked.runId,
     },
     changeHash,

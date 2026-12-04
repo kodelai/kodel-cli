@@ -15,7 +15,7 @@ export async function writeTaskSettings(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   await writeProjectSettings(await projectHome(root, env), {
-    version: 1,
+    version: 2,
     agents: { ...DEFAULT_AGENT_LIMITS },
     tasks: {
       store: tasks.store ?? "project",

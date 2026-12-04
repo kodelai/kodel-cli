@@ -75,7 +75,7 @@ describe("t45 the notes about attachments", () => {
     expect(section).toContain("An older build of format 2 lacks the protection");
     expect(section).toContain("approves a gate without comparing them");
     expect(section).toContain("`UNSUPPORTED_FORMAT_FEATURE`");
-    expect(section).toContain("fixtures/formats/v2-attachment/");
+    expect(section).toContain("fixtures/formats/v3-attachment/");
     // the notes on the history and on the patches point at the same place
     expect(read("docs/history.md")).toContain("docs/attachments.md");
     expect(read("docs/changes.md")).toContain("docs/attachments.md");

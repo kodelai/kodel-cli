@@ -11,7 +11,12 @@ import type { RunMeta } from "../src/store";
 
 const meta = (runId: string): RunMeta => ({ runId }) as RunMeta;
 const state = (status: string, taskKey?: string): RunState =>
-  ({ status, ...(taskKey === undefined ? {} : { taskKey }), v: 2 }) as unknown as RunState;
+  ({
+    status,
+    ...(taskKey === undefined ? {} : { taskKey }),
+    v: 3,
+    epoch: 1,
+  }) as unknown as RunState;
 
 function gatherer(summaries: RunSummary[], foreign: string[] = []) {
   const reads: string[] = [];

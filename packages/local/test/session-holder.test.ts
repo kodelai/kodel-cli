@@ -12,7 +12,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const base = (over: Record<string, unknown> = {}) => ({
-  v: 1,
+  v: 2,
   dir,
   argv: ["sh", "-c", "exit 0"],
   cwd: dir,
@@ -30,7 +30,7 @@ const run = async (over: Record<string, unknown> = {}) => {
 
 describe("holder, run directly", () => {
   test("tA_input_version_mismatch_refused", async () => {
-    const { code, lines } = await run({ v: 2 });
+    const { code, lines } = await run({ v: 3 });
     expect(code).toBe(1);
     expect(lines[0]).toContain("version");
     expect(existsSync(join(dir, "status.json"))).toBe(false);

@@ -510,7 +510,7 @@ describe("the docs of the sessions a person starts by hand (the Worker mode)", (
       "`worker.json`",
       "`sdk.person_first: true`",
       "the `v` stays 1",
-      "`fixtures/session-formats/v1/worker.json`",
+      "`fixtures/session-formats/v2/worker.json`",
       "this build's `prune` keeps the record while the folder is there",
     ]) {
       expect(formats, words).toContain(flat(words));

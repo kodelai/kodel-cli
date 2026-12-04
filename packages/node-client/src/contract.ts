@@ -569,9 +569,23 @@ export type StopResultView =
 
 // ── the node (TASK-JEGN) ────────────────────────────────────────────────────────
 
+/** A repository of a project: its short name, where it is cloned from, its default branch, and whether it holds `.kodel/`. */
+export interface RepositoryView {
+  name: string;
+  /** Absent for a checkout with no `origin` yet. */
+  clone_url?: string;
+  default_branch: string;
+  primary: boolean;
+}
+
 /** A registered project as the node shows it (`/v1/projects`). */
 export interface ProjectView {
+  /** The short handle of the project on this node, the one in the URLs. */
   id: string;
+  /** The project's global id; absent only where the node does not know it (a demo). */
+  uuid?: string;
+  /** Its repositories (one today), once the node has opened it. */
+  repositories?: RepositoryView[];
   state: "active" | "idle" | "off" | "error" | "missing";
   reason?: string;
   serve?: boolean;

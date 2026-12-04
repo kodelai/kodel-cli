@@ -513,6 +513,8 @@ export function projectViews(source: NodeWebSource) {
     const clean = (text: string) => redactText(own ? own(text) : text);
     return {
       id: p.id,
+      ...(p.uuid === undefined ? {} : { uuid: p.uuid }),
+      ...(p.repositories === undefined ? {} : { repositories: p.repositories }),
       state: p.state,
       ...(p.reason === undefined ? {} : { reason: clean(p.reason) }),
       ...(p.serve === undefined ? {} : { serve: p.serve }),

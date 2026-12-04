@@ -288,17 +288,18 @@ describe("pipes adapter, real processes", () => {
       ensurePrivateDir(adapter.place.runDir);
       ensurePrivateDir(adapter.place.dir);
       publishSession(join(adapter.place.dir, id), {
-        v: 1,
+        v: 2,
         id,
         mode: "pipes",
         spec: { cwd: root, envNames: [] },
         started: Date.now(),
         root,
+        epoch: 1,
       });
       replaceRecord(
         join(adapter.place.dir, id, "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           state: "running",
           by: "holder",
           holder: { pid: process.pid },
@@ -318,18 +319,19 @@ describe("pipes adapter, real processes", () => {
     ensurePrivateDir(adapter.place.runDir);
     ensurePrivateDir(adapter.place.dir);
     publishSession(join(adapter.place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started: Date.now(),
       root,
+      epoch: 1,
     });
     const real = processIdentity(process.pid);
     replaceRecord(
       join(adapter.place.dir, id, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: {
@@ -434,12 +436,13 @@ describe("pipes adapter, real processes", () => {
     ensurePrivateDir(adapter.place.runDir);
     ensurePrivateDir(adapter.place.dir);
     publishSession(join(adapter.place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started: Date.now() - 60_000,
       root,
+      epoch: 1,
       machine: "another-machine-entirely",
     });
     await expect(adapter.remove(id)).rejects.toMatchObject({ code: "IDENTITY_UNKNOWN" });
@@ -458,13 +461,14 @@ describe("pipes adapter, real processes", () => {
     ensurePrivateDir(adapter.place.dir);
     const id = "a_000000000_0006";
     publishSession(join(adapter.place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       name: "odd",
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started: Date.now(),
       root,
+      epoch: 1,
     });
     writeFileSync(join(adapter.place.dir, id, "status.json"), "{ broken");
     const rows = await adapter.list();
@@ -486,17 +490,18 @@ describe("pipes adapter, real processes", () => {
         ensurePrivateDir(adapter.place.runDir);
         ensurePrivateDir(adapter.place.dir);
         publishSession(join(adapter.place.dir, id), {
-          v: 1,
+          v: 2,
           id,
           mode: "pipes",
           spec: { cwd: root, envNames: [] },
           started: Date.now(),
           root,
+          epoch: 1,
         });
         const statusFile = join(adapter.place.dir, id, "status.json");
         const holder = { pid: process.pid, identity: processIdentity(process.pid) };
         const starting = {
-          v: 1,
+          v: 2,
           state: "starting",
           by: "holder",
           holder,
@@ -532,12 +537,13 @@ describe("pipes adapter, real processes", () => {
     ensurePrivateDir(adapter.place.runDir);
     ensurePrivateDir(adapter.place.dir);
     publishSession(join(adapter.place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started: Date.now(),
       root,
+      epoch: 1,
     });
     await expect(adapter.stop(id)).rejects.toMatchObject({ code: "NOT_RUNNING" });
   }, 15_000);
@@ -562,7 +568,7 @@ describe("pipes adapter, real processes", () => {
       replaceRecord(
         join(adapter.place.dir, alive, "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           state: "running",
           by: "holder",
           holder: { pid: 2 ** 22 + 99 },
@@ -612,12 +618,13 @@ describe("pipes adapter, real processes", () => {
     ensurePrivateDir(slow.place.runDir);
     ensurePrivateDir(slow.place.dir);
     publishSession(join(slow.place.dir, id), {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started: Date.now() - 1_000,
       root,
+      epoch: 1,
     });
     const a = await slow.status(id);
     const b = await slow.status(id);
@@ -651,7 +658,7 @@ describe("the agent record", () => {
     const written = readFileSync(agentFile(id), "utf8");
     expect(atPublish).toBe(written);
     expect(JSON.parse(written)).toEqual({
-      v: 1,
+      v: 2,
       engine: "claude",
       session: CONVERSATION,
       source: "chosen",
@@ -677,7 +684,7 @@ describe("the agent record", () => {
     expect(JSON.parse(readFileSync(agentFile(next.id), "utf8"))).toMatchObject({ resumes: id });
     const bare = await watching.start(sh("exit 0", { agent: { engine: "claude" } }));
     expect(JSON.parse(readFileSync(agentFile(bare.id), "utf8"))).toEqual({
-      v: 1,
+      v: 2,
       engine: "claude",
     });
     // a session that runs no agent has no such file
@@ -723,7 +730,7 @@ describe("the agent record", () => {
     // A record of a newer format is "upgrade kodel", wherever in the folder it is.
     const again = await adapter.start(sh("exit 0", { agent: { engine: "claude" } }));
     await adapter.wait(again.id, { timeoutMs: 15_000 });
-    writeFileSync(agentFile(again.id), JSON.stringify({ v: 2, engine: "claude" }));
+    writeFileSync(agentFile(again.id), JSON.stringify({ v: 3, engine: "claude" }));
     await expect(adapter.status(again.id)).rejects.toMatchObject({ code: "NEWER_FORMAT" });
     // One that cannot be read changes no status: the session is listed without an agent.
     writeFileSync(agentFile(again.id), "{ not json");
@@ -829,18 +836,19 @@ describe("a holder that went away: the child's process group", () => {
     ensurePrivateDir(adapter.place.dir);
     const dir = join(adapter.place.dir, id);
     publishSession(dir, {
-      v: 1,
+      v: 2,
       id,
       mode: "pty",
       spec: { cwd: root, envNames: [] },
       started: STARTED,
       root,
+      epoch: 1,
       ...session,
     } as Parameters<typeof publishSession>[1]);
     replaceRecord(
       join(dir, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: { pid: HOLDER },
@@ -1030,7 +1038,7 @@ describe("a holder that went away: the child's process group", () => {
       expect(table.signals).toEqual([]);
       // Who asked is recorded (the daemon never resumes what a person stopped); nothing else is.
       expect(JSON.parse(readFileSync(join(dir, "stop.json"), "utf8"))).toMatchObject({
-        v: 1,
+        v: 2,
         by: by === "person" ? "stop" : "finish",
       });
       expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).state).toBe("running");
@@ -1296,9 +1304,10 @@ describe("who asked for a stop", () => {
     mkdirSync(dir);
     writeStop(dir, "person", 1, undefined, "manager");
     expect(JSON.parse(readFileSync(join(dir, "stop.json"), "utf8"))).toEqual({
-      v: 1,
+      v: 2,
       by: "stop",
       at: 1,
+      epoch: 1,
       via: "manager",
     });
     // every reader takes it as the person's
@@ -1331,18 +1340,20 @@ describe("who asked for a stop", () => {
     // a second finish changes nothing, a person's stop replaces it, and nothing replaces the person's
     writeStop(dir, "finish", 2);
     expect(JSON.parse(readFileSync(join(dir, "stop.json"), "utf8"))).toEqual({
-      v: 1,
+      v: 2,
       by: "finish",
       at: 1,
+      epoch: 1,
     });
     writeStop(dir, "person", 3);
     expect(readStop(dir)).toBe("person");
     writeStop(dir, "finish", 4);
     writeStop(dir, "person", 5);
     expect(JSON.parse(readFileSync(join(dir, "stop.json"), "utf8"))).toEqual({
-      v: 1,
+      v: 2,
       by: "stop",
       at: 3,
+      epoch: 1,
     });
     // A record that cannot be read is not "nobody asked": a finish leaves it, a person's stop repairs it.
     writeFileSync(join(dir, "stop.json"), "{}");
@@ -1353,7 +1364,7 @@ describe("who asked for a stop", () => {
     expect(readStop(dir)).toBe("person");
     // A record of a build from before the askers were told apart, or with a `by` this build does not know.
     for (const by of ["stop", "somebody"]) {
-      writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 1, by, at: 1 }));
+      writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 2, by, at: 1, epoch: 1 }));
       expect(readStop(dir), by).toBe("person");
     }
   });
@@ -1539,7 +1550,7 @@ describe("a resumed session takes the name of the one it continues", () => {
     replaceRecord(
       join(dir, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: { pid: gone + 1 },

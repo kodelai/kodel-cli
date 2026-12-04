@@ -106,7 +106,8 @@ class Fake {
       this.rows.set(id, row);
       const say = (type: string, extra: Record<string, unknown>) => {
         row.feed.push({
-          v: 1,
+          v: 2,
+          id: "00000000-0000-7000-8000-000000000000",
           seq: row.feed.length + 1,
           ts: 1_000 + this.n * 10 + row.feed.length,
           type,
@@ -282,7 +283,8 @@ describe("jegn manager conversations (stage 4)", () => {
     // the next continuation keeps what the feed said last, when nobody chose anew
     const second = fake.rows.get([...fake.rows.keys()].at(-1) as string) as Row;
     second.feed.push({
-      v: 1,
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
       seq: 99,
       ts: 1,
       type: "session.model",

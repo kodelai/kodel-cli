@@ -132,7 +132,7 @@ describe("fhxb an opencode sdk session in a real holder", () => {
       // kodel's id, written once by the starter, as for claude.
       const dir = sessionDirOf(w.adapter.place, started.id);
       expect(JSON.parse(readFileSync(join(dir, "agent.json"), "utf8"))).toEqual({
-        v: 1,
+        v: 2,
         engine: "opencode",
         session: ID,
         source: "chosen",

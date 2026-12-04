@@ -106,12 +106,12 @@ describe("t40 forks on the host", () => {
     expect(state.nodes.merge?.lastFailures?.[0]?.reason).toContain("[REDACTED");
     expect(state.forks?.f1?.arrived.b?.failure?.reason).toContain("[REDACTED");
 
-    // the state and every journal record carry run-state format 2; meta keeps its own version
+    // the state and every journal record carry run-state format 3; meta keeps its own version
     expect(state.v).toBe(RECORD_VERSION);
     expect(journal.every((r) => r.v === RECORD_VERSION)).toBe(true);
     const meta = JSON.parse(await readFile(join(runDir(run.runId), "meta.json"), "utf8"));
     expect(meta.v).toBe(META_VERSION);
-    expect(RECORD_VERSION).toBe(2);
+    expect(RECORD_VERSION).toBe(3);
   });
 
   test("t40_journal_and_state_carry_v2_other_records_keep_theirs", async () => {
@@ -123,7 +123,7 @@ describe("t40 forks on the host", () => {
     await run.waitForRest(10_000);
     expect((await run.state()).status).toBe("completed");
     const state = JSON.parse(await readFile(join(runDir(run.runId), "state.json"), "utf8"));
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     const journal = (await readFile(join(runDir(run.runId), "journal.jsonl"), "utf8"))
       .trimEnd()
       .split("\n")
@@ -135,7 +135,7 @@ describe("t40 forks on the host", () => {
             engine?: { record_version: number; meta_version: number };
           },
       );
-    expect(journal.every((r) => r.v === 2)).toBe(true);
+    expect(journal.every((r) => r.v === 3)).toBe(true);
     // the seal and the meta file are their own formats, unchanged by the break
     const seal = JSON.parse(await readFile(join(runDir(run.runId), "seal.json"), "utf8"));
     expect(seal.v).toBe(1);
@@ -410,7 +410,7 @@ describe("t40 claims on the host", () => {
     expect(took.step).toMatchObject({ slug: "a", attempt: 1, prompt: "do a" });
     const state = await run.state();
     expect(state.nodes.a?.claim).toMatchObject({
-      token: hashSource(took.claim_token),
+      tokenHash: hashSource(took.claim_token),
       by: `w-${hashSource(took.claim_token).slice(0, 8)}`,
     });
     // the token itself is written nowhere: not in the state, the journal or any other file of the run

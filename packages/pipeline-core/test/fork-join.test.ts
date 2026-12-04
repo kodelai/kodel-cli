@@ -2099,11 +2099,11 @@ describe("t40 pauses", () => {
     expect(h.state).not.toHaveProperty("pause");
   });
 
-  test("t40_state_is_written_as_v2", () => {
+  test("t40_state_is_written_as_v3", () => {
     const h = host(fork);
     h.send(START);
-    expect(h.state.v).toBe(2);
-    expect(h.journal.every((r) => r.v === 2)).toBe(true);
+    expect(h.state.v).toBe(3);
+    expect(h.journal.every((r) => r.v === 3)).toBe(true);
   });
 });
 
@@ -2114,7 +2114,9 @@ describe("t40 journal", () => {
     const h = openFork();
     const record = h.journal.find((r) => r.event === "fork_started");
     expect(record).toEqual({
-      v: 2,
+      v: 3,
+      id: expect.any(String),
+      epoch: 1,
       seq: expect.any(Number),
       ts: 0,
       event: "fork_started",
@@ -2139,7 +2141,7 @@ describe("t40 journal", () => {
       .sort((x, y) => String(x.branch).localeCompare(String(y.branch)));
     expect(settled).toHaveLength(2);
     expect(settled[0]).toMatchObject({
-      v: 2,
+      v: 3,
       fork: "f1",
       branch: "a",
       node: "a-test",
@@ -2164,7 +2166,9 @@ describe("t40 journal", () => {
     h.release("a");
     h.release("b");
     expect(h.journal.find((r) => r.event === "join_reached")).toEqual({
-      v: 2,
+      v: 3,
+      id: expect.any(String),
+      epoch: 1,
       seq: expect.any(Number),
       ts: 0,
       event: "join_reached",
@@ -2875,7 +2879,17 @@ describe("t40 random schedules", () => {
     // a join_reached without the feedbacks of its failed branches
     const journal: JournalRecord[] = [
       ...h.journal,
-      { v: 2, seq: 99, ts: 0, event: "join_reached", fork: "f1", join: "merge", failed: ["b"] },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 99,
+        ts: 0,
+        event: "join_reached",
+        fork: "f1",
+        join: "merge",
+        failed: ["b"],
+      },
     ];
     expect(() => forkInvariants(fork, h.state, journal, 0)).toThrow();
     // a run that ended because a node was entered twice
@@ -2887,7 +2901,9 @@ describe("t40 random schedules", () => {
     const collided: JournalRecord[] = [
       ...h.journal,
       {
-        v: 2,
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
         seq: 99,
         ts: 0,
         event: "run_finished",

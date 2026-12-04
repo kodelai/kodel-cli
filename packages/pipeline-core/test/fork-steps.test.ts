@@ -408,7 +408,7 @@ describe("t40 steps: what is handed out", () => {
     must(h.send(complete("a", 1, "w1")));
     expect(nodeOf(h.next(capped)).slug).toBe("b");
     must(h.send(take("w2", "b")));
-    expect(h.state.nodes.b?.claim?.token).toBe("w2");
+    expect(h.state.nodes.b?.claim?.tokenHash).toBe("w2");
     expect(runningOf(h.next(capped)).queued).toBe(1);
   });
 
@@ -434,7 +434,7 @@ describe("t40 steps: what is handed out", () => {
     // a third step is still held back by the cap
     expect(must(h.send(take("c"))).noop).toBe(true);
     const saved = JSON.parse(JSON.stringify(h.state)) as RunState;
-    expect(saved.nodes.b?.claim?.token).toBe("T");
+    expect(saved.nodes.b?.claim?.tokenHash).toBe("T");
     expect(
       h.journal.filter((r) => r.event === "step_claimed" && r.renewed).map((r) => r.node),
     ).toEqual(["b", "a"]);
@@ -608,7 +608,7 @@ describe("t40 claims", () => {
     const h = openFork();
     must(h.send(claim("a", "0123456789abcdef0123456789abcdef")));
     expect(h.state.nodes.a?.claim).toEqual({
-      token: "0123456789abcdef0123456789abcdef",
+      tokenHash: "0123456789abcdef0123456789abcdef",
       at: h.now,
       until: h.now + DEFAULT_CLAIM_TTL_S * 1000,
       by: "w-01234567",
@@ -622,8 +622,8 @@ describe("t40 claims", () => {
     // another hash on a live claim: the state stays, and the decision says it was a no-op
     const second = must(h.send(claim("a", "second")));
     expect(second.noop).toBe(true);
-    expect(liveClaim(second.state.nodes.a, h.now)?.token).toBe("first");
-    expect(h.state.nodes.a?.claim?.token).toBe("first");
+    expect(liveClaim(second.state.nodes.a, h.now)?.tokenHash).toBe("first");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("first");
   });
 
   test("t40_take_step_same_token_is_idempotent", () => {
@@ -632,7 +632,7 @@ describe("t40 claims", () => {
     h.advance(10_000);
     const again = must(h.send(claim("a", "mine")));
     expect(again.noop).toBeUndefined();
-    expect(h.state.nodes.a?.claim).toMatchObject({ token: "mine", at: h.now });
+    expect(h.state.nodes.a?.claim).toMatchObject({ tokenHash: "mine", at: h.now });
     expect(h.journal.filter((r) => r.event === "step_claimed").map((r) => r.renewed)).toEqual([
       undefined,
       true,
@@ -648,7 +648,7 @@ describe("t40 claims", () => {
     expect(liveClaim(h.state.nodes.a, h.now)).toBeUndefined();
     const taken = must(h.send(claim("a", "new")));
     expect(taken.noop).toBeUndefined();
-    expect(h.state.nodes.a?.claim?.token).toBe("new");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("new");
     // the answers follow the clock too
     const stepA = (options: NextStepOptions) =>
       nodeOf(h.next(options)).steps?.find((s) => s.slug === "a");
@@ -666,7 +666,7 @@ describe("t40 claims", () => {
       must(h.send(claim("a", "mine", 60_000)));
       expect(must(h.send(claim("a", "other", 60_000))).noop).toBe(true);
     }
-    expect(h.state.nodes.a?.claim?.token).toBe("mine");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("mine");
   });
 
   test("t40_claim_released_on_complete", () => {
@@ -714,7 +714,7 @@ describe("t40 claims", () => {
     }
     expect(h.journal.filter((r) => r.event === "step_claimed")).toHaveLength(MAX_LOGGED_CLAIMS);
     // the claim itself is kept past the cap
-    expect(h.state.nodes.a?.claim?.token).toBe("mine");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("mine");
     // conflicts have their own cap: a long loop of a join's rework crossed by a stranger
     const loop = host(FORK, (e) =>
       e.type === "run_check" && e.node === "merge"
@@ -772,7 +772,9 @@ describe("t40 claims", () => {
     must(h.send(complete("a", 1)));
     const record = h.journal.find((r) => r.event === "step_claim_conflict");
     expect(record).toEqual({
-      v: 2,
+      v: 3,
+      id: expect.any(String),
+      epoch: 1,
       seq: record?.seq as number,
       ts: h.now,
       event: "step_claim_conflict",
@@ -831,7 +833,7 @@ describe("t40 claims", () => {
       h.send({ type: "pipeline_accepted", from: "h", to: "h2", source: "proposal", before: FORK }),
     );
     expect(h.state.active.find((v) => v.node === "a")?.attempt).toBe(2);
-    expect(h.state.nodes.a?.claim?.token).toBe("mine");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("mine");
     // the old attempt's completion tells the worker what to do
     const error = refusal(h.send(complete("a", 1, "mine")));
     expect(error.code).toBe("ATTEMPT_MISMATCH");
@@ -879,12 +881,12 @@ describe("t40 claims", () => {
       maxParallel: 2,
     });
     must(h.send(take("w1")));
-    expect(h.state.nodes.a?.claim?.token).toBe("w1");
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("w1");
     const shown = nodeOf(h.next({ agents: { mode: "parallel", maxParallel: 2 } }));
     expect(shown.steps?.map((s) => s.slug)).toEqual(["b", "a"]);
     expect(shown.queued).toBe(1);
     must(h.send(take("w2")));
-    expect(h.state.nodes.b?.claim?.token).toBe("w2");
+    expect(h.state.nodes.b?.claim?.tokenHash).toBe("w2");
     const third = must(h.send(take("w3")));
     expect(third.noop).toBe(true);
     expect(h.state.nodes.c?.claim).toBeUndefined();
@@ -895,13 +897,13 @@ describe("t40 claims", () => {
     // once a step is handed in, the next free one can be taken
     must(h.send(complete("a", 1, "w1")));
     must(h.send(take("w3")));
-    expect(h.state.nodes.c?.claim?.token).toBe("w3");
+    expect(h.state.nodes.c?.claim?.tokenHash).toBe("w3");
     // without the cap (an engine without the config) a take is never held back
     const g = openFork(THREE);
     for (const token of ["w1", "w2", "w3"]) {
       must(g.send({ type: "step_claimed", token, ttlMs: 60_000 }));
     }
-    expect(g.state.nodes.c?.claim?.token).toBe("w3");
+    expect(g.state.nodes.c?.claim?.tokenHash).toBe("w3");
   });
 
   test("t40_claim_cleared_on_a_new_visit_of_the_node", () => {

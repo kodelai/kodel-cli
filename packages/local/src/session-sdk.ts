@@ -65,6 +65,7 @@ import { type AttachTimers, realAttachTimers } from "./attach-server";
 import { KILL_GRACE_MS } from "./command";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
+import { newUuid } from "./project-identity";
 import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
 import type { HolderInput } from "./session-holder";
 import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
@@ -88,10 +89,10 @@ import { resolveBase } from "./storage-paths";
 
 // ── the trait ───────────────────────────────────────────────────────────────
 
-type Bare<E> = E extends unknown ? Omit<E, "v" | "seq" | "ts" | "turn"> : never;
+type Bare<E> = E extends unknown ? Omit<E, "v" | "id" | "seq" | "ts" | "turn"> : never;
 
 /**
- * What an engine adapter says, normalized: an event without `v`, `seq`, `ts` and `turn` (the holder numbers them)
+ * What an engine adapter says, normalized: an event without `v`, `id`, `seq`, `ts` and `turn` (the holder numbers them)
  * and without the events only the holder makes (`session.started`, `session.status`, `turn.started`,
  * `log.truncated`, `native`). `permission.denied` here is the engine's own refusal (`by: "engine"`).
  */
@@ -711,7 +712,12 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     }
     if (feedBytes <= limit) return;
     const ts = now();
-    const capped = capEventsLog(feed.map((f) => f.line).join(""), { seq: seq + 1, ts }, limit);
+    const markerId = newUuid(ts);
+    const capped = capEventsLog(
+      feed.map((f) => f.line).join(""),
+      { id: markerId, seq: seq + 1, ts },
+      limit,
+    );
     if (capped === undefined) return;
     seq++;
     // One rename: a reader that holds the old file reads it to its end, then finds the new one.
@@ -725,6 +731,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     const keptLines = capped.text.split("\n").filter((l) => l !== "").length - 1;
     const markerEvent: SessionEvent = {
       v: SESSION_EVENT_VERSION,
+      id: markerId,
       seq,
       ts,
       type: "log.truncated",
@@ -764,7 +771,15 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (isTurnEvent(event.type)) lastOutputAt = event.ts;
     server.broadcast(event);
   };
-  const head = () => ({ v: SESSION_EVENT_VERSION as 1, seq: ++seq, ts: now() });
+  const head = () => {
+    const ts = now();
+    return { v: SESSION_EVENT_VERSION as 2, id: newUuid(ts), seq: ++seq, ts };
+  };
+  /** The head of an event that repeats a place in the feed (`seq`) without taking a new one. */
+  const headAt = (at: number) => {
+    const ts = now();
+    return { v: SESSION_EVENT_VERSION as 2, id: newUuid(ts), seq: at, ts };
+  };
   const done = (text: string) => redactCompleted(text, rules);
   const label = (text: string) => redactCompleted(text, rules, LABEL_BYTES).text;
 
@@ -979,11 +994,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         for (const piece of pieces(stream.released)) {
           open.push(
             stream.type === "message.delta"
-              ? { v: 1, seq, ts: now(), type: "message.delta", turn: stream.turn, text: piece }
+              ? { ...headAt(seq), type: "message.delta", turn: stream.turn, text: piece }
               : {
-                  v: 1,
-                  seq,
-                  ts: now(),
+                  ...headAt(seq),
                   type: "tool.output.delta",
                   turn: stream.turn,
                   tool: stream.tool ?? "",

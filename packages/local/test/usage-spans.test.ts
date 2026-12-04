@@ -3,7 +3,9 @@ import type { JournalRecord } from "@kodel-ai/pipeline-core";
 import { outsideSpans } from "../src";
 
 const rec = (seq: number, ts: number, event: string, node?: string): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: "00000000-0000-7000-8000-000000000000",
+  epoch: 1,
   seq,
   ts,
   event,

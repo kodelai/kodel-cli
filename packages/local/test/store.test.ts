@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compileRules, isRunId, type JournalRecord, type RunState } from "@kodel-ai/pipeline-core";
+import {
+  compileRules,
+  derivedRecordId,
+  isRunId,
+  type JournalRecord,
+  type RunState,
+} from "@kodel-ai/pipeline-core";
 import { FileStore, newRunId, type RunMeta } from "../src";
 
 let dir: string;
@@ -24,8 +30,9 @@ const meta = (runId: string, over: Partial<RunMeta> = {}): RunMeta => ({
 });
 
 const state = (over: Partial<RunState> = {}): RunState => ({
-  v: 2,
+  v: 3,
   runId: "r_000000001_aaaa",
+  epoch: 1,
   task: "add a limit",
   specHash: "h",
   status: "running",
@@ -40,7 +47,9 @@ const state = (over: Partial<RunState> = {}): RunState => ({
 });
 
 const record = (seq: number, extra: Record<string, unknown> = {}): JournalRecord => ({
-  v: 2,
+  v: 3,
+  id: derivedRecordId("r_000000001_aaaa", seq),
+  epoch: 1,
   seq,
   ts: seq * 10,
   event: "node_entered",

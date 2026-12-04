@@ -350,6 +350,11 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
+A project in `/v1/projects` (and in the answers of `POST /v1/projects` and of its `serve`) is
+`{id, uuid, repositories?, state, reason?, serve?, serving_since?, counts?}`: `id` is the short handle of this node, the
+one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
+repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
+
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
 agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each

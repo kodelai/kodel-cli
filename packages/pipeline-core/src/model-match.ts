@@ -126,7 +126,6 @@ export function modelMarks(input: ModelMarkInput): ModelMark[] {
       result: "not_observed",
       reason,
     });
-    if (state.v === 1) return not("unsupported");
     // A step a worker did is judged by its worker's own log, never by the pooled use of the session.
     const worker =
       workerModels.get(key(node, attempt)) ?? (claimed.has(key(node, attempt)) ? [] : undefined);

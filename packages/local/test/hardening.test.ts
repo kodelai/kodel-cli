@@ -1021,8 +1021,9 @@ describe("a write never follows a planted link", () => {
     await writeFile(victim, "keep me\n");
     await symlink(victim, join(runDir(id), "state.json.tmp-4242-2"));
     await store.writeState(id, {
-      v: 2,
+      v: 3,
       runId: id,
+      epoch: 1,
       task: "t",
       specHash: "h",
       status: "running",

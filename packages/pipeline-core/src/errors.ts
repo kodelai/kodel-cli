@@ -49,6 +49,8 @@ export const ERROR_CODES = [
   "UNKNOWN_WORKSPACE",
   "PATH_REFUSED",
   "FILE_NOT_FOUND",
+  "SECRET_IN_RECORD",
+  "STALE_EPOCH",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

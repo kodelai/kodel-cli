@@ -1,0 +1,10 @@
+{
+  "v": 2,
+  "by": "stop",
+  "at": 1700000000000,
+  "epoch": 1,
+  "identity": {
+    "method": "ps-lstart",
+    "value": "MASKED"
+  }
+}

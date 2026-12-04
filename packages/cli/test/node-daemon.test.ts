@@ -113,7 +113,15 @@ function world(entries: RegistryEntry[]) {
   };
 }
 
-const entry = (id: string, serve = true): RegistryEntry => ({ id, path: `/code/${id}`, serve });
+const entry = (id: string, serve = true): RegistryEntry => ({
+  id,
+  uuid: `00000000-0000-7000-8000-${id
+    .padStart(12, "0")
+    .slice(-12)
+    .replace(/[^0-9a-f]/g, "a")}`,
+  path: `/code/${id}`,
+  serve,
+});
 
 /** Lets the cycles started by a tick settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));

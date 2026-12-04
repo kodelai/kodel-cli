@@ -804,10 +804,6 @@ describe("5m9d a server that only reads", () => {
     // The run folders (state, journal, served/, snapshots), the proposals, the integrity records,
     // the session and serve records under the state base, the git refs, index and working tree.
     expect(await snapshotAll(tmp)).toEqual(before);
-    const v1 = JSON.parse(
-      readFileSync(join(states.root, ".kodel", "runs", states.runs.v1, "state.json"), "utf8"),
-    );
-    expect(v1.v).toBe(1);
   }, 240_000);
 });
 

@@ -583,7 +583,7 @@ describe("kodel serve on the local host (T-44)", () => {
       }),
     ).toEqual({ written: true });
     const notes = notesOf(await run.journal());
-    expect(notes.map((n) => [n.worker, n.id, n.reason])).toEqual([
+    expect(notes.map((n) => [n.worker, n.session_id, n.reason])).toEqual([
       [`kw-${runId}`, "a_1", "lost"],
       [`kw-${runId}-d7`, "a_2", "killed"],
     ]);
@@ -603,7 +603,7 @@ describe("kodel serve on the local host (T-44)", () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({
       worker: `kw-${runId}`,
-      id: w.launcher.of(runId)[0]?.id,
+      session_id: w.launcher.of(runId)[0]?.id,
       reason: "lost",
     });
   });
@@ -645,50 +645,6 @@ describe("kodel serve on the local host (T-44)", () => {
     await again.cycle();
     expect(notesOf(await w.journal(runId))).toHaveLength(1);
     expect(w.lines.filter((l) => l.startsWith("noted:"))).toHaveLength(1);
-  });
-
-  test("t44_format_1_dead_worker_is_logged_once", async () => {
-    await project({ serve: ["serve:", "  enabled: true"] });
-    const GATE = "r_0mvxulus6_0m28";
-    const runDir = join(storeRoot(), "runs", GATE);
-    await cp(
-      join(import.meta.dir, "..", "..", "..", "fixtures", "formats", "v1-open", GATE),
-      runDir,
-      {
-        recursive: true,
-      },
-    );
-    for (const file of ["state.json", "meta.json"]) {
-      const path = join(runDir, file);
-      const value = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
-      if (file === "state.json" || typeof value.workdir === "string") {
-        await writeFile(path, `${JSON.stringify({ ...value, workdir: dir }, null, 2)}\n`);
-      }
-    }
-    const w = await world();
-    const before = (await w.journal(GATE)).length;
-    const lost: ScriptedRecord = {
-      id: "a_000000001_lost",
-      name: `kw-${GATE}`,
-      runId: GATE,
-      state: "lost",
-      started: T0 - 60_000,
-      since: T0 - 30_000,
-      sessionId: "s",
-    };
-    w.launcher.records.push(lost);
-    await w.daemon.cycle();
-    tick();
-    await w.daemon.cycle();
-    expect(w.lines.filter((l) => l.startsWith("dead:"))).toEqual([
-      `dead: run ${GATE}: kw-${GATE} lost`,
-    ]);
-    expect((await w.journal(GATE)).length).toBe(before);
-    expect((await w.state(GATE)).v).toBe(1);
-    // Once per daemon.
-    tick();
-    await w.newDaemon().cycle();
-    expect(w.lines.filter((l) => l.startsWith("dead:"))).toHaveLength(2);
   });
 
   test("t44_resume_is_skipped_when_an_agent_moved", async () => {

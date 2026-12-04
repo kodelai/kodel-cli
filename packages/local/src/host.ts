@@ -92,6 +92,7 @@ import {
   type PipelineSpec,
   type ProposeOutcome,
   parsePipeline,
+  type RecordStamp,
   type RecordVersion,
   type RedactRule,
   type Registry,
@@ -168,6 +169,7 @@ import {
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
 import { patchBetween } from "./patch";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
+import { ensureProjectIdentity, newUuid } from "./project-identity";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
@@ -288,6 +290,11 @@ export interface HostOptions {
   build?: BuildInfo;
   /** The environment the session id is read from; this process's by default (tests replace it). */
   environment?: NodeJS.ProcessEnv;
+  /**
+   * The project the runs are written for and the epoch this host holds. By default read from the project's
+   * settings under the state base, and made there the first time (`ensureProjectIdentity`).
+   */
+  project?: { uuid: string; epoch: number };
   /**
    * What copies the agent's log into the runs. One per process: the hosts of a process share it, so that a run
    * opened through two of them is copied by one. A host makes its own when not given one.
@@ -678,6 +685,37 @@ export class LocalHost {
   readonly runStarts = new RunStartCache();
   readonly platform: NodeJS.Platform;
   readonly engineResolver: EngineResolver;
+
+  private identity: Promise<{ uuid: string; epoch: number }> | undefined;
+
+  /**
+   * What every record this host writes is stamped with: the project's uuid, the epoch held, and a new uuid per
+   * record. Read once per host; a failure is not kept, so the next decision tries again.
+   */
+  async recordStamp(): Promise<RecordStamp> {
+    const given = this.options.project;
+    if (given === undefined && this.identity === undefined) {
+      // The state base is this process's, as for the trusted hashes: `environment` is what an agent's session
+      // id is read from, and a test gives it alone.
+      const stateDir = this.options.environment?.KODEL_STATE_DIR;
+      const reading = ensureProjectIdentity(this.options.root, {
+        ...process.env,
+        ...(stateDir === undefined ? {} : { KODEL_STATE_DIR: stateDir }),
+      });
+      this.identity = reading;
+      reading.catch(() => {
+        if (this.identity === reading) this.identity = undefined;
+      });
+    }
+    const { uuid, epoch } =
+      given ?? (await (this.identity as Promise<{ uuid: string; epoch: number }>));
+    return { project: uuid, epoch, newId: () => newUuid() };
+  }
+
+  /** The options of the engine for one decision, with the stamp of the records it writes. */
+  async engineFor(): Promise<EngineOptions> {
+    return { ...this.engine, stamp: await this.recordStamp() };
+  }
 
   /** Why a pipeline with an engine step cannot be used here, before anything is written. */
   engineRefusal(spec: PipelineSpec): KodelError | undefined {
@@ -1788,8 +1826,10 @@ export class LocalRun {
             (r) =>
               r.event === "worker_note" &&
               (input.id !== undefined
-                ? r.id === input.id
-                : r.id === undefined && r.worker === input.worker && r.reason === input.reason),
+                ? r.session_id === input.id
+                : r.session_id === undefined &&
+                  r.worker === input.worker &&
+                  r.reason === input.reason),
           );
           if (repeat) return { written: false };
           const decision = await this.decideAndWrite(
@@ -2144,10 +2184,17 @@ export class LocalRun {
    * record and the write of the session's id).
    */
   private decideAndWrite(incoming: RunEvent, trust: boolean): Promise<Decision> {
-    const { store, engine, clock, integrity, rules } = this.host;
+    const { store, clock, integrity, rules } = this.host;
     // Whatever text came with the event (a reason, a message) reaches state and journal redacted.
     const event = redactEvent(incoming, rules);
     return (async () => {
+      let engine: EngineOptions;
+      try {
+        engine = await this.host.engineFor();
+      } catch (error) {
+        if (error instanceof KodelError) return { ok: false, error } satisfies Decision;
+        throw error;
+      }
       let state: RunState | undefined;
       if (event.type !== "start") {
         let raw: Awaited<ReturnType<typeof store.readStateRaw>>;
@@ -3439,7 +3486,7 @@ export class LocalRun {
         };
       }
       // The caller's own live claim is never "taken" from itself: it is a renewal.
-      if (live.token !== hash) {
+      if (live.tokenHash !== hash) {
         return { status: "taken", node_slug: node, attempt: visit.attempt, taken_by: live.by };
       }
       claimed = { node, renewed: true };
@@ -4370,7 +4417,7 @@ export class LocalRun {
   }
 
   private async keepAttachment(input: AttachmentWriteInput): Promise<AttachmentWritten> {
-    const { store, rules, engine, clock } = this.host;
+    const { store, rules, clock } = this.host;
     const hooks = this.host.options.attachmentHooks;
     const refuse = (message: string) => new KodelError("INVALID_ARGUMENTS", message);
     const problem = attachmentNameProblem(input.name);
@@ -4451,7 +4498,7 @@ export class LocalRun {
             state,
             event(version, attachmentRef(sha, name)),
             clock(),
-            engine,
+            await this.host.engineFor(),
           );
           if (!dry.ok) throw dry.error;
           await store.sweepAttachments(this.runId);
@@ -4471,7 +4518,7 @@ export class LocalRun {
           const claim =
             live === undefined
               ? "none"
-              : input.claimToken !== undefined && live.token === hashSource(input.claimToken)
+              : input.claimToken !== undefined && live.tokenHash === hashSource(input.claimToken)
                 ? "matched"
                 : "foreign";
           const latest = history.at(-1);

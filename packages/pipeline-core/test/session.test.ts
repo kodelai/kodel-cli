@@ -201,7 +201,7 @@ describe("deriveStatus", () => {
     expect(at(snap({ exists: false }))).toEqual({ ok: false, code: "UNKNOWN" });
     expect(at(snap({ session: "missing" }))).toEqual({ ok: false, code: "CANNOT_READ" });
     expect(at(snap({ session: "unreadable" }))).toEqual({ ok: false, code: "CANNOT_READ" });
-    expect(at(snap({ session: { v: 2, started } }))).toEqual({ ok: false, code: "NEWER_FORMAT" });
+    expect(at(snap({ session: { v: 3, started } }))).toEqual({ ok: false, code: "NEWER_FORMAT" });
     expect(at(snap({ status: "unreadable" }))).toEqual({ ok: false, code: "CANNOT_READ" });
   });
 

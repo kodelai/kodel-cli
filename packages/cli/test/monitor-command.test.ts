@@ -900,7 +900,7 @@ describe("vakc kodel monitor over a real project", () => {
     );
     const sessions = sessionPlace({ base: stateDir, root: states.root }).dir;
     cpSync(
-      resolve(import.meta.dir, "../../../fixtures/session-formats/v1/worker-print-before-t47"),
+      resolve(import.meta.dir, "../../../fixtures/session-formats/v2/worker-print-before-t47"),
       join(sessions, "a_0loyw3v28_0000"),
       { recursive: true },
     );
@@ -930,7 +930,6 @@ describe("vakc kodel monitor over a real project", () => {
     expect(once.code).toBe(0);
     const summary = once.m.lines().find((line) => line.startsWith("waiting ")) ?? "";
     expect(summary).toContain(`gate ${states.runs.gate} approve#1`);
-    expect(summary).toContain(`gate ${states.runs.v1} approve#1`);
     expect(summary).toContain(`unreadable ${broken} cannot_read`);
     expect(summary).toContain("task_approval ");
     expect(await snapshotAll(tmp)).toEqual(before);

@@ -252,7 +252,7 @@ export function workerNotesOf(journal: readonly JournalRecord[]): WorkerGone[] {
     return [
       {
         worker: r.worker,
-        ...(typeof r.id === "string" ? { id: r.id } : {}),
+        ...(typeof r.session_id === "string" ? { id: r.session_id } : {}),
         reason: typeof r.reason === "string" ? r.reason : "unknown",
         at: typeof r.at === "number" ? r.at : r.ts,
         ...(typeof r.exit_code === "number" ? { exit_code: r.exit_code } : {}),

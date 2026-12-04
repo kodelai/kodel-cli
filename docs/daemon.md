@@ -21,11 +21,12 @@ The node reads only its registry, `projects.yaml` in the state base (`KODEL_STAT
 a file of yours with a strict schema; the commands below rewrite it whole (comments are not kept):
 
 ```yaml
-version: 1
+version: 3
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
+    uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b  # the project's global id, the same as in its settings
     path: /home/me/code/etude  # the real path of the main checkout; one entry per checkout
     serve: false               # optional; written by kodel project serve on|off and project add --serve
     serve_on_at: 1796112001000 # written with serve: true; a new value is a turn-off and on again
@@ -41,7 +42,16 @@ projects:
 `add`, `rm` and `serve` are a person's commands: they refuse under `KODEL_ENGINE`, inside a kodel agent session
 and without a terminal. One checkout cannot be added twice (also through a symlink or another case spelling),
 and two clones that keep their history in one place (`storage: home` with one `project_id`) cannot both be
-added. A running node picks a change up at its next cycle (5 seconds). A file it refuses (an unknown
+added.
+
+Every project has a **uuid**, its global id. It is made once, the first time anything needs it, and kept in the
+project's settings under the state base (`docs/tasks.md`, "Where tasks are kept", the `project:` block);
+`kodel project add` copies it into the registry. It is never made from the path or the folder's name, so the id
+stays when the checkout moves or is renamed. The records of runs (`run_started.project`, `state.project`) and of
+sessions (`session.json`'s `project`) name the project by it. A node opens a project only when the uuid of the
+registry and the one of the settings agree; when they differ (a registry written by hand, settings replaced), the
+project is in `error` until you remove it and add it again. A registry of an older version (1 or 2, with no uuids) is
+not read: remove the file and add the projects again. A running node picks a change up at its next cycle (5 seconds). A file it refuses (an unknown
 `version` or key, a bad value) leaves a running node on the last one it read, and a node started with it
 refuses with 78; the message names the key.
 
@@ -51,22 +61,21 @@ again at every look.
 
 ### The `manager:` block
 
-An optional block says which model each engine uses for a manager conversation (below). A file with it is
-`version: 2`; one without stays `version: 1`, and `kodel project add|rm|serve` never raise the version and keep the block
-word for word (a wrong one too: it is yours):
+An optional block says which model each engine uses for a manager conversation (below). `kodel project add|rm|serve`
+keep the block word for word (a wrong one too: it is yours):
 
 ```yaml
-version: 2
+version: 3
 manager:
   engines:
     claude:   { model: opus }                          # optional; the engine's own default without it
     opencode: { model: anthropic/claude-sonnet-5-5 }   # opencode needs it
 projects:
-  - { id: etude, path: /home/me/code/etude }
+  - { id: etude, uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b, path: /home/me/code/etude }
 ```
 
-A mistake inside the block (an unknown key, a model that is not `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`, the block
-under `version: 1`) switches only the managers off: the projects go on, and the reason is in `kodel daemon status`
+A mistake inside the block (an unknown key, a model that is not `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`) switches
+only the managers off: the projects go on, and the reason is in `kodel daemon status`
 and in the answer of `POST /v1/managers`. A build that reads only version 1 refuses a version-2 file with "upgrade
 kodel". A running node of such a build would stay on the last registry it read and ignore what you change, so the
 node writes the newest registry version it reads (`registry`) in its record, and `kodel project add|rm|serve`

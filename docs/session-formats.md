@@ -23,9 +23,19 @@ A **name marker** (`<checkout key>.names/<name>.json`) is written once by `start
 its command a second time; only a person frees it (`kodel agent forget-name`). Only a session that says `origin: "cli"` (what `kodel agent exec` does)
 frees its name with its folder; a starter that does not say keeps the name used.
 
-Every record carries `v`. Version 1 is **not frozen yet**: until a person says so, no beta is cut from `main` and a
-field may still change. A reader that meets a newer `v` answers `NEWER_FORMAT` ("upgrade kodel"). This family is not
-history: `decode` ignores unknown optional fields of a known `v`, `encode` refuses anything outside the model.
+Every record carries `v`. This kodel reads and writes **version 2** only; a record of version 1 is not read
+(`CANNOT_READ`), and a reader that meets a newer `v` answers `NEWER_FORMAT` ("upgrade kodel"). `decode` ignores unknown
+optional fields of the version it reads, `encode` refuses anything outside the model. Version 2 brought:
+
+- `session.json` names the **project** of the session by its uuid (`project`, `docs/daemon.md`, "The registry"),
+  when the starter knows of one, and carries the **epoch** of the host that started it (`epoch`, 1 until a project
+  moves to another host). `root` and `spec.cwd` stay: they say where the session runs on this machine.
+- `stop.json` carries the `epoch` of the host that asked for the stop.
+- Every event of the feed (`events.jsonl`, version 2 of its own codec) has a globally unique `id` (a uuid), so a copy
+  of the feed elsewhere can be added to by id. A line of version 1 is skipped.
+- No record and no event may carry a credential: a field named for one, or a text that still has the shape of one,
+  is refused when it is written (`docs/run-formats.md`, "No record carries a credential"). An event the holder cannot
+  write is not released at all.
 
 The word "session" also names `sessions.jsonl` in a run's storage (the index of coding-agent hook sessions). That is a
 different thing and is not touched here.
@@ -49,7 +59,7 @@ status, and takes a manager's stop as a person's, so its daemon and its resume s
 A record written by this build is read by an older one without any change; a dev build from before the field keeps
 working on a record that has it. Golden files: `session-started.json` and `stop-manager.json`.
 
-Golden fixtures: `fixtures/session-formats/v1/` (`scripts/take-session-fixtures.mjs`), the sdk ones among them
+Golden fixtures: `fixtures/session-formats/v2/` (`scripts/take-session-fixtures.mjs`), the sdk ones among them
 (`session-sdk.json`, `status-running-sdk.json`, `status-exited-sdk.json`, `status-stopped-sdk.json`,
 `events-sdk.jsonl`, `agent-observed.json`).
 
@@ -240,7 +250,7 @@ It is a compatible addition and the `v` stays 1: the format is not released, and
 reads it and derives the same status. Such a build does list the session, and its `kodel agent prune` removes the record of
 a stopped one, which leaves the worktree with nothing that points at it; this build's `prune` keeps the record while the
 folder is there. A `decode` ignores the fields of a known `v` it does not know, refuses a newer `v` with "upgrade kodel",
-and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v1/worker.json` (written by hand in the
+and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v2/worker.json` (written by hand in the
 shape the holder writes; `scripts/take-session-fixtures.mjs` takes it from a real holder where the process table can be
 read). The holder is given the first message as `sdk.prompt` with `sdk.person_first: true`, which makes the turn the
 person's and shows the message in the feed (`message.person`); it is an input of the holder and is stored nowhere.

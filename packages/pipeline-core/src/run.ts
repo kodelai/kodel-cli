@@ -35,6 +35,7 @@ import type { HistoryConfig } from "./history-config";
 import { normalizeOrigin, type RunOrigin, STOP_INSTRUCTION_MAX } from "./origin";
 import type { NodeSpec, PipelineSpec } from "./pipeline";
 import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
+import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
 import {
   beginsAsSession,
   checkFeaturesOf,
@@ -101,6 +102,12 @@ export interface EngineOptions {
    * step is refused by every decision, before anything is written.
    */
   engineSteps?: { start: boolean; owner?: string };
+  /**
+   * The project the host writes for, the epoch it holds and the maker of record ids. Absent (a test host, the
+   * engine in memory): the run names no project, holds the first epoch, and its records get ids derived from the
+   * run and their place in it.
+   */
+  stamp?: RecordStamp;
 }
 
 /** Whether a pipeline has a step that runs as a session (an agent node with `engine:`). */
@@ -270,7 +277,7 @@ export type Phase = "agent" | "engine" | "checks" | "human";
  */
 export interface StepClaim {
   /** The token, hashed by the host; the token itself is never stored. */
-  token: string;
+  tokenHash: string;
   at: number;
   /** When the claim lapses unless renewed (`at` plus the project's `claim_ttl_s`). */
   until: number;
@@ -402,6 +409,13 @@ export interface RunState {
   /** The stored format the run lives in (`formats/`): it is read and written in it to the end. */
   v: RecordVersion;
   runId: string;
+  /** The project of the run, by its uuid (`project.ts`); absent for a run of a host that serves no project. */
+  project?: string;
+  /**
+   * The epoch of the host that last wrote the run: a host of an older epoch is refused (`STALE_EPOCH`), so a
+   * project that moved to another host is never written by the old one.
+   */
+  epoch: number;
   task: string;
   /**
    * The run's name for `{{run.slug}}`: a label that is not unique (the id is the identity). Runs
@@ -1091,6 +1105,10 @@ export type Effect =
 
 export interface JournalRecord {
   v: RecordVersion;
+  /** Globally unique (a uuid): an archive of the project can be added to by the ids of its records. */
+  id: string;
+  /** The epoch of the host that wrote it. */
+  epoch: number;
   seq: number;
   ts: number;
   event: string;
@@ -1119,6 +1137,9 @@ export type Decision =
     }
   | { ok: false; error: KodelError };
 
+/** The keys of every journal record: the data of an event never names one of them. */
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set(["v", "id", "epoch", "seq", "ts", "event"]);
+
 /** Thrown inside `decide` for a repeat of something that already happened. */
 class Repeat extends Error {}
 
@@ -1136,6 +1157,7 @@ class Machine {
   private readonly maxRestarts: number;
   private readonly fingerprint: ((text: string) => string) | undefined;
   private readonly engineSteps: EngineOptions["engineSteps"];
+  private readonly stamp: EngineOptions["stamp"];
 
   constructor(
     private readonly spec: PipelineSpec,
@@ -1150,6 +1172,7 @@ class Machine {
     this.maxRestarts = options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
     this.fingerprint = options.fingerprint;
     this.engineSteps = options.engineSteps;
+    this.stamp = options.stamp;
   }
 
   /** Whether a visit is the work of an engine step (a session), by its phase and its node. */
@@ -1205,8 +1228,18 @@ class Machine {
   private render = (text: string) => renderTemplate(text, renderContextOf(this.s));
 
   private log(event: string, data: Record<string, unknown> = {}) {
+    const taken = Object.keys(data).find((key) => ENVELOPE_KEYS.has(key));
+    if (taken !== undefined) throw new Error(`the ${event} record names its own ${taken}`);
     this.s.seq += 1;
-    this.journal.push({ v: this.s.v, seq: this.s.seq, ts: this.now, event, ...data });
+    this.journal.push({
+      v: this.s.v,
+      id: this.stamp?.newId() ?? derivedRecordId(this.s.runId, this.s.seq),
+      epoch: this.s.epoch,
+      seq: this.s.seq,
+      ts: this.now,
+      event,
+      ...data,
+    });
   }
 
   /** What the format the run lives in can hold and which behaviours it keeps. */
@@ -1578,7 +1611,7 @@ class Machine {
       node: event.node,
       attempt: event.attempt,
       name: event.name,
-      id: event.id,
+      session_id: event.id,
       launch: event.launch,
     });
   }
@@ -2264,7 +2297,7 @@ class Machine {
             error instanceof KodelError &&
             error.code === "ATTEMPT_MISMATCH" &&
             event.claimToken !== undefined &&
-            liveClaim(this.s.nodes[event.node], this.now)?.token === event.claimToken
+            liveClaim(this.s.nodes[event.node], this.now)?.tokenHash === event.claimToken
           ) {
             throw fail(
               "ATTEMPT_MISMATCH",
@@ -2542,6 +2575,7 @@ class Machine {
     if (event.history?.tool_calls?.enabled === true) this.s.toolCalls = newToolCallsState();
     this.log("run_started", {
       run: event.runId,
+      ...(this.s.project === undefined ? {} : { project: this.s.project }),
       task: event.task,
       slug: event.slug ?? runSlug(undefined, event.task),
       spec: event.specHash,
@@ -2606,7 +2640,7 @@ class Machine {
     // Judged against the requested step's own claim: a worker holding two steps renews either.
     const own = held.find(
       (v) =>
-        liveClaim(this.s.nodes[v.node], this.now)?.token === event.token &&
+        liveClaim(this.s.nodes[v.node], this.now)?.tokenHash === event.token &&
         (event.node === undefined || v.node === event.node),
     );
     // The cap `pipeline_next_step` hands steps out under caps the steps in flight: a take meets it
@@ -2620,10 +2654,10 @@ class Machine {
     const visit = this.visitFor(slug, undefined, ["agent"]);
     const run = this.run(slug);
     const live = liveClaim(run, this.now);
-    if (live !== undefined && live.token !== event.token) throw new Repeat();
+    if (live !== undefined && live.tokenHash !== event.token) throw new Repeat();
     const ttl = Math.max(1_000, Math.trunc(event.ttlMs) || DEFAULT_CLAIM_TTL_S * 1000);
     run.claim = {
-      token: event.token,
+      tokenHash: event.token,
       at: this.now,
       until: this.now + ttl,
       by: markOf(event.token),
@@ -2651,7 +2685,7 @@ class Machine {
   private claimCrossed(event: Extract<RunEvent, { type: "agent_completed" }>) {
     const run = this.run(event.node);
     const live = liveClaim(run, this.now);
-    if (live !== undefined && live.token !== event.claimToken) {
+    if (live !== undefined && live.tokenHash !== event.claimToken) {
       const events = this.s.claimEvents ?? { claimed: 0, conflicts: 0 };
       this.s.claimEvents = events;
       if (events.conflicts < MAX_LOGGED_CLAIMS) {
@@ -2693,7 +2727,7 @@ class Machine {
     }
     const live = liveClaim(this.run(event.node), this.now);
     const claim: AttachmentClaim =
-      live === undefined ? "none" : live.token === event.claimToken ? "matched" : "foreign";
+      live === undefined ? "none" : live.tokenHash === event.claimToken ? "matched" : "foreign";
     const data = {
       node: event.node,
       attempt: event.attempt,
@@ -2709,7 +2743,15 @@ class Machine {
       claim,
       ...this.forkFields(visit.fork),
     };
-    const probe = { v: this.s.v, seq: 0, ts: this.now, event: "attachment_written", ...data };
+    const probe = {
+      v: this.s.v,
+      id: derivedRecordId(this.s.runId, 0),
+      epoch: this.s.epoch,
+      seq: 0,
+      ts: this.now,
+      event: "attachment_written",
+      ...data,
+    };
     if (attachmentRecordOf(probe) === undefined) {
       throw fail("INVALID_ARGUMENTS", "the record of the attachment does not hold");
     }
@@ -2843,7 +2885,7 @@ class Machine {
     this.log("worker_note", {
       what: "gone",
       worker: event.worker,
-      ...(event.id === undefined ? {} : { id: event.id }),
+      ...(event.id === undefined ? {} : { session_id: event.id }),
       reason: event.reason,
       ...(event.exit_code === undefined ? {} : { exit_code: event.exit_code }),
       ...(event.at === undefined ? {} : { at: event.at }),
@@ -3457,6 +3499,7 @@ function emptyState(now: number): RunState {
   return {
     v: RECORD_VERSION,
     runId: "",
+    epoch: FIRST_EPOCH,
     task: "",
     specHash: "",
     status: "running",
@@ -3502,9 +3545,21 @@ export function decide(
     return { ok: false, error: fail("PIPELINE_INVALID", ENGINE_STEPS_OFF) };
   }
 
+  // A host of an older epoch than the one that last wrote the run only reads it: the project moved on.
+  const held = options.stamp?.epoch ?? FIRST_EPOCH;
+  if (state) {
+    try {
+      assertEpoch(held, state.epoch, `run ${state.runId}`);
+    } catch (error) {
+      if (error instanceof KodelError) return { ok: false, error };
+      throw error;
+    }
+  }
   const draft: RunState = state ? structuredClone(state) : emptyState(now);
+  draft.epoch = Math.max(draft.epoch, held);
   if (event.type === "start") {
     draft.runId = event.runId;
+    if (options.stamp !== undefined) draft.project = options.stamp.project;
     draft.task = event.task;
     draft.slug = event.slug ?? runSlug(undefined, event.task);
     draft.specHash = event.specHash;

@@ -164,7 +164,7 @@ describe("who ran the run", () => {
     expect(started?.engine).toMatchObject({
       version: "1.2.3",
       commit: "abc123def456",
-      record_version: 2,
+      record_version: 3,
       contract_version: CONTRACT_VERSION,
     });
     expect(started?.engine.instructions_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -400,7 +400,7 @@ describe("what the host will not trust or cannot read", () => {
     expect(record).toEqual({
       version: "1.2.3",
       commit: "abc123def456",
-      record_version: 2,
+      record_version: 3,
       meta_version: 2,
     });
   });
@@ -719,7 +719,15 @@ describe("an event the running engine does not know", () => {
       next: JSON.stringify(await call("pipeline_next_step", { run_id: runId })),
     };
     await new FileStore({ root: join(dir, ".kodel") }).appendJournal(runId, [
-      { v: 2, seq: last?.seq ?? 1, ts: last?.ts ?? 0, event: "event_of_a_later_engine", n: 1 },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: last?.seq ?? 1,
+        ts: last?.ts ?? 0,
+        event: "event_of_a_later_engine",
+        n: 1,
+      },
     ]);
     // read back, listed, reported, asked for the next step, completed: nothing notices it
     expect(((await run?.journal()) ?? []).some((r) => r.event === "event_of_a_later_engine")).toBe(
@@ -812,50 +820,5 @@ describe("5m9d the role of the server on the records", () => {
       expect(run.done).toBe(true);
       expect(run.events).toEqual(single.events);
     }
-  });
-
-  test("5m9d_format_1_run_goes_on_without_a_role", async () => {
-    // An open run of the published format, at an agent step (`fixtures/formats/v1-open/`): a worker's
-    // server works it on. Format 1 is frozen: nothing names a role.
-    const id = "r_0mvxulxyp_gmed";
-    const from = fileURLToPath(new URL(`../../../fixtures/formats/v1-open/${id}`, import.meta.url));
-    const runDir = join(dir, ".kodel", "runs", id);
-    await cp(from, runDir, { recursive: true });
-    for (const file of ["state.json", "meta.json"]) {
-      const value = JSON.parse(await readFile(join(runDir, file), "utf8"));
-      if (typeof value.workdir === "string") {
-        await writeFile(join(runDir, file), `${JSON.stringify({ ...value, workdir: dir })}\n`);
-      }
-    }
-    // The run is made to keep who acted, so that a record with an executor is written at all.
-    const statePath = join(runDir, "state.json");
-    const state = JSON.parse(await readFile(statePath, "utf8"));
-    await writeFile(
-      statePath,
-      JSON.stringify({ ...state, history: { ...state.history, executor: { enabled: true } } }),
-    );
-    const host = newHost();
-    const worker = await connect(host, { name: "worker-agent", version: "1" }, "worker");
-    const next = await worker.call("pipeline_next_step", { run_id: id });
-    expect(next.ok).toBe(true);
-    const slug = next.node?.slug as string;
-    expect(typeof slug).toBe("string");
-    const done = await worker.call("pipeline_complete_step", {
-      run_id: id,
-      node_slug: slug,
-      attempt: next.node.attempt,
-    });
-    expect(done.ok).toBe(true);
-    await worker.close();
-    const lines = (await readFile(join(runDir, "journal.jsonl"), "utf8"))
-      .split("\n")
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as { v: number; event: string; executor?: Rec["executor"] });
-    expect(lines.every((line) => line.v === 1)).toBe(true);
-    const handIn = lines.findLast((line) => line.event === "agent_completed");
-    // The record says who acted, and no role.
-    expect(handIn?.executor?.client?.value.name).toBe("worker-agent");
-    expect(JSON.stringify(lines)).not.toContain('"role"');
-    expect(JSON.parse(await readFile(statePath, "utf8")).v).toBe(1);
   });
 });

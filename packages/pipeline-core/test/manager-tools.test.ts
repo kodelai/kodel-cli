@@ -493,7 +493,13 @@ describe("the acting tools", () => {
 describe("w6wy the session tools of the manager", () => {
   const WID = "w0000000a";
   const ev = (seq: number, body: Record<string, unknown>): SessionEvent =>
-    ({ v: 1, seq, ts: seq * 1_000, ...body }) as SessionEvent;
+    ({
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
+      seq,
+      ts: seq * 1_000,
+      ...body,
+    }) as SessionEvent;
   const keyed = (keys: { start_task: boolean; stop_agent: boolean }): ManagerHost => ({
     historyRedact: redact,
     agentKeys: async () => keys,
