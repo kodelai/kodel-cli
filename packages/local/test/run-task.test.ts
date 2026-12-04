@@ -18,6 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { LocalPipelineHost, LocalTaskAdapter, openTaskService } from "../src";
+import { writeTaskSettings } from "./helpers/task-settings";
 
 let dir: string;
 const git = (...args: string[]) =>
@@ -47,8 +48,8 @@ const WITH_GATE = [
 ].join("\n");
 
 async function config(mode: string | undefined) {
-  const lines = ["worktree:", "  mode: off", "tasks:", "  enabled: true"];
-  if (mode !== undefined) lines.push("  on_run:", `    mode: ${mode}`);
+  const lines = ["worktree:", "  mode: off"];
+  if (mode !== undefined) lines.push("tasks:", "  on_run:", `    mode: ${mode}`);
   await writeFile(join(dir, ".kodel", "config.yaml"), `${lines.join("\n")}\n`);
 }
 
@@ -63,6 +64,7 @@ beforeEach(async () => {
   await config(undefined);
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  await writeTaskSettings(dir);
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
@@ -95,7 +97,6 @@ async function connect(options: { link?: RunTaskLink; taskKey?: boolean } = {}) 
 
 async function tasks() {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const { service } = opened;
   const create = async (title = "a task") => {
     const made = await service.create({ title });

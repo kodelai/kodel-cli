@@ -29,7 +29,6 @@ import {
   serveTasksOf,
   sessionAgents,
   sessionPlace,
-  tasksFolder,
 } from "@kodel-ai/local";
 import {
   type CursorBase,
@@ -419,12 +418,12 @@ export async function openMonitorSource(input: {
   const base = resolveBase(environment);
   let tasks: Parameters<typeof createEventSource>[0]["tasks"];
   let trackerKind: string | undefined;
+  let tasksDir: string | undefined;
   try {
-    const opened = await openTaskService({ storeRoot: dataDir });
-    if (opened !== undefined) {
-      tasks = serveTasksOf(opened.service);
-      trackerKind = opened.config.adapter;
-    }
+    const opened = await openTaskService({ storeRoot: dataDir, env: environment });
+    tasks = serveTasksOf(opened.service);
+    trackerKind = opened.settings.adapter;
+    if (trackerKind === "local") tasksDir = opened.folder;
   } catch (error) {
     // A tracker that cannot be opened is a part this watch does not see, not a project without tasks.
     const fail = async (): Promise<never> => {
@@ -456,9 +455,7 @@ export async function openMonitorSource(input: {
     ...(input.now === undefined ? {} : { now: input.now }),
     watch: {
       runsRoot: input.place.runsRoot,
-      ...(tasks !== undefined && (trackerKind ?? "local") === "local"
-        ? { tasksDir: tasksFolder(dataDir) }
-        : {}),
+      ...(tasksDir === undefined ? {} : { tasksDir }),
       sessionsDir: sessionPlace({ base, root }).dir,
     },
   });

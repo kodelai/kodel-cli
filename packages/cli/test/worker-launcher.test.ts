@@ -101,6 +101,7 @@ import {
   workerStatusOf,
 } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasks } from "./task-settings";
 
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
 const OTHER = "11111111-2222-4333-8444-555555555555";
@@ -798,12 +799,11 @@ const ONE = [
   "",
 ].join("\n");
 
-const CONFIG =
-  "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n";
+const CONFIG = "worktree:\n  mode: off\n";
 
 let dir: string;
 const made: string[] = [];
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kodel-worker-"));
   made.push(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
@@ -816,6 +816,7 @@ beforeEach(() => {
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  await writeKdlTasks(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -827,7 +828,6 @@ const host = (environment: NodeJS.ProcessEnv = {}) =>
 
 async function seedTask(title = "Add a flag", body?: string): Promise<string> {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const made_ = await opened.service.create({ title, ...(body === undefined ? {} : { body }) });
   if (!made_.ok) throw new Error("could not seed the task");
   return (made_.task as { key: string }).key;
@@ -835,7 +835,6 @@ async function seedTask(title = "Add a flag", body?: string): Promise<string> {
 
 async function taskOf(key: string) {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const read = await opened.service.get({ key });
   if (!read.ok) throw new Error("no task");
   return read.task as { status: string; state: string; runs: string[] };
@@ -861,7 +860,6 @@ const journalOf = (runId: string) =>
 describe("t45 the start warning through a real host", () => {
   test("t45_tui_manual_start_warns_and_starts_through_the_launcher", async () => {
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    if (!opened) throw new Error("tasks are off");
     const seed = async (input: Record<string, unknown>): Promise<string> => {
       const made_ = await opened.service.create({ title: "A task", ...input });
       if (!made_.ok) throw new Error(JSON.stringify(made_));
@@ -933,7 +931,7 @@ describe("task_9pns the start through a real host", () => {
   test("task_9pns_start_order_and_failures_done_task_is_refused", async () => {
     const key = await seedTask();
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    await opened?.service.update({ key, status: "done" });
+    await opened.service.update({ key, status: "done" });
     const launcher = new FakeLauncher();
     const h = host();
     const opts = await options(h, launcher);

@@ -162,7 +162,6 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
       if (entry === undefined) return false;
       try {
         const opened = await openTaskService({ storeRoot: join(entry.path, ".kodel") });
-        if (opened === undefined) return false;
         const found = await opened.service.get({ key });
         return found.ok === true;
       } catch {

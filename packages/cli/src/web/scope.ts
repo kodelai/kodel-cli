@@ -55,6 +55,7 @@ export const SCOPE = [
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
   { method: "POST", path: `${P}/serve`, auth: "device" },
+  { method: "GET", path: `${P}/settings`, auth: "device" },
   { method: "POST", path: `${P}/settings`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
@@ -119,6 +120,7 @@ export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/projects",
   `DELETE ${P}`,
   `POST ${P}/serve`,
+  `GET ${P}/settings`,
   `POST ${P}/settings`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>

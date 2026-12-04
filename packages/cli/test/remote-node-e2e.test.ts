@@ -162,16 +162,10 @@ describe("the desktop window's path against a remote node", () => {
       );
       git("add", "-A");
       git("commit", "-qm", "Start");
-      await until("the project is open", async () => {
-        try {
-          await here.tasks("app");
-          return true;
-        } catch (error) {
-          if (error instanceof ApiError && error.code === "tasks_off") return true;
-          throw error;
-        }
-      });
-      await here.setProjectSettings("app", { tasks: true });
+      // Tasks are always on (TASK-SCVH): the project is open once its tasks answer.
+      await until("the project is open", async () =>
+        (await here.tasks("app")).status === "ready" ? true : undefined,
+      );
 
       // `kodel web pair` there: a code, which the app redeems from the node's own (public) origin, as Rust does.
       const devices = new DeviceStore(join(stateDir, "web"));

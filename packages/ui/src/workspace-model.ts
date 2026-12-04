@@ -12,6 +12,7 @@ export type WsRoute =
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
   | { kind: "tasks" }
+  | { kind: "settings"; project: string }
   | { kind: "onboarding" };
 
 /** Where an address leads: a place in the centre, or a task to open on the right. */
@@ -68,6 +69,11 @@ export function targetOf(hash: string): WsTarget {
       return { route: one[1] === "run" ? { kind: "run", id } : { kind: "manager", id } };
     }
   }
+  const settings = /^#\/settings\/([^/]+)$/.exec(hash);
+  if (settings?.[1]) {
+    const project = decode(settings[1]);
+    if (project !== undefined) return { route: { kind: "settings", project } };
+  }
   if (hash === "#/tasks") return { route: { kind: "tasks" } };
   if (hash === "#/onboarding") return { route: { kind: "onboarding" } };
   return { route: { kind: "home" } };
@@ -90,6 +96,8 @@ export function hashOf(route: WsRoute): string {
       return workerHash(route.project, route.wid);
     case "tasks":
       return "#/tasks";
+    case "settings":
+      return settingsHash(route.project);
     case "onboarding":
       return "#/onboarding";
   }
@@ -215,3 +223,7 @@ export function toggleWindow(wins: readonly Win[], win: WinRef): Win[] {
   if (!at.folded) return wins.map((w) => (same(w, win) ? { ...w, folded: true } : w));
   return openWindow(wins, win);
 }
+
+/** The address of the settings of a project. */
+export const settingsHash = (project: string): string =>
+  `#/settings/${encodeURIComponent(project)}`;

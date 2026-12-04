@@ -6,58 +6,71 @@ it writes the task down, and you do not forget. Later you ask "what is important
 the open ones.
 
 This is a parking lot, not a tracker: no workflows and no assignees of its own. The tasks are kept by
-an **adapter**: the built-in `local` adapter keeps them as files in your repository, and the same
-interface is meant for a tracker such as Jira (see [Writing an adapter](#writing-an-adapter)).
+an **adapter**: the built-in `local` adapter keeps them as files, and the same interface is meant for a
+tracker such as Jira (see [Writing an adapter](#writing-an-adapter)).
 
-Tasks are **off by default**. While they are off the MCP server has no `task_*` tools and does not
-mention tasks to the agent.
+Tasks are **always on**: every MCP server of the project (a worker and a manager alike) has the `task_*`
+tools, and `kodel task` works in every project.
 
-## Turning them on
+## Where tasks are kept
 
-In `.kodel/config.yaml`:
+Where the tasks are kept and which adapter keeps them are **your settings of the project on this machine**,
+not settings of the repository: a commit, a branch or an agent's edit of the project never changes them.
+They are kept under the state base (`~/.kodel`, or `KODEL_STATE_DIR`), in the folder of the project:
+
+- `<base>/projects/<project_id>/settings.yaml` when the config keeps the history in your home
+  (`storage: home` with a `project_id`, `docs/history.md`): the folder of that history, so the settings
+  follow the project when it moves and every clone of it shares them;
+- `<base>/checkouts/<key>/settings.yaml` otherwise, where `<key>` is made from the real path of the checkout
+  (a worktree counts as its main checkout).
 
 ```yaml
+version: 1
 tasks:
-  enabled: true          # default false
+  store: home            # home (the default) or project
   adapter: local         # the kind of adapter; default local
-  timeout_s: 30          # how long one call of the adapter may take; default 30
-  on_run:
-    mode: auto           # what the engine does to the task of a run: auto | ask | disabled; default auto
   adapters:              # the settings of each adapter, one block per kind
     local:
       prefix: KDL        # 2-10 capital letters or digits; default TASK
 ```
 
-- The keys directly under `tasks` belong to Kodel and do not depend on the adapter. Everything that
-  belongs to one adapter is in `tasks.adapters.<kind>`. The adapter in use checks its own block (a
-  misspelled key is an error); the blocks of other adapters are ignored, so switching `adapter` does
-  not mean rewriting them.
-- The config is read when the MCP server starts: after you turn tasks on, restart the server (in Claude
-  Code, reconnect it with `/mcp`).
-- A config that cannot be used for tasks (an unknown adapter, a bad block) does not stop the pipeline
-  tools: the server starts without the task tools and says why on stderr, and `kodel task doctor`
-  shows the same.
-- Secrets never go in the config. An adapter that needs a token reads it from an environment variable
+- `store: home` keeps the files of the `local` adapter in `tasks/` beside the settings, out of the
+  repository. `store: project` keeps them in `<root>/.kodel/tasks/`, where they can be committed.
+  Changing `store` moves no file: the tasks kept in the other place stay there.
+- Everything that belongs to one adapter is in `tasks.adapters.<kind>`. The adapter in use checks its own
+  block (a misspelled key is an error); the blocks of other adapters are ignored, so switching `adapter`
+  does not mean rewriting them.
+- No file means the defaults: kept in home, adapter `local`. A project that no node knows has these
+  settings too.
+- The desktop app and the page change them in the settings of the project (`GET` and
+  `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
+  may edit the file yourself as well. The node opens the project again when the file changes; an MCP
+  server reads them when it starts, so restart it (in Claude Code, reconnect with `/mcp`).
+- Settings that cannot be used (an unknown adapter, a bad block, a file that does not parse) do not stop
+  the pipeline tools: the server starts without the task tools and says why on stderr, and
+  `kodel task doctor` shows the same.
+- Secrets never go in the settings. An adapter that needs a token reads it from an environment variable
   whose name you put in its block.
 
-### Turning them on from the window
+## What the project's config says of tasks
 
-The desktop app can turn the tracker on for a project it has just added (`docs/daemon.md`, "Settings of a project"):
-the `settings` call sets `tasks.enabled` in `.kodel/config.yaml` as a single edit, and the project config you
-wrote stays as it was. The window can say only what this page says. What it wakes up:
+What stays in `.kodel/config.yaml` belongs to the project and its pipelines, the same for everyone who works
+on it:
 
-- the tasks are kept in `<root>/.kodel/tasks/`, in the project, not only under `~/.kodel`;
-- the `task_*` tools reach an agent after it connects again; a session that runs does not see them;
-- a manager whose config has `decisions.agent.start_task` can start tasks with no `kodel task approve`
-  (`docs/mcp-roles.md`), and a `serve.start` rule with `approval: any` starts tasks in a project whose serve is on
-  (`docs/serve.md`); the answer of the call warns of each one that applies. **Dormant settings of yours start to
-  act.** A task an agent created or changed still needs `kodel task approve`, except under such a rule;
-- Start in the window or the page, over the socket or a paired device, needs no approval either;
-- a worktree of a run reads the config committed there, so commit `.kodel/config.yaml` for the tasks to be on in it.
+```yaml
+tasks:
+  timeout_s: 30          # how long one call of the adapter may take; default 30
+  on_run:
+    mode: auto           # what the engine does to the task of a run: auto | ask | disabled; default auto
+```
+
+The keys `tasks.enabled`, `tasks.adapter` and `tasks.adapters` are not read from the config any more: a
+config that still has one is refused with a message that names it. Remove it, and put the adapter's block
+into the settings above.
 
 ## What the agent does
 
-When tasks are on, the agent has five tools and a paragraph in the server's instructions:
+The agent has five tools and a paragraph in the server's instructions:
 
 | Tool | What it is for |
 |---|---|
@@ -108,7 +121,7 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
 | `ask` | the same | nothing: the agent is told to ask you whether to close the task and does it with `task_update` if you agree |
 | `disabled` | nothing; `pipeline_start` has no `task_key` | nothing |
 
-`task_key` is also absent when tasks are off or the adapter cannot attach runs. The MCP server reads the
+`task_key` is also absent when the adapter cannot attach runs. The MCP server reads the
 config when it starts, like the rest of the task settings. A command you run yourself (`kodel gate`, say)
 reads it when it first meets a run that has a task, so it follows the file as it is then: change `mode`
 and restart the server, or the agent and your commands may disagree for a while.
@@ -162,7 +175,7 @@ kodel task doctor                     # is the adapter set up and reachable
 indented line under its row (`--no-headers` drops the header). `list`, `show` and `schema` take `--json` (characters that could reorder or fake a line in a terminal are
 escaped there too). A long list prints `more: kodel task list ... --cursor ...` with the same filters.
 `--field name=value` always sends text; an adapter turns it into a number or a flag for a field that is
-one. While tasks are off every command refuses and says how to turn them on.
+one. Settings that cannot be used make every command refuse and say why.
 
 ## Tasks an agent made or changed: `kodel task approve`
 
@@ -202,7 +215,7 @@ leave the approval mark and `agent_edited_at` as they were, and count a dependen
 as done. A start by hand still obeys the limits and the links as a warning that you can confirm (`docs/serve.md`).
 
 The mark is set by the writer, so it holds against an agent that uses the task tools, not against one that
-edits `.kodel/tasks/*.yaml` with a shell, an MCP server of an older build, or task files that arrive by
+edits the task files with a shell, an MCP server of an older build, or task files that arrive by
 `git pull`: those make tasks without a mark. A tracker that cannot keep the mark (its capability
 `provenance` is not `true`) has nothing started by `kodel daemon`.
 
@@ -291,8 +304,8 @@ approval is not a warning there. `pipeline_start` with a `task_key` in a session
   the question before pressing `y`. The text is sent as shown: only control characters are removed. Text
   pasted into the line is added as one line; a paste outside the line is ignored. If the card moves on to another task while a
   comment is being typed, the comment is cancelled. Comments only grow, so there is no key to delete one.
-- With tasks off (`tasks.enabled` is not true) both say so in one line, and the config is read when the TUI
-  starts, so start it again after turning tasks on.
+- When the tasks cannot be read (settings that cannot be used) both say why in one line; the settings are read
+  when the TUI starts, so start it again after changing them.
 - **`n` creates a task.** From a Backlog row (or the first screen of a project with no runs) and from the Tasks
   screen, `n` opens a form in a window in the middle of the screen: **Title** (required, 200 characters at
   most), **Body** (4000 at most; Enter is a line break there), **Priority** (`←` `→` or Space cycle the
@@ -441,11 +454,13 @@ KDL-AAAA (open): start it anyway?`): `y` starts it, anything else does not.
 
 ## The `local` adapter
 
-One YAML file per task in `.kodel/tasks/<KEY>.yaml`. A file per task means two branches that add tasks
-never touch the same file. Whether you commit the folder is your choice (the repository does not ignore
-it). Tasks are kept in the data folder of the [project](project-root.md), wherever the command or the
-agent runs: inside a run's worktree or a linked worktree they are written to the main checkout's `.kodel`,
-not to the run's branch, because a task is about the project, not about the run. Outside a project
+One YAML file per task in `tasks/<KEY>.yaml` of the folder your settings name: the project's folder under
+the state base (`store: home`, the default), or `.kodel` of the project (`store: project`), see
+[Where tasks are kept](#where-tasks-are-kept). A file per task means two branches that add tasks never touch
+the same file; in the project, whether you commit the folder is your choice (the repository does not ignore
+it). Wherever the command or the agent runs, the tasks are those of the [project](project-root.md): inside a
+run's worktree or a linked worktree they are written for the main checkout, not to the run's branch, because a
+task is about the project, not about the run. Outside a project
 there is nowhere to keep them: the commands and every MCP tool answer `NO_PROJECT`.
 
 ```yaml
@@ -498,7 +513,7 @@ approved_at: 2026-10-22T12:00:00.000Z       # the last `kodel task approve` (her
   stop the other tasks from being listed.
 - Before the first release the file format may still change (see AGENTS.md, stored data).
 
-A repository is not always your own, so what the adapter reads from `.kodel/tasks` is bounded and never
+A repository is not always your own, so what the adapter reads from its `tasks` folder is bounded and never
 followed out of the folder:
 
 - a task file that is a link, or a tasks folder that is a link, is not followed (the folder is refused, the

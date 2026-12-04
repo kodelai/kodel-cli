@@ -2806,6 +2806,39 @@ body:has(.ws) {
 .ws-projmenu .ws-projadd:hover {
   color: var(--ws-ink);
 }
+/* The settings of a project: the add-project card, one section per group. */
+.ws-set-place {
+  display: flex;
+  justify-content: center;
+  padding: 48px 24px;
+  overflow: auto;
+}
+.ws-set-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ws-set-stores {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ws-set-store {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 9px;
+  background: var(--ws-bg);
+  cursor: pointer;
+}
+.ws-set-store input {
+  margin-top: 3px;
+}
+.ws-set .ws-ap-acts {
+  align-items: center;
+}
 
 /* The model of a session, in its header (conversation.tsx). */
 .ws-model {

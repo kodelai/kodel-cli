@@ -43,6 +43,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/check"),
     json("POST", "/v1/projects/clone"),
     json("POST", "/v1/projects"),
+    // The person's settings of a project, kept by the node (also `local_only`).
+    json("GET", "/v1/projects/{id}/settings"),
+    json("POST", "/v1/projects/{id}/settings"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
@@ -95,6 +98,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/v1/projects"),
     ("DELETE", "/v1/projects/{id}"),
     ("POST", "/v1/projects/{id}/serve"),
+    ("GET", "/v1/projects/{id}/settings"),
     ("POST", "/v1/projects/{id}/settings"),
 ];
 
@@ -341,12 +345,11 @@ mod tests {
     }
 
     /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts) the window does not make yet: it checks,
-    /// clones and adds a project, and takes the others in with TASK-WAMV.
+    /// clones and adds a project and reads and changes its settings, and takes the others in with TASK-WAMV.
     const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
         "GET /v1/engines",
         "DELETE /v1/projects/{id}",
         "POST /v1/projects/{id}/serve",
-        "POST /v1/projects/{id}/settings",
     ];
 
     #[test]

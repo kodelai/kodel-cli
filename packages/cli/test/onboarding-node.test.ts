@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  configStamp,
   type NodeRecordHandle,
+  projectStamp,
   readRegistry,
   type ServeDaemon,
   type ServeRecordHandle,
@@ -46,7 +46,7 @@ function node() {
     sleep: async () => undefined,
     readRegistry: async () => (await readRegistry(base)).projects,
     exists: async (path) => (await stat(path).catch(() => undefined))?.isDirectory() === true,
-    stamp: (entry: RegistryEntry) => configStamp(join(entry.path, ".kodel")),
+    stamp: (entry: RegistryEntry) => projectStamp(entry.path, base),
     open: async (entry) => {
       opened.push(entry.id);
       return {
@@ -119,14 +119,15 @@ describe("the node meets the calls of the window", () => {
     await world.daemon.tick();
     await settle();
     expect(world.opened.length).toBe(1);
-    const stamp = await configStamp(join(tmp, "app", ".kodel"));
+    const stamp = await projectStamp(join(tmp, "app"), base);
     const changedBefore = world.changed.length;
 
-    const set = await admin.settings("app", { tasks: true });
+    // TASK-SCVH: the settings are a file under the state base, not the config; the node watches both.
+    const set = await admin.setSettings("app", { tasks: { store: "project" } });
     expect(set.ok).toBe(true);
     // The call starts no look, and the real stamp (the file the call wrote) moved.
     expect(world.opened.length).toBe(1);
-    expect(await configStamp(join(tmp, "app", ".kodel"))).not.toBe(stamp);
+    expect(await projectStamp(join(tmp, "app"), base)).not.toBe(stamp);
 
     await world.daemon.tick();
     await settle();
@@ -149,7 +150,7 @@ describe("the node meets the calls of the window", () => {
     expect(world.opened.length).toBe(1);
     expect(world.cycles.length).toBe(1);
 
-    await admin.settings("app", { tasks: true });
+    await admin.setSettings("app", { tasks: { store: "project" } });
     await world.daemon.tick();
     await settle();
     // The cycle is still in hand: the node does not rebuild the project under it.

@@ -1,7 +1,7 @@
 /**
  * The desktop's onboarding against a real node (TC-25): `kodel daemon run` as a process, an empty folder, and the
- * six calls over the node's unix socket with no cookie: check, add, the project shows up, its tasks answer "off",
- * the tracker is turned on, the tasks answer, a worker and a manager session open, serve goes on and off, the
+ * calls over the node's unix socket with no cookie: check, add, the project shows up, its tasks answer (always on),
+ * its settings are read and changed, the tasks answer, a worker and a manager session open, serve goes on and off, the
  * project is removed. Skipped with its reason where a socket or a port cannot be bound or where this test runs
  * inside a kodel agent session; `KODEL_REQUIRE_NODE=1` (the CI job) makes a skip a failure.
  */
@@ -164,7 +164,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect(existsSync(join(folder, ".git"))).toBe(true);
       expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
 
-      // The node looks within its cycle: the project is listed, with no pipelines, and its tasks are off.
+      // The node looks within its cycle: the project is listed, with no pipelines, and its tasks are on (TASK-SCVH).
       await until("the project is listed", async () => {
         const listed = await call(socket, "GET", "/v1/projects");
         const projects = (listed.json.projects ?? []) as { id: string; state: string }[];
@@ -180,7 +180,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       });
       expect([off.status, (off.json.tasks as { status?: string } | undefined)?.status]).toEqual([
         200,
-        "off",
+        "ready",
       ]);
 
       // A manager session opens on the new project (its MCP endpoint takes the token).
@@ -207,9 +207,19 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect((await worker.listTools()).tools.map((t) => t.name)).toContain("pipeline_next_step");
       await worker.close();
 
-      // The second step of the onboarding: the tracker is turned on; the node rebuilds the project at its next look.
-      const set = await call(socket, "POST", "/v1/projects/app/settings", { tasks: true });
-      expect([set.status, set.json.settings]).toEqual([200, { tasks: true }]);
+      // The second step of the onboarding: the person's settings of the project, kept by the node (TASK-SCVH); the
+      // node opens the project again at its next look.
+      const read = await call(socket, "GET", "/v1/projects/app/settings");
+      expect([read.status, read.json.settings]).toEqual([
+        200,
+        { tasks: { store: "home", adapter: "local", adapters: {} } },
+      ]);
+      const set = await call(socket, "POST", "/v1/projects/app/settings", {
+        tasks: { store: "project" },
+      });
+      expect([set.status, (set.json.settings as { tasks: { store: string } }).tasks.store]).toEqual(
+        [200, "project"],
+      );
       await until("the tasks answer", async () => {
         const tasks = await call(socket, "GET", "/v1/projects/app/tasks");
         return (tasks.json.tasks as { status?: string } | undefined)?.status === "ready";

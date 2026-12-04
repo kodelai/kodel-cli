@@ -5,7 +5,6 @@ import { demoSessions } from "../src/tui/demo";
 import { demoTaskCard, demoTasks } from "../src/tui/demo-tasks";
 import { loadSessions } from "../src/tui/load";
 import type { Session } from "../src/tui/session";
-import { TASKS_OFF } from "../src/tui/tasks";
 import {
   type Answer,
   type CardSlot,
@@ -583,14 +582,12 @@ describe("a task is not a run", () => {
     expect(screen(m)).toContain("T-A1");
   });
 
-  test("task_g4jy_backlog_t_with_tasks_off", () => {
-    let m = press(model([], ready(SEVEN.slice(0, 2))), ["down"]);
-    m = withTasks(m, { status: "off" });
-    expect(m.pick).toEqual({ kind: "run" });
-    expect(update(m, "t").section).toBe(0);
-    for (const section of ["1", "2", "3", "4"])
-      expect(() => screen(update(m, section))).not.toThrow();
-    const broken = withTasks(m, { status: "error", message: "boom" });
+  test("task_g4jy_backlog_t_with_tasks_unread", () => {
+    // Tasks that could not be read leave nothing to pick: `t` stays where it is, and no screen breaks.
+    const broken = withTasks(model([session("r_1", "running")]), {
+      status: "error",
+      message: "boom",
+    });
     expect(update(broken, "t").section).toBe(0);
     expect(() => screen(update(broken, "3"))).not.toThrow();
   });
@@ -655,18 +652,7 @@ describe("the mouse over the Backlog", () => {
   });
 });
 
-describe("tasks off, broken, slow", () => {
-  test("task_g4jy_tasks_off_says_so", async () => {
-    const handle = await openTasksForTui("/nowhere", async () => undefined);
-    expect(handle).toEqual({ status: "off" });
-    const m = withTasks(model([session("r_1", "running")]), await loadTasks(handle));
-    expect(screen(m)).toContain("Tasks are off");
-    expect(screen(update(m, "3"))).toContain("Tasks are off");
-    expect(TASKS_OFF).toContain("tasks.enabled");
-    // No runs: the one line is still there, under the way to start.
-    expect(screen(model([], { status: "off" }))).toContain("Tasks are off");
-  });
-
+describe("tasks broken, slow", () => {
   test("task_g4jy_bad_config_is_one_line", async () => {
     const handle = await openTasksForTui("/nowhere", async () => {
       throw new KodelError("CONFIG_INVALID", 'unknown task adapter "jira" (tasks.adapter)');
@@ -912,9 +898,9 @@ describe("sessions and the demo", () => {
     const card = await real.loadTask?.("T-A1");
     expect(card?.status).toBe("ready");
     expect(calls).toContain("get");
-    // A project with tasks off reads as off, and a card as failed.
-    const off = tuiTaskOptions({ status: "off" });
-    expect(await off.loadTasks?.()).toEqual({ status: "off" });
+    // A tracker that could not be opened reads as its error, and a card as failed.
+    const off = tuiTaskOptions({ status: "error", message: "none" });
+    expect(await off.loadTasks?.()).toEqual({ status: "error", message: "none" });
     expect((await off.loadTask?.("T-A1"))?.status).toBe("failed");
     // Nothing of the demo is read from the project, and the other way round.
     expect(calls.every((c) => c === "list" || c === "get")).toBe(true);
@@ -960,16 +946,16 @@ describe("when the tasks are read", () => {
     // While it is out, the timer starts no other.
     refresh.tick(TASKS_EVERY_MS * 5);
     expect(lists.length).toBe(1);
-    lists[0]?.resolve({ status: "off" });
+    lists[0]?.resolve({ status: "error", message: "none" });
     await flush();
-    expect(answers).toEqual([{ status: "off" }]);
+    expect(answers).toEqual([{ status: "error", message: "none" }]);
     expect(lists.length).toBe(1);
     // After it, the timer waits the interval; the screen does not.
     refresh.tick(TASKS_EVERY_MS - 1);
     expect(lists.length).toBe(1);
     refresh.tick(TASKS_EVERY_MS);
     expect(lists.length).toBe(2);
-    lists[1]?.resolve({ status: "off" });
+    lists[1]?.resolve({ status: "error", message: "none" });
     await flush();
     refresh.openScreen(TASKS_EVERY_MS + 1);
     expect(lists.length).toBe(3);
@@ -1006,18 +992,21 @@ describe("when the tasks are read", () => {
     refresh.openScreen(6);
     expect(lists.length).toBe(1);
     expect(answers).toEqual([]);
-    lists[0]?.resolve({ status: "off" });
+    lists[0]?.resolve({ status: "error", message: "none" });
     await flush();
     expect(lists.length).toBe(2);
     // The first answer is shown (it was the newest when it came), and the kept read is out at once.
-    expect(answers).toEqual([{ status: "off" }]);
+    expect(answers).toEqual([{ status: "error", message: "none" }]);
     // The card of the shown task is read after each list, the kept read as well.
     expect(cards).toEqual(["T-A"]);
     // Nothing was asked while the kept read is out: nothing follows it, and its answer, the newest, is kept.
     lists[1]?.resolve({ status: "error", message: "second" });
     await flush();
     expect(lists.length).toBe(2);
-    expect(answers).toEqual([{ status: "off" }, { status: "error", message: "second" }]);
+    expect(answers).toEqual([
+      { status: "error", message: "none" },
+      { status: "error", message: "second" },
+    ]);
     expect(cards).toEqual(["T-A", "T-A"]);
     // The kept read counts as the latest request's: the timer waits the interval from there.
     refresh.tick(6 + TASKS_EVERY_MS - 1);
@@ -1026,7 +1015,7 @@ describe("when the tasks are read", () => {
     expect(lists.length).toBe(3);
     // The timer itself keeps no read: a read older than the interval is made at the next tick anyway.
     refresh.tick(6 + TASKS_EVERY_MS * 3);
-    lists[2]?.resolve({ status: "off" });
+    lists[2]?.resolve({ status: "error", message: "none" });
     await flush();
     expect(lists.length).toBe(3);
     refresh.tick(6 + TASKS_EVERY_MS * 3 + 1);

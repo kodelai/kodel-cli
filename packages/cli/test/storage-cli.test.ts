@@ -187,7 +187,7 @@ describe("kodel init --storage", () => {
     const result = await init("--storage", "project");
     expect(result.code).toBe(0);
     expect(await readFile(join(fresh, ".kodel", "config.yaml"), "utf8")).toBe(
-      "# The Kodel project config. Every key is optional.\nversion: 1\ntasks:\n  enabled: false\n",
+      "# The Kodel project config. Every key is optional.\nversion: 1\n",
     );
     expect(result.out).not.toContain("project_id");
   });

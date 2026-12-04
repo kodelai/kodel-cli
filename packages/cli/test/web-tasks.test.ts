@@ -120,12 +120,13 @@ describe("tasks", () => {
     expect((await call("POST", "/tasks", { title: "x", priority: "urgent" })).status).toBe(400);
   });
 
-  test("t44_a_server_without_tasks_says_so", async () => {
+  test("t44_a_server_without_a_task_reader_says_so", async () => {
     const api: WebApi = { ...(await demoApi(Date.now())) };
     delete api.tasks;
     delete api.task;
     const call = await paired(api);
-    expect(json(await call("GET", "/me")).canTasks).toBe(false);
+    // TASK-SCVH: tasks are always on, so `/me` has no switch for them; only a partial API has no reader.
+    expect(json(await call("GET", "/me")).canTasks).toBeUndefined();
     expect((await call("GET", "/tasks")).status).toBe(404);
   });
 });

@@ -287,7 +287,7 @@ function lookerInstructions(
   add((label) => managerActionsRule(decisions, label, has));
   // These servers are read by an agent that has a shell too: the person's own door is not for it.
   add((label) => [
-    `${label}. The node also listens on a unix socket (\`node.sock\`, in the \`run\` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The seven calls of the node's API that list its engines, look at a folder, clone a repository, and add, remove or set up a project (\`GET /v1/engines\`, \`POST /v1/projects/check\`, \`POST /v1/projects/clone\`, \`POST /v1/projects\`, \`DELETE /v1/projects/{id}\`, \`POST /v1/projects/{id}/serve\`, \`POST /v1/projects/{id}/settings\`) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.`,
+    `${label}. The node also listens on a unix socket (\`node.sock\`, in the \`run\` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The eight calls of the node's API that list its engines, look at a folder, clone a repository, and add, remove or set up a project (\`GET /v1/engines\`, \`POST /v1/projects/check\`, \`POST /v1/projects/clone\`, \`POST /v1/projects\`, \`DELETE /v1/projects/{id}\`, \`POST /v1/projects/{id}/serve\`, \`GET\` and \`POST /v1/projects/{id}/settings\`) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.`,
   ]);
   const intro =
     options.role === "manager"

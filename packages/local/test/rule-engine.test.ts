@@ -49,7 +49,7 @@ const storeRoot = () => join(dir, ".kodel");
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 const configText = (rule: string[]) =>
-  `${["tasks:", "  enabled: true", "serve:", "  enabled: true", "  start:", ...rule].join("\n")}\n`;
+  `${["serve:", "  enabled: true", "  start:", ...rule].join("\n")}\n`;
 
 beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "kodel-rule-engine-"));
@@ -158,7 +158,6 @@ describe("fhxb the engine of a serve rule", () => {
       integrityDir: join(tmp, "integrity"),
     });
     const opened = await openTaskService({ storeRoot: storeRoot(), clock: () => t });
-    if (!opened) throw new Error("tasks are off");
     const service = opened.service;
     const launcher = new RuleCheckingLauncher({ host, now: () => t });
     const lines: string[] = [];

@@ -5,7 +5,6 @@
  */
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { loadConfig } from "@kodel-ai/local";
 import { defaultHookRegistry, hookCommand } from "@kodel-ai/local/hooks";
 import {
   AGENT_IDS,
@@ -46,8 +45,6 @@ export interface InitOptions {
   agents?: string[];
   /** Do not ask anything: take the flags and the detected agents. */
   yes: boolean;
-  /** Turn the task tracker on. Without it the person is asked, or it stays off. */
-  tasks?: boolean;
   /**
    * `home` (absent means `home`) keeps the history under `~/.kodel/projects/<id>`: the keys are
    * written into a new config only. `project`: under `.kodel`, and no key is written.
@@ -99,26 +96,13 @@ async function chooseAgents(opts: InitOptions, io: InitIO, canAsk: boolean) {
   return parseAgents(picked);
 }
 
-async function chooseTasks(opts: InitOptions, io: InitIO, canAsk: boolean): Promise<boolean> {
-  if (opts.tasks !== undefined) return opts.tasks;
-  if (!canAsk) return false;
-  return io.confirm(
-    "Turn on the local task tracker? It lets the agent or the CLI create tasks in the project so that nothing important is lost.",
-  );
-}
-
 /** The keys of the new config that the person adds by hand to an existing one. */
 const storageLinesOf = (text: string) =>
   text.split("\n").filter((line) => /^(storage|project_id):/.test(line));
 
-async function setUpConfig(
-  ctx: Context,
-  tasks: boolean,
-  storage: "project" | "home",
-  asked: boolean,
-) {
+async function setUpConfig(ctx: Context, storage: "project" | "home", asked: boolean) {
   const existed = (await readIfExists(join(ctx.root, KODEL_DIR, "config.yaml"))) !== undefined;
-  const fresh = newConfigText(ctx.root, { tasks, storage });
+  const fresh = newConfigText(ctx.root, { storage });
   // The file is the person's and may carry comments: an existing one is not rewritten.
   await editFile(ctx, `${KODEL_DIR}/config.yaml`, (previous) => ({
     text: previous ?? fresh,
@@ -134,15 +118,6 @@ async function setUpConfig(
         `.kodel/config.yaml is not rewritten; add these lines yourself: ${storageLinesOf(fresh).join(" / ")}`,
       );
     }
-  }
-  if (!tasks || !existed) return;
-  const config = await loadConfig(join(ctx.root, KODEL_DIR)).catch(() => undefined);
-  if (config && !config.tasks.enabled) {
-    ctx.changes.push({
-      path: `${KODEL_DIR}/config.yaml`,
-      status: "skipped",
-      note: "tasks are off in the existing file; set `tasks: { enabled: true }` yourself",
-    });
   }
 }
 
@@ -197,7 +172,6 @@ export async function runInit(opts: InitOptions, io: InitIO): Promise<Change[]> 
 
   const canAsk = io.interactive && !opts.yes;
   const agents = await chooseAgents(opts, io, canAsk);
-  const tasks = await chooseTasks(opts, io, canAsk);
   const hooks = await chooseHooks(opts, io, canAsk);
 
   const ctx: Context = {
@@ -208,7 +182,7 @@ export async function runInit(opts: InitOptions, io: InitIO): Promise<Change[]> 
     hints: [],
   };
 
-  await setUpConfig(ctx, tasks, opts.storage ?? "home", opts.storage !== undefined);
+  await setUpConfig(ctx, opts.storage ?? "home", opts.storage !== undefined);
 
   for (const agent of agents) {
     await agent.connect(ctx, server);

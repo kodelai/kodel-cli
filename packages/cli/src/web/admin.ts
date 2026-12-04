@@ -7,10 +7,9 @@
 import type {
   EngineView,
   ProjectCheck,
-  ProjectSettings,
   ProjectSettingsPatch,
+  ProjectSettingsView,
   ProjectView,
-  SettingsWarning,
 } from "@kodel-ai/node-client";
 
 export type AdminFailure = { ok: false; status: number; code: string; message: string };
@@ -32,10 +31,10 @@ export interface NodeAdmin {
   }): Promise<AdminResult<{ path: string }>>;
   remove(id: string): Promise<AdminResult<Record<never, never>>>;
   serve(id: string, on: boolean): Promise<AdminResult<{ project: ProjectView }>>;
-  settings(
-    id: string,
-    patch: ProjectSettingsPatch,
-  ): Promise<AdminResult<{ settings: ProjectSettings; warnings: SettingsWarning[] }>>;
+  /** The person's settings of the project, kept under the node's state base. */
+  settings(id: string): Promise<AdminResult<ProjectSettingsView>>;
+  /** Change them: the result is checked as the tracker would read it before it is written. */
+  setSettings(id: string, patch: ProjectSettingsPatch): Promise<AdminResult<ProjectSettingsView>>;
   /** Whether the registry has the project: the one lookup `DELETE`, `serve` and `settings` need (`unknown_project` otherwise). */
   has(id: string): Promise<AdminResult<{ known: boolean }>>;
 }

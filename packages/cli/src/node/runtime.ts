@@ -91,8 +91,8 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
   try {
-    const opened = await openTaskService({ storeRoot: dataDir });
-    if (opened !== undefined) tasks = serveTasksOf(opened.service);
+    const opened = await openTaskService({ storeRoot: dataDir, env: input.environment });
+    tasks = serveTasksOf(opened.service);
   } catch (error) {
     input.log(
       `the tracker cannot be opened (${error instanceof Error ? error.message : String(error)}); no task is started`,

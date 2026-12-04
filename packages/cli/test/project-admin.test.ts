@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
-  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -11,13 +10,11 @@ import {
   rm,
   stat,
   symlink,
-  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addProject, loadConfig, type ProjectConfig, readRegistry } from "@kodel-ai/local";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { addProject, readRegistry } from "@kodel-ai/local";
 import type { BasicConfigOptions } from "../src/init/basic";
 import {
   type AdminFs,
@@ -29,8 +26,6 @@ import {
   gitEnvironment,
   gitRunner,
   repositoryUrlProblem,
-  SETTINGS_TEMP_PREFIX,
-  warningsOf,
 } from "../src/node/project-admin";
 
 let tmp: string;
@@ -71,56 +66,12 @@ async function fakeBasic(root: string, options: BasicConfigOptions): Promise<{ c
       ? `storage: home\nproject_id: test-id-${String(basics).padStart(4, "0")}\n`
       : "";
   try {
-    await writeFile(
-      join(root, ".kodel", "config.yaml"),
-      `version: 1\n${storage}tasks:\n  enabled: ${options.tasks}\n`,
-      { flag: "wx" },
-    );
+    await writeFile(join(root, ".kodel", "config.yaml"), `version: 1\n${storage}`, { flag: "wx" });
     return { created: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false };
     throw error;
   }
-}
-
-let defaults: ProjectConfig;
-beforeEach(async () => {
-  defaults = await loadConfig(join(tmp, "no-config"));
-});
-
-/** A stand-in for STEP-11's parser: the defaults with the switches these tests look at. */
-const fakeParse = (text: string): ProjectConfig => ({
-  ...defaults,
-  tasks: { ...defaults.tasks, enabled: /enabled: true/.test(text.split("tasks:")[1] ?? "") },
-  decisions: {
-    ...defaults.decisions,
-    agent: { ...defaults.decisions.agent, start_task: /start_task: true/.test(text) },
-  },
-  serve: {
-    ...defaults.serve,
-    enabled: /serve:\n {2}enabled: true/.test(text),
-    start: /approval: any/.test(text)
-      ? [{ pipeline: "one", match: { approval: "any" } }]
-      : defaults.serve.start,
-  },
-});
-
-/** A stand-in for STEP-11's edit: the value after `tasks:` only, or `tasks` added at the end. */
-function fakeEdit(bytes: Uint8Array, on: boolean) {
-  const text = Buffer.from(bytes).toString("utf8");
-  if (text.includes("&")) return { ok: false as const, reason: "an anchor in tasks" };
-  let next: string;
-  const at = text.match(/^tasks:\n {2}enabled: (true|false)/m);
-  if (at !== null) next = text.replace(/^(tasks:\n {2}enabled: )(true|false)/m, `$1${on}`);
-  else if (!on) next = text;
-  else next = `${text}tasks:\n  enabled: true\n`;
-  const changed = next !== text;
-  return {
-    ok: true as const,
-    bytes: changed ? Buffer.from(next) : bytes,
-    changed,
-    config: fakeParse(next),
-  };
 }
 
 const admin = (extra: Partial<AdminOptions> = {}) =>
@@ -129,8 +80,6 @@ const admin = (extra: Partial<AdminOptions> = {}) =>
     home,
     environment: {},
     writeBasicConfig: fakeBasic,
-    parseConfig: fakeParse,
-    editTasksEnabled: fakeEdit,
     ...extra,
   });
 
@@ -165,9 +114,9 @@ async function project(name: string, config = "version: 1\n"): Promise<string> {
 }
 
 describe("check", () => {
-  test("onboard_check_reports_git_kodel_tasks_pipelines_and_what_add_will_do", async () => {
+  test("onboard_check_reports_git_kodel_pipelines_and_what_add_will_do", async () => {
     const a = admin();
-    const configured = await project("configured", "version: 1\ntasks:\n  enabled: true\n");
+    const configured = await project("configured", "version: 1\n");
     git(configured, "init", "-q");
     await mkdir(join(configured, ".kodel", "pipelines"));
     await writeFile(join(configured, ".kodel", "pipelines", "one.yaml"), PIPELINE);
@@ -183,7 +132,6 @@ describe("check", () => {
         root: configured,
         git: true,
         kodel: true,
-        tasks: true,
         pipelines: ["one", "two"],
         init: { git: false, kodel: false },
       },
@@ -216,11 +164,6 @@ describe("check", () => {
     expect(answer).toMatchObject({
       ok: true,
       check: { root: inner, git: true, repo_root: bare, init: { git: false, kodel: true } },
-    });
-
-    const off = await project("off", "version: 1\ntasks:\n  enabled: false\n");
-    expect(await a.check(off)).toMatchObject({
-      check: { tasks: false, init: { git: true, kodel: false } },
     });
   });
 
@@ -400,7 +343,7 @@ describe("add", () => {
       init: { git: true, kodel: true },
     });
     expect((await lstat(join(empty, ".git"))).isDirectory()).toBe(true);
-    expect(await readFile(join(empty, ".kodel", "config.yaml"), "utf8")).toContain(
+    expect(await readFile(join(empty, ".kodel", "config.yaml"), "utf8")).not.toContain(
       "enabled: false",
     );
     expect((await readdir(empty)).sort()).toEqual([".git", ".kodel"]);
@@ -418,7 +361,7 @@ describe("add", () => {
     expect(answer).toMatchObject({ ok: true, init: { git: true, kodel: true } });
     const text = await readFile(join(empty, ".kodel", "config.yaml"), "utf8");
     expect(text).toContain("storage: home\nproject_id: ");
-    expect(text).toMatch(/enabled: false/);
+    expect(text).not.toContain("tasks");
   });
 
   test("onboard_add_writes_only_what_is_missing", async () => {
@@ -658,7 +601,7 @@ describe("add", () => {
         },
       }).add({ path: folder });
       expect(answer).toMatchObject({ ok: true, init: { kodel: true } });
-      expect(asked).toEqual({ tasks: false, storage: "project" });
+      expect(asked).toEqual({ storage: "project" });
       const text = await readFile(join(folder, ".kodel", "config.yaml"), "utf8");
       expect(text).not.toContain("storage");
       expect(text).not.toContain("project_id");
@@ -821,7 +764,10 @@ describe("remove and serve", () => {
     expect(await a.has("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.remove("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.serve("x", true)).toMatchObject({ status: 503, code: "registry_unreadable" });
-    expect(await a.settings("x", { tasks: true })).toMatchObject({ code: "registry_unreadable" });
+    expect(await a.settings("x")).toMatchObject({ code: "registry_unreadable" });
+    expect(await a.setSettings("x", { tasks: { store: "project" } })).toMatchObject({
+      code: "registry_unreadable",
+    });
     const empty = join(work, "e");
     await mkdir(empty);
     expect(await a.add({ path: empty })).toMatchObject({ code: "registry_unreadable" });
@@ -850,232 +796,108 @@ describe("engines", () => {
 });
 
 describe("settings", () => {
-  async function registered(config: string, serve = false): Promise<string> {
+  // TASK-SCVH: the person's settings of a project are kept by the node under its state base, never in the project.
+  const registered = async (config = "version: 1\n") => {
     const root = await project("app", config);
-    await addProject(base, { root, id: "app", serve });
+    await addProject(base, { root, id: "app" });
     return root;
-  }
-  const configFile = (root: string) => join(root, ".kodel", "config.yaml");
+  };
 
-  test("onboard_settings_takes_only_the_allow_list", async () => {
-    const root = await registered("version: 1\ntasks:\n  enabled: false\n");
-    const before = await readFile(configFile(root), "utf8");
-    const bad: unknown[] = [
+  test("task_scvh_settings_default_to_home_and_local_with_no_file", async () => {
+    await registered();
+    const answer = await admin().settings("app");
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: { tasks: { store: "home", adapter: "local", adapters: {} } },
+      adapters: ["local"],
+    });
+    expect(answer.ok && answer.tasks_folder).toContain(join(base, "checkouts"));
+    expect(await tree(base)).not.toContain("checkouts/");
+  });
+
+  test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {
+    const root = await registered();
+    const before = await tree(root);
+    const answer = await admin().setSettings("app", {
+      tasks: { store: "project", adapters: { local: { prefix: "APP" } } },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: {
+        tasks: { store: "project", adapter: "local", adapters: { local: { prefix: "APP" } } },
+      },
+      tasks_folder: join(root, ".kodel", "tasks"),
+    });
+    expect(await tree(root)).toEqual(before);
+    expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
+    const files = (await tree(join(base, "checkouts"))).filter(
+      (p) => p.endsWith(".yaml") || p.includes("settings.yaml:"),
+    );
+    expect(files).toHaveLength(1);
+    const back = await admin().settings("app");
+    expect(back).toMatchObject({ settings: { tasks: { store: "project" } } });
+    // Only the keys given change.
+    expect(await admin().setSettings("app", { tasks: { store: "home" } })).toMatchObject({
+      settings: { tasks: { store: "home", adapters: { local: { prefix: "APP" } } } },
+    });
+  });
+
+  test("task_scvh_settings_of_a_home_project_live_beside_its_history", async () => {
+    await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
+    await admin().setSettings("app", { tasks: { adapters: { local: { prefix: "APP" } } } });
+    const text = await readFile(join(base, "projects", "app-k3f9a2x1", "settings.yaml"), "utf8");
+    expect(text).toContain("prefix: APP");
+    expect(text).toContain("version: 1");
+  });
+
+  test("task_scvh_settings_refuse_what_the_tracker_would_not_read_and_write_nothing", async () => {
+    await registered();
+    const a = admin();
+    for (const patch of [
+      { tasks: { adapter: "trello" } },
+      { tasks: { adapters: { local: { prefix: "kdl" } } } },
+      { tasks: { adapters: { local: { prefx: "KDL" } } } },
+    ]) {
+      expect({ patch, answer: await a.setSettings("app", patch) }).toMatchObject({
+        patch,
+        answer: { ok: false, status: 422, code: "settings_invalid" },
+      });
+    }
+    for (const patch of [
       {},
-      [],
-      null,
-      { tasks: null },
-      { tasks: 1 },
-      { tasks: "yes" },
+      { tasks: { store: "elsewhere" } },
+      { tasks: { enabled: true } },
       { decisions: {} },
       { storage: "project" },
-      { project_id: "x" },
-      { serve: {} },
-      { mcp: {} },
-      { engines: {} },
-      { tasks: true, serve: {} },
-      { "secret\u0007key": true },
-    ];
-    for (const patch of bad) {
-      const answer = await admin().settings("app", patch as { tasks: boolean });
-      expect({ patch, answer }).toMatchObject({
+      { tasks: true },
+    ]) {
+      expect({
         patch,
-        answer: { ok: false, status: 400, code: "bad_request" },
-      });
-      const message = answer.ok ? "" : answer.message;
-      for (const key of [
-        "decisions",
-        "storage",
-        "project_id",
-        "serve",
-        "mcp",
-        "engines",
-        "secret",
-      ]) {
-        expect(message).not.toContain(key);
-      }
-      expect(await readFile(configFile(root), "utf8")).toBe(before);
+        answer: await a.setSettings("app", patch as never),
+      }).toMatchObject({ patch, answer: { ok: false, status: 400, code: "bad_request" } });
     }
-    expect(await admin().settings("nope", { tasks: true })).toMatchObject({
+    expect(await tree(base)).not.toContain("checkouts/");
+  });
+
+  test("task_scvh_settings_of_an_unknown_project_are_refused", async () => {
+    expect(await admin().settings("nope")).toMatchObject({ status: 404, code: "unknown_project" });
+    expect(await admin().setSettings("nope", { tasks: { store: "home" } })).toMatchObject({
       status: 404,
       code: "unknown_project",
     });
-    expect(await admin().settings("app", { tasks: true })).toEqual({
-      ok: true,
-      settings: { tasks: true },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe("version: 1\ntasks:\n  enabled: true\n");
-    expect(await admin().settings("app", { tasks: false })).toEqual({
-      ok: true,
-      settings: { tasks: false },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe(before);
   });
 
-  test("onboard_settings_writes_through_a_temp_file_and_never_touches_git", async () => {
-    const root = await registered("version: 1\ntasks:\n  enabled: false\n");
-    const file = configFile(root);
-    await chmod(file, 0o640);
-    let gitRuns = 0;
-    const spyGit: GitRun = async () => {
-      gitRuns += 1;
-      return { kind: "missing" };
-    };
-    const temps = async () =>
-      (await readdir(join(root, ".kodel"))).filter((n) => n.startsWith(SETTINGS_TEMP_PREFIX));
-
-    // A stale temp file is removed at the next edit; a fresh one (another edit's) is left.
-    const stale = join(root, ".kodel", `${SETTINGS_TEMP_PREFIX}1-old`);
-    const fresh = join(root, ".kodel", `${SETTINGS_TEMP_PREFIX}2-new`);
-    await writeFile(stale, "x");
-    await writeFile(fresh, "x");
-    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    await utimes(stale, old, old);
-    expect(await admin({ git: spyGit }).settings("app", { tasks: true })).toMatchObject({
-      ok: true,
-    });
-    expect((await stat(file)).mode & 0o777).toBe(0o640);
-    expect(await temps()).toEqual([`${SETTINGS_TEMP_PREFIX}2-new`]);
-    await rm(fresh);
-
-    // Changed between the second read and the rename (the hook) would be lost; changed before it is kept.
-    const theirs = "version: 1\n# theirs\ntasks:\n  enabled: false\n";
-    const raced = await admin({
-      fs: {
-        readFile: (() => {
-          let reads = 0;
-          return async (path: string) => {
-            reads += 1;
-            if (reads === 2) await writeFile(file, theirs);
-            return readFile(path);
-          };
-        })(),
-      },
-    }).settings("app", { tasks: false });
-    expect(raced).toMatchObject({ ok: false, status: 409, code: "settings_busy" });
-    expect(await readFile(file, "utf8")).toBe(theirs);
-    expect(await temps()).toEqual([]);
-
-    let hooked = 0;
-    expect(
-      await admin({
-        beforeRename: async () => {
-          hooked += 1;
-        },
-      }).settings("app", { tasks: true }),
-    ).toMatchObject({ ok: true });
-    expect(hooked).toBe(1);
-
-    for (const code of ["EPERM", "EBUSY"]) {
-      const before = await readFile(file, "utf8");
-      const answer = await admin({
-        fs: { rename: async () => Promise.reject(Object.assign(new Error(code), { code })) },
-      }).settings("app", { tasks: false });
-      expect(answer).toMatchObject({ ok: false, status: 409, code: "settings_busy" });
-      expect(await readFile(file, "utf8")).toBe(before);
-      expect(await temps()).toEqual([]);
-    }
-
-    // The same value writes nothing.
-    const writes: string[] = [];
-    const quiet = await admin({
-      fs: {
-        writeNew: async (path: string) => {
-          writes.push(path);
-        },
-      },
-    }).settings("app", { tasks: true });
-    expect(quiet).toMatchObject({ ok: true, settings: { tasks: true } });
-    expect(writes).toEqual([]);
-    expect(gitRuns).toBe(0);
-  });
-
-  test("onboard_settings_refuses_a_config_that_is_a_link_or_missing", async () => {
-    const root = await registered("version: 1\n");
-    const file = configFile(root);
-    const outside = join(tmp, "outside.yaml");
-    await writeFile(outside, "version: 1\n");
-    await rm(file);
-    await symlink(outside, file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      status: 422,
-      code: "config_unusable",
-    });
-    expect(await readFile(outside, "utf8")).toBe("version: 1\n");
-    await rm(file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    await mkdir(file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    await rm(join(root, ".kodel"), { recursive: true });
-    const real = join(tmp, "real-kodel");
-    await mkdir(real);
-    await writeFile(join(real, "config.yaml"), "version: 1\n");
-    await symlink(real, join(root, ".kodel"));
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    expect(await readFile(join(real, "config.yaml"), "utf8")).toBe("version: 1\n");
-    await rm(join(root, ".kodel"));
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-
-    // A form the edit refuses is `config_unusable`, and nothing is written.
-    await rm(root, { recursive: true });
-    const anchored = await project("app", "version: 1\ntasks: &t\n  enabled: false\n");
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      status: 422,
-      code: "config_unusable",
-    });
-    expect(await readFile(configFile(anchored), "utf8")).toBe(
-      "version: 1\ntasks: &t\n  enabled: false\n",
+  test("task_scvh_a_settings_file_that_does_not_read_is_named", async () => {
+    await registered();
+    await admin().setSettings("app", { tasks: { store: "project" } });
+    const [folder] = await readdir(join(base, "checkouts"));
+    await writeFile(
+      join(base, "checkouts", folder ?? "", "settings.yaml"),
+      "version: 1\ntasks:\n  enabled: true\n",
     );
-  });
-
-  test("onboard_settings_warns_about_dormant_settings_that_wake_up", async () => {
-    const entry = (serve: boolean): RegistryEntry => ({ id: "app", path: "/x", serve });
-    const config = (text: string) => fakeParse(text);
-    const manager = "version: 1\ndecisions:\n  agent:\n    start_task: true\n";
-    const serveAny =
-      "version: 1\nserve:\n  enabled: true\n  start:\n    - pipeline: one\n      match:\n        approval: any\n";
-    expect(warningsOf(config(manager), entry(false)).map((w) => w.code)).toEqual([
-      "manager_may_start_tasks",
-    ]);
-    expect(warningsOf(config(serveAny), entry(true)).map((w) => w.code)).toEqual([
-      "serve_may_start_tasks",
-    ]);
-    expect(warningsOf(config(serveAny), entry(false))).toEqual([]);
-    expect(
-      warningsOf(config(serveAny.replace("enabled: true", "enabled: false")), entry(true)),
-    ).toEqual([]);
-    expect(warningsOf(config("version: 1\n"), entry(true))).toEqual([]);
-
-    const root = await registered(`${manager}tasks:\n  enabled: false\n`, true);
-    const on = await admin().settings("app", { tasks: true });
-    expect(on.ok && on.warnings.map((w) => w.code)).toEqual(["manager_may_start_tasks"]);
-    const off = await admin().settings("app", { tasks: false });
-    expect(off).toMatchObject({ ok: true, warnings: [] });
-    expect(await readFile(configFile(root), "utf8")).toContain("enabled: false");
-  });
-
-  test("onboard_settings_edits_with_the_real_edit_and_parser (needs STEP-11)", async () => {
-    const root = await registered("version: 1\n# keep me\ntasks:\n  enabled: false\n");
-    const real = createNodeAdmin({ base, home, environment: {} });
-    expect(await real.settings("app", { tasks: true })).toEqual({
-      ok: true,
-      settings: { tasks: true },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe(
-      "version: 1\n# keep me\ntasks:\n  enabled: true\n",
-    );
-    expect(await real.check(root)).toMatchObject({ check: { tasks: true } });
+    const answer = await admin().settings("app");
+    expect(answer).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(!answer.ok && answer.message).toContain("tasks.enabled: unknown key");
   });
 });
 

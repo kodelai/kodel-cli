@@ -886,12 +886,9 @@ describe("vakc kodel monitor over a real project", () => {
     mkdirSync(environment.HOME);
     // A task an agent made waits for approval; a run cannot be read; a session record lies in the
     // folder of this checkout (whatever the reader makes of it, it must leave it as it is).
-    writeFileSync(
-      join(dataDir, "config.yaml"),
-      "worktree:\n  mode: off\ntasks:\n  enabled: true\n",
-    );
-    const tasks = await openTaskService({ storeRoot: dataDir });
-    await tasks?.service.adapter.create(
+    writeFileSync(join(dataDir, "config.yaml"), "worktree:\n  mode: off\n");
+    const tasks = await openTaskService({ storeRoot: dataDir, env: environment });
+    await tasks.service.adapter.create(
       { title: "made by an agent", created_by: "agent" },
       { signal: new AbortController().signal },
     );

@@ -29,20 +29,22 @@ type Service = TasksSource & {
 };
 
 /** The part of `openTaskService` the TUI uses; given in tests. */
-type Open = (options: { storeRoot: string }) => Promise<{ service: Service } | undefined>;
+type Open = (options: {
+  storeRoot: string;
+  env?: Record<string, string | undefined>;
+}) => Promise<{ service: Service }>;
 
 /**
- * The tasks of the project, or why there are none. Unlike `kodel task`, tasks being off is not an error
- * here: the screens say so in a line. The service is opened once, so a changed config is read when the TUI
- * is started again.
+ * The tasks of the project, or why they cannot be read. The service is opened once, so changed settings
+ * are read when the TUI is started again.
  */
 export async function openTasksForTui(
   storeRoot: string,
   open: Open = openTaskService,
+  env?: Record<string, string | undefined>,
 ): Promise<TasksHandle> {
   try {
-    const opened = await open({ storeRoot });
-    if (!opened) return { status: "off" };
+    const opened = await open({ storeRoot, ...(env === undefined ? {} : { env }) });
     const { service } = opened;
     return {
       status: "on",

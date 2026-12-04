@@ -1,8 +1,7 @@
 /**
  * The project config: `config.yaml` in the store root (by default `<root>/.kodel`). It is the
- * person's file, like the pipelines: it is not an MCP tool and the agent has no way to change it.
- * The node makes one allow-listed edit in it, of `tasks.enabled`, when the person asks for it in a
- * window (`config-edit.ts`, `docs/daemon.md`). Without the file everything has its default.
+ * person's file, like the pipelines: it is not an MCP tool and the agent has no way to change it,
+ * and the node does not write it either. Without the file everything has its default.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -92,21 +91,15 @@ export interface DecisionsConfig {
   };
 }
 
+/**
+ * What the project's config says of its tasks. Tasks are always on; where they are kept and which
+ * adapter keeps them are the person's settings of the project on this machine (`readProjectSettings`).
+ */
 export interface TasksConfig {
-  /** Off by default: the MCP server then has no task tools at all. */
-  enabled: boolean;
-  /** The kind of the adapter that keeps the tasks. */
-  adapter: string;
   /** How long one call of the adapter may take, in seconds. */
   timeout_s: number;
   /** What the engine does to a task that a run was started for: see `TASK_ON_RUN_MODES`. */
   on_run: { mode: TaskOnRunMode };
-  /**
-   * The settings of each adapter, one block per kind. They are kept unchecked here: the adapter in
-   * use checks its own block, and the others are ignored, so switching `adapter` does not mean
-   * rewriting them. The group has its own key so a core key can never collide with an adapter name.
-   */
-  adapters: Record<string, unknown>;
 }
 
 export interface ProjectConfig {
@@ -167,12 +160,12 @@ export const DEFAULT_DECISIONS: DecisionsConfig = {
   },
 };
 export const DEFAULT_TASKS: TasksConfig = {
-  enabled: false,
-  adapter: "local",
   timeout_s: 30,
   on_run: { mode: DEFAULT_TASK_ON_RUN },
-  adapters: {},
 };
+
+/** The keys of the `tasks` block that moved to the settings of the project on this machine. */
+const MOVED_TASK_KEYS = ["enabled", "adapter", "adapters"];
 
 export { CONFIG_FILE };
 
@@ -396,14 +389,11 @@ const configSchema = z
       .optional(),
     tasks: z
       .object({
-        enabled: z.boolean().optional(),
-        adapter: z.string().min(1).optional(),
         timeout_s: z.number().int().min(1).max(300).optional(),
         on_run: z
           .object({ mode: z.enum(TASK_ON_RUN_MODES).optional() })
           .strict()
           .optional(),
-        adapters: z.record(z.unknown()).optional(),
       })
       .strict()
       .optional(),
@@ -501,7 +491,7 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
         pipeline: { ...DEFAULT_PIPELINE },
         agent_hints: { ...DEFAULT_AGENT_HINTS },
         decisions: { dialog: false, agent: { ...DEFAULT_DECISIONS.agent } },
-        tasks: { ...DEFAULT_TASKS, on_run: { ...DEFAULT_TASKS.on_run }, adapters: {} },
+        tasks: { ...DEFAULT_TASKS, on_run: { ...DEFAULT_TASKS.on_run } },
         history: {
           ...defaultHistory(),
           agent_log: defaultAgentLog(),
@@ -539,6 +529,15 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     const where = first?.path.join(".");
     // zod names the unknown keys of a strict object in `keys`; say them, so the person sees which.
     const keys = first && "keys" in first ? `: ${(first.keys as string[]).join(", ")}` : "";
+    const moved =
+      first && "keys" in first && first.path.join(".") === "tasks"
+        ? (first.keys as string[]).filter((key) => MOVED_TASK_KEYS.includes(key))
+        : [];
+    if (moved.length > 0) {
+      throw refused(
+        `${moved.map((key) => `tasks.${key}`).join(", ")} is no longer read from the project's config: tasks are always on, and where they are kept and which adapter keeps them are settings of the project on this machine (docs/tasks.md); remove the key`,
+      );
+    }
     // A key of the top level that this engine does not know may belong to a newer one: say that
     // too, so a person with an older build knows what to do (upgrade, or remove the key).
     if (first && "keys" in first && first.path.length === 0) {
@@ -618,11 +617,8 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
       },
     },
     tasks: {
-      enabled: parsed.data.tasks?.enabled ?? DEFAULT_TASKS.enabled,
-      adapter: parsed.data.tasks?.adapter ?? DEFAULT_TASKS.adapter,
       timeout_s: parsed.data.tasks?.timeout_s ?? DEFAULT_TASKS.timeout_s,
       on_run: { mode: parsed.data.tasks?.on_run?.mode ?? DEFAULT_TASKS.on_run.mode },
-      adapters: parsed.data.tasks?.adapters ?? {},
     },
     history: mergeHistory(parsed.data.history),
     agents: {

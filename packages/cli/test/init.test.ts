@@ -77,7 +77,8 @@ describe("kodel init", () => {
     const local = await read(".claude/settings.local.json");
     expect(local).not.toContain("enabledMcpjsonServers");
     expect(local).not.toContain("mcp__kodel");
-    expect(await read(KODEL_CONFIG)).toContain("enabled: false");
+    // TASK-SCVH: tasks are always on and where they are kept is not the project's: the config says nothing of them.
+    expect(await read(KODEL_CONFIG)).not.toContain("tasks");
     expect(out).toContain("created");
 
     await rm(join(dir, ".claude"), { recursive: true });
@@ -312,15 +313,14 @@ describe("kodel init", () => {
   test("an_existing_config_is_not_rewritten", async () => {
     await mkdir(join(dir, ".kodel"));
     await writeFile(join(dir, KODEL_CONFIG), "# mine\nworktree:\n  mode: off\n");
-    const { out } = await init({}, "--agent", "claude-code", "--tasks");
+    await init({}, "--agent", "claude-code");
     expect(await read(KODEL_CONFIG)).toBe("# mine\nworktree:\n  mode: off\n");
-    expect(out).toContain("tasks are off in the existing file");
   });
 
-  test("tasks_flag_turns_the_tracker_on_without_asking", async () => {
-    const { asked } = await init({ interactive: true, picks: [["claude-code"]] }, "--tasks");
-    expect(await read(KODEL_CONFIG)).toContain("enabled: true");
-    expect(asked).toEqual([]);
+  test("task_scvh_there_is_no_tasks_flag_and_no_question_of_it", async () => {
+    const { code, err } = await init({}, "--agent", "claude-code", "--tasks");
+    expect(code).toBe(1);
+    expect(err).toContain("--tasks");
   });
 
   test("codex_and_opencode_are_written_and_marked_unchecked", async () => {
@@ -370,7 +370,7 @@ describe("kodel init", () => {
     expect(err).toContain('unknown agent "emacs"');
   });
 
-  test("interactive_asks_for_the_agents_and_then_for_the_task_tracker", async () => {
+  test("interactive_asks_for_the_agents_and_not_for_a_task_tracker", async () => {
     await mkdir(join(dir, ".claude"));
     const { code, questions, asked } = await init({
       interactive: true,
@@ -381,14 +381,8 @@ describe("kodel init", () => {
     expect(questions).toHaveLength(1);
     expect(questions[0]?.choices.find((c) => c.value === "claude-code")?.checked).toBe(true);
     expect(questions[0]?.choices.find((c) => c.value === "codex")?.checked).toBe(false);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("local task tracker");
-    expect(await read(KODEL_CONFIG)).toContain("enabled: true");
-  });
-
-  test("the_tracker_stays_off_when_the_person_says_no", async () => {
-    await init({ interactive: true, picks: [["claude-code"]], tracker: false });
-    expect(await read(KODEL_CONFIG)).toContain("enabled: false");
+    expect(asked.some((q) => q.includes("task tracker"))).toBe(false);
+    expect(await read(KODEL_CONFIG)).not.toContain("tasks");
   });
 
   test("yes_asks_nothing_even_at_a_terminal", async () => {

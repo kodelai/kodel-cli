@@ -1,6 +1,4 @@
 version: 1
-tasks:
-  enabled: true
 decisions:
   agent:
     gate: true

@@ -13,6 +13,7 @@ import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { ProjectSettingsScreen } from "./settings";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { Toast } from "./ui";
@@ -24,6 +25,7 @@ import {
   openWindow,
   type ProjectFilter,
   projectOfRun,
+  settingsHash,
   targetOf,
   toggleWindow,
   type Win,
@@ -304,6 +306,8 @@ function Left(props: {
         ? `${route.project}/${route.wid}`
         : undefined;
   const platform = usePlatform();
+  // The settings of the project the left column is narrowed to, else of the one open.
+  const settingsOf = filter.all ? data.project : filter.project;
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
       {platform.titleBarInset ? (
@@ -321,6 +325,15 @@ function Left(props: {
         <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
           Tasks
         </NavLink>
+        {settingsOf === undefined ? null : (
+          <NavLink
+            id="ws-settings-link"
+            href={settingsHash(settingsOf)}
+            on={route.kind === "settings"}
+          >
+            Project settings
+          </NavLink>
+        )}
       </nav>
       <div class="ws-hist" id="ws-sessions">
         {column.managers.length > 0 ? (
@@ -403,18 +416,6 @@ function Left(props: {
   );
 }
 
-/** A place that is not built yet: says what it will be, so the skeleton can be clicked through. */
-function Soon(props: { id: string; title: string; children: ComponentChildren }) {
-  return (
-    <div class="ws-view" id={props.id}>
-      <header class="ws-head" data-tauri-drag-region>
-        <h1>{props.title}</h1>
-      </header>
-      <div class="ws-soon">{props.children}</div>
-    </div>
-  );
-}
-
 function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: ProjectFilter }) {
   const { data, route } = props;
   const { me, runs, project, choose } = data;
@@ -468,17 +469,13 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
         />
       );
     case "tasks":
-      return me.canTasks ? (
+      return (
         <div class="ws-view ws-embed" id="ws-tasks-view">
           <TasksTab me={me} onMore={() => undefined} notify={data.notify} />
         </div>
-      ) : (
-        <Soon id="ws-tasks-view" title="Tasks">
-          <p>
-            Tasks are off in <code>{me.project}</code>.
-          </p>
-        </Soon>
       );
+    case "settings":
+      return <ProjectSettingsScreen key={route.project} project={route.project} />;
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>

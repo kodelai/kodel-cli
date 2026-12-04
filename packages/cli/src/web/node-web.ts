@@ -145,7 +145,8 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     clone: (input) => (ready() ? admin.clone(input) : Promise.resolve(NOT_YET)),
     remove: (id) => (ready() ? admin.remove(id) : Promise.resolve(NOT_YET)),
     serve: (id, on) => (ready() ? admin.serve(id, on) : Promise.resolve(NOT_YET)),
-    settings: (id, patch) => (ready() ? admin.settings(id, patch) : Promise.resolve(NOT_YET)),
+    settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
+    setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
   };
 }

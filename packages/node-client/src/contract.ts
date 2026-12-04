@@ -340,7 +340,6 @@ export type TasksLoad =
       /** There are more unstarted tasks than were read. */
       todoCut: boolean;
     }
-  | { status: "off" }
   | { status: "error"; message: string };
 
 export type CardSlot =
@@ -523,7 +522,6 @@ export interface Me {
   canDecide: boolean;
   canComment: boolean;
   canAsk: boolean;
-  canTasks: boolean;
   canCommentTask: boolean;
   canCreateTask: boolean;
   canCancel: boolean;
@@ -585,8 +583,6 @@ export interface ProjectCheck {
   root?: string;
   git: boolean;
   kodel: boolean;
-  /** Whether the task tracker is on in the folder's config; set when there is a config that reads. */
-  tasks?: boolean;
   pipelines: string[];
   /** The id the project is registered under, when its root is. */
   registered?: string;
@@ -597,19 +593,39 @@ export interface ProjectCheck {
   problem?: string;
 }
 
-/** The settings of a project the window may change (`POST /v1/projects/{id}/settings`); only these keys. */
-export interface ProjectSettingsPatch {
-  tasks?: boolean;
-}
+/** Where the files of the task tracker are kept: under the node's state base, or in the project's `.kodel`. */
+export type TaskStore = "home" | "project";
 
+/**
+ * The person's settings of a project, kept by the node under its state base, never in the repository
+ * (`GET` and `POST /v1/projects/{id}/settings`, `docs/tasks.md`).
+ */
 export interface ProjectSettings {
-  tasks: boolean;
+  tasks: {
+    store: TaskStore;
+    /** The kind of the adapter that keeps the tasks (`local`). */
+    adapter: string;
+    /** The block of each adapter, by kind; the adapter in use reads its own (`local`: `prefix`). */
+    adapters: Record<string, Record<string, unknown>>;
+  };
 }
 
-/** A setting of the person's that the change wakes up. */
-export interface SettingsWarning {
-  code: "manager_may_start_tasks" | "serve_may_start_tasks";
-  text: string;
+/** A change of the settings: only the keys given change; a block given replaces that adapter's block. */
+export interface ProjectSettingsPatch {
+  tasks?: {
+    store?: TaskStore;
+    adapter?: string;
+    adapters?: Record<string, Record<string, unknown>>;
+  };
+}
+
+/** The settings as the node read them, and what the screen needs to show them. */
+export interface ProjectSettingsView {
+  settings: ProjectSettings;
+  /** The folder the task files are in, with the home folder written `~`. */
+  tasks_folder: string;
+  /** The adapters this node knows, to choose among. */
+  adapters: string[];
 }
 
 /** One thing that waits for a person, with the project it is in (`/v1/inbox`). */

@@ -1150,12 +1150,7 @@ function newTaskKey(m: Model): Model {
   if (m.source === "demo") return { ...m, notice: "creating a task is not available in --demo" };
   const load = m.tasks.load;
   if (load?.status !== "ready") {
-    const why =
-      load === undefined
-        ? "the tasks are still being read"
-        : load.status === "off"
-          ? "tasks are off (tasks.enabled)"
-          : load.message;
+    const why = load === undefined ? "the tasks are still being read" : load.message;
     return { ...m, notice: `Cannot create a task: ${why}.` };
   }
   const seq = m.formSeq + 1;
