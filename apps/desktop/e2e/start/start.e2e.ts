@@ -27,7 +27,8 @@ describe("the app starts the node", () => {
     writeFileSync(join(base(), "fake-kodel.go"), "");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    // The runs of the node are on its board (the left column lists no run).
+    await expect($("#ws-board")).toBeDisplayed();
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     expect(starts()).toBe(1);
   });
