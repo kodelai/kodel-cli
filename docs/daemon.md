@@ -248,7 +248,7 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Projects from the window
 
 The desktop app adds a project without a terminal: it opens a folder (the system's folder chooser, or a path typed
-in) or clones a repository into one, checks it and adds it. Seven calls of the API (`docs/web.md`, "Projects of this machine")
+in) or clones a repository into one, checks it and adds it. Eight calls of the API (`docs/web.md`, "Projects of this machine")
 do it, and they are open only to a **local call**: the socket above, or the page opened at `127.0.0.1` on this
 machine. A phone or a browser that reaches the node over the network gets `403 local_only`; there the person
 adds a project with `kodel project add`, at the machine.

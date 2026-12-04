@@ -46,7 +46,10 @@ import { type EventHandlers, type EventStream, fetchEvents } from "./events";
 export type NodeAuth =
   /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
   | { kind: "cookie" }
-  /** A device token (`kodel web token add`), sent with every call and every stream. */
+  /**
+   * A paired device's credential (the cookie value a pairing of `kodel web pair` sets), sent as `Authorization:
+   * Bearer` with every call and every stream: a client the node does not serve. An MCP token is no device.
+   */
   | { kind: "bearer"; token: string }
   /**
    * The `fetch` given is the way in: it reaches the node by a path only the person has (the desktop app's IPC to

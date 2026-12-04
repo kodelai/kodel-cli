@@ -74,12 +74,17 @@ function makeRepo(config: string): string {
   return dir;
 }
 
-/** The environment of a server of these tests: a home of its own, and never the engine's mark of the run that runs them. */
+/**
+ * The environment of a server of these tests: a home of its own, and never the engine's mark of the run that runs them.
+ * Bun's transpiler cache is off: it would write into that home (`.bun/install/cache`) whenever a server first loads a
+ * module, which is Bun's, not kodel's, and not something a read-only server is answerable for.
+ */
 function serverEnv(home: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     PATH: process.env.PATH ?? "",
     HOME: home,
     KODEL_STATE_DIR: join(home, "state"),
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
     ...extra,
   };

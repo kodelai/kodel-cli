@@ -100,7 +100,26 @@ function CheckView(props: { check: ProjectCheck }) {
  * The screen of adding a project. `onAdded` gets the id the node registered it under; the node opens it within a
  * few seconds, and its pages answer from then on.
  */
-export function AddProject(props: { onAdded?: (id: string) => void }) {
+type AddProjectProps = { onAdded?: (id: string) => void };
+
+/**
+ * A node on another machine adds no project from here (the person's commands are its own machine's: `local_only`):
+ * the screen says where to add one instead.
+ */
+export function AddProject(props: AddProjectProps) {
+  const remote = usePlatform().remoteNode;
+  if (remote === undefined) return <AddProjectHere {...props} />;
+  return (
+    <div class="ws-ap" id="ws-add-project" data-remote="true">
+      <p>
+        This node is on another machine (<code>{remote}</code>). Its projects are added there: with{" "}
+        <code>kodel project add &lt;folder&gt;</code>, or from the app or the page on that machine.
+      </p>
+    </div>
+  );
+}
+
+function AddProjectHere(props: AddProjectProps) {
   const api = useClient();
   const [mode, setMode] = useState<Mode>("choose");
   const [path, setPath] = useState("");

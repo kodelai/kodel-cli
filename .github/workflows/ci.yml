@@ -112,6 +112,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils xvfb
+          # libdbus for the Secret Service of the keychain (src/secrets.rs); GNOME Keyring for its real test.
+          sudo apt-get install -y libdbus-1-dev gnome-keyring dbus-daemon
       # The version pinned in rust-toolchain.toml, with rustfmt and clippy.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -127,6 +129,13 @@ jobs:
         working-directory: apps/desktop/src-tauri
       - run: cargo test --locked
         working-directory: apps/desktop/src-tauri
+      # Runners have no Secret Service: GNOME Keyring, unlocked with a throwaway password, in a D-Bus session of its own.
+      - name: The real keychain (Secret Service)
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop/src-tauri
+        run: |
+          dbus-run-session -- sh -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
+            KODEL_DESKTOP_KEYCHAIN_TEST=1 cargo test --locked --lib the_real_keychain -- --nocapture'
       - run: bun run test
       # What the bundle's kodel is made of (Node, node-pty): checked against kodel-bundle.json and bun.lock on
       # every use, so the cache only saves the download.

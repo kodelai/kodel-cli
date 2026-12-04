@@ -1,11 +1,14 @@
-//! The window's way to its node: HTTP/1.1 over the node's unix socket, `<state base>/run/node.sock`
-//! (TASK-E63M). A request on that socket is the local person: the socket's folder is 0700, so only this OS
-//! user reaches it, and no device, token or cookie is involved anywhere. The webview cannot open a unix
-//! socket, and its CSP allows nothing but IPC, so every call of the window to the node goes through the
-//! commands `node_fetch` and `node_stream_open` here, which take only the paths of the node's route table
-//! for a device ([`routes`]).
+//! The window's way to its nodes. This machine's node is reached by HTTP/1.1 over its unix socket,
+//! `<state base>/run/node.sock` (TASK-E63M): a request on that socket is the local person (the socket's folder is
+//! 0700, so only this OS user reaches it), and no device, token or cookie is involved. A node on another machine is
+//! reached over HTTPS with the credential of a device the app paired there ([`remote`], [`remotes`]), which Rust adds
+//! to every call. The webview's CSP allows nothing but IPC, so every call of the window to a node goes through the
+//! commands `node_fetch` and `node_stream_open` here, which take only the paths of the node's route table for a
+//! device ([`routes`]), and for a remote node not the person's local commands.
 
 pub mod client;
+pub mod remote;
+pub mod remotes;
 pub mod routes;
 pub mod start;
 
@@ -16,7 +19,24 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::{BAD_NODE_SOCKET, CommandError, NODE_START_UNAVAILABLE};
+use crate::node::remote::Address;
+use crate::node::remotes::{LOCAL_ID, Remotes};
 use crate::node::start::{DaemonCommand, START_TIMEOUT, Started, Starter};
+
+/// Where a call of the window goes: this machine's socket, or a remote node with the app's credential there.
+pub enum Target {
+    Local(PathBuf),
+    Remote {
+        address: Address,
+        credential: String,
+    },
+}
+
+impl Target {
+    pub fn is_remote(&self) -> bool {
+        matches!(self, Target::Remote { .. })
+    }
+}
 
 /// Names the socket itself: for development and the tests, which run a fake node in a temporary folder.
 pub const SOCKET_ENV: &str = "KODEL_DESKTOP_NODE_SOCKET";
@@ -90,6 +110,7 @@ pub struct Node {
     place: Result<Place, CommandError>,
     starter: Starter,
     streams: Streams,
+    remotes: Remotes,
 }
 
 impl Node {
@@ -102,6 +123,7 @@ impl Node {
             place,
             starter: Starter::new(START_TIMEOUT),
             streams: Streams::default(),
+            remotes: Remotes::default(),
         }
     }
 
@@ -170,6 +192,25 @@ impl Node {
 
     pub fn streams(&self) -> &Streams {
         &self.streams
+    }
+
+    /// The remote nodes the person paired, and which node is open.
+    pub fn remotes(&self) -> &Remotes {
+        &self.remotes
+    }
+
+    /// Where a call for the node `id` goes: [`LOCAL_ID`] (or none) is the socket, any other a remote node.
+    pub async fn target(&self, id: Option<&str>) -> Result<Target, CommandError> {
+        match id {
+            None | Some(LOCAL_ID) => Ok(Target::Local(self.socket()?.to_path_buf())),
+            Some(id) => {
+                let (address, credential) = self.remotes.credential(id).await?;
+                Ok(Target::Remote {
+                    address,
+                    credential,
+                })
+            }
+        }
     }
 }
 

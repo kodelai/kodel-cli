@@ -5,8 +5,12 @@ pub mod cli_command;
 pub mod kodel_version;
 pub mod node_config;
 pub mod node_fetch;
+pub mod node_forget;
+pub mod node_pair;
+pub mod node_select;
 pub mod node_start;
 pub mod node_stream;
+pub mod nodes_list;
 pub mod notify;
 pub mod pick_folder;
 pub mod tray_set_waiting;
@@ -22,6 +26,10 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         node_start::node_start,
         node_stream::node_stream_open,
         node_stream::node_stream_close,
+        nodes_list::nodes_list,
+        node_select::node_select,
+        node_pair::node_pair,
+        node_forget::node_forget,
         cli_command::cli_command_status,
         cli_command::install_cli_command,
         notify::notify,
