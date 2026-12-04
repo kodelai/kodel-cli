@@ -48,9 +48,11 @@ export interface ConversationView
 export interface ConversationOps<V extends ConversationView> {
   events(handlers: EventHandlers): EventStream;
   get(): Promise<V>;
+  /** To a session that is over (asleep after a while without a turn), the node continues it in a new one. */
   send(text: string): Promise<unknown>;
+  /** The model from the next turn on; a session that sleeps takes it when it is continued. */
+  setModel(model: string): Promise<unknown>;
   interrupt(): Promise<unknown>;
-  stop(): Promise<unknown>;
 }
 
 export function Conversation<V extends ConversationView>(props: {
@@ -76,6 +78,10 @@ export function Conversation<V extends ConversationView>(props: {
   const field = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(field, text);
   const [busy, setBusy] = useState(false);
+  /** Counts the continuations: the stream of a session that was over ended, and a new one is opened. */
+  const [round, setRound] = useState(0);
+  /** The model the person picked here, shown until the feed says the session took it. */
+  const [picked, setPicked] = useState<string | undefined>();
   const body = useRef<HTMLDivElement>(null);
   const pre = `ws-${kind}`;
 
@@ -116,7 +122,10 @@ export function Conversation<V extends ConversationView>(props: {
       },
     });
     return () => stream.close();
-  }, [id]);
+  }, [id, round]);
+
+  // The feed said a model: it is the one shown from now on.
+  useEffect(() => setPicked(undefined), [chat.model]);
 
   useEffect(() => {
     const b = body.current;
@@ -125,6 +134,9 @@ export function Conversation<V extends ConversationView>(props: {
 
   const current = view ?? listed;
   const controls = current ? chatControls(current, true) : undefined;
+  // Over: asleep (its holder ended it after a while without a turn) or stopped. A message continues it.
+  const asleep =
+    current !== undefined && current.state !== "running" && current.state !== "starting";
 
   const act = async (what: () => Promise<unknown>, clear = false) => {
     setBusy(true);
@@ -138,11 +150,16 @@ export function Conversation<V extends ConversationView>(props: {
     }
   };
   const state = current
-    ? `${current.engine ?? "agent"} · ${chat.working ? "working" : current.state}`
+    ? `${current.engine ?? "agent"} · ${chat.working ? "working" : asleep ? "asleep: a message continues it" : current.state}`
     : "";
   const send = () => {
     if (text.trim() === "" || busy) return;
-    void act(() => ops.send(text.trim()), true);
+    const waking = asleep;
+    void act(async () => {
+      await ops.send(text.trim());
+      // The new session's stream: the whole conversation again, from its first session.
+      if (waking) setRound((r) => r + 1);
+    }, true);
   };
   return (
     <div class={`ws-view ws-home ws-mgr ws-conv-${kind}`} id={pre} data-session={id}>
@@ -159,6 +176,36 @@ export function Conversation<V extends ConversationView>(props: {
         />
         <h1>{titleOf(current, chat, props.fallback)}</h1>
         {props.extra?.(current)}
+        {current?.capabilities.setModel && chat.models !== undefined && chat.models.length > 0 ? (
+          <select
+            class="ws-opt ws-model"
+            id={`${pre}-model`}
+            aria-label="Model"
+            title="The model of the next turns"
+            value={picked ?? chat.model ?? ""}
+            disabled={busy}
+            onInput={(e) => {
+              const model = (e.target as HTMLSelectElement).value;
+              if (model === "") return;
+              setPicked(model);
+              void act(() => ops.setModel(model));
+            }}
+          >
+            {(picked ?? chat.model) === undefined ? <option value="">Model</option> : null}
+            {chat.models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {m.label}
+              </option>
+            ))}
+            {[picked ?? chat.model]
+              .filter((m): m is string => m !== undefined && !chat.models?.some((o) => o.id === m))
+              .map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+          </select>
+        ) : null}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (
           <button
@@ -168,17 +215,6 @@ export function Conversation<V extends ConversationView>(props: {
             onClick={() => void act(() => ops.interrupt())}
           >
             Interrupt
-          </button>
-        ) : null}
-        {current?.state === "running" ? (
-          <button
-            type="button"
-            class="ws-chip"
-            id={`${pre}-stop`}
-            disabled={busy}
-            onClick={() => void act(() => ops.stop())}
-          >
-            End session
           </button>
         ) : null}
       </header>
@@ -204,7 +240,7 @@ export function Conversation<V extends ConversationView>(props: {
         )}
         {chat.live ? <div class="ws-msg ws-msg-agent ws-msg-live">{chat.live.text}</div> : null}
       </div>
-      {controls?.send ? (
+      {controls?.send || asleep ? (
         <div class="ws-composer">
           <div class="ws-comp">
             <div class={`ws-cbox m-${kind}`}>
@@ -215,9 +251,11 @@ export function Conversation<V extends ConversationView>(props: {
                 maxLength={MAX_TEXT}
                 value={text}
                 placeholder={
-                  chat.working && controls.queued
-                    ? `It waits for the end of ${props.whom}'s turn`
-                    : `Write to ${props.whom}`
+                  asleep
+                    ? `Write to continue with ${props.whom}`
+                    : chat.working && controls?.queued
+                      ? `It waits for the end of ${props.whom}'s turn`
+                      : `Write to ${props.whom}`
                 }
                 aria-label={`Message to ${props.whom}`}
                 {...PLAIN_TEXT}
@@ -241,10 +279,6 @@ export function Conversation<V extends ConversationView>(props: {
             </div>
           </div>
         </div>
-      ) : current && current.state !== "running" ? (
-        <p class="ws-faint ws-ended" id={`${pre}-ended`}>
-          This session is over.
-        </p>
       ) : null}
     </div>
   );

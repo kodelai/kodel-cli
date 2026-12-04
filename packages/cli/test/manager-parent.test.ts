@@ -113,7 +113,12 @@ describe("w6wy the sessions a manager opened by hand", () => {
     expect(sessionSignOf(live, done)).toBe("idle:1");
     const again = [...done, ev(4, { type: "turn.started", turn: 2, origin: "person" })];
     expect(sessionSignOf(live, again)).toBe("working");
-    expect(sessionSignOf({ state: "exited", exitCode: 0 }, done)).toBe("ended");
+    // ended by its holder after a while without a turn: asleep, and a message continues it
+    expect(sessionSignOf({ state: "exited", exitCode: 0 }, done)).toBe("idle:1");
+    expect(sessionSignOf({ state: "exited", exitCode: 0, stoppedBy: "person" }, done)).toBe(
+      "ended",
+    );
+    expect(sessionSignOf({ state: "exited", exitCode: 1 }, done)).toBe("ended");
     expect(sessionSignOf({ state: "killed", reason: "stopped" }, [])).toBe("ended");
     // a holder gone with its child still alive is not over
     expect(sessionSignOf({ state: "lost", childAlive: true }, done)).toBe("idle:1");

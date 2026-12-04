@@ -3,7 +3,7 @@
  * serves only what is here, so this table is the whole surface and a test pins it.
  *
  * - `none`: the page's own files, the health check and the redeeming of a pairing code.
- * - `device`: a paired device, by its cookie: a person.
+ * - `device`: a paired device, by its cookie or its credential as `Authorization: Bearer`: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
  * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
@@ -47,6 +47,7 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/model", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   { method: "GET", path: "/v1/engines", auth: "device" },
   { method: "POST", path: "/v1/projects/check", auth: "device" },
@@ -78,6 +79,7 @@ export const SCOPE = [
   { method: "GET", path: `${W}/events`, auth: "device" },
   { method: "POST", path: `${W}/send`, auth: "device" },
   { method: "POST", path: `${W}/interrupt`, auth: "device" },
+  { method: "POST", path: `${W}/model`, auth: "device" },
   { method: "POST", path: `${W}/stop`, auth: "device" },
   { method: "GET", path: `${P}/engines`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },

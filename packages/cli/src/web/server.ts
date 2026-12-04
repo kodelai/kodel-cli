@@ -364,10 +364,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
     agentStreams.set(res, { headers, local, stream, project: project.id });
     req.on("close", () => endAgent(res));
     const session = stream.agent.id;
-    stream.onEvent((event) => {
+    stream.onEvent((event, of) => {
       if (event.type === "native" && !native) return;
       res.write(
-        `id: ${session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redact))}\n\n`,
+        `id: ${of ?? session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redact))}\n\n`,
       );
     });
     stream.onEnd(() => {

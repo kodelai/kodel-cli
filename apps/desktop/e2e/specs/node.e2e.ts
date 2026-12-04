@@ -30,8 +30,11 @@ describe("the node over its socket", () => {
   it("shows the node's projects and runs in the shared screens", async () => {
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
-    await expect($("#ws-sessions").$("a*=Fix the login timeout")).toBeDisplayed();
+    // The board is the home: a spec before this one may have left another place open.
+    await browser.execute(() => {
+      location.hash = "#/";
+    });
+    await expect($("#ws-board")).toBeDisplayed();
     // The node's stream reached the screens through the shell.
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     // One run waits for a person: the inbox says so.
@@ -64,7 +67,7 @@ describe("the node over its socket", () => {
     await setNode({ mode: "ok" });
     // Asked again every few seconds, without a click.
     await expect(nodeState()).toHaveAttribute("data-state", "ready");
-    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
   });
 

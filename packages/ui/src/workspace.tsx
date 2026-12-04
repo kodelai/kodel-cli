@@ -19,10 +19,8 @@ import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
-  dotOf,
   hashOf,
-  historyOf,
-  historyWithManagers,
+  leftColumnOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
@@ -32,6 +30,142 @@ import {
   type WsRoute,
   workerHash,
 } from "./workspace-model";
+
+/** The widths of the side columns, as a person drags them; kept on this device. */
+const WIDTHS_KEY = "kodel.workspace.widths";
+const LEFT = { initial: 256, min: 180, max: 480 };
+const RIGHT = { initial: 380, min: 260, max: 760 };
+const clampTo = (limits: { min: number; max: number }, value: number) =>
+  Math.round(Math.min(limits.max, Math.max(limits.min, value)));
+
+function usePanelWidths(): [
+  { left: number; right: number },
+  (side: "left" | "right", width: number, keep: boolean) => void,
+] {
+  const [widths, setWidths] = useState(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as {
+        left?: unknown;
+        right?: unknown;
+      };
+      return {
+        left: typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial,
+        right: typeof kept.right === "number" ? clampTo(RIGHT, kept.right) : RIGHT.initial,
+      };
+    } catch {
+      return { left: LEFT.initial, right: RIGHT.initial };
+    }
+  });
+  const set = (side: "left" | "right", width: number, keep: boolean) => {
+    setWidths((old) => {
+      const next = { ...old, [side]: clampTo(side === "left" ? LEFT : RIGHT, width) };
+      if (keep) {
+        try {
+          localStorage.setItem(WIDTHS_KEY, JSON.stringify(next));
+        } catch {
+          // Kept for this page only.
+        }
+      }
+      return next;
+    });
+  };
+  return [widths, set];
+}
+
+/** The edge of a side column a person drags to change its width; a double click gives it its first width back. */
+function Resizer(props: {
+  side: "left" | "right";
+  onWidth: (width: number, keep: boolean) => void;
+}) {
+  const widthAt = (x: number) => (props.side === "left" ? x : window.innerWidth - x);
+  return (
+    <button
+      type="button"
+      class={`ws-resize ${props.side === "left" ? "l" : "r"}`}
+      id={`ws-resize-${props.side}`}
+      aria-label={props.side === "left" ? "Width of the left column" : "Width of the windows"}
+      title="Drag to change the width; a double click resets it"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const handle = e.currentTarget as HTMLElement;
+        handle.setPointerCapture(e.pointerId);
+        document.body.classList.add("ws-resizing");
+        const move = (m: PointerEvent) => props.onWidth(widthAt(m.clientX), false);
+        const up = (u: PointerEvent) => {
+          props.onWidth(widthAt(u.clientX), true);
+          document.body.classList.remove("ws-resizing");
+          handle.removeEventListener("pointermove", move);
+          handle.removeEventListener("pointerup", up);
+          handle.removeEventListener("pointercancel", up);
+        };
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", up);
+        handle.addEventListener("pointercancel", up);
+      }}
+      onDblClick={() => props.onWidth(props.side === "left" ? LEFT.initial : RIGHT.initial, true)}
+      onKeyDown={(e) => {
+        // Arrows move the edge by 16 px, as a drag would.
+        const step = e.key === "ArrowLeft" ? -16 : e.key === "ArrowRight" ? 16 : 0;
+        if (step === 0) return;
+        e.preventDefault();
+        const edge = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        props.onWidth(widthAt(edge.left + edge.width / 2 + step), true);
+      }}
+    />
+  );
+}
+
+/** The groups of the left column a person folded (`managers`, `sessions`, `project:<id>`); kept on this device. */
+const FOLDED_KEY = "kodel.workspace.folded";
+
+function useFolded(): [(group: string) => boolean, (group: string) => void] {
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]") as unknown;
+      return new Set(Array.isArray(kept) ? kept.filter((g) => typeof g === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (group: string) =>
+    setFolded((old) => {
+      const next = new Set(old);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
+      try {
+        localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
+      } catch {
+        // Kept for this page only.
+      }
+      return next;
+    });
+  return [(group) => folded.has(group), toggle];
+}
+
+/** The caption of a group of the left column: a click folds or unfolds it; folded, it says how many it holds. */
+function GroupHead(props: {
+  id: string;
+  label: string;
+  folded: boolean;
+  count: number;
+  onToggle: () => void;
+  /** A project's caption, under Sessions: smaller. */
+  sub?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      class={props.sub ? "ws-sproj" : "ws-cap"}
+      id={props.id}
+      aria-expanded={!props.folded}
+      onClick={props.onToggle}
+    >
+      <span class="ws-fold">{props.folded ? "▸" : "▾"}</span>
+      <span class="ws-lbl">{props.label}</span>
+      {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
+    </button>
+  );
+}
 
 /** The width from which a screen gets the workspace instead of the tabs. */
 export const WIDE_QUERY = "(min-width: 760px)";
@@ -155,10 +289,14 @@ function Left(props: {
   onFilter: (f: ProjectFilter) => void;
 }) {
   const { data, route, filter } = props;
-  const history = useMemo(
-    () => historyWithManagers(historyOf(data.runs, filter), data.managers, filter, data.workers),
-    [data.runs, data.managers, filter],
+  const column = useMemo(
+    () => leftColumnOf(data.managers, data.workers, filter),
+    [data.managers, data.workers, filter],
   );
+  // A caption a project, only where the sessions of more than one could be listed.
+  const captions = filter.all && column.sessions.length > 1;
+  const [isFolded, toggle] = useFolded();
+  const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
@@ -184,61 +322,81 @@ function Left(props: {
           Tasks
         </NavLink>
       </nav>
-      <div class="ws-cap">Sessions</div>
       <div class="ws-hist" id="ws-sessions">
-        {history.length === 0 ? <p class="ws-faint ws-pad">No sessions yet.</p> : null}
-        {history.map((item) =>
-          item.kind === "manager" ? (
-            <a
-              key={`m:${item.manager.id}`}
-              class="ws-sess"
-              href={`#/manager/${encodeURIComponent(item.manager.id)}`}
-              data-manager={item.manager.id}
-              aria-current={item.manager.id === current}
-              title={`Manager · ${item.manager.title}`}
-            >
-              <span class={`ws-dot d-mgr${item.manager.state === "running" ? "" : " d-off"}`} />
-              <span class="ws-t">{item.manager.title}</span>
-              <span class="ws-a">manager</span>
-            </a>
-          ) : item.kind === "worker" ? (
-            <a
-              key={`w:${item.project}:${item.worker.wid}`}
-              class="ws-sess"
-              href={workerHash(item.project, item.worker.wid)}
-              data-worker={item.worker.wid}
-              data-project={item.project}
-              aria-current={`${item.project}/${item.worker.wid}` === current}
-              title={`${item.project} · ${item.worker.title}`}
-            >
-              <span class={`ws-dot d-run${item.worker.state === "running" ? "" : " d-off"}`} />
-              <span class="ws-t">{item.worker.title}</span>
-              <span class="ws-a">{filter.all ? `${item.project} · session` : "session"}</span>
-            </a>
-          ) : (
-            <a
-              key={item.session.id}
-              class="ws-sess"
-              href={`#/run/${encodeURIComponent(item.session.id)}`}
-              data-run={item.session.id}
-              data-project={item.project}
-              aria-current={item.session.id === current}
-              title={`${item.project} · ${item.session.title}`}
-            >
-              <span class={`ws-dot d-${dotOf(item.session)}`} />
-              <span class="ws-t">{nameOf(item.session) ?? item.session.title}</span>
-              {filter.all ? <span class="ws-a">{item.project}</span> : null}
-            </a>
-          ),
-        )}
+        {column.managers.length > 0 ? (
+          <GroupHead
+            id="ws-group-managers"
+            label="Managers"
+            folded={isFolded("managers")}
+            count={column.managers.length}
+            onToggle={() => toggle("managers")}
+          />
+        ) : null}
+        {(isFolded("managers") ? [] : column.managers).map((manager) => (
+          <a
+            key={`m:${manager.id}`}
+            class="ws-sess"
+            href={`#/manager/${encodeURIComponent(manager.id)}`}
+            data-manager={manager.id}
+            aria-current={manager.id === current}
+            title={manager.title}
+          >
+            <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
+            <span class="ws-t">{manager.title}</span>
+          </a>
+        ))}
+        <GroupHead
+          id="ws-group-sessions"
+          label="Sessions"
+          folded={isFolded("sessions")}
+          count={sessionCount}
+          onToggle={() => toggle("sessions")}
+        />
+        {column.sessions.length === 0 && !isFolded("sessions") ? (
+          <p class="ws-faint ws-pad">No sessions yet.</p>
+        ) : null}
+        {(isFolded("sessions") ? [] : column.sessions).map((group) => (
+          <div key={group.project} class="ws-sgroup" data-project={group.project}>
+            {captions ? (
+              <GroupHead
+                id={`ws-group-project-${group.project}`}
+                label={group.project}
+                folded={isFolded(`project:${group.project}`)}
+                count={group.workers.length}
+                onToggle={() => toggle(`project:${group.project}`)}
+                sub
+              />
+            ) : null}
+            {(captions && isFolded(`project:${group.project}`) ? [] : group.workers).map(
+              (worker) => (
+                <a
+                  key={`w:${group.project}:${worker.wid}`}
+                  class="ws-sess"
+                  href={workerHash(group.project, worker.wid)}
+                  data-worker={worker.wid}
+                  data-project={group.project}
+                  aria-current={`${group.project}/${worker.wid}` === current}
+                  title={`${group.project} · ${worker.title}`}
+                >
+                  <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
+                  <span class="ws-t">{worker.title}</span>
+                </a>
+              ),
+            )}
+          </div>
+        ))}
       </div>
       <div class="ws-nodes" id="ws-nodes">
-        <div class="ws-node" data-live={data.live}>
-          <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
-          <b>This node</b>
-          <span class="ws-sp" />
-          <span class="ws-faint">{data.live ? "live" : "offline"}</span>
-        </div>
+        {platform.nodes ? (
+          platform.nodes({ live: data.live })
+        ) : (
+          <div class="ws-node" data-live={data.live}>
+            <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
+            <b>This node</b>
+            <span class="ws-sp" />
+            <span class="ws-faint">{data.live ? "live" : "offline"}</span>
+          </div>
+        )}
         {platform.sideFooter ? <div class="ws-footer">{platform.sideFooter}</div> : null}
       </div>
     </aside>
@@ -399,6 +557,7 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
       : [],
   );
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
+  const [widths, setWidth] = usePanelWidths();
   const routeRef = useRef(route);
   routeRef.current = route;
 
@@ -434,8 +593,16 @@ export function Workspace(props: { data: NodeData & { me: Me } }) {
   }, [waiting]);
 
   return (
-    <div class={`ws${wins.length === 0 ? " no-right" : ""}`} data-route={route.kind}>
+    <div
+      class={`ws${wins.length === 0 ? " no-right" : ""}`}
+      data-route={route.kind}
+      style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${widths.right}px` }}
+    >
       <Left data={data} route={route} filter={filter} onFilter={setFilter} />
+      <Resizer side="left" onWidth={(w, keep) => setWidth("left", w, keep)} />
+      {wins.length > 0 ? (
+        <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
+      ) : null}
       <main class="ws-center" aria-label="Place">
         <Center data={data} route={route} filter={filter} />
       </main>

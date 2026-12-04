@@ -146,6 +146,7 @@ const engine = (over: Partial<ManagerEngineDef> = {}): ManagerEngineDef => ({
       personText: input.personText,
       ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
+      ...(input.model === undefined ? {} : { model: input.model }),
     },
     agent: { engine: "claude" },
   }),
@@ -267,6 +268,32 @@ describe("jegn manager conversations (stage 4)", () => {
       title: "first words",
     });
     expect((await service.list()).length).toBe(1);
+  });
+
+  test("model_chosen_while_a_conversation_sleeps_is_the_one_it_continues_with", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const one = await service.start({ text: "first words" });
+    const first = fake.rows.get(one.id) as Row;
+    first.state = "exited";
+    await service.setModel(one.id, "sonnet");
+    await service.send(one.id, { text: "second words" });
+    expect((fake.started[1] as SessionSpec).sdk?.model).toBe("sonnet");
+    // the next continuation keeps what the feed said last, when nobody chose anew
+    const second = fake.rows.get([...fake.rows.keys()].at(-1) as string) as Row;
+    second.feed.push({
+      v: 1,
+      seq: 99,
+      ts: 1,
+      type: "session.model",
+      model: "haiku",
+    } as SessionEvent);
+    second.state = "exited";
+    await service.send(one.id, { text: "third words" });
+    expect((fake.started[2] as SessionSpec).sdk?.model).toBe("haiku");
+    await expect(service.setModel(one.id, "not a model")).rejects.toMatchObject({
+      code: "bad_request",
+    });
   });
 
   test("jegn_manager_resume_that_dies_before_its_first_word_starts_a_new_conversation_with_a_recap", async () => {

@@ -187,6 +187,21 @@ export interface StartSessionInput {
   startedBy?: Started;
 }
 
+/** A session started by hand that went to sleep (or was stopped), continued by a person's message. */
+export interface ContinueSessionInput {
+  wid: string;
+  workdir: string;
+  /** The person's message: the first turn of the new session. */
+  text: string;
+  /** The session it continues: its record (whose name the new one takes) and the engine's conversation. */
+  previous: { id: string; conversation: string; engine: string };
+  worker: SessionWorker;
+  parent?: string;
+  startedBy?: Started;
+  /** The model to continue with (the one it ran with last, or a person's choice); the config's when absent. */
+  model?: string;
+}
+
 export interface ResumeInput {
   runId: string;
   workdir: string;
@@ -209,6 +224,8 @@ export interface WorkerLauncher {
    * Throws `SessionError` or a plain `Error` with the reason (refused before anything is spawned, or the start failed).
    */
   startSession?(input: StartSessionInput): Promise<{ id: string; name: string }>;
+  /** Continues a session started by hand in a new session, with the engine's `resume`. */
+  continueSession?(input: ContinueSessionInput): Promise<{ id: string; name: string }>;
   /** The worker of every run named, by run id; a run without a record is absent. Throws when the records cannot be read. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;

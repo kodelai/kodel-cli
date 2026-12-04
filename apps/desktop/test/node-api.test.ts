@@ -31,7 +31,7 @@ const overSocket =
 test("a node that speaks /v1 and lets the window in over its socket is ready", async () => {
   expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "ready",
-    socket: node.socket,
+    where: node.socket,
   });
 });
 
@@ -52,7 +52,7 @@ test("a node that does not answer in time is not running either", async () => {
     });
   expect(await probeNode("/s", hangs, 50)).toEqual({
     kind: "unreachable",
-    socket: "/s",
+    where: "/s",
     detail: "no answer within 0.05 s",
   });
 });
@@ -61,7 +61,7 @@ test("an answer without Kodel-Api is another API, with no version to name", asyn
   node.mode = "no-header";
   expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "api_mismatch",
-    socket: node.socket,
+    where: node.socket,
     got: null,
   });
 });
@@ -70,7 +70,7 @@ test("a node of another API version says which", async () => {
   node.mode = "other-version";
   expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
     kind: "api_mismatch",
-    socket: node.socket,
+    where: node.socket,
     got: "2",
   });
 });
@@ -103,7 +103,7 @@ test("an unexpected error of the node keeps its code and message", async () => {
         });
   expect(await probeNode("/s", fake)).toEqual({
     kind: "error",
-    socket: "/s",
+    where: "/s",
     code: "registry_broken",
     message: "cannot read",
   });
@@ -115,7 +115,7 @@ test("a refusal of the shell itself is an error, not a node that is away", async
   };
   expect(await probeNode("/s", refused)).toEqual({
     kind: "error",
-    socket: "/s",
+    where: "/s",
     code: "NODE_PATH_REFUSED",
     message: "the window may not ask for that",
   });

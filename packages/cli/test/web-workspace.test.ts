@@ -4,8 +4,7 @@ import {
   closeWindow,
   dotOf,
   hashOf,
-  historyOf,
-  historyWithManagers,
+  leftColumnOf,
   OPEN_WINDOWS,
   openWindow,
   projectOfRun,
@@ -62,44 +61,37 @@ describe("ws the sessions of the left column", () => {
     ["notes", { sessions: [run("c", 20, "done")] }],
   ]);
 
-  test("ws_history_is_every_project_newest_first", () => {
-    expect(historyOf(runs, { all: true }).map((i) => [i.project, i.session.id])).toEqual([
-      ["etude", "b"],
-      ["notes", "c"],
-      ["etude", "a"],
-    ]);
-  });
-
-  test("ws_history_of_one_project", () => {
-    expect(historyOf(runs, { all: false, project: "notes" }).map((i) => i.session.id)).toEqual([
-      "c",
-    ]);
-    expect(historyOf(runs, { all: false, project: "gone" })).toEqual([]);
-  });
-
-  test("ws_history_has_the_managers_of_the_node_by_time_and_not_under_a_project", () => {
-    const manager = {
-      id: "km-1",
-      name: "km-1",
+  test("ws_left_column_has_managers_and_the_sessions_by_hand_by_project_not_runs", () => {
+    const manager = (id: string, last_at: number) => ({
+      id,
+      name: id,
       mode: "sdk" as const,
       state: "running" as const,
       capabilities: {} as never,
-      title: "What waits?",
+      title: id,
       started_at: 1,
-      last_at: 25,
-    };
-    const all = historyWithManagers(historyOf(runs, { all: true }), [manager], { all: true });
-    expect(
-      all.map((i) =>
-        i.kind === "manager" ? i.manager.id : i.kind === "run" ? i.session.id : i.worker.wid,
-      ),
-    ).toEqual(["b", "km-1", "c", "a"]);
-    const one = historyWithManagers(historyOf(runs, { all: false, project: "etude" }), [manager], {
-      all: false,
-      project: "etude",
+      last_at,
     });
-    expect(one.map((i) => i.kind)).toEqual(["run", "run"]);
-    expect(historyWithManagers([], null, { all: true })).toEqual([]);
+    const worker = (wid: string, last_at: number) =>
+      ({ ...manager(`kx-${wid}`, last_at), wid, title: wid, branch: "b", shared: false }) as never;
+    const workers = new Map([
+      ["etude", [worker("w1", 10), worker("w2", 40)]],
+      ["notes", [worker("w3", 30)]],
+      ["empty", []],
+    ]);
+    const all = leftColumnOf([manager("km-1", 5), manager("km-2", 50)], workers, { all: true });
+    expect(all.managers.map((m) => m.id)).toEqual(["km-2", "km-1"]);
+    expect(all.sessions.map((g) => [g.project, g.workers.map((w) => w.wid)])).toEqual([
+      ["etude", ["w2", "w1"]],
+      ["notes", ["w3"]],
+    ]);
+    // a project picked on the left: its sessions only, and no manager (they belong to no project)
+    const one = leftColumnOf([manager("km-1", 5)], workers, { all: false, project: "notes" });
+    expect(one).toEqual({
+      managers: [],
+      sessions: [{ project: "notes", workers: [worker("w3", 30)] }],
+    });
+    expect(leftColumnOf(null, new Map(), { all: true })).toEqual({ managers: [], sessions: [] });
   });
 
   test("ws_a_run_is_found_in_its_project", () => {

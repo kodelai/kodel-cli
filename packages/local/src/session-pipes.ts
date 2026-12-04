@@ -25,12 +25,14 @@ import {
   encodeRecord,
   encodeSdkHello,
   encodeSend,
+  encodeSetModel,
   FRAME,
   type Frame,
   foldSessionName,
   isLocalSessionId,
   isTerminalState,
   leftoverInstruction,
+  MODEL_NAME,
   parseBye,
   parseEventFrame,
   parseNative,
@@ -984,6 +986,24 @@ export class PipesSessionAdapter implements SessionAdapter {
         // After the welcome: the holder has taken the hello, and frames are handled in order.
         if (answer.type !== FRAME.WELCOME) return undefined;
         write(encodeInterrupt());
+        return true;
+      },
+    );
+  }
+
+  /** The model of the next turns of an sdk session that runs; the holder says it in the feed (`session.model`). */
+  async setModel(id: string, model: string): Promise<void> {
+    if (!MODEL_NAME.test(model))
+      throw new SessionError("SPEC_INVALID", "that is not the name of a model");
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type !== FRAME.WELCOME) return undefined;
+        write(encodeSetModel(model));
         return true;
       },
     );

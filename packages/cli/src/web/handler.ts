@@ -3,10 +3,13 @@
  * every rule (who may call what, from where, for which project) is tested without a port. `server.ts`
  * puts it on `node:http`; `scope.ts` is the table of what it answers.
  *
- * Who may call: a paired device (`devices.ts`), by its cookie. Nothing but the app's own files, the
+ * Who may call: a paired device (`devices.ts`), by its cookie, or by its credential sent as `Authorization: Bearer`
+ * (a client the node does not serve: the desktop app on another machine). Nothing but the app's own files, the
  * health check and the pairing itself answer without one. A write must come from a page of this very
- * server (`Origin`), as JSON, so another site cannot make a browser send it. Every project is answered
- * with its own API and its own redaction.
+ * server (`Origin`), as JSON, so another site cannot make a browser send it; a write that carries the device in
+ * `Authorization` and no `Origin` is no page's (a browser cannot add that header to another site's request without
+ * a CORS preflight, which the node never grants). An MCP token (`kodel_...`) is no device. Every project is
+ * answered with its own API and its own redaction.
  *
  * The node's unix socket (`<state base>/run/node.sock`) is the other way in: a request that the server of that
  * socket marks `local` passes as the device `local`, with no cookie and no `Origin` (a write still has to be JSON).
@@ -24,6 +27,7 @@ import {
   type DecidedVia,
   type ForcedWarning,
   KodelError,
+  MODEL_NAME,
   redactText,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
@@ -67,6 +71,7 @@ import {
   SCOPE,
   STREAM_ROUTES,
 } from "./scope";
+import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
 
 export type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
@@ -328,6 +333,7 @@ const startWorkerBody = z.object({
 });
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
+const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 
 const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
@@ -376,6 +382,11 @@ const json = (status: number, value: unknown, extra: Record<string, string> = {}
 
 const fail = (status: number, code: string, message: string) =>
   json(status, { ok: false, code, message });
+
+/** The value of `Authorization: Bearer <value>`, or nothing. */
+export function bearerOf(header: string | undefined): string | undefined {
+  return /^Bearer\s+(\S+)\s*$/i.exec(header ?? "")?.[1];
+}
 
 export function cookieOf(header: string | undefined): string | undefined {
   if (header === undefined) return undefined;
@@ -1019,6 +1030,16 @@ function projectRoutes(
         );
         return json(200, { ok: true });
       }
+      case "POST /v1/projects/{id}/workers/{wid}/model": {
+        if (!api.workers) return fail(403, "read_only", "The model cannot be changed here.");
+        const body = parse(modelBody, request.body);
+        if (!body) return fail(400, "bad_request", "That is not the name of a model.");
+        const done = await api.workers.setModel(wid, body.model);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} set the model of the session ${wid}`);
+        return json(200, { ok: true });
+      }
       case "POST /v1/projects/{id}/workers/{wid}/interrupt": {
         if (!api.workers) return fail(403, "read_only", "The session cannot be interrupted here.");
         const done = await api.workers.interrupt(wid);
@@ -1149,7 +1170,7 @@ const LOCAL_NO_TOKEN =
   "A token is not taken on the local socket; it opens the MCP endpoint of the node's address.";
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
-  "A token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
+  "An MCP token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
 const LOCAL_ONLY =
   "Projects of this machine are changed only from this machine: by the desktop app or the page opened at its own address (docs/web.md)";
 const NO_ADMIN = "This node does not change its projects.";
@@ -1189,10 +1210,18 @@ export function createHandler(options: HandlerOptions): Handler {
   let failuresAll = { count: 0, until: 0 };
   const routes = new Map<string, { api: WebApi; run: ProjectRoute }>();
 
-  const authenticate = (headers: WebRequest["headers"], local?: boolean) =>
-    local === true
-      ? Promise.resolve(LOCAL_DEVICE)
-      : devices.verify(cookieOf(headers.cookie)).catch(() => undefined);
+  /**
+   * The device: the socket's, the one of the cookie, or the one whose credential is the `Authorization: Bearer` of a
+   * client the node does not serve. An MCP token is none of them.
+   */
+  const authenticate = (headers: WebRequest["headers"], local?: boolean) => {
+    if (local === true) return Promise.resolve(LOCAL_DEVICE);
+    const cookie = cookieOf(headers.cookie);
+    const bearer = bearerOf(headers.authorization);
+    const credential =
+      cookie ?? (bearer !== undefined && !bearer.startsWith(TOKEN_PREFIX) ? bearer : undefined);
+    return devices.verify(credential).catch(() => undefined);
+  };
 
   /** D-2: the socket; or TCP from the loopback, forwarded by no proxy, to a node not opened from outside. */
   const isLocalCall = (request: WebRequest): boolean =>
@@ -1380,6 +1409,13 @@ export function createHandler(options: HandlerOptions): Handler {
           );
           return json(200, { ok: true });
         }
+        case "POST /v1/managers/{manager}/model": {
+          const body = parse(modelBody, request.body);
+          if (!body) return fail(400, "bad_request", "That is not the name of a model.");
+          await service.setModel(id, body.model);
+          options.audit(`device ${device.id} set the model of the manager ${id}`);
+          return json(200, { ok: true });
+        }
         case "POST /v1/managers/{manager}/interrupt":
           await service.interrupt(id);
           options.audit(`device ${device.id} interrupted the manager ${id}`);
@@ -1455,12 +1491,15 @@ export function createHandler(options: HandlerOptions): Handler {
     }
     const isStatic = route.auth === "none" && key !== "POST /v1/pair";
     if (isStatic) return { ok: true, key, params };
-    // A token is for the MCP endpoint only: carried anywhere else it opens nothing.
-    if (!local && /^Bearer\s/i.test(request.headers.authorization ?? "")) {
+    // An MCP token is for the MCP endpoint only: carried anywhere else it opens nothing.
+    const bearer = local ? undefined : bearerOf(request.headers.authorization);
+    if (bearer?.startsWith(TOKEN_PREFIX)) {
       return { ok: false, response: fail(401, "not_paired", TOKEN_IS_NO_DEVICE) };
     }
+    // A device in `Authorization` with no `Origin` is a client, not a page: no other site can make a browser send it.
+    const client = bearer !== undefined && request.headers.origin === undefined;
     if (route.method !== "GET") {
-      if (!local && !sameOrigin(request)) {
+      if (!local && !client && !sameOrigin(request)) {
         return {
           ok: false,
           response: fail(403, "foreign_origin", "Requests from other sites are refused."),

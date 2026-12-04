@@ -3,7 +3,13 @@
  * The home of the workspace: the board of the projects (`board-model.ts`) and, below it, the input of a new session.
  * A task card opens the task's window on the right; a run card opens the run in the centre.
  */
-import type { ManagerEngine, ManagerRef, TaskRow, WorkerView } from "@kodel-ai/node-client";
+import type {
+  ManagerEngine,
+  ManagerRef,
+  TaskRow,
+  WorkerEngine,
+  WorkerView,
+} from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   type BoardProject,
@@ -12,14 +18,13 @@ import {
   COLUMNS,
   type Column,
   cardNote,
-  taskFromText,
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { SessionButton, StartButton, sessionText } from "./start";
+import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
@@ -264,7 +269,6 @@ function Composer(props: {
   engines: readonly ManagerEngine[] | undefined;
   engine: string | undefined;
   setEngine: (name: string) => void;
-  onCreated: (project: string, key: string) => void;
   onManager: (id: string) => void;
 }) {
   const api = useClient();
@@ -280,16 +284,29 @@ function Composer(props: {
   }, [filter]);
 
   const worker = mode === "worker";
-  const task = taskFromText(text);
+  const [workerEngines, workerEngine, setWorkerEngine] = useWorkerEngines(worker ? project : "");
+  // A worker is a session of its own, in a worktree of its own: no task and no pipeline unless the person asks it.
+  const session = useOpenSession(
+    undefined,
+    project,
+    text.trim(),
+    data.notify,
+    (opened) => {
+      setText("");
+      data.refreshWorkers(project);
+      location.hash = workerHash(project, opened.wid);
+    },
+    workerEngine,
+  );
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
   const managers = data.managers !== null && !noEngine;
   const canSend =
-    !busy && (worker ? task !== undefined && project !== "" : managers && text.trim() !== "");
+    !busy && !session.busy && text.trim() !== "" && (worker ? project !== "" : managers);
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
-      : `Makes a task in ${project} from what you write (the first line is its title) and opens a session on it.`
+      : `Opens a session in ${project}, in a worktree of its own. It makes a task or runs a pipeline only if you ask it to.`
     : data.managers === null
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
@@ -305,30 +322,7 @@ function Composer(props: {
     setBusy(true);
     try {
       if (worker) {
-        if (task === undefined) return;
-        const key = await api.createTask(task, project);
-        setText("");
-        data.refreshWorkers(project);
-        // The session on the new task; where the node asks first (the engine's settings are not the committed
-        // ones), the task's window has the button that asks.
-        const r = await api
-          .startWorker(
-            { text: sessionText(key, task.title, task.body), task: key, request_id: `new-${key}` },
-            project,
-          )
-          .catch((e: Error) => e);
-        if (!(r instanceof Error) && "worker" in r) {
-          data.refreshWorkers(project);
-          location.hash = workerHash(project, r.worker.wid);
-          return;
-        }
-        data.notify(
-          r instanceof Error
-            ? `Created ${key} in ${project}; no session: ${r.message}`
-            : `Created ${key} in ${project}; open its session from the task`,
-          !(r instanceof Error),
-        );
-        props.onCreated(project, key);
+        session.open();
       } else {
         const manager = await api.startManager(text.trim(), [...refs], engine);
         setText("");
@@ -343,6 +337,7 @@ function Composer(props: {
 
   return (
     <div class="ws-composer">
+      {session.sheet}
       <div class="ws-comp">
         <div class="ws-newrow">
           <fieldset class="ws-chips" aria-label="Who the session is with">
@@ -362,6 +357,22 @@ function Composer(props: {
               </button>
             ))}
           </fieldset>
+          {worker && workerEngines.length > 0 ? (
+            <select
+              id="ws-new-worker-engine"
+              class="ws-opt"
+              value={workerEngine}
+              aria-label="Engine of the session"
+              title="The engine is chosen when the session starts; the model can be changed later"
+              onInput={(e) => setWorkerEngine((e.target as HTMLSelectElement).value)}
+            >
+              {workerEngines.map((e) => (
+                <option key={e.name} value={e.name}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           {!worker && engines !== undefined && engines.length > 1 ? (
             <select
               id="ws-new-engine"
@@ -448,6 +459,53 @@ function Composer(props: {
   );
 }
 
+/** The engine picked last for a worker session, kept on this device. */
+const WORKER_ENGINE_KEY = "kodel.worker.engine";
+
+/**
+ * The engines a project starts a session by hand with (`worker: sdk`), and the one picked: the one picked last on this
+ * device if the project offers it, else the project's default. Nothing for no project.
+ */
+function useWorkerEngines(
+  project: string,
+): [readonly WorkerEngine[], string | undefined, (name: string) => void] {
+  const api = useClient();
+  const [engines, setEngines] = useState<readonly WorkerEngine[]>([]);
+  const [picked, setPicked] = useState<string | undefined>(() => {
+    try {
+      return localStorage.getItem(WORKER_ENGINE_KEY) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  useEffect(() => {
+    if (project === "") {
+      setEngines([]);
+      return;
+    }
+    let live = true;
+    api
+      .workerEngines(project)
+      .then((list) => live && setEngines(list))
+      .catch(() => live && setEngines([]));
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  const engine = engines.some((e) => e.name === picked)
+    ? picked
+    : (engines.find((e) => e.default)?.name ?? engines[0]?.name);
+  const pick = (name: string) => {
+    setPicked(name);
+    try {
+      localStorage.setItem(WORKER_ENGINE_KEY, name);
+    } catch {
+      // Kept for this page only.
+    }
+  };
+  return [engines, engine, pick];
+}
+
 /** The engine picked last for a manager session, kept on this device. */
 const ENGINE_KEY = "kodel.manager.engine";
 
@@ -493,7 +551,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks, reread] = useTasks(data, projects);
+  const [tasks] = useTasks(data, projects);
   const [mode, setMode] = useState<Mode>("manager");
   const [refs, setRefs] = useState<ManagerRef[]>([]);
   const [view, setViewState] = useState<BoardView>(() => {
@@ -558,10 +616,6 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         engines={engines}
         engine={engine}
         setEngine={setEngine}
-        onCreated={(project, key) => {
-          reread();
-          location.hash = taskHash(key, project);
-        }}
         onManager={(id) => {
           setRefs([]);
           location.hash = `#/manager/${encodeURIComponent(id)}`;

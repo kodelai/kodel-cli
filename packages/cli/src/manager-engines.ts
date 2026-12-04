@@ -26,6 +26,7 @@ import {
   type ManagerEngineDef,
   type ManagerService,
 } from "./manager-service";
+import { sessionIdleStopMs } from "./session-idle";
 import { findOnPath } from "./worker-launcher-session";
 
 /** The variables a manager's MCP server passes on to the agents it starts: not keys, not tokens. */
@@ -100,7 +101,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
     },
     spec: async (input) => {
       // the person's choice in the manager: block; one value for the argv and for the sdk, so they agree
-      const model = (await deps.registry()).manager?.engines.claude?.model;
+      const model = input.model ?? (await deps.registry()).manager?.engines.claude?.model;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
         args: deps.self.args,
@@ -129,6 +130,8 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(model === undefined ? {} : { model }),
           prompt: input.prompt,
           personText: input.personText,
+          // an idle conversation frees its process; the next message continues it
+          idle_stop_ms: sessionIdleStopMs(deps.environment),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
           // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4)

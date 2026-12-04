@@ -31,7 +31,8 @@ export interface AgentCursor {
 /** One stream of the agent's events; it ends when the holder closes it, or at once for a session that is over. */
 export interface AgentStream {
   agent: AgentView;
-  onEvent(listener: (event: SessionEvent) => void): void;
+  /** `session`: the session an event is of, when not `agent.id` (an earlier session of a continued conversation). */
+  onEvent(listener: (event: SessionEvent, session?: string) => void): void;
   onEnd(listener: () => void): void;
   close(): void;
 }

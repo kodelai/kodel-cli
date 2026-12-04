@@ -198,6 +198,14 @@ the daemon neither starts nor wakes it. There is no ceiling on how many a person
   refuse inside its session. It may call `pipeline_start`; a run it starts is not watched by it (nobody wakes the session
   after a gate). It is never woken: it has no run to watch. A request of the engine for a permission it was not given is
   refused (as for every `worker: sdk` agent), so it cannot ask the person at the page yet. A session lives 7 days at most.
+- **Asleep, and continued.** After 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`, as for a manager of the node,
+  `docs/daemon.md`) the holder ends the session: `exited` with code 0 and no stop record, the process freed. A message to
+  a session that is over (asleep, or stopped) continues it: a new session takes the name `kx-<wid>` (`takeName`), resumes
+  the engine's conversation in the same folder with the engine it started with and the engine's settings of the moment
+  (held to `worker: sdk`), and carries the same task, title and parent. The list shows one row a name, its newest
+  record; the stream shows every session of the name in order, each event with its own session in its id. A manager
+  of the node is told such a session waits for a message (`session_waiting`), not that it ended. The page has no stop
+  button.
 - **Through a manager.** Where a project's committed config allows it, a manager opens, writes to and stops these
   sessions with its tools (`manager_session_start`, `manager_session_send` under `decisions.agent.start_task`,
   `manager_session_stop` under `decisions.agent.stop_agent`) and reads them (`manager_sessions`, `manager_session_log`);
@@ -222,7 +230,8 @@ the daemon neither starts nor wakes it. There is no ceiling on how many a person
 | `POST /v1/projects/<project>/workers` `{text, task?, engine?, branch?, flow?, request_id?}` | `{"ok":true,"worker":WorkerView}`, or `{"ok":true,"step":"confirm","flow","diffs":[EngineDiff]}`; `400 bad_request`; `404 not_found` (the task); `409 run_ambiguous`, `no_worktree`, `refused`, `flow_stale`, `request_id_reused`; `403 read_only` |
 | `GET /v1/projects/<project>/workers/<wid>` | `{"ok":true,"worker"}`; `404 not_found` for an unknown one and for a session of a run |
 | `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
-| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` |
+| `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
+| `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
 | `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
 
 `WorkerView` is the agent's view (`id` is the record, `name` is `kx-<wid>`) with `wid`, `task`, `title` (the first line of
@@ -441,7 +450,7 @@ The page is the same code the desktop app will use, in two packages of this repo
 - `packages/node-client` (`@kodel-ai/node-client`): the client of one node's API. It is made with the node's
   address and the way in: `createNodeClient({ baseUrl, auth: { kind: "cookie" } })` for a page the node serves
   (the browser sends the paired device's cookie to its own origin), or `auth: { kind: "bearer", token }` for a
-  client the node does not serve (a device token, sent as `Authorization: Bearer` on every call and every
+  client the node does not serve (a paired device's credential, sent as `Authorization: Bearer` on every call and every
   event stream; the streams are then read over `fetch`, since the browser's `EventSource` cannot send a header).
   Its `contract.ts` holds the shapes of the answers; the CLI's server and its terminal UI import them from
   there, so a change of a shape is a change of the contract. It does not depend on the CLI.
@@ -472,8 +481,11 @@ The client keeps the project the screen has open (`setProject`): every call but 
 
 `kodel daemon run` serves them as one script and one stylesheet: the built CLI carries both in itself
 (`scripts/build-cli.mjs`), and run from source under Bun the page is built when the server starts. A node
-accepts only a paired device's cookie on the paths for a person; a device token there is for the desktop app to
-come (`401` for now), and opens only the MCP endpoint.
+accepts a paired device's cookie on the paths for a person, or the same device's credential as `Authorization:
+Bearer` (a client the node does not serve: the desktop app on another machine, `docs/desktop.md`, "A remote node");
+an MCP token (`kodel_...`) there is `401` and opens only the MCP endpoint. A write that carries the device in
+`Authorization` and no `Origin` needs no `Origin` (a browser cannot add that header to another site's request
+without a CORS preflight, which the node never grants); one that names an `Origin` is held to it as any write.
 
 ## The same API over the node's unix socket
 

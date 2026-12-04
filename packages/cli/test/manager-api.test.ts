@@ -77,6 +77,9 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
       calls.push(`send ${id} ${input.text}`);
       if (input.text === "dead") throw new ManagerError("cannot_resume", `died with ${KEY}`);
     },
+    setModel: async (id, model) => {
+      calls.push(`model ${id} ${model}`);
+    },
     interrupt: async (id) => {
       calls.push(`interrupt ${id}`);
       throw new ManagerError("not_running", "not running");

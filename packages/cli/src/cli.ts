@@ -917,6 +917,13 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }
         return ready.startSession(start);
       },
+      continueSession: async (next) => {
+        const ready = await input.launcher();
+        if (ready.continueSession === undefined) {
+          throw new Error("this build cannot continue a session started by hand");
+        }
+        return ready.continueSession(next);
+      },
       worktrees: {
         prepareSession: async (prepare) => (await worktrees()).prepareSession(prepare),
         discard: async (workdir) => (await worktrees()).discard(workdir),
@@ -1381,7 +1388,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const own = findOwnManagerSession(place);
     if (!own.ok) throw new UserError(own.reason);
     const parents = new Set(own.session.chain);
-    const { childRuns, childSessions, sessionSignOf, signOf } = await import("./manager-children");
+    const { asleep, childRuns, childSessions, sessionSignOf, signOf } = await import(
+      "./manager-children"
+    );
     const signs: Record<string, string> = {};
     const self = env.sessionLauncher ?? {
       exec: process.execPath,
@@ -1393,7 +1402,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const rows = await adapter.list();
         // The sessions it opened by hand: by their record and the turns their feed kept.
         for (const session of childSessions(rows, parents)) {
-          const live = !isTerminalState(session.status.state) || session.status.childAlive === true;
+          const live =
+            !isTerminalState(session.status.state) ||
+            session.status.childAlive === true ||
+            asleep(session.status);
           const events =
             live && adapter.feed !== undefined
               ? await adapter.feed(session.id, 0).catch(() => undefined)

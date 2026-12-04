@@ -47,7 +47,10 @@ import { type EventHandlers, type EventStream, fetchEvents } from "./events";
 export type NodeAuth =
   /** The browser sends the device's cookie itself: only for a page served by the node, on its own origin. */
   | { kind: "cookie" }
-  /** A device token (`kodel web token add`), sent with every call and every stream. */
+  /**
+   * A paired device's credential (the cookie value a pairing of `kodel web pair` sets), sent as `Authorization:
+   * Bearer` with every call and every stream: a client the node does not serve. An MCP token is no device.
+   */
   | { kind: "bearer"; token: string }
   /**
    * The `fetch` given is the way in: it reaches the node by a path only the person has (the desktop app's IPC to
@@ -317,6 +320,9 @@ export function createNodeClient(options: NodeClientOptions) {
     managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
       call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    /** The model of the conversation from its next turn on; one that sleeps takes it when it is continued. */
+    managerModel: (id: string, model: string) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/model`, { model }),
     managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
     agentSession: (id: string) =>
@@ -336,8 +342,10 @@ export function createNodeClient(options: NodeClientOptions) {
     worker: (wid: string, project?: string) =>
       call<{ worker: WorkerView }>("GET", worker(wid, project)).then((r) => r.worker),
     /** The engines a session can be started with (`worker: sdk` in the working copy), and which of them ask first. */
-    workerEngines: () =>
-      call<{ engines: WorkerEngine[] }>("GET", `${projectApi()}/engines`).then((r) => r.engines),
+    workerEngines: (project?: string) =>
+      call<{ engines: WorkerEngine[] }>("GET", `${projectApi(project)}/engines`).then(
+        (r) => r.engines,
+      ),
     /**
      * Starts a session. The answer is the session, or `step: "confirm"` with the settings to be confirmed: ask again
      * with the same body and the `flow` it gave.
@@ -349,6 +357,9 @@ export function createNodeClient(options: NodeClientOptions) {
       events(`${worker(wid, project)}/events${native ? "?native=1" : ""}`, handlers),
     workerSend: (wid: string, text: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/send`, { text }),
+    /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
+    workerModel: (wid: string, model: string, project?: string) =>
+      call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),
     workerInterrupt: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>

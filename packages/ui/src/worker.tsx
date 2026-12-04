@@ -17,12 +17,13 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
     () => ({
       events: (handlers) => api.workerEvents(wid, handlers, false, project),
       get: () => api.worker(wid, project),
-      send: (text) => api.workerSend(wid, text, project),
-      interrupt: () => api.workerInterrupt(wid, project),
-      stop: async () => {
-        await api.workerStop(wid, project);
+      send: async (text) => {
+        await api.workerSend(wid, text, project);
+        // A session that was over is continued in a new one: the list learns its state again.
         data.refreshWorkers(project);
       },
+      setModel: (model) => api.workerModel(wid, model, project),
+      interrupt: () => api.workerInterrupt(wid, project),
     }),
     [api, project, wid],
   );

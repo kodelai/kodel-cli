@@ -66,14 +66,4 @@ describe("a manager session", () => {
     );
     await expect($("#ws-manager-text")).toHaveValue("");
   });
-
-  it("ends, and says the session is over", async () => {
-    await $("#ws-manager-stop").click();
-    await expect($("#ws-manager-ended")).toBeDisplayed();
-    await expect($("#ws-manager-text")).not.toBeExisting();
-    await expect($("#ws-manager-state")).toHaveAttribute(
-      "title",
-      expect.stringContaining("exited"),
-    );
-  });
 });

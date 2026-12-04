@@ -98,53 +98,37 @@ export function hashOf(route: WsRoute): string {
 /** The projects the left column, the board and the inbox are narrowed to: all of them, or one. */
 export type ProjectFilter = { all: true } | { all: false; project: string };
 
-/** A session of the left column: a run of one project. */
-export interface SessionItem {
+/** The sessions a person opened by hand in one project, the most recent first. */
+export interface ProjectSessions {
   project: string;
-  session: Session;
+  workers: WorkerView[];
 }
-
-/** The sessions of the projects the filter lets through, the most recent first: what waits sorts by time too. */
-export function historyOf(
-  runs: ReadonlyMap<string, { sessions: Session[] }>,
-  filter: ProjectFilter,
-): SessionItem[] {
-  const items: SessionItem[] = [];
-  for (const [project, got] of runs) {
-    if (!filter.all && filter.project !== project) continue;
-    for (const session of got.sessions) items.push({ project, session });
-  }
-  return items.sort(
-    (a, b) => b.session.since - a.session.since || a.session.id.localeCompare(b.session.id),
-  );
-}
-
-/** A row of the left column's history: a run of a project, a session started by hand, or a manager of the node. */
-export type HistoryItem =
-  | { kind: "run"; at: number; project: string; session: Session }
-  | { kind: "worker"; at: number; project: string; worker: WorkerView }
-  | { kind: "manager"; at: number; manager: ManagerView };
 
 /**
- * The history of the left column: the runs `historyOf` lets through and the node's manager sessions, the most
- * recent first. A manager belongs to no project, so a project picked on the left leaves it out.
+ * The left column: the manager sessions of the node, and the sessions a person opened by hand, by project, the project
+ * with the most recent session first. The agents of runs work in the background and are not listed: a run is reached
+ * from its card or its task. A manager belongs to no project, so a project picked on the left leaves them out.
  */
-export function historyWithManagers(
-  runs: readonly SessionItem[],
+export function leftColumnOf(
   managers: readonly ManagerView[] | null | undefined,
+  workers: ReadonlyMap<string, readonly WorkerView[]>,
   filter: ProjectFilter,
-  workers: ReadonlyMap<string, readonly WorkerView[]> = new Map(),
-): HistoryItem[] {
-  const items: HistoryItem[] = runs.map((r) => ({ kind: "run", at: r.session.since, ...r }));
+): { managers: ManagerView[]; sessions: ProjectSessions[] } {
+  const sessions: ProjectSessions[] = [];
   for (const [project, list] of workers) {
     if (!filter.all && filter.project !== project) continue;
-    for (const worker of list) items.push({ kind: "worker", at: worker.last_at, project, worker });
+    if (list.length === 0) continue;
+    sessions.push({ project, workers: [...list].sort((a, b) => b.last_at - a.last_at) });
   }
-  if (filter.all) {
-    for (const manager of managers ?? [])
-      items.push({ kind: "manager", at: manager.last_at, manager });
-  }
-  return items.sort((a, b) => b.at - a.at);
+  sessions.sort(
+    (a, b) =>
+      (b.workers[0]?.last_at ?? 0) - (a.workers[0]?.last_at ?? 0) ||
+      a.project.localeCompare(b.project),
+  );
+  return {
+    managers: filter.all ? [...(managers ?? [])].sort((a, b) => b.last_at - a.last_at) : [],
+    sessions,
+  };
 }
 
 /** The project a run belongs to, as the node's lists have it. */

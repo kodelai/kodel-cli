@@ -66,6 +66,7 @@ pub const ROUTES: &[Route] = &[
     stream("/v1/projects/{id}/workers/{wid}/events"),
     json("POST", "/v1/projects/{id}/workers/{wid}/send"),
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
     json("GET", "/v1/projects/{id}/engines"),
     json("GET", "/v1/projects/{id}/tasks"),
@@ -81,8 +82,33 @@ pub const ROUTES: &[Route] = &[
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
     json("POST", "/v1/managers/{manager}/interrupt"),
+    json("POST", "/v1/managers/{manager}/model"),
     json("POST", "/v1/managers/{manager}/stop"),
 ];
+
+/// The person's commands about the projects of the node's machine (`LOCAL_ONLY_ROUTES` of `scope.ts`): a remote node
+/// refuses them (`403 local_only`), so the window never sends them to one, whether or not the allow-list holds them.
+pub const LOCAL_ONLY: &[(&str, &str)] = &[
+    ("GET", "/v1/engines"),
+    ("POST", "/v1/projects/check"),
+    ("POST", "/v1/projects/clone"),
+    ("POST", "/v1/projects"),
+    ("DELETE", "/v1/projects/{id}"),
+    ("POST", "/v1/projects/{id}/serve"),
+    ("POST", "/v1/projects/{id}/settings"),
+];
+
+/// [`check`] for a node on another machine: the same routes but [`LOCAL_ONLY`].
+pub fn check_remote(method: &str, target: &str) -> Result<&'static Route, Refusal> {
+    let route = check(method, target)?;
+    if LOCAL_ONLY
+        .iter()
+        .any(|(m, p)| *m == route.method && *p == route.path)
+    {
+        return Err(Refusal::NotAllowed);
+    }
+    Ok(route)
+}
 
 /// Why a request is not sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,6 +348,56 @@ mod tests {
         "POST /v1/projects/{id}/serve",
         "POST /v1/projects/{id}/settings",
     ];
+
+    #[test]
+    fn the_local_commands_are_the_ones_of_the_node_and_never_go_to_a_remote_node() {
+        let scope = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts"),
+        )
+        .expect("scope.ts");
+        let from = scope
+            .find("export const LOCAL_ONLY_ROUTES")
+            .expect("LOCAL_ONLY_ROUTES in scope.ts");
+        let block = scope[from..from + scope[from..].find(']').expect("its end")]
+            .replace("${P}", "/v1/projects/{id}");
+        let theirs: BTreeSet<String> = block
+            .lines()
+            .map(|l| {
+                l.trim()
+                    .trim_end_matches(',')
+                    .trim_matches(|c| c == '"' || c == '`')
+            })
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()) && l.contains(" /"))
+            .map(str::to_owned)
+            .collect();
+        let ours: BTreeSet<String> = LOCAL_ONLY.iter().map(|(m, p)| format!("{m} {p}")).collect();
+        assert_eq!(
+            ours, theirs,
+            "LOCAL_ONLY and LOCAL_ONLY_ROUTES of scope.ts part"
+        );
+        for route in ROUTES {
+            let target = route.path.replace('{', "x").replace('}', "");
+            let local = LOCAL_ONLY
+                .iter()
+                .any(|(m, p)| *m == route.method && *p == route.path);
+            assert_eq!(check(route.method, &target).map(|r| r.path), Ok(route.path));
+            if local {
+                // The window adds a project on this machine's node, never on a remote one.
+                assert_eq!(
+                    check_remote(route.method, &target),
+                    Err(Refusal::NotAllowed),
+                    "{} {}",
+                    route.method,
+                    route.path
+                );
+            } else {
+                assert_eq!(
+                    check_remote(route.method, &target).map(|r| r.path),
+                    Ok(route.path)
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {

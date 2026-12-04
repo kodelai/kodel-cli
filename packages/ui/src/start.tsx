@@ -104,15 +104,17 @@ let requests = 0;
 const requestId = () => `ui-${Date.now().toString(36)}-${(requests++).toString(36)}`;
 
 /**
- * Opens a session on `taskKey` in `project`: `open()` asks the node, `sheet` is the confirmation while the node asks
- * for one, `busy` while a call is out. `onOpened` hears the session the node started.
+ * Opens a session in `project`, on `taskKey` when there is one: `open()` asks the node, `sheet` is the confirmation
+ * while the node asks for one, `busy` while a call is out. `onOpened` hears the session the node started.
  */
 export function useOpenSession(
-  taskKey: string,
+  taskKey: string | undefined,
   project: string | undefined,
   text: string,
   notify: Notify,
   onOpened: (worker: WorkerView) => void,
+  /** The engine the person picked; the node's default when absent. */
+  engine?: string,
 ): { open: () => void; busy: boolean; sheet: ComponentChildren } {
   const api = useClient();
   const [ask, setAsk] = useState<{ flow: number; diffs: EngineDiff[]; id: string } | undefined>();
@@ -123,7 +125,13 @@ export function useOpenSession(
     const id = flow?.id ?? requestId();
     api
       .startWorker(
-        { text, task: taskKey, request_id: id, ...(flow ? { flow: flow.flow } : {}) },
+        {
+          text,
+          ...(taskKey === undefined ? {} : { task: taskKey }),
+          ...(engine === undefined ? {} : { engine }),
+          request_id: id,
+          ...(flow ? { flow: flow.flow } : {}),
+        },
         project,
       )
       // Not busy before the sheet shows: its button is not drawn disabled for a moment a click could fall in.
@@ -144,7 +152,7 @@ export function useOpenSession(
   };
   const sheet = ask ? (
     <Modal
-      title={`Open a session on ${taskKey}?`}
+      title={taskKey === undefined ? "Open a session?" : `Open a session on ${taskKey}?`}
       onClose={() => setAsk(undefined)}
       actions={
         <>

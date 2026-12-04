@@ -16,19 +16,17 @@ describe("the workspace", () => {
     await go("#/");
   });
 
-  it("opens on the new session and lists the sessions of every project", async () => {
+  it("opens on the new session and lists no run on the left: runs work in the background", async () => {
     await expect(workspace()).toHaveAttribute("data-route", "home");
     await expect($("#ws-new")).toHaveAttribute("aria-current", "true");
-    // The runs of the fake node; other specs may have started more.
-    await expect($('#ws-sessions a[data-run="r-gate"]')).toBeDisplayed();
-    await expect($('#ws-sessions a[data-run="r-work"]')).toBeDisplayed();
+    await expect($("#ws-board")).toBeDisplayed();
+    await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(0);
   });
 
-  it("opens a session's run in the centre", async () => {
-    await $("#ws-sessions").$("a*=Fix the login timeout").click();
+  it("opens a run in the centre by its address", async () => {
+    await go("#/run/r-work");
     await expect(workspace()).toHaveAttribute("data-route", "run");
     await expect($("#ws-run")).toHaveAttribute("data-run", "r-work");
-    await expect($('#ws-sessions a[data-run="r-work"]')).toHaveAttribute("aria-current", "true");
   });
 
   it("opens the places of the left column", async () => {
@@ -43,10 +41,11 @@ describe("the workspace", () => {
     await $("#ws-project").click();
     await $('#ws-project-menu button[data-project="notes"]').click();
     await expect($("#ws-project")).toHaveText(expect.stringContaining("notes"));
-    await expect($$("#ws-sessions a[data-run]")).toBeElementsArrayOfSize(0);
+    // a manager belongs to no project: one project shows none
+    await expect($$("#ws-sessions [data-manager]")).toBeElementsArrayOfSize(0);
     await $("#ws-project").click();
     await $("#ws-project-menu").$("button*=All projects").click();
-    await expect($('#ws-sessions a[data-run="r-work"]')).toBeDisplayed();
+    await expect($("#ws-project")).toHaveText(expect.stringContaining("All projects"));
   });
 
   it("opens a task as a window beside the place, folds and closes it", async () => {

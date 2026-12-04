@@ -175,7 +175,16 @@ export interface SessionSdk {
    * person's message and begins the turn as theirs. An input of the holder, never stored.
    */
   person_first?: boolean;
+  /**
+   * The holder ends the session when nothing has happened in it for this long after a turn (no message, no turn, and,
+   * for a manager, no agent it started that still works): the process is freed, and the next message continues the
+   * conversation in a new session (`resume`). The end is `exited` with code 0, and no stop record. Absent: never.
+   */
+  idle_stop_ms?: number;
 }
+
+/** The shortest and the longest `idle_stop_ms`: a minute, a week. */
+export const IDLE_STOP_LIMITS = { min: 60_000, max: 7 * 24 * 3_600_000 } as const;
 
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
@@ -189,6 +198,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     resume,
     wake,
     person_first,
+    idle_stop_ms,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -206,6 +216,15 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";
+  }
+  if (
+    idle_stop_ms !== undefined &&
+    (typeof idle_stop_ms !== "number" ||
+      !Number.isInteger(idle_stop_ms) ||
+      idle_stop_ms < IDLE_STOP_LIMITS.min ||
+      idle_stop_ms > IDLE_STOP_LIMITS.max)
+  ) {
+    return "sdk.idle_stop_ms is not a whole number of milliseconds between a minute and a week";
   }
   for (const [key, id] of [
     ["session", session],
@@ -634,7 +653,11 @@ export interface SessionListEntry {
 
 export interface SessionAdapter {
   capabilities(): SessionCapabilities;
-  start(spec: SessionSpec): Promise<StartResult>;
+  /**
+   * `takeName`: the id of a finished session whose name the new one takes (a continued conversation); an adapter that
+   * cannot move a name refuses it.
+   */
+  start(spec: SessionSpec, options?: { takeName?: string }): Promise<StartResult>;
   status(id: string): Promise<SessionStatus>;
   /** Resolves when the session is terminal, or with `timedOut` at the bound. */
   wait(
@@ -660,6 +683,11 @@ export interface SessionAdapter {
   attachable?(id: string): Promise<Attachable>;
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */
   interrupt?(id: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setModel`: the model of the turns from the
+   * next one on (`MODEL_NAME`). The holder says it in the feed (`session.model`).
+   */
+  setModel?(id: string, model: string): Promise<void>;
   /**
    * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
    * feed kept, then the text an open stream has released so far, then each new event as it comes).

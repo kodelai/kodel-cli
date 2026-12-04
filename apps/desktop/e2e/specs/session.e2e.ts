@@ -36,8 +36,6 @@ describe("a session on a task", () => {
     await expect($("#ws-worker-feed")).toHaveText(
       expect.stringContaining('Fake agent: working on "Add the date too."'),
     );
-    await $("#ws-worker-stop").click();
-    await expect($("#ws-worker-ended")).toBeDisplayed();
     await win.$(".ws-wx").click();
   });
 

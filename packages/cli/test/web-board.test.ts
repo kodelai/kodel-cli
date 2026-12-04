@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Session, TaskRow } from "@kodel-ai/node-client";
-import {
-  boardOf,
-  type Card,
-  cardNote,
-  DONE_SHOWN,
-  taskFromText,
-  taskOfCard,
-} from "@kodel-ai/ui/board-model";
+import { boardOf, type Card, cardNote, DONE_SHOWN, taskOfCard } from "@kodel-ai/ui/board-model";
 
 const run = (id: string, status: Session["status"], since: number, taskKey?: string): Session => ({
   id,
@@ -100,14 +93,5 @@ describe("board the columns of the home", () => {
     expect(cardNote(gate)).toBe("approve · review");
     expect(cardNote(approval)).toBe("needs approval");
     expect(cardNote(queued)).toBe("queued");
-  });
-
-  test("board_text_of_a_new_session_makes_a_task", () => {
-    expect(taskFromText("  ")).toBeUndefined();
-    expect(taskFromText("Fix it")).toEqual({ title: "Fix it" });
-    expect(taskFromText("Fix it\n\nThe login times out.\n")).toEqual({
-      title: "Fix it",
-      body: "The login times out.",
-    });
   });
 });

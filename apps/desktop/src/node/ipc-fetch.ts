@@ -1,7 +1,8 @@
 /**
- * The window's `fetch` to its node: every call goes through the Rust shell, which sends it over the node's unix
- * socket (`src-tauri/src/node/`). The webview never opens a connection itself (its CSP allows only IPC), and
- * nothing of a device goes along: the socket is the way in (TASK-E63M).
+ * The window's `fetch` to a node: every call goes through the Rust shell, which sends it over this machine's unix
+ * socket, or to a remote node with the app's credential there (`src-tauri/src/node/`). The webview never opens a
+ * connection itself (its CSP allows only IPC), and nothing of a device goes along from here: the socket is the way
+ * in (TASK-E63M), and a remote node's credential is added by Rust, which never hands it to the window.
  *
  * `@kodel-ai/node-client` is given this `fetch` with `NODE_ORIGIN` as its address. A call asking for
  * `text/event-stream` is opened as a stream (`node_stream_open`) and its body is fed from the channel as it comes;
@@ -14,6 +15,7 @@ import {
   type CommandError,
   type HeaderPair,
   isCommandError,
+  LOCAL_NODE,
   type NodeStreamMessage,
   nodeFetch,
   nodeStreamClose,
@@ -72,7 +74,9 @@ export interface Bridge {
 
 const BRIDGE: Bridge = { nodeFetch, nodeStreamOpen, nodeStreamClose };
 
-export function ipcFetch(bridge: Bridge = BRIDGE): Fetch {
+/** A `fetch` to the node `node` (`local`, or absent, for this machine's; else a remote node's id). */
+export function ipcFetch(bridge: Bridge = BRIDGE, node?: string): Fetch {
+  const target = node === undefined || node === LOCAL_NODE ? undefined : node;
   return async (input, init = {}) => {
     const url = new URL(input);
     if (url.origin !== NODE_ORIGIN) {
@@ -89,7 +93,7 @@ export function ipcFetch(bridge: Bridge = BRIDGE): Fetch {
     const headers: HeaderPair[] = [...given.entries()];
     if (init.signal?.aborted) throw abortError();
     if ((given.get("accept") ?? "").includes("text/event-stream")) {
-      return openStream(bridge, path, headers, init.signal);
+      return openStream(bridge, path, headers, init.signal, target);
     }
     let body: string | undefined;
     if (init.body !== undefined && init.body !== null) {
@@ -101,6 +105,7 @@ export function ipcFetch(bridge: Bridge = BRIDGE): Fetch {
     const answer = await untilAborted(
       bridge
         .nodeFetch({
+          ...(target === undefined ? {} : { node: target }),
           method,
           path,
           headers,
@@ -124,6 +129,7 @@ async function openStream(
   path: string,
   headers: HeaderPair[],
   signal: AbortSignal | null | undefined,
+  node: string | undefined,
 ): Promise<Response> {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -175,7 +181,11 @@ async function openStream(
     else pending.push(message);
   });
 
-  const opening = bridge.nodeStreamOpen(path, headers, channel).then(
+  const opening = (
+    node === undefined
+      ? bridge.nodeStreamOpen(path, headers, channel)
+      : bridge.nodeStreamOpen(path, headers, channel, node)
+  ).then(
     (answer) => {
       id = answer.id;
       if (dropped) close();
