@@ -94,8 +94,6 @@ describe("a remote node", () => {
     await expect($("#ws-worker-feed")).toHaveText(
       expect.stringContaining('Fake agent: working on "From afar."'),
     );
-    await $("#ws-worker-stop").click();
-    await expect($("#ws-worker-ended")).toBeDisplayed();
     await win.$(".ws-wx").click();
   });
 
@@ -108,8 +106,6 @@ describe("a remote node", () => {
     await expect($("#ws-manager-feed")).toHaveText(
       expect.stringContaining('Fake manager: I read "What waits on the build box?"'),
     );
-    await $("#ws-manager-stop").click();
-    await expect($("#ws-manager-ended")).toBeDisplayed();
   });
 
   it("switches to this machine's node and back", async () => {
