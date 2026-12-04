@@ -176,8 +176,11 @@ export const DEFAULT_TASKS: TasksConfig = {
   on_run: { mode: DEFAULT_TASK_ON_RUN },
 };
 
-/** The keys of the `tasks` block that moved to the settings of the project on this machine. */
-const MOVED_TASK_KEYS = ["enabled", "adapter", "adapters"];
+/**
+ * The keys of the `tasks` block that moved to the settings of the project on this machine. `enabled` is not among
+ * them: tasks are always on, so a leftover `enabled` asks for what is already so and is passed over.
+ */
+const MOVED_TASK_KEYS = ["adapter", "adapters"];
 
 export { CONFIG_FILE };
 
@@ -421,6 +424,8 @@ const configSchema = z
       .optional(),
     tasks: z
       .object({
+        // Tasks are always on: a config written when they could be off still opens.
+        enabled: z.unknown().optional(),
         timeout_s: z.number().int().min(1).max(300).optional(),
         on_run: z
           .object({ mode: z.enum(TASK_ON_RUN_MODES).optional() })
@@ -428,6 +433,7 @@ const configSchema = z
           .optional(),
       })
       .strict()
+      .transform(({ enabled: _enabled, ...tasks }) => tasks)
       .optional(),
     history: historySchema.optional(),
     agents: z

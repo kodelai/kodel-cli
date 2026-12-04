@@ -525,7 +525,7 @@ describe("opening the service from the settings (TASK-SCVH)", () => {
   });
 
   test("task_scvh_the_config_keys_that_moved_are_refused_by_name", async () => {
-    for (const key of ["enabled: true", "adapter: local", "adapters: {}"]) {
+    for (const key of ["adapter: local", "adapters: {}"]) {
       await writeFile(join(store, CONFIG_FILE), `tasks:\n  ${key}\n`);
       const error = await refused(openTaskService({ storeRoot: store }));
       expect(error.code).toBe("CONFIG_INVALID");

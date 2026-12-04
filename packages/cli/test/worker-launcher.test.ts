@@ -1254,7 +1254,7 @@ describe("5m9d the launcher and the worker's own server", () => {
     expect(!fromCli.ok && fromCli.reason).toContain('"pipeline_strat"');
     await refused(real.start({ runId: RUN, workdir: dir, title: "t" }));
     // A tracker that cannot be opened still only drops the task tools, as in the server.
-    setConfig("worktree:\n  mode: off\ntasks:\n  enabled: maybe\n");
+    setConfig("worktree:\n  mode: off\ntasks:\n  timeout_s: 0\n");
     const served = await workerServedTools(storeRoot());
     expect(served).toContain("pipeline_start");
     expect(served.some((name) => name.startsWith("task_"))).toBe(false);

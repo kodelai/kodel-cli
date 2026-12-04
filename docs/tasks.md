@@ -64,9 +64,9 @@ tasks:
     mode: auto           # what the engine does to the task of a run: auto | ask | disabled; default auto
 ```
 
-The keys `tasks.enabled`, `tasks.adapter` and `tasks.adapters` are not read from the config any more: a
-config that still has one is refused with a message that names it. Remove it, and put the adapter's block
-into the settings above.
+The keys `tasks.adapter` and `tasks.adapters` are not read from the config any more: a config that still has
+one is refused with a message that names it. Remove it, and put the adapter's block into the settings above.
+A leftover `tasks.enabled` is passed over: tasks are always on, whatever it says.
 
 ## What the agent does
 

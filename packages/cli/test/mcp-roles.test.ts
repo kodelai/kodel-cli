@@ -479,7 +479,7 @@ describe("5m9d the mcp block and the server", () => {
   test("5m9d_a_bad_block_elsewhere_keeps_the_narrowed_set", async () => {
     // A broken `tasks` block: the task tools are not served, as before, and the `mcp` block still holds.
     const dir = makeRepo(
-      `${OFF}tasks:\n  enabled: maybe\nmcp:\n  roles:\n    worker:\n      remove: [pipeline_plan, pipeline_feedback]\n`,
+      `${OFF}tasks:\n  timeout_s: 0\nmcp:\n  roles:\n    worker:\n      remove: [pipeline_plan, pipeline_feedback]\n`,
     );
     const worker = await connect(dir, ["--role", "worker"]);
     await expectOnly(

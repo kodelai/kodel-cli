@@ -77,11 +77,20 @@ describe("the project config", () => {
     await write("tasks:\n  timeout_s: 10\n  on_run:\n    mode: ask\n");
     expect((await loadConfig(dir)).tasks).toEqual({ timeout_s: 10, on_run: { mode: "ask" } });
     // What moved to the person's settings of the project is refused by name, with where it went.
-    for (const key of ["enabled", "adapter", "adapters"]) {
+    for (const key of ["adapter", "adapters"]) {
       const error = await failure(`tasks:\n  ${key}: x\n`);
       expect(error.code).toBe("CONFIG_INVALID");
       expect(error.message).toContain(`tasks.${key} is no longer read`);
       expect(error.message).toContain("docs/tasks.md");
+    }
+  });
+
+  test("task_scvh_a_leftover_tasks_enabled_is_passed_over", async () => {
+    for (const value of ["true", "false"]) {
+      await write(`tasks:\n  enabled: ${value}\n  timeout_s: 10\n`);
+      const { tasks } = await loadConfig(dir);
+      expect(tasks).toMatchObject({ timeout_s: 10 });
+      expect("enabled" in tasks).toBe(false);
     }
   });
 
@@ -615,11 +624,11 @@ describe("5m9d the mcp block of the config", () => {
   test("5m9d_a_bad_block_elsewhere_is_not_the_mcp_readers", async () => {
     // The whole config is refused, and the block that narrows the server is still read on its own.
     const text =
-      "tasks:\n  enabled: maybe\nmcp:\n  roles:\n    manager:\n      remove: [history_stats]\n";
+      "tasks:\n  timeout_s: 0\nmcp:\n  roles:\n    manager:\n      remove: [history_stats]\n";
     expect((await failure(text)).message).toContain("tasks");
     expect(await loadMcpRoles(dir)).toEqual({ manager: { remove: ["history_stats"] } });
     // With no mcp block a broken config narrows nothing, as before.
-    await write("tasks:\n  enabled: maybe\n");
+    await write("tasks:\n  timeout_s: 0\n");
     expect(await loadMcpRoles(dir)).toEqual({});
   });
 

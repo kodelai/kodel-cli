@@ -79,11 +79,11 @@ describe("task_scvh tasks are always on", () => {
     expect(doctor).toContain("checkouts");
   });
 
-  test("task_scvh_a_leftover_enabled_key_is_refused_by_name", async () => {
+  test("task_scvh_a_leftover_enabled_key_is_passed_over", async () => {
     await config("tasks:\n  enabled: true\n");
     const result = await cli("task", "list");
-    expect(result.code).toBe(1);
-    expect(result.err).toContain("tasks.enabled is no longer read");
+    expect(result.err).not.toContain("no longer read");
+    expect(result.code).toBe(0);
   });
 });
 
