@@ -649,6 +649,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "FILE_NOT_FOUND",
       "SECRET_IN_RECORD",
       "STALE_EPOCH",
+      "ARCHIVE_INVALID",
     ]);
   });
 });

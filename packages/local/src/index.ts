@@ -24,6 +24,7 @@ export * from "./node-socket";
 export * from "./pipeline-host";
 export * from "./process-group";
 export * from "./process-table";
+export * from "./project-archive";
 export * from "./project-identity";
 export * from "./project-root";
 export * from "./project-settings";
