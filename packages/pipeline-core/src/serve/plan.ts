@@ -12,6 +12,7 @@ import { order, startPolicy, workerPolicy } from "../schedule/queue";
 import { rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
+import { type AdmissionPoint, personApproval } from "./points";
 import {
   type DecisionInfo,
   type DecisionMark,
@@ -39,14 +40,27 @@ export interface ServeStartRule {
   match: ServeMatch;
 }
 
-export interface ServeRules {
+/** The project's `serve` block: whether the node acts in it and by which rules. */
+export interface ServeConfig {
   enabled: boolean;
-  max_workers: number;
-  max_runs: number;
   stalled_after_s: number;
   /** Empty: the daemon starts nothing and only resumes and watches. */
   start: ServeStartRule[];
 }
+
+/**
+ * The limits the host gives one cycle of a project. They are not the project's to set: the executor's `max_agents`
+ * and the project's settings at the host decide them (`docs/serve.md`, "The limits").
+ */
+export interface ServeLimits {
+  /** The most agents of the project at work after this cycle's starts and resumes. */
+  max_workers: number;
+  /** Open runs of the project that have an agent (`agents.max_runs` of its settings). */
+  max_runs: number;
+}
+
+/** What a plan is made by: the project's block with the host's limits. */
+export type ServeRules = ServeConfig & ServeLimits;
 
 export interface ServeTaskView {
   key: string;
@@ -131,7 +145,14 @@ export interface ServeUnreadableRun {
 
 export interface ServeInput {
   now: number;
+  /**
+   * The project's `serve` block with the limits the host gives this cycle: `max_workers` is the most agents of the
+   * project at work after it (the executor's free places it was given, under the project's cap), `max_runs` the
+   * project's cap of open runs (`agents.max_runs` of its settings at the host).
+   */
   rules: ServeRules;
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -393,6 +414,8 @@ interface AdmitInput {
   unreadable_open?: readonly string[];
   /** Tasks started earlier in this cycle. */
   started_now?: readonly string[];
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
 }
 
 /** The same rules for a start by hand, which only the person's or the manager's request starts (D-7). */
@@ -458,7 +481,7 @@ export function admitStart(
   if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
     return { ok: false, why: "has_run" };
   }
-  if (task.needs_approval === true && input.approval !== "any") {
+  if (!(input.admission ?? personApproval).admits(task, input.approval)) {
     return { ok: false, why: "not_approved" };
   }
   const links = ready({
@@ -488,8 +511,9 @@ export function admitStart(
 export function matchesRule(
   task: ServeTaskView,
   match: Omit<ServeMatch, "approval"> & { approval?: ServeApproval },
+  admission: AdmissionPoint = personApproval,
 ): boolean {
-  if (task.needs_approval === true && match.approval !== "any") return false;
+  if (!admission.admits(task, match.approval)) return false;
   if (match.status !== undefined && !match.status.includes(task.status)) return false;
   if (
     match.priority !== undefined &&
@@ -505,8 +529,9 @@ export function matchesRule(
 export function ruleFor(
   task: ServeTaskView,
   start: readonly ServeStartRule[],
+  admission: AdmissionPoint = personApproval,
 ): ServeStartRule | undefined {
-  return start.find((rule) => matchesRule(task, rule.match));
+  return start.find((rule) => matchesRule(task, rule.match, admission));
 }
 
 /** Log lines printed once: a mark is remembered until the condition is gone. */
@@ -927,13 +952,14 @@ export function planServe(input: ServeInput): ServePlan {
       rule: ServeStartRule;
     }[] = [];
     for (const task of input.tasks.list) {
-      const rule = ruleFor(task, rules.start);
+      const rule = ruleFor(task, rules.start, input.admission);
       if (rule === undefined) continue;
       const admission = admitStart({
         task,
         runs,
         unreadable: input.unreadable,
         approval: rule.match.approval,
+        ...(input.admission === undefined ? {} : { admission: input.admission }),
         ...(input.unreadable_open === undefined ? {} : { unreadable_open: input.unreadable_open }),
       });
       if (admission.ok) {

@@ -13,7 +13,9 @@ import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
+  DEFAULT_AGENT_LIMITS,
   PROJECT_SETTINGS_FILE,
+  type ProjectAgentLimits,
   type ProjectSettings,
   parseProjectSettings,
   projectSettingsText,
@@ -110,8 +112,10 @@ export async function writeProjectSettings(
 }
 
 /** The folder the `local` adapter keeps its `tasks/` in: the project's `.kodel`, or its folder under the state base. */
-export const taskStoreRoot = (home: ProjectHome, settings: ProjectSettings): string =>
-  settings.tasks.store === "project" ? join(home.root, DATA_DIR) : home.folder;
+export const taskStoreRoot = (
+  home: ProjectHome,
+  settings: Pick<ProjectSettings, "tasks">,
+): string => (settings.tasks.store === "project" ? join(home.root, DATA_DIR) : home.folder);
 
 /**
  * A fingerprint of the settings of the project at `root`, for the node to see that they changed and open the project
@@ -132,5 +136,23 @@ export async function settingsStamp(
     return createHash("sha256").update(text).digest("hex").slice(0, 16);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
+  }
+}
+
+/**
+ * The limits of the project's agents at the host (`agents` of its settings): the defaults with the reason when the
+ * settings cannot be read, so a caller decides whether to go on with them or to stop.
+ */
+export async function readAgentLimits(
+  root: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ limits: ProjectAgentLimits; problem?: string }> {
+  try {
+    return { limits: (await readProjectSettings(await projectHome(root, env))).agents };
+  } catch (error) {
+    return {
+      limits: { ...DEFAULT_AGENT_LIMITS },
+      problem: error instanceof Error ? error.message : String(error),
+    };
   }
 }

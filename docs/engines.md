@@ -362,6 +362,14 @@ requests keep only the ids the replay reads: `config/read` and `thread/start` an
 For opencode, `outside` is a session changed by a request that did not come from kodel (TASK-3BXC): the holder ends
 it.
 
+### Where background agents run
+
+A background agent of any engine (claude, codex, opencode; a run's worker or a session started by hand) is run by the
+node's **executor**, the machine the node runs on (`docs/daemon.md`, "Host and executor"). The executor says which of
+these engines it finds (`GET /v1/engines` probes the same programs) and runs at most `executor.max_agents` agents at work
+at once, over every project and engine; the project's cap and the queue are the host's (`docs/serve.md`, "The limits").
+An engine's profile is not a limit: the same `max_agents` holds whatever the engine.
+
 ## The node
 
 ```yaml

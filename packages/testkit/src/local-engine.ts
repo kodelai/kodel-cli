@@ -6,7 +6,7 @@
  * picks the run up from the files on disk.
  */
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -16,6 +16,8 @@ import {
   LocalHost,
   type LocalRun,
   localRegistry,
+  projectHome,
+  writeProjectSettings,
 } from "@kodel-ai/local";
 import {
   DEFAULT_STALE_MS,
@@ -23,6 +25,7 @@ import {
   type HistoryConfig,
   KodelError,
 } from "@kodel-ai/pipeline-core";
+import { defaultProjectSettings } from "@kodel-ai/pipeline-core/node";
 import type {
   Production,
   RefusedFollowUp,
@@ -50,7 +53,7 @@ export class LocalScenarioEngine implements ScenarioEngine {
   readonly name = "local";
   /** The local host keeps attachments: its pipelines may use the `attachment` check. */
   readonly registry = localRegistry();
-  /** `agents.max_parallel` of the project, written to its config when set. */
+  /** `agents.max_parallel` of the project, written to its settings at the host when set. */
   maxParallel: number | undefined;
 
   private dir = "";
@@ -103,19 +106,23 @@ export class LocalScenarioEngine implements ScenarioEngine {
     git("config", "user.email", "scenario@example.com");
     git("config", "user.name", "Scenario");
     git("commit", "-q", "--allow-empty", "-m", "initial");
+    // The steps of a fork held at once are the person's setting at the host: the project's settings under a state
+    // base of the scenario's own.
+    const environment: Record<string, string> = {};
     if (this.maxParallel !== undefined) {
-      await mkdir(join(this.dir, ".kodel"), { recursive: true });
-      await writeFile(
-        join(this.dir, ".kodel", "config.yaml"),
-        `agents:\n  max_parallel: ${this.maxParallel}\n`,
-      );
+      environment.KODEL_STATE_DIR = await mkdtemp(join(tmpdir(), "kodel-scenario-state-"));
+      const home = await projectHome(this.dir, environment);
+      await writeProjectSettings(home, {
+        ...defaultProjectSettings(),
+        agents: { ...defaultProjectSettings().agents, max_parallel: this.maxParallel },
+      });
     }
 
     this.host = new LocalHost(context.spec, {
       root: this.dir,
       clock: () => this.clock,
       heartbeatMs: 0,
-      environment: {},
+      environment,
       runCommand: (command, options, ctx) => this.scriptedCommand(command, options, ctx),
     });
     const { run } = await this.host.start(context.task, { history: scenarioHistory() });

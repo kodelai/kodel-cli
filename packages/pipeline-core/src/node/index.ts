@@ -3,6 +3,7 @@
  * of its record. Exposed as the `@kodel-ai/pipeline-core/node` subpath; it imports no `node:` module.
  */
 
+export * from "./executor";
 export * from "./project-settings";
 export * from "./record";
 export * from "./registry";

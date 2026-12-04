@@ -4,6 +4,7 @@
  * code is generic over the table of profiles: a fake second profile with one mechanism (`sdk`) stands for the
  * engines that come later. Over the scripted session adapter and the fake launcher; no socket and no engine.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -44,6 +45,7 @@ import {
   type SessionLauncherDeps,
 } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { limited } from "./limits";
 import { writeKdlTasksSync } from "./task-settings";
 
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
@@ -371,14 +373,10 @@ describe("fhxb the engine of a run's agent", () => {
 
     // A start by request: the manager (and the web by default) take the engine of the rule that matches the task;
     // a task no rule matches gets the default; a person's choice (the TUI's question) is taken as it is.
-    const rules: ManualServe = {
-      max_workers: 9,
-      max_runs: 9,
-      start: [
-        { pipeline: "one", match: { priority: ["low"], approval: "any" } },
-        { pipeline: "one", engine: "fake", match: { priority: ["high"], approval: "any" } },
-      ],
-    };
+    const rules: ManualServe = limited(9, 9, [
+      { pipeline: "one", match: { priority: ["low"], approval: "any" } },
+      { pipeline: "one", engine: "fake", match: { priority: ["high"], approval: "any" } },
+    ]);
     const fakeLauncher = new FakeLauncher();
     const manual = manualDeps(fakeLauncher, rules);
     const high = await seed("High", "high");

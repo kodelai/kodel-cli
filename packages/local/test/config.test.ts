@@ -67,7 +67,7 @@ describe("the project config", () => {
       agents: { subagents: "auto", max_parallel: 8, claim_ttl_s: 900 },
       storage: "project",
       engines: {},
-      serve: { enabled: false, max_workers: 1, max_runs: 1, stalled_after_s: 1800, start: [] },
+      serve: { enabled: false, stalled_after_s: 1800, start: [] },
       mcp: { roles: {} },
       commands: {},
     });
@@ -455,10 +455,11 @@ describe("t40 the agents section", () => {
   });
 
   test("t40_config_agents_block_parses", async () => {
+    // `max_parallel` is the host's now (the project's settings): passed over here.
     await write("agents:\n  subagents: yes\n  max_parallel: 3\n  claim_ttl_s: 120\n");
     expect((await loadConfig(dir)).agents).toEqual({
       subagents: "yes",
-      max_parallel: 3,
+      max_parallel: DEFAULT_AGENTS.max_parallel,
       claim_ttl_s: 120,
     });
     await write("agents:\n  subagents: no\n");
@@ -467,12 +468,6 @@ describe("t40 the agents section", () => {
 
   test("t40_config_agents_bad_values_refused", async () => {
     expect((await failure("agents:\n  subagents: maybe\n")).message).toContain("agents.subagents");
-    expect((await failure("agents:\n  max_parallel: 0\n")).message).toContain(
-      "agents.max_parallel",
-    );
-    expect((await failure("agents:\n  max_parallel: 1.5\n")).message).toContain(
-      "agents.max_parallel",
-    );
     expect((await failure("agents:\n  claim_ttl_s: 0\n")).message).toContain("agents.claim_ttl_s");
     expect((await failure("agents:\n  claim_ttl_s: 100000\n")).message).toContain(
       "agents.claim_ttl_s",

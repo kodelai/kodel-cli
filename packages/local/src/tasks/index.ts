@@ -65,7 +65,7 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
   const { tasks } = await loadConfig(options.storeRoot);
   const home = await projectHome(dirname(options.storeRoot), options.env);
   const settings = (await readProjectSettings(home)).tasks;
-  const root = taskStoreRoot(home, { version: 1, tasks: settings });
+  const root = taskStoreRoot(home, { tasks: settings });
   const clock = options.clock ?? Date.now;
   const registry = (options.registry ?? createTaskRegistry)(root);
   const adapter = await registry.create(settings.adapter, {

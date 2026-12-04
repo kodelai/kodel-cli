@@ -89,7 +89,7 @@ export function stopNote(wasLive: boolean): string {
   const atWait =
     "if it was waiting for a decision: after the person decides, s in kodel tui starts it again";
   const atWork =
-    "if it was at work: any agent of the project goes on with the run through pipeline_next_step with this run id, and it no longer takes a place of serve.max_runs";
+    "if it was at work: any agent of the project goes on with the run through pipeline_next_step with this run id, and it no longer takes a place of the project's agents.max_runs";
   return [
     "the run is still open with its task, and holds the tasks that conflict with it; nothing was cancelled (cancel is TASK-9JTV)",
     wasLive ? `${atWait}; ${atWork}` : atWait,

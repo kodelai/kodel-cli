@@ -7,7 +7,7 @@ D-10 of TASK-JEGN), and "the daemon" on this page is the node's work in one proj
 at the tasks, the runs and the background workers (the agents `s` starts in `kodel tui`) of the project and
 does four things, by rules you write in the project config:
 
-- it **starts** a task that matches your rule in a background worker, within two limits;
+- it **starts** a task that matches your rule in a background worker, within the limits the host keeps (below);
 - it **resumes** a worker that ended at a gate or a pause once you have decided, with no TUI open;
 - it **notes** in a run that its worker is gone, so `kodel status`, `kodel report` and the TUI say so;
 - it **finishes** the live session (terminal or sdk) of a worker whose run is over.
@@ -103,8 +103,6 @@ names it, so a typo cannot widen what starts) and read again every cycle.
 ```yaml
 serve:
   enabled: true            # default false: the daemon runs idle and says so
-  max_workers: 2           # 1..64, default 1: agents that are working
-  max_runs: 4              # 1..64, default 1: open runs that have a worker
   stalled_after_s: 1800    # 0..86400, default 1800; 0: never
   start:                   # absent or []: starts nothing, only resumes and watches
     - pipeline: dev        # the first rule whose match fits a task wins
@@ -118,6 +116,12 @@ serve:
       match:
         approval: any
 ```
+
+The limits are not in this block: how many agents work at once and how many runs may wait for you are the host's,
+not the repository's (see [The limits](#the-limits)). `serve.max_workers` and `serve.max_runs` of an older config, and
+`agents.max_parallel`, are passed over: the config still opens, the keys are not read, and the node's log and `kodel
+daemon status --project <id>` say once where each one went (`serve.max_workers in .kodel/config.yaml is no longer read:
+...`). Remove them.
 
 `start` is a list of rules. For each `todo` task the daemon takes the first rule whose `match` fits it, and
 that rule's `pipeline` is the one the task starts with; a task no rule fits is not started. With `approval:
@@ -212,10 +216,53 @@ a wait or the end resets the count, and so does a restart of the daemon. This ke
 see (a usage limit, a missing SSH key in the service's environment, a full disk) from walking through your
 whole backlog one dead run at a time.
 
-## The two limits
+## The limits
 
-The two limits mean two things: `max_runs` is how many reviews may pile up (and how many agent processes
-may be alive), `max_workers` is how many agents work at once.
+The node is a **host** and an **executor** in one process (`docs/daemon.md`, "Host and executor"): the host keeps the
+projects and the queue and decides what starts; the executor is the machine that runs the agents. The limits are kept
+where they belong, never in the repository's config, so neither a commit nor an agent's edit widens them:
+
+| Limit | Where | Default | What it bounds |
+| --- | --- | --- | --- |
+| `executor.max_agents` | the node's registry, `projects.yaml` (`docs/daemon.md`) | 4 | agents at work at once on this machine, over every project and every kind of start |
+| `agents.max` | the project's settings at the host (`docs/tasks.md`, "Where tasks are kept"; the page's project settings) | none | the project's agents at work at once, under the executor's limit |
+| `agents.max_runs` | the project's settings at the host | 1 | open runs of the project that have an agent, waiting ones too: how many gates may pile up |
+| `agents.max_parallel` | the project's settings at the host | 8 | steps of one fork held at once by the subagents of one session (`pipeline_take_step` answers `queued` past it) |
+
+They replace `serve.max_workers`, `serve.max_runs` and `agents.max_parallel` of the project config. The settings file is
+written by the page (`POST /v1/projects/{id}/settings` with `agents`) or by hand:
+
+```yaml
+# <state base>/checkouts/<key>/settings.yaml, or <state base>/projects/<project_id>/settings.yaml
+version: 1
+agents:
+  max: 3            # 1..64; absent: only the executor's max_agents holds
+  max_runs: 4       # 1..64, default 1
+  max_parallel: 8   # 1..64, default 8
+```
+
+An agent at work holds a place of the executor and of its project's cap: a run's agent that works, and a session a
+person started by hand (`kx-…`, the Worker mode) while it lives. An agent that only waits for you at a gate holds none.
+Settings that cannot be read start and resume nothing in the project (the cycle says why); `max_parallel` then falls
+back to its default.
+
+**The queue.** At each cycle every served project reports to the host what it has at work and how many more it would
+start or resume, under its cap. The host hands the executor's free places out by turns: one to each project that wants
+one, starting after the project served last, until the places or the wants run out. So a project with a long backlog
+cannot take every place, and a place that frees goes to the next project in turn. When the node starts, no project gets a
+place until every served project has reported once (at most three looks), so the first to report cannot take them all.
+A cycle then plans within what it was given: that is `max_workers` below, the most agents of the project at work after
+the cycle (its agents at work plus the places it was given, never over its cap). Its log says once `the executor is full
+(max_agents over every project): ...` or `another project's turn: ...` when what waits there waits for a place.
+
+Two points of the queue are kept apart for later work, each with the one behaviour it has today: the **admission point**
+(a task enters the queue when you approved it, or when its rule says `approval: any`; later a policy of the host) and the
+**work-source point** (the candidates come from the project's tracker; later a schedule or an event may be another
+source). Nothing else is plugged into them yet.
+
+In the plan and the record the two limits keep their names: `max_runs` is the project's `agents.max_runs`, and
+`max_workers` is the places the host gave the cycle. They mean two things: `max_runs` is how many reviews may pile up
+(and how many agent processes may be alive), `max_workers` is how many agents work at once.
 
 - `max_runs` counts open runs that have a worker, waiting ones too, from the start until the run ends or its worker is gone
   for good. A run waiting at a gate keeps its place. So does a run you have decided but the daemon does not
@@ -228,11 +275,11 @@ may be alive), `max_workers` is how many agents work at once.
   terminal or sdk worker that is alive while its run only waits for you (a gate, a pause) holds **no** `max_workers`
   place, and is not `stalled` there; in a fork with a step left for the agent it holds one. A print worker, a worker whose state cannot
   be read, a live worker of a run that cannot be read, and a worker still finishing after its run ended
-  each hold one. So with `max_workers: 1` and `max_runs: 3` a second task starts while the first waits at
+  each hold one. So with `agents.max: 1` and `agents.max_runs: 3` a second task starts while the first waits at
   its gate, and with three open runs none does.
 
 **A worker your decision wakes goes on even when `max_workers` is full**: nothing is done against it. The
-count also goes over the limit when you start an agent by hand, or lower `max_workers` while agents work.
+count also goes over the limit when you start an agent by hand, or lower `agents.max` or `max_agents` while agents work.
 While more agents work than the limit, whatever the cause, the daemon starts and resumes nothing and says
 once `W agents work, over the limit of M by N; nothing is started or resumed until an agent reaches a wait
 or ends`. When the count falls, the waiting resumes and starts follow.
@@ -254,8 +301,9 @@ says once `cannot read the process table: an agent left behind a dead wrapper wo
 
 A start needs room in both; a resume needs room in `max_workers` only. When `max_workers` is full, resumes
 wait, oldest decision first, and every waiting resume goes before any new start. A start you make by hand (`s` on a task in the TUI, Start in the web UI, a manager's
-`manager_start_task`) counts the same places, but is a warning, not a bar: it says `full` and which of `max_runs` and
-`max_workers` is reached (with the counts), and goes ahead only when you confirm it (a manager passes `force: true`, which an
+`manager_start_task`) counts the same places, but is a warning, not a bar: it says `full` and which limit is reached
+(`the project's agents.max_runs is reached`, `the project's agents.max is reached`, `the executor is full: N of
+max_agents M agents are at work over every project`, with the counts), and goes ahead only when you confirm it (a manager passes `force: true`, which an
 agent is told to do only when you said so). The count then goes over the limit and the daemon starts nothing new until
 the counts are under them (see "Starting by hand" below). With an active daemon the TUI leaves resumes to it (the card says `kodel daemon resumes it`), so they keep
 `max_workers`. There are two exceptions, both runs the daemon does not resume: a run an agent moved on since
@@ -269,8 +317,11 @@ You do not need the daemon to start a task. `s` on a task in the TUI, Start in t
 one agent for it, with the same rule of admission as the daemon, and they work with `serve.enabled: false` and
 with `start: []`, a project that starts nothing on its own and only resumes (as this repository does).
 
-- **The limits are the same, 1 and 1 by default** (`max_workers` and `max_runs`, above). The places are counted as the
-  daemon counts them, so **a live agent that waits at a gate holds a `max_runs` place** and the next start by hand says
+- **The limits are the same** (`agents.max_runs`, `agents.max` and the executor's `max_agents`, above). A start by
+  hand never waits in the queue: it takes a place at once, so the starts the node makes on its own have fewer left.
+  Inside the node the executor's load is the queue's; a start from the TUI, which runs apart from the node, reads it
+  from the node's record (each project's agents at work at its last cycle, `docs/daemon.md`), so it may be up to a
+  cycle old. The places are counted as the daemon counts them, so **a live agent that waits at a gate holds a `max_runs` place** and the next start by hand says
   `full` until that run ends or its agent is gone. An agent that was **stopped while working** frees its place
   (the session is over and nothing resumes it); one stopped at a wait you have not decided keeps its `max_runs` place
   until you decide.
@@ -496,8 +547,10 @@ pipeline whose gates you read (the `triage` rule above).
 ## `kodel daemon status --project <id>`
 
 What `kodel serve --status` printed. Prints, and changes nothing: whether the node serves this project (its pid, since when, active or idle and
-why, its state base), the counts against the limits (`working N of max_workers`, `alive M`, `runs with a worker K of
-max_runs`), every stalled worker with the places it holds, your start rules in order (`rule 1:`, `rule 2:`, ...),
+why, its state base), the counts against the limits (`working N (agents.max C, the executor's max_agents M)`, with
+`; the executor is full`, `; the project's cap is reached` or `; another project's turn` when what waits waits for a
+place, `sessions started by hand S`, `alive A`, `runs with a worker K of R`), the keys of the config that are no longer
+read, every stalled worker with the places it holds, your start rules in order (`rule 1:`, `rule 2:`, ...),
 why starts are blocked, what waits for a place, and open runs with a task and no agent. Then the two queues
 in their order with the reason of each place (`worker queue: 1. r_...: decided at 1763806500000`, the time of the decision in milliseconds, `start queue: 1. TASK-A:
 priority high (raised by TASK-C), unblocks 2`) and the tasks their links hold back (`blocked:     TASK-Y waits
@@ -536,7 +589,7 @@ monitor` read it. Its `pid` is the node's. It is machine-local state, not histor
 ```
 
 `counts.workers` is the worker places used (the agents that are working, what is shown beside
-`max_workers`); `counts.alive` is every live worker process, waiting ones too, and one whose record cannot be
+`max_workers`, which is the places the host gave the last cycle, and `max_runs`, the project's `agents.max_runs`); `counts.alive` is every live worker process, waiting ones too, and one whose record cannot be
 read. `alive` is an optional field added without a change of `v`: a record from before it has none, and an
 older reader ignores it.
 

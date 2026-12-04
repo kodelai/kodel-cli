@@ -147,7 +147,7 @@ stop by a manager is marked `via: manager`; a message carries no mark, and the s
 What `start_task` gives the agent: **a start without `kodel task approve`**. `task approve` only holds back what
 `kodel daemon` starts on its own (`docs/tasks.md`); a task an agent wrote, and not yet approved, is started by the
 tool all the same, and a dependency that is closed but waits for approval counts as done. With `force: true` it also
-gives a start **past the limits (`serve.max_runs`, `serve.max_workers`) and against the links of the task** (a task
+gives a start **past the limits (the project's `agents.max_runs` and `agents.max`, the executor's `max_agents`; `docs/serve.md`, "The limits") and against the links of the task** (a task
 it waits for that is not done, a task it conflicts with that has a run). `force` goes past those warnings only: a
 task that already has a run, a closed task, an environment that cannot start it and a run made without an agent are
 refused whatever `force` says. The tool's instructions tell the agent to pass `force` only when the person said so in

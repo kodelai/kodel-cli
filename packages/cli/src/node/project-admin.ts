@@ -39,6 +39,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
 import {
+  AGENT_LIMIT_MAX,
   defaultProjectId,
   PROJECT_ID_PATTERN,
   type ProjectSettings,
@@ -231,9 +232,20 @@ const settingsPatchSchema = z
         adapters: z.record(z.string().regex(TASK_ADAPTER_NAME), z.record(z.unknown())).optional(),
       })
       .strict()
-      .refine((tasks) => Object.keys(tasks).length > 0),
+      .refine((tasks) => Object.keys(tasks).length > 0)
+      .optional(),
+    agents: z
+      .object({
+        max: z.number().int().min(1).max(AGENT_LIMIT_MAX).nullable().optional(),
+        max_runs: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
+        max_parallel: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
+      })
+      .strict()
+      .refine((agents) => Object.keys(agents).length > 0)
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine((patch) => patch.tasks !== undefined || patch.agents !== undefined);
 
 const addSchema = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
@@ -921,7 +933,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          "only tasks.store (home or project), tasks.adapter and tasks.adapters can be set here",
+          "only tasks.store (home or project), tasks.adapter, tasks.adapters and agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) can be set here",
         );
       }
       const found = await homeOf(id);
@@ -930,12 +942,19 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       try {
         const current = await readProjectSettings(home);
         const change = parsed.data.tasks ?? {};
+        const limits = parsed.data.agents ?? {};
+        const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
         const next: ProjectSettings = parseProjectSettings({
           version: current.version,
           tasks: {
             store: change.store ?? current.tasks.store,
             adapter: change.adapter ?? current.tasks.adapter,
             adapters: { ...current.tasks.adapters, ...change.adapters },
+          },
+          agents: {
+            ...(max === undefined ? {} : { max }),
+            max_runs: limits.max_runs ?? current.agents.max_runs,
+            max_parallel: limits.max_parallel ?? current.agents.max_parallel,
           },
         });
         // Checked as the tracker reads it: an adapter this node does not know, or a block it refuses, is not written.
@@ -977,7 +996,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     const folder = join(taskStoreRoot(home, settings), "tasks");
     const homeDir = options.home ?? homedir();
     return {
-      settings: { tasks: settings.tasks },
+      settings: { tasks: settings.tasks, agents: settings.agents },
       tasks_folder:
         homeDir !== "" && folder.startsWith(`${homeDir}${paths.sep}`)
           ? `~${folder.slice(homeDir.length)}`

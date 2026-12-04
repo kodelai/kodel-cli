@@ -619,6 +619,15 @@ export interface ProjectSettings {
     /** The block of each adapter, by kind; the adapter in use reads its own (`local`: `prefix`). */
     adapters: Record<string, Record<string, unknown>>;
   };
+  /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
+  agents: {
+    /** The cap of the project's agents at work at once; absent: only the executor's `max_agents` holds. */
+    max?: number;
+    /** Open runs with an agent, waiting ones too. */
+    max_runs: number;
+    /** Steps of one fork held at once by the subagents of one session. */
+    max_parallel: number;
+  };
 }
 
 /** A change of the settings: only the keys given change; a block given replaces that adapter's block. */
@@ -628,6 +637,8 @@ export interface ProjectSettingsPatch {
     adapter?: string;
     adapters?: Record<string, Record<string, unknown>>;
   };
+  /** Each from 1 to 64; `max: null` takes the project's cap away. */
+  agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */

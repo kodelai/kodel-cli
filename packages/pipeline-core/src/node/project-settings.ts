@@ -1,9 +1,10 @@
 /**
  * The settings of one project that belong to the person, not to the project's repository: kept by the
  * machine under the state base (`<base>/projects/<project_id>/settings.yaml` or
- * `<base>/checkouts/<key>/settings.yaml`, `docs/tasks.md`), never committed. Today they say where the
- * tasks are kept and which adapter keeps them. A user-written file with a `version`, read strictly;
- * a missing file is the defaults.
+ * `<base>/checkouts/<key>/settings.yaml`, `docs/tasks.md`), never committed. They say where the
+ * tasks are kept and which adapter keeps them, and the limits of the project's agents at the host
+ * (`docs/serve.md`, "The limits"). A user-written file with a `version`, read strictly; a missing file
+ * is the defaults.
  */
 import { stringify } from "yaml";
 import { z } from "zod";
@@ -31,15 +32,40 @@ export interface TaskSettings {
   adapters: Record<string, Record<string, unknown>>;
 }
 
+/** The bounds of each limit of a project's agents. */
+export const AGENT_LIMIT_MAX = 64;
+
+/**
+ * The limits of the project's agents, kept by the host (the node), not in the repository: neither a commit nor an
+ * agent's edit of the project widens them.
+ */
+export interface ProjectAgentLimits {
+  /**
+   * The cap of the project's agents at work at once (runs' agents and sessions started by hand), on top of the
+   * executor's `max_agents`; absent: only the executor's limit holds.
+   */
+  max?: number;
+  /** Open runs of the project that have an agent, waiting ones too: how many gates may pile up. Default 1. */
+  max_runs: number;
+  /** Steps of one fork held at once by the subagents of one session (`pipeline_take_step`). Default 8. */
+  max_parallel: number;
+}
+
+export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = { max_runs: 1, max_parallel: 8 };
+
 export interface ProjectSettings {
   version: number;
   tasks: TaskSettings;
+  agents: ProjectAgentLimits;
 }
 
 export const defaultProjectSettings = (): ProjectSettings => ({
   version: PROJECT_SETTINGS_VERSION,
   tasks: { store: "home", adapter: "local", adapters: {} },
+  agents: { ...DEFAULT_AGENT_LIMITS },
 });
+
+const limit = z.number().int().min(1).max(AGENT_LIMIT_MAX);
 
 const blockSchema = z.record(z.unknown());
 
@@ -55,6 +81,10 @@ const settingsSchema = z
           .optional(),
         adapters: z.record(z.string().regex(TASK_ADAPTER_NAME), blockSchema).optional(),
       })
+      .strict()
+      .optional(),
+    agents: z
+      .object({ max: limit.optional(), max_runs: limit.optional(), max_parallel: limit.optional() })
       .strict()
       .optional(),
   })
@@ -95,6 +125,7 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     throw invalid(`${where(first?.path ?? []) || "?"}: ${first?.message ?? "invalid"}`);
   }
   const tasks = parsed.data.tasks;
+  const agents = parsed.data.agents;
   const defaults = defaultProjectSettings().tasks;
   return {
     version: parsed.data.version,
@@ -103,7 +134,24 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
       adapter: tasks?.adapter ?? defaults.adapter,
       adapters: tasks?.adapters ?? {},
     },
+    agents: {
+      ...(agents?.max === undefined ? {} : { max: agents.max }),
+      max_runs: agents?.max_runs ?? DEFAULT_AGENT_LIMITS.max_runs,
+      max_parallel: agents?.max_parallel ?? DEFAULT_AGENT_LIMITS.max_parallel,
+    },
   };
+}
+
+/** The `agents` block as written: only what differs from the defaults. */
+function agentsText(agents: ProjectAgentLimits): Partial<ProjectAgentLimits> | undefined {
+  const out: Partial<ProjectAgentLimits> = {
+    ...(agents.max === undefined ? {} : { max: agents.max }),
+    ...(agents.max_runs === DEFAULT_AGENT_LIMITS.max_runs ? {} : { max_runs: agents.max_runs }),
+    ...(agents.max_parallel === DEFAULT_AGENT_LIMITS.max_parallel
+      ? {}
+      : { max_parallel: agents.max_parallel }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** The text of the settings as the machine writes them (checked first). */
@@ -111,7 +159,9 @@ export function projectSettingsText(settings: ProjectSettings): string {
   const checked = parseProjectSettings({
     version: settings.version,
     tasks: settings.tasks,
+    ...(settings.agents === undefined ? {} : { agents: settings.agents }),
   });
+  const agents = agentsText(checked.agents);
   return stringify({
     version: checked.version,
     tasks: {
@@ -121,5 +171,6 @@ export function projectSettingsText(settings: ProjectSettings): string {
         ? {}
         : { adapters: checked.tasks.adapters }),
     },
+    ...(agents === undefined ? {} : { agents }),
   });
 }

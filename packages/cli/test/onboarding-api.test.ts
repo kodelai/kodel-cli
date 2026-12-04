@@ -170,7 +170,10 @@ function req(method: string, path: string, options: Call = {}): WebRequest {
 
 /** What the fake admin answers for the settings of a project. */
 const SETTINGS_VIEW = {
-  settings: { tasks: { store: "home" as const, adapter: "local", adapters: {} } },
+  settings: {
+    tasks: { store: "home" as const, adapter: "local", adapters: {} },
+    agents: { max_runs: 1, max_parallel: 8 },
+  },
   tasks_folder: "~/.kodel/checkouts/k/tasks",
   adapters: ["local"],
 };

@@ -17,6 +17,7 @@ import {
   RECORD_VERSION,
   type RunState,
 } from "@kodel-ai/pipeline-core";
+import { DEFAULT_AGENT_LIMITS, defaultProjectSettings } from "@kodel-ai/pipeline-core/node";
 import {
   hashSource,
   LocalHost,
@@ -24,7 +25,18 @@ import {
   type LocalRun,
   loadConfig,
   META_VERSION,
+  projectHome,
+  writeProjectSettings,
 } from "../src";
+
+/** `agents.max_parallel` is the person's setting at the host: the project's settings under the test's state base. */
+async function hostMaxParallel(root: string, max: number): Promise<void> {
+  const defaults = defaultProjectSettings();
+  await writeProjectSettings(await projectHome(root), {
+    ...defaults,
+    agents: { ...defaults.agents, max_parallel: max },
+  });
+}
 
 let dir: string;
 beforeEach(async () => {
@@ -608,6 +620,7 @@ describe("t40 claims on the host", () => {
     let now = 1_000_000;
     const { run } = await openAgents(() => now);
     await config("agents:\n  subagents: yes\n  max_parallel: 1\n  claim_ttl_s: 60\n");
+    await hostMaxParallel(dir, 1);
     const answer = await run.nextStep({ serve: {} });
     if (!("node" in answer)) throw new Error("expected a node");
     expect(answer.node.execution?.mode).toBe("parallel");
@@ -621,6 +634,7 @@ describe("t40 claims on the host", () => {
     const other = await run.takeStep({ node: "a" });
     expect(other.status).toBe("claimed");
     await config("agents:\n  subagents: no\n");
+    await hostMaxParallel(dir, DEFAULT_AGENT_LIMITS.max_parallel);
     const sequential = await run.nextStep({ serve: {}, subagents: { can: true } });
     if (!("node" in sequential)) throw new Error("expected a node");
     expect(sequential.node.execution?.mode).toBe("sequential");
@@ -629,6 +643,7 @@ describe("t40 claims on the host", () => {
   test("t40_take_none_answers_as_to_a_worker", async () => {
     const { h, run } = await openAgents();
     await config("agents:\n  subagents: yes\n  max_parallel: 1\n");
+    await hostMaxParallel(dir, 1);
     const took = await run.takeStep({ node: "a" });
     expect(took.status).toBe("claimed");
     // b is free but the cap is reached: nothing to take, and the answer is a worker's, not the
@@ -645,6 +660,7 @@ describe("t40 claims on the host", () => {
     let now = 1_000_000;
     const { run } = await openAgents(() => now);
     await config("agents:\n  subagents: yes\n  max_parallel: 2\n");
+    await hostMaxParallel(dir, 2);
     expect((await run.takeStep({ node: "a", token: "T" })).status).toBe("claimed");
     expect((await run.takeStep({ node: "b", token: "T" })).status).toBe("claimed");
     now += 1_000;

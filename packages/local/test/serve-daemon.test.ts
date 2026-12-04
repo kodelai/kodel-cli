@@ -20,6 +20,7 @@ import {
   KodelError,
   type RedactRule,
   type RunState,
+  type SlotReport,
   type Task,
   type TaskService,
 } from "@kodel-ai/pipeline-core";
@@ -31,12 +32,16 @@ import {
   LocalPipelineHost,
   openTaskService,
   processIdentity,
+  projectHome,
   type RunSummary,
+  readProjectSettings,
   type ServeDaemonDeps,
   type ServeHostPort,
   ServeRecordRefused,
+  type ServeSlotsPort,
   type ServeTasksPort,
   serveTasksOf,
+  writeProjectSettings,
 } from "../src";
 import { writeTaskSettings } from "./helpers/task-settings";
 
@@ -77,9 +82,34 @@ interface Setup {
   config?: string[];
 }
 
+const LIMIT = /^ {2}(max_workers|max_runs): (\d+)$/;
+
+/**
+ * The config of a setup. The limits are the host's now (the project's settings): a `max_workers` or `max_runs` line
+ * of a setup's `serve` block is written there (`agents.max`, `agents.max_runs`), 1 and 1 when it gives none, as the
+ * block's defaults were.
+ */
 function configText(setup: Setup): string {
   const serve = setup.serve ?? ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
-  return `${[...serve, ...(setup.config ?? [])].join("\n")}\n`;
+  return `${[...serve.filter((line) => !LIMIT.test(line)), ...(setup.config ?? [])].join("\n")}\n`;
+}
+
+async function writeLimits(setup: Setup): Promise<void> {
+  const limits: Record<string, number> = { max_workers: 1, max_runs: 1 };
+  for (const line of setup.serve ?? []) {
+    const found = LIMIT.exec(line);
+    if (found?.[1] !== undefined) limits[found[1]] = Number(found[2]);
+  }
+  const home = await projectHome(dir);
+  const settings = await readProjectSettings(home);
+  await writeProjectSettings(home, {
+    ...settings,
+    agents: {
+      ...settings.agents,
+      max: limits.max_workers ?? 1,
+      max_runs: limits.max_runs ?? 1,
+    },
+  });
 }
 
 async function project(setup: Setup = {}): Promise<void> {
@@ -94,10 +124,13 @@ async function project(setup: Setup = {}): Promise<void> {
   git("commit", "-q", "-m", "initial");
   // The tasks are kept in the project, where these tests read their files (TASK-SCVH).
   await writeTaskSettings(dir);
+  await writeLimits(setup);
 }
 
-const writeConfig = (setup: Setup) =>
-  writeFile(join(storeRoot(), "config.yaml"), configText(setup));
+const writeConfig = async (setup: Setup) => {
+  await writeFile(join(storeRoot(), "config.yaml"), configText(setup));
+  await writeLimits(setup);
+};
 
 beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "kodel-serve-"));
@@ -790,9 +823,9 @@ describe("kodel serve on the local host (T-44)", () => {
     tick();
     await w.daemon.cycle();
     expect(resumes(w.launcher)).toHaveLength(0);
-    expect(w.lines.some((l) => l.includes(`not resumed: run ${runA}: max_workers is full`))).toBe(
-      true,
-    );
+    expect(
+      w.lines.some((l) => l.includes(`not resumed: run ${runA}: no place is free for an agent`)),
+    ).toBe(true);
   });
 
   test("t44_worker_of_an_ended_run_keeps_its_worker_place", async () => {
@@ -1130,7 +1163,7 @@ describe("kodel serve on the local host (T-44)", () => {
     await w.daemon.cycle();
     expect(w.lines.filter((l) => l.startsWith("idle:"))).toHaveLength(1);
     // A block that does not load: idle, said once more.
-    await writeConfig({ serve: ["serve:", "  enabled: true", "  max_workers: 0"] });
+    await writeConfig({ serve: ["serve:", "  enabled: true", "  stalled_after_s: -1"] });
     tick();
     expect((await w.daemon.cycle()).kind).toBe("idle");
     tick();
@@ -2822,5 +2855,69 @@ describe("t44 kodel serve and a canceled run (NE3N)", () => {
     expect(resumes(launcher)).toEqual([]);
     expect(starts(launcher)).toHaveLength(1);
     expect((await w.task(key)).runs).toEqual([runId]);
+  });
+});
+
+describe("ph1exec the serve cycle within the host's places", () => {
+  test("t44_ph1exec_a_cycle_starts_only_what_the_host_gives_it", async () => {
+    await project({
+      serve: [
+        "serve:",
+        "  enabled: true",
+        "  max_workers: 4",
+        "  max_runs: 4",
+        "  start:",
+        "    - pipeline: gated",
+      ],
+    });
+    const reports: SlotReport[] = [];
+    let give = 0;
+    const slots: ServeSlotsPort = {
+      limits: async () => ({ max: 4, max_runs: 4, max_parallel: 8 }),
+      sessions: async () => 1,
+      grant: (report) => {
+        reports.push(report);
+        const granted = Math.min(give, report.wanted);
+        return {
+          granted,
+          max: report.working + granted,
+          ...(granted < report.wanted ? { short: "max_agents" as const } : {}),
+          max_agents: 2,
+        };
+      },
+    };
+    const w = await world({ deps: { slots } });
+    await w.make("Task A", { priority: "high" });
+    await w.make("Task B", { priority: "normal" });
+    // The executor is full: nothing starts, and the cycle says why once.
+    await w.daemon.cycle();
+    expect(starts(w.launcher)).toHaveLength(0);
+    // It told the host what it has at work (its session started by hand) and what it wants, under its cap.
+    expect(reports[0]).toEqual({ working: 1, wanted: 2, cap: 4 });
+    expect(w.lines.filter((l) => l.startsWith("the executor is full"))).toHaveLength(1);
+    // One place: one start, the first in the queue's order.
+    give = 1;
+    tick();
+    await w.daemon.cycle();
+    expect(starts(w.launcher)).toHaveLength(1);
+    expect((await w.daemon.plan()).config).toBe("ok");
+  });
+
+  test("t44_ph1exec_settings_that_cannot_be_read_start_nothing", async () => {
+    await project();
+    const w = await world({
+      deps: {
+        slots: {
+          limits: async () => {
+            throw new Error("settings.yaml: version 9: written by a newer kodel, upgrade kodel");
+          },
+          grant: () => ({ granted: 1, max: 1 }),
+        },
+      },
+    });
+    await w.make("Task A");
+    expect((await w.daemon.cycle()).kind).toBe("stopped");
+    expect(starts(w.launcher)).toHaveLength(0);
+    expect(w.lines.some((l) => l.includes("upgrade kodel"))).toBe(true);
   });
 });

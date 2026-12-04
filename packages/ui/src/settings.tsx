@@ -1,8 +1,8 @@
 /** @jsxImportSource preact */
 /**
  * The settings of a project: the person's, kept by the node under its state base and never in the repository
- * (`GET` and `POST /v1/projects/{id}/settings`, open to a call from the node's own machine only). Today one section,
- * the tasks: where they are kept and the adapter that keeps them.
+ * (`GET` and `POST /v1/projects/{id}/settings`, open to a call from the node's own machine only): the tasks (where
+ * they are kept and the adapter that keeps them) and the limits of the project's agents at the host.
  */
 import type { ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
@@ -10,7 +10,14 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
-import { draftOf, draftProblem, patchOf, type SettingsDraft, sameDraft } from "./settings-model";
+import {
+  agentsProblem,
+  draftOf,
+  draftProblem,
+  patchOf,
+  type SettingsDraft,
+  sameDraft,
+} from "./settings-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -24,6 +31,25 @@ const STORES: { value: TaskStore; title: string; text: string }[] = [
     value: "project",
     title: "In the project",
     text: "In .kodel/tasks of the project, where they can be committed with it.",
+  },
+];
+
+/** The limits of the project's agents (`docs/serve.md`, "The limits"). */
+const LIMITS: { field: "max" | "maxRuns" | "maxParallel"; name: string; tip: string }[] = [
+  {
+    field: "max",
+    name: "At work at once",
+    tip: "The most agents of this project at work at once, sessions started by hand included. Empty: only the machine's limit (max_agents of the node).",
+  },
+  {
+    field: "maxRuns",
+    name: "Open runs",
+    tip: "Runs of this project that have an agent, waiting at a gate too: how many reviews may pile up.",
+  },
+  {
+    field: "maxParallel",
+    name: "Steps of a fork",
+    tip: "Steps of one fork that the subagents of one session work at once.",
   },
 ];
 
@@ -185,8 +211,34 @@ export function ProjectSettingsScreen(props: { project: string }) {
                     change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
                   }
                 />
-                {problem !== undefined ? <span class="ws-bad ws-set-note">{problem}</span> : null}
+                {problem !== undefined && problem !== agentsProblem(draft) ? (
+                  <span class="ws-bad ws-set-note">{problem}</span>
+                ) : null}
               </Row>
+            ) : null}
+          </section>
+          <section class="ws-set-sec" id="ws-set-agents">
+            <h2 class="ws-set-h">Agents</h2>
+            {LIMITS.map((limit) => (
+              <Row key={limit.field} name={limit.name} tip={limit.tip}>
+                <input
+                  id={`ws-set-${limit.field}`}
+                  class="ws-ap-input ws-set-short"
+                  inputMode="numeric"
+                  placeholder={limit.field === "max" ? "none" : ""}
+                  aria-label={limit.name}
+                  value={draft[limit.field]}
+                  {...PLAIN_TEXT}
+                  onInput={(e) =>
+                    change({ [limit.field]: (e.target as HTMLInputElement).value.trim() })
+                  }
+                />
+              </Row>
+            ))}
+            {agentsProblem(draft) !== undefined ? (
+              <p class="ws-bad ws-set-note" id="ws-set-agents-problem">
+                {agentsProblem(draft)}
+              </p>
             ) : null}
           </section>
         </form>

@@ -74,7 +74,7 @@ export interface AcquireNodeInput extends NodeProcessCheck {
 
 /** What a cycle rewrites; the rest stays as it was taken. */
 export type NodeRecordUpdate = Partial<
-  Pick<NodeRecord, "cycle_at" | "projects" | "url" | "listen">
+  Pick<NodeRecord, "cycle_at" | "projects" | "url" | "listen" | "agents">
 >;
 
 export interface NodeRecordHandle {

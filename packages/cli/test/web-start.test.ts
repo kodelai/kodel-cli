@@ -4,6 +4,7 @@
  * call only; a start goes past exactly the warnings the person was shown; the buttons need no key of
  * `decisions.agent`. Every rule is tested on the handler function, with no port.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi, type WebRequest, type WebResponse } from "../src/web/handler";
 import type { WorkerStatus } from "../src/worker-launcher";
 import { FakeLauncher } from "./fake-launcher";
+import { limited } from "./limits";
 import { at, sourceOf } from "./web-source";
 
 let dir: string;
@@ -215,7 +217,10 @@ describe("mstart the web UI's start and stop", () => {
         ok: true,
         pipelines: ["dev"],
         warnings: [
-          { why: "full", reason: "serve.max_runs is reached: 1 of 1 runs are open" },
+          {
+            why: "full",
+            reason: "the project's agents.max_runs is reached: 1 of 1 runs with an agent are open",
+          },
           { why: "conflict", reason: "T-1 conflicts with T-9, which has a run" },
         ],
       },
@@ -232,7 +237,7 @@ describe("mstart the web UI's start and stop", () => {
       check: {
         ok: true,
         pipelines: ["dev"],
-        warnings: [{ why: "full", reason: "serve.max_runs is reached" }],
+        warnings: [{ why: "full", reason: "the project's agents.max_runs is reached" }],
       },
     });
     const { call } = await paired(f.api);
@@ -256,7 +261,7 @@ describe("mstart the web UI's start and stop", () => {
 
   test("mstart_web_a_new_warning_at_the_second_call_is_an_answer", async () => {
     const f = await fakes({
-      start: { status: "refused", why: "full", reason: "serve.max_runs is reached" },
+      start: { status: "refused", why: "full", reason: "the project's agents.max_runs is reached" },
     });
     const { call, audit } = await paired(f.api);
     const flow = bodyOf(await call("POST", "/tasks/T-1/start", {})).flow;
@@ -373,7 +378,7 @@ describe("mstart the web UI's start and stop", () => {
       },
       launcher: async () => launcher,
       tasks: {} as TaskService,
-      serve: async () => ({ max_workers: 1, max_runs: 1, start: [] }),
+      serve: async () => limited(1, 1),
       dialog: async () => false,
       root: dir,
       version: "0",

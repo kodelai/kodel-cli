@@ -133,8 +133,8 @@ tools (`docs/mcp-roles.md`):
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
   agent, as `s` does. It needs no `kodel task approve`, which only holds back what `kodel daemon` starts on its own
   (`docs/tasks.md`). The page asks to confirm first; the confirmation is kept by the server, and only a second call that
-  names it starts anything. The confirmation lists the warnings that apply (the limits `serve.max_runs` and
-  `serve.max_workers`, a task it waits for, a task it conflicts with); a start you confirm goes ahead of exactly those
+  names it starts anything. The confirmation lists the warnings that apply (the limits `agents.max_runs` and
+  `agents.max` of the project and the executor's `max_agents`, a task it waits for, a task it conflicts with); a start you confirm goes ahead of exactly those
   and the journal records them (`run_started.origin`, `docs/run-formats.md`). A task that already has a run, a closed
   task and an environment that cannot start it are refused with the reason, with no second step.
 - **Stop agent** in the head of a run stops the run's background agent, after a confirmation, also kept by the server.
@@ -191,8 +191,10 @@ A person can start a coding agent by hand, with no run, no pipeline and no gate:
 first message and, as it likes, a task, an engine and a branch (`same` or `own`); the agent works in a worktree and the page
 shows its stream, takes messages, interrupts a turn and stops it, as for the agent of a run. The session is the record
 `kx-<wid>` of `kodel agent ls` (`<wid>` is `w` and eight characters of `[0-9a-z]`, also the branch `kodel/<wid>` and the
-folder of its worktree), and it holds no place of the daemon: `serve.max_runs` and `serve.max_workers` count runs only, and
-the daemon neither starts nor wakes it. There is no ceiling on how many a person has alive.
+folder of its worktree). While it lives it holds a place of the executor's `max_agents` and of the project's `agents.max`
+(`docs/serve.md`, "The limits"): it never waits for one, and the daemon starts fewer agents on its own meanwhile. It holds no
+`agents.max_runs` place, and the daemon neither starts nor wakes it. Starting one is never refused for a limit: there is
+no ceiling on how many a person has alive.
 
 - **Which worktree.** With a task and `same`, the session works in the worktree of the task's one open run (even while
   that run's own agent works: nothing here forbids it, and the two share files); two open runs refuse (`409
@@ -371,7 +373,7 @@ other place the answer is `403 local_only`.
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
 | POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, the adapter) |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, the adapter, the limits of its agents) |
 | POST | `/v1/projects/<project>/settings` | changes them |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
@@ -421,14 +423,15 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
   `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","adapter","adapters"}},"tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","adapter","adapters"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
   kept"; the defaults when there is no file), the folder the task files are in (the home folder written `~`), and the
   adapters this node knows. Codes: `unknown_project` 404, `local_only` 403, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"adapter"?,"adapters"?}}` and answers as the
-  `GET` does, with what was written. Only the keys given change; a block in `adapters` replaces the block of that
-  adapter. The result is checked as the tracker reads it (an adapter this node does not know, a block it refuses)
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"adapter"?,"adapters"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`
+  (at least one of the two) and answers as the `GET` does, with what was written. Only the keys given change; a block in
+  `adapters` replaces the block of that adapter; each limit is 1 to 64, and `"max": null` takes the project's cap away
+  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (an adapter this node does not know, a block it refuses)
   before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or
   its repository. Codes: `bad_request` 400 (an empty body, an unknown key, a value of the wrong kind),
   `unknown_project` 404, `local_only` 403, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be

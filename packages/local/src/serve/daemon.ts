@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
   type Caller,
   ChoiceNeeded,
@@ -32,7 +33,9 @@ import {
   type ToolFailure,
   type WorkerGoneReason,
 } from "@kodel-ai/pipeline-core";
+import { emptyRegistry, maxAgentsOf, type ProjectAgentLimits } from "@kodel-ai/pipeline-core/node";
 import {
+  type AdmissionPoint,
   admitStart,
   DEAD_IN_A_ROW,
   decisionOf,
@@ -42,6 +45,7 @@ import {
   resumeVerdict,
   ruleFor,
   type ServeAction,
+  type ServeConfig,
   type ServeInput,
   type ServeMemory,
   type ServePlan,
@@ -53,12 +57,15 @@ import {
   type ServeWorkerView,
   START_ATTEMPTS,
   servePlaces,
+  type WorkSource,
 } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
-import { CONFIG_FILE, loadConfig, type ProjectConfig } from "../config";
+import { CONFIG_FILE, loadConfig, movedWords, type ProjectConfig } from "../config";
 import { DEFAULT_WORKER_ENGINE } from "../engines";
+import { readRegistry } from "../node/registry-file";
 import type { RunSummary } from "../pipeline-host";
-import { settingsStamp } from "../project-settings";
+import { readAgentLimits, settingsStamp } from "../project-settings";
+import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
 import { createRunGatherer, ENDED } from "./gather";
@@ -235,6 +242,51 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
   };
 }
 
+/**
+ * The host's side of a project's cycle (`docs/serve.md`, "The limits"): the project's limits at the host and its
+ * share of the executor's places. The node gives one over its queue; without one (a status, a test) the project's
+ * settings and the executor's `max_agents` hold for this project alone.
+ */
+export interface ServeSlotsPort {
+  /** The project's limits (`agents` of its settings at the host); throws when they cannot be read. */
+  limits(): Promise<ProjectAgentLimits>;
+  /** The project's agents at work that are not a run's: the sessions a person started by hand that live. */
+  sessions?(): Promise<number>;
+  /** The host's answer to this cycle's report: how many more agents the project may start or resume now. */
+  grant(report: SlotReport): SlotGrant;
+}
+
+/** The places of one project when no host shares them out: its cap and the executor's `max_agents`, nothing else. */
+export function soloSlots(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+  maxAgents: () => Promise<number> | number;
+  sessions?: () => Promise<number>;
+}): ServeSlotsPort {
+  let maxAgents = 0;
+  return {
+    ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+    async limits() {
+      maxAgents = await input.maxAgents();
+      const read = await readAgentLimits(input.root, input.env ?? process.env);
+      if (read.problem !== undefined) throw new Error(read.problem);
+      return read.limits;
+    },
+    grant(report) {
+      const max = Math.min(report.cap ?? Number.POSITIVE_INFINITY, maxAgents);
+      const granted = Math.max(0, Math.min(report.wanted, max - report.working));
+      return {
+        granted,
+        max: report.working + granted,
+        ...(granted >= report.wanted
+          ? {}
+          : { short: report.cap !== undefined && report.cap <= maxAgents ? "cap" : "max_agents" }),
+        max_agents: maxAgents,
+      };
+    },
+  };
+}
+
 export interface ServeDaemonDeps {
   /** The checkout the daemon serves. */
   root: string;
@@ -244,6 +296,12 @@ export interface ServeDaemonDeps {
   launcher: ServeLauncherPort;
   /** The tracker; absent when tasks are off (then nothing is started). */
   tasks?: ServeTasksPort;
+  /** The host's limits and places; the project's settings and the executor's default `max_agents` when absent. */
+  slots?: ServeSlotsPort;
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
+  /** Where the candidates come from; the tracker (`tasks`) when absent. */
+  source?: WorkSource;
   /** The record to write after each cycle; `--status` has none. */
   record?: ServeRecordHandle;
   /** One plain line per event; already redacted. */
@@ -283,7 +341,18 @@ export type ServeCycleResult =
   | { kind: "stopped"; reason: string };
 
 export type ServeStatusPlan =
-  | { config: "ok"; rules: ServeRules; plan: ServePlan }
+  | {
+      config: "ok";
+      rules: ServeRules;
+      plan: ServePlan;
+      /** The project's limits at the host, and the host's answer for this cycle. */
+      limits: ProjectAgentLimits;
+      grant: SlotGrant;
+      /** The project's sessions started by hand that live: they hold places of the executor and of the cap. */
+      sessions: number;
+      /** Keys of the config that moved to the host and are not read. */
+      moved?: string[];
+    }
   | { config: "error"; reason: string };
 
 export interface ServeDaemon {
@@ -427,6 +496,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const say = (line: string) => deps.log(redactText(line, rules));
   const caller: Caller = { name: CALLER, version: deps.version };
   const started = now();
+  const slots =
+    deps.slots ??
+    soloSlots({
+      root: deps.root,
+      maxAgents: async () => maxAgentsOf(await readRegistry(resolveBase()).catch(emptyRegistry)),
+    });
+  /** The most agents of runs this project may have at work now, as the last plan was given it; resumes check it. */
+  let runPlaces = 0;
 
   let memory: ServeMemory =
     deps.memory === undefined
@@ -628,12 +705,17 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     }
   };
 
-  /** Everything a plan needs; `forStatus` lists the tasks even when the daemon would not start. */
+  /** The work-source point: today the tracker, read by the rules. */
+  const source: WorkSource | undefined =
+    deps.source ??
+    (deps.tasks === undefined ? undefined : { kind: "tasks", read: (start) => listTasks(start) });
+
+  /** Everything a plan needs but the host's limits; `forStatus` lists the tasks even when the daemon would not start. */
   const gather = async (
     config: ProjectConfig,
     at: number,
     forStatus: boolean,
-  ): Promise<ServeInput> => {
+  ): Promise<Omit<ServeInput, "rules"> & { rules: ServeConfig }> => {
     const serve = config.serve;
     const { runs, unreadable, unreadableOpen } = await gatherRuns();
     let env: ServeInput["environment"] = { ok: true };
@@ -647,8 +729,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       } catch (error) {
         env = { ok: false, reason: `the start conditions cannot be read: ${messageOf(error)}` };
       }
-      if (env.ok) {
-        const listed = await listTasks(serve.start);
+      if (env.ok && source !== undefined) {
+        const listed = await source.read(serve.start);
         if (listed.ok) {
           tasks = {
             list: listed.list,
@@ -671,6 +753,53 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       quietFrom,
       ...(tasks === undefined ? {} : { tasks }),
       environment: env,
+      ...(deps.admission === undefined ? {} : { admission: deps.admission }),
+    };
+  };
+
+  /**
+   * The plan under the host's limits. A first plan with only the project's own caps says how many agents the
+   * project wants; the host answers with its share of the executor's places, and the plan is made again within it.
+   */
+  const placedPlan = async (
+    input: Awaited<ReturnType<typeof gather>>,
+  ): Promise<{
+    plan: ServePlan;
+    rules: ServeRules;
+    limits: ProjectAgentLimits;
+    grant: SlotGrant;
+    sessions: number;
+  }> => {
+    const limits = await slots.limits();
+    const sessions = Math.max(0, (await slots.sessions?.()) ?? 0);
+    const cap = limits.max;
+    const open = planServe({
+      ...input,
+      rules: {
+        ...input.rules,
+        max_runs: limits.max_runs,
+        max_workers: cap === undefined ? Number.MAX_SAFE_INTEGER : cap - sessions,
+      },
+    });
+    const wanted = open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length;
+    const grant = slots.grant({
+      working: open.counts.workers + sessions,
+      wanted,
+      ...(cap === undefined ? {} : { cap }),
+    });
+    // Over the project's cap (a person's start, a lowered cap): the plan says so, as for any limit it is over.
+    const most = Math.min(grant.max, cap ?? Number.POSITIVE_INFINITY);
+    const rulesNow: ServeRules = {
+      ...input.rules,
+      max_runs: limits.max_runs,
+      max_workers: most - sessions,
+    };
+    return {
+      plan: planServe({ ...input, rules: rulesNow }),
+      rules: rulesNow,
+      limits,
+      grant,
+      sessions,
     };
   };
 
@@ -747,13 +876,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
 
   // Under the start lock, as the TUI's resume is: one of the two resumes a decision, and a worker
   // that went on by itself meanwhile is found by the reads inside.
-  const resume = (action: Extract<ServeAction, { kind: "resume" }>, config: ProjectConfig) =>
-    deps.host.withWorkerStartLock(() => resumeLocked(action, config));
+  const resume = (action: Extract<ServeAction, { kind: "resume" }>) =>
+    deps.host.withWorkerStartLock(() => resumeLocked(action));
 
-  const resumeLocked = async (
-    action: Extract<ServeAction, { kind: "resume" }>,
-    config: ProjectConfig,
-  ) => {
+  const resumeLocked = async (action: Extract<ServeAction, { kind: "resume" }>) => {
     const run = await deps.host.open(action.runId);
     if (run === undefined) return;
     // Read again right before: the plan may be a few seconds old.
@@ -781,8 +907,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
       return;
     }
-    if (servePlaces(fresh.runs, fresh.unreadable).workers >= config.serve.max_workers) {
-      say(`not resumed: run ${action.runId}: max_workers is full; tried again in the next cycle`);
+    if (servePlaces(fresh.runs, fresh.unreadable).workers >= runPlaces) {
+      say(
+        `not resumed: run ${action.runId}: no place is free for an agent (the executor's max_agents or the project's agents.max); tried again in the next cycle`,
+      );
       return;
     }
     const located = await run.location();
@@ -844,7 +972,11 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     say(`gave up: ${action.taskKey}: not started after 3 attempts: ${action.reason}`);
   };
 
-  const start = async (action: Extract<ServeAction, { kind: "start" }>, config: ProjectConfig) => {
+  const start = async (
+    action: Extract<ServeAction, { kind: "start" }>,
+    config: ProjectConfig,
+    limits: { max_workers: number; max_runs: number },
+  ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
     const key = action.taskKey;
@@ -892,7 +1024,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
         const view = fullTaskViewOf(task);
         // The task may have changed since the plan: the rule that matches it now decides, and only for the
         // pipeline the plan chose.
-        const rule = ruleFor(view, config.serve.start);
+        const rule = ruleFor(view, config.serve.start, deps.admission);
         if (rule === undefined || rule.pipeline !== action.pipeline) {
           takeBack();
           sayOnChange(
@@ -914,8 +1046,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           task: view,
           runs,
           unreadable,
-          limits: { max_workers: config.serve.max_workers, max_runs: config.serve.max_runs },
+          limits,
           approval: rule.match.approval,
+          ...(deps.admission === undefined ? {} : { admission: deps.admission }),
           unreadable_open: unreadableOpen,
         });
         if (!admitted.ok) {
@@ -1072,9 +1205,12 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       say("active: the serve block is on");
     }
     const config = loaded.config;
-    let input: ServeInput;
+    sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
+    let input: Awaited<ReturnType<typeof gather>>;
+    let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {
       input = await gather(config, at, false);
+      placed = await placedPlan(input);
     } catch (error) {
       const reason = `${messageOf(error)}; nothing is done in this cycle`;
       sayOnChange("records", reason);
@@ -1087,8 +1223,19 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
     }
     sayOnChange("records", undefined);
-    const plan = planServe(input);
+    const { plan, rules: placedRules, grant } = placed;
     memory = plan.memory;
+    runPlaces = placedRules.max_workers;
+    const waiting = plan.waiting.resumes.length + plan.waiting.starts.length;
+    sayOnChange(
+      "slots",
+      grant.short === "max_agents" && waiting > 0
+        ? "the executor is full (max_agents over every project): what waits here starts when an agent there reaches a wait or ends"
+        : grant.short === "turn" && waiting > 0
+          ? "another project's turn: the executor's free places go to the projects by turns"
+          : undefined,
+    );
+    const limitsNow = { max_workers: placedRules.max_workers, max_runs: placedRules.max_runs };
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
       try {
@@ -1100,13 +1247,13 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             await finish(action);
             break;
           case "resume":
-            await resume(action, config);
+            await resume(action);
             break;
           case "give_up":
             await giveUp(action);
             break;
           case "start":
-            await start(action, config);
+            await start(action, config, limitsNow);
             break;
           case "log":
             logLine(action);
@@ -1144,7 +1291,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       if (!loaded.ok) return { config: "error", reason: loaded.reason };
       const input = await gather(loaded.config, now(), true);
       // `memory` is a copy in the plan; nothing of it is kept.
-      return { config: "ok", rules: loaded.config.serve, plan: planServe(input) };
+      const placed = await placedPlan(input);
+      return {
+        config: "ok",
+        rules: placed.rules,
+        plan: placed.plan,
+        limits: placed.limits,
+        grant: placed.grant,
+        sessions: placed.sessions,
+        ...(loaded.config.moved === undefined ? {} : { moved: loaded.config.moved }),
+      };
     },
     cycle,
     async run(signal) {

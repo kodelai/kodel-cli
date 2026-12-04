@@ -544,7 +544,10 @@ describe("onboard the projects of the node's machine", () => {
       },
       {
         ok: true,
-        settings: { tasks: { store: "project", adapter: "local", adapters: {} } },
+        settings: {
+          tasks: { store: "project", adapter: "local", adapters: {} },
+          agents: { max_runs: 1, max_parallel: 8 },
+        },
         tasks_folder: "/p/.kodel/tasks",
         adapters: ["local"],
       },
@@ -569,7 +572,10 @@ describe("onboard the projects of the node's machine", () => {
     // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
     expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
-      settings: { tasks: { store: "project", adapter: "local", adapters: {} } },
+      settings: {
+        tasks: { store: "project", adapter: "local", adapters: {} },
+        agents: { max_runs: 1, max_parallel: 8 },
+      },
       tasks_folder: "/p/.kodel/tasks",
       adapters: ["local"],
     });

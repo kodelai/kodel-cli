@@ -73,7 +73,7 @@ a node with `join: all`, which starts once every branch has arrived. Rules the p
 - Agent steps of several branches are open at once: `pipeline_next_step` lists them in `steps` and says
   in `execution.mode` whether this project works them in parallel (one worker per step, each taking its
   step with `pipeline_take_step` and completing it with the `claim_token`; a claim lapses after
-  `agents.claim_ttl_s`, 900 s by default, and `agents.max_parallel`, 8 by default, caps the steps in
+  `agents.claim_ttl_s`, 900 s by default, and `agents.max_parallel` of the project's settings at the host (not of its config), 8 by default, caps the steps in
   flight: with that many held, `pipeline_next_step` hands nothing out, a take by slug answers
   `status: "queued"`, and a take without a slug answers `status: "none"` whose `next` is a `running`
   summary with `queued` (how many open steps wait), until a step is handed in) or one by one; the `agents.subagents` setting of the project config decides (`yes`, `no`, or `auto`, the default: in parallel once the agent passes `subagents: {can: true}` to `pipeline_next_step`, which the one-by-one instruction tells it to do if it can start subagents).
