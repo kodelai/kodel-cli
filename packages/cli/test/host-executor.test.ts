@@ -199,6 +199,116 @@ describe("ph1exec the executor in the node's process", () => {
   });
 });
 
+describe("v13 the node drives its background runs", () => {
+  test("v13_the_nodes_executor_starts_the_agent_of_a_run_for_the_host_to_drive", async () => {
+    const executor = new InProcessExecutor({
+      maxAgents: () => 4,
+      engines: async () => ["claude"],
+      hostDrives: true,
+      now: () => 7,
+    });
+    const events: ExecutorEvent[] = [];
+    executor.events((event) => events.push(event));
+    const { launcher } = fakeLauncher();
+    const starts: unknown[] = [];
+    const sent: string[] = [];
+    const watched = {
+      ...launcher,
+      start: async (input: { runId: string }) => {
+        starts.push(input);
+        return { name: `kw-${input.runId}` };
+      },
+      resume: async (input: { runId: string }) => {
+        starts.push(input);
+        return { name: `kw-${input.runId}-d1` };
+      },
+      turn: async (_runId: string, text: string) => {
+        sent.push(text);
+        return true;
+      },
+    } as unknown as WorkerLauncher;
+    const facade = executor.launcherFor("app", watched);
+    await facade.start({ runId: "r_1", workdir: "/w", title: "t" });
+    await executor.start({
+      kind: "resume",
+      project: "app",
+      runId: "r_1",
+      workdir: "/w",
+      sessionId: "s",
+      decision: { seq: 3, ts: 1, kind: "gate", node: "g", outcome: "approved" },
+    });
+    expect(starts).toEqual([
+      expect.objectContaining({ runId: "r_1", driver: "host" }),
+      expect.objectContaining({ runId: "r_1", driver: "host" }),
+    ]);
+    expect(await facade.turn?.("r_1", "step b")).toBe(true);
+    expect(sent).toEqual(["step b"]);
+    expect(events.at(-1)).toEqual({ kind: "turn", project: "app", runId: "r_1", at: 7 });
+  });
+
+  test("v13_an_executor_apart_from_a_node_leaves_the_run_to_its_agent", async () => {
+    const executor = new InProcessExecutor({ maxAgents: () => 4, engines: async () => [] });
+    const starts: unknown[] = [];
+    const { launcher } = fakeLauncher();
+    const facade = executor.launcherFor("app", {
+      ...launcher,
+      start: async (input: { runId: string }) => {
+        starts.push(input);
+        return { name: "kw" };
+      },
+    } as unknown as WorkerLauncher);
+    await facade.start({ runId: "r_1", workdir: "/w", title: "t" });
+    expect(starts).toEqual([{ runId: "r_1", workdir: "/w", title: "t" }]);
+  });
+
+  test("v13_the_node_drives_every_project_at_each_look_whether_serve_is_on_or_not", async () => {
+    const driven: string[] = [];
+    const node = createNodeDaemon({
+      platform: "darwin",
+      now: () => 1_000,
+      sleep: async () => undefined,
+      readRegistry: async () => [
+        { id: "on", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/on", serve: true },
+        {
+          id: "off",
+          uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b",
+          path: "/code/off",
+          serve: false,
+        },
+      ],
+      exists: async () => true,
+      stamp: async () => "s",
+      open: async (entry) => ({
+        serveWith: () =>
+          ({
+            cycle: async (): Promise<ServeCycleResult> => ({ kind: "active" }),
+            memory: () => ({
+              attempts: {},
+              mine: [],
+              dead_in_a_row: 0,
+              logged: [],
+              unlaunched: [],
+            }),
+          }) as unknown as ServeDaemon,
+        close: async () => undefined,
+        drive: async () => {
+          driven.push(entry.id);
+        },
+      }),
+      acquireServe: async () =>
+        ({ release: async () => undefined }) as unknown as ServeRecordHandle,
+      record: { write: async () => ({ ok: true }) } as unknown as NodeRecordHandle,
+      log: () => undefined,
+      audit: () => undefined,
+    });
+    await node.tick();
+    await node.tick();
+    expect(driven.filter((id) => id === "on")).toHaveLength(2);
+    expect(driven.filter((id) => id === "off")).toHaveLength(2);
+    await node.stop();
+  });
+});
+
 describe("ph1exec a start by hand and the limits at the host", () => {
   const task: ServeTaskView = {
     key: "TASK-A",

@@ -74,6 +74,11 @@ export interface SessionAgent {
   engine: string;
   session?: string;
   resumes?: string;
+  /**
+   * `host`: the agent works a run the host drives one step at a time (decision V13): no watcher in its holder, and
+   * the host gives each step as a turn (`SessionAdapter.send` with `host`). Absent: the agent drives its run itself.
+   */
+  driver?: "host";
 }
 
 /** An engine's profile name, as the `engines` block spells it. */
@@ -86,7 +91,7 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
     return "agent is not an object";
   }
-  const { engine, session, resumes, ...rest } = agent as Record<string, unknown>;
+  const { engine, session, resumes, driver, ...rest } = agent as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `agent.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -101,6 +106,7 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (resumes !== undefined && (typeof resumes !== "string" || !isSessionId(resumes))) {
     return "agent.resumes is not a session id";
   }
+  if (driver !== undefined && driver !== "host") return "agent.driver is not host";
   return undefined;
 };
 
@@ -673,7 +679,15 @@ export interface SessionAdapter {
   remove(id: string): Promise<void>;
   list(filter?: { name?: string }): Promise<SessionListEntry[]>;
   /** Only with `capabilities().send`. Returns the bytes written; promises nothing about a program that does not read. */
-  send?(id: string, text: string, opts?: { submit?: boolean }): Promise<{ bytes: number }>;
+  send?(
+    id: string,
+    text: string,
+    /**
+     * `host`: the host's turn to an sdk session it drives (decision V13): taken only when no turn runs and none
+     * waits, else `bytes: 0` and nothing is queued. It is begun as a turn of kodel's, not a person's.
+     */
+    opts?: { submit?: boolean; host?: boolean },
+  ): Promise<{ bytes: number }>;
   /**
    * Only with `capabilities().attach`. A byte stream that speaks the attach frames (`session-frames.ts`) with the
    * session's holder; `NOT_ATTACHABLE` when the session does not run, has no terminal or cannot be reached.

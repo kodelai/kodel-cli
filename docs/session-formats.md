@@ -66,13 +66,16 @@ Golden fixtures: `fixtures/session-formats/v2/` (`scripts/take-session-fixtures.
 ## The agent record (`agent.json`)
 
 A session that runs a coding agent says which one in a record of its own:
-`{ v, engine, session?, source?, resumes? }`.
+`{ v, engine, session?, source?, resumes?, driver? }`.
 
 - `engine` is the name of the engine's profile (`claude`).
 - `session` is the id of the agent's own conversation, and `source` says who named it: `chosen` (the starter chose
   it and gave it to the program) or `observed` (the engine named it itself after the start, and the holder of an
   sdk session wrote it down; see the one exception below).
 - `resumes` is the id of the session whose conversation this one continues.
+- `driver: "host"` marks the agent of a run that the node drives one step at a time (decision V13,
+  `docs/daemon.md`, "The host drives a background run"): its holder runs no watcher, and the node gives it each step as
+  a turn. Only an sdk session has it; a resume of such an agent keeps it.
 
 The starter writes it once, before `session.json`, and both appear with the folder in one rename, so no session
 exists without the id of its conversation. Nothing rewrites it, with **one exception**: an engine that names its
@@ -420,7 +423,8 @@ What the folder holds besides the common files:
   type, read and written through one codec (`decodeEvents`, `encodeEvent` in
   `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
   engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
-  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.person` (the
+  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`; `wake` is a turn kodel began: the holder's watcher after a
+  decision, or the host's step to an agent it drives), `message.person` (the
   text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when
   the engine took it there), `message.completed`,
   `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,

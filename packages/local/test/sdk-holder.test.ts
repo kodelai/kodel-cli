@@ -416,6 +416,33 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     await refusing.done;
   });
 
+  test("v13_the_hosts_turn_is_taken_only_by_an_idle_session_and_is_not_a_persons", async () => {
+    const world = start({ turns: [{ steps: [{ kind: "hang" }] }, { steps: [{ kind: "kodel" }] }] });
+    await eventually(() => world.feed().some((e) => e.type === "turn.started"));
+    const client = world.connect();
+    await eventually(() => client.welcome !== undefined);
+    // A turn runs: the host's turn is refused, not queued, and the engine is given nothing.
+    client.write(encodeSend({ text: "step b", host: true }));
+    await eventually(() => client.sent.length === 1);
+    expect(client.sent).toEqual([{ bytes: 0 }]);
+    client.write(encodeInterrupt());
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    expect(ofType(world.feed(), "turn.started")).toHaveLength(1);
+    // Idle: the host's turn begins as kodel's own turn, with no message of a person in the feed.
+    client.write(encodeSend({ text: "step b", host: true }));
+    await eventually(() => client.sent.length === 2);
+    expect(client.sent[1]?.bytes).toBeGreaterThan(0);
+    await eventually(() => ofType(world.feed(), "turn.started").length === 2);
+    expect(ofType(world.feed(), "turn.started")[1]).toMatchObject({ turn: 2, origin: "wake" });
+    expect(ofType(world.feed(), "message.person")).toHaveLength(0);
+    expect(world.adapter.calls.filter((c) => c.kind === "send").map((c) => c.text)).toEqual([
+      "go",
+      "step b",
+    ]);
+    world.signal();
+    await world.done;
+  });
+
   test("fhxb_sdk_socket_frames", async () => {
     const world = start({
       turns: [{ steps: [{ kind: "hang" }] }],

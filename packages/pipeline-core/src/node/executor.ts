@@ -35,6 +35,8 @@ export interface RunAgentStart {
   startedBy?: Started;
   /** The manager session that asked for it. */
   parent?: string;
+  /** `host`: the host drives the run one step at a time (decision V13), giving each step as a turn (`turn`). */
+  driver?: "host";
 }
 
 /** The agent of a run after a person's decision: `kw-<run>-d<seq>`. */
@@ -45,6 +47,8 @@ export interface ResumeAgentStart {
   workdir: string;
   sessionId: string;
   decision: RunDecision;
+  /** As `RunAgentStart.driver`. */
+  driver?: "host";
 }
 
 /** A session a person starts by hand, with no run (`kx-<wid>`), or the continuation of one that is over. */
@@ -71,7 +75,9 @@ export type ExecutorEvent =
   | { kind: "start_failed"; project: string; start: AgentStart["kind"]; runId?: string; at: number }
   /** A person's stop (`via` says the path), or kodel's end of the session of a run that is over (`finished`). */
   | { kind: "stopped"; project: string; runId?: string; agent?: string; via?: StopVia; at: number }
-  | { kind: "finished"; project: string; runId: string; at: number };
+  | { kind: "finished"; project: string; runId: string; at: number }
+  /** The host gave the agent of a run it drives a turn for one step (decision V13). */
+  | { kind: "turn"; project: string; runId: string; at: number };
 
 /** Where a person's terminal is connected to a live agent, or why it cannot be. */
 export type AttachPoint = { ok: true; id: string } | { ok: false; reason: string };
@@ -88,6 +94,11 @@ export interface AgentExecutor<S = unknown, W = unknown> {
   stop(project: string, target: { runId: string; via?: StopVia }): Promise<void>;
   /** Ends the live session of a run that is over; it decides nothing about the run. */
   finish(project: string, runId: string): Promise<void>;
+  /**
+   * Gives the live agent of a run the host drives one turn (decision V13): `true` when it took it, `false` when a turn
+   * runs or none can be given now (the host asks again at its next look). It decides nothing about the run.
+   */
+  turn(project: string, target: { runId: string; text: string }): Promise<boolean>;
   /** The latest agent of each run named; a run without one is absent. Throws when the records cannot be read. */
   statuses(project: string, runIds: readonly string[]): Promise<Map<string, W>>;
   /** Whether a person's terminal can be connected to the run's live agent now. */

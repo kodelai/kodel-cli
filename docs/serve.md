@@ -62,11 +62,16 @@ A terminal worker's `kodel mcp` server lives as long as its session, so a worker
 server of the build that started it: a fix of the server reaches it only when it is stopped and resumed.
 Neither `agent doctor` nor `--status` shows a worker's build.
 
-Kodel never types into a terminal session. What is typed there is typed by you. The one message kodel gives an
-agent is the holder's to an sdk session, after a decision (below): it names the decision and asks for
-`pipeline_next_step`, and decides nothing.
+Kodel never types into a terminal session. What is typed there is typed by you. The messages kodel gives an
+agent go to an sdk session only: the holder's, after a decision (below), which names the decision and asks for
+`pipeline_next_step`; and, for a run the node drives one step at a time, the node's turn with the next step
+(`docs/daemon.md`, "The host drives a background run"). Neither decides anything.
 
 ### The holder of an sdk worker watches its run
+
+(An sdk worker the node drives one step at a time has no watcher: the node gives it every step, the one after your
+decision too; `docs/daemon.md`, "The host drives a background run". What follows is for an sdk worker the TUI
+started with no node.)
 
 An sdk worker's holder runs `kodel wait <run> --json --timeout 600` (the same build, the starter's environment)
 as a child of its own, again and again while the session lives, never two at once. Each answer names the run's

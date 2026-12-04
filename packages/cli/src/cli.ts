@@ -214,6 +214,8 @@ interface McpFlags {
   decisions: boolean;
   waitHint: boolean;
   waitCommand?: string;
+  /** `--host-drives`: the node drives the agent one step at a time (decision V13). */
+  hostDrives?: boolean;
   monitorCommand?: string;
   role?: string;
   readOnly?: boolean;
@@ -1032,6 +1034,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       toolSet: (input: Parameters<typeof serverToolSet>[0]) => string[];
       /** The command the answers offer in place of `kodel wait <run>` (`--wait-command`). */
       waitCommand?: string;
+      /** The host drives the agent one step at a time (`--host-drives`, decision V13). */
+      hostDrives?: boolean;
       /** A server that serves no agent working a run: no copy of the agent's log, no engine step. */
       noEngine?: boolean;
       /**
@@ -1286,6 +1290,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         manager,
         waitHint: settings.waitHint,
         ...(input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand }),
+        ...(input.hostDrives === true ? { hostDrives: true } : {}),
         ...(watchCommand === undefined ? {} : { monitorCommand: watchCommand }),
         // A read-only server is given no host that decides: no dialog and no decision tool can reach one.
         ...(readOnly ? {} : { humans: local }),
@@ -1592,6 +1597,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "the command the answers offer in place of `kodel wait <run>`, with {run} for the run id (the server of a background agent that stays alive at a wait)",
     )
     .option(
+      "--host-drives",
+      "the host drives this server's agent one step at a time: a completion ends its turn (the server of a background agent the node drives)",
+    )
+    .option(
       "--monitor-command <text>",
       "how a manager's instructions spell the monitor, without its flags, in place of this build's own command line (where `kodel` on the PATH is the build to run)",
     )
@@ -1691,6 +1700,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         decisions: opts.decisions !== false,
         waitHint: opts.waitHint !== false,
         ...(opts.waitCommand === undefined ? {} : { waitCommand: opts.waitCommand }),
+        ...(opts.hostDrives === true ? { hostDrives: true } : {}),
         monitor: true,
         ...(spelled === undefined ? {} : { monitorCommand: spelled }),
         toolSet,
@@ -2214,6 +2224,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 .filter((engine) => engine.found)
                 .map((engine) => engine.name),
             queue,
+            // The node owns its background runs and gives their agents one step at a time (decision V13).
+            hostDrives: true,
           }),
         };
         exitCode = await runNode({

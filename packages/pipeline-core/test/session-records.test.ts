@@ -134,6 +134,8 @@ describe("session record codec (format v1)", () => {
       "status:signal",
       "status:lastOutputAt",
       "stop:identity.boot",
+      // Decision V13: only an agent the host drives has it.
+      "agent:driver",
     ]);
     const shape = (schema: { shape: Record<string, unknown> }, kind: string) =>
       Object.keys(schema.shape).map((k) => `${kind}:${k}`);

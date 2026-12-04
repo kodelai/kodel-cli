@@ -118,6 +118,8 @@ export interface WorkerStatus {
   idleWrites?: true;
   /** The process table could not be read for this record: an agent left behind a dead wrapper would not be seen. */
   groupUnread?: true;
+  /** The latest record's agent is driven by the host one step at a time (its `agent` record says `driver: host`). */
+  hostDriven?: true;
 }
 
 export interface WorkerProgress {
@@ -164,6 +166,11 @@ export interface StartInput {
   engine?: string;
   /** The place in `serve.start` of the rule the engine is taken from: the engine is then used only as committed. */
   rule?: number;
+  /**
+   * `host`: the node drives the run one step at a time (decision V13). Only an sdk agent is driven so: it gets no
+   * watcher, and its record says so for every later look; another mechanism drives its run itself as before.
+   */
+  driver?: "host";
 }
 
 /** What starts a session a person asked for by hand: no run, no wake, the person's own words as the first message. */
@@ -207,6 +214,8 @@ export interface ResumeInput {
   workdir: string;
   sessionId: string;
   decision: WorkerDecision;
+  /** As `StartInput.driver`; a resume of an agent the host drove is driven by the host whatever this says. */
+  driver?: "host";
 }
 
 /** What the loop asks of a launcher. Nothing here decides anything about a run. */
@@ -243,6 +252,11 @@ export interface WorkerLauncher {
   finish(runId: string): Promise<void>;
   /** Whether a person's terminal can be connected to the run's live record now, and which record that is. */
   attachable(runId: string): Promise<{ ok: true; id: string } | { ok: false; reason: string }>;
+  /**
+   * The host's turn to the live agent of a run it drives (decision V13): `true` when the agent took it, `false` when
+   * a turn runs (or none can be given now). Throws when the run's latest agent is not one the host drives.
+   */
+  turn?(runId: string, text: string): Promise<boolean>;
 }
 
 /** The `worker_note`s of a journal, oldest first; a record without the shape is left out (a journal is not trusted). */

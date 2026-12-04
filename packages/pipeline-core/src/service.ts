@@ -41,6 +41,7 @@ import type { NodeDiff } from "./pipeline-diff";
 import { defaultRegistry, Registry } from "./registry";
 import { renderTemplate } from "./render";
 import type { Decision, RunState } from "./run";
+import { HOST_TURN_OVER_HINT, hostTurnOver } from "./serve/drive";
 import { runSlug, validateTitle } from "./slug";
 import type { ExecutorRole } from "./tool-roles";
 import { BASELINE_VERSION, MAX_SUPPORTED_MAJOR } from "./version";
@@ -381,6 +382,11 @@ export interface ServiceOptions {
    * the project's `agent_hints.wait` says. None: the answers say `kodel wait <run>`, as they always did.
    */
   waitCommand?: string;
+  /**
+   * The host drives this connection's agent one step at a time (decision V13, `serve/drive.ts`): a completion is
+   * answered with the end of its turn in place of the next step, which the host gives as a new turn.
+   */
+  hostDrives?: boolean;
 }
 
 /**
@@ -419,6 +425,7 @@ export class PipelineService {
   private readonly caller: () => Caller | undefined;
   private readonly surface: ServedSurface | undefined;
   private readonly waitCommand: string | undefined;
+  private readonly hostDrives: boolean;
 
   constructor(
     private readonly host: PipelineHost,
@@ -432,6 +439,7 @@ export class PipelineService {
     this.caller = options.caller ?? (() => undefined);
     this.surface = options.surface;
     this.waitCommand = options.waitCommand;
+    this.hostDrives = options.hostDrives === true;
   }
 
   /** What a request for an answer carries when this connection has a wait command of its own. */
@@ -930,15 +938,32 @@ export class PipelineService {
         ...(checkFailed && failed
           ? { failed_check: { kind: failed.source.slice("check:".length), reason: failed.reason } }
           : {}),
-        next: await run.nextStep({
-          atCompletion: true,
-          completionOf: input.node_slug,
-          ...(input.claim_token === undefined ? {} : { worker: true }),
-          serve: this.who(),
-          ...this.waitMark(),
-        }),
+        next: await this.afterCompletion(run, input.node_slug, input.claim_token !== undefined),
       });
     });
+  }
+
+  /**
+   * What the agent is told after a completion. An agent the host drives is not handed the next step (nor told to
+   * wait for the engine): its turn is over, and the host gives the next step as a new turn. The answer is read
+   * without serving, so nothing is recorded as shown to the agent that it was not shown.
+   */
+  private async afterCompletion(
+    run: RunHandle,
+    node: string,
+    worker: boolean,
+  ): Promise<NextStep | { host_drives: { hint: string } }> {
+    const request: NextStepRequest = {
+      atCompletion: true,
+      completionOf: node,
+      ...(worker ? { worker: true } : {}),
+      ...this.waitMark(),
+    };
+    if (this.hostDrives && !worker) {
+      const look = await (run.inspect?.() ?? run.nextStep(request));
+      if (hostTurnOver(look, node)) return { host_drives: { hint: HOST_TURN_OVER_HINT } };
+    }
+    return run.nextStep({ ...request, serve: this.who() });
   }
 
   /** Keep a version of an attachment with the run. A host without attachments answers a failure, never throws. */
