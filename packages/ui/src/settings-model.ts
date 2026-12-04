@@ -25,9 +25,10 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     store: settings.tasks.store,
     adapter: settings.tasks.adapter,
     prefix: typeof local.prefix === "string" ? local.prefix : "",
-    max: settings.agents.max === undefined ? "" : String(settings.agents.max),
-    maxRuns: String(settings.agents.max_runs),
-    maxParallel: String(settings.agents.max_parallel),
+    // A node of an older build says nothing of the limits: its defaults.
+    max: settings.agents?.max === undefined ? "" : String(settings.agents.max),
+    maxRuns: String(settings.agents?.max_runs ?? 1),
+    maxParallel: String(settings.agents?.max_parallel ?? 8),
   };
 }
 
