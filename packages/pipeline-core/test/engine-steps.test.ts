@@ -652,7 +652,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
   test("t42_contract_snapshot", async () => {
     // The contract the agent sees did not change with engine steps: its version, and a hash of every
     // tool's name, description, read-only mark and arguments (with and without the task link). The
-    // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write).
+    // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write),
+    // with the words of `pipeline_next_step` that name the `stopped` answer (stop after the step).
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
@@ -661,8 +662,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("5fcb9db034a712520d5908b06f4daf87c4323b08cabda355df69567df92d9f7e");
-    expect(hash(true)).toBe("56ba0ebfe32a180a610546f7016d00df086c22b9a370757deea527081ca40cc7");
+    expect(hash(false)).toBe("40b4b89daca2699220d007690e9d33840ce6c7060ad043800ed0688837486826");
+    expect(hash(true)).toBe("163583fd8244677359f7fc277184d388b813c4a6fdaef7fa70850a9f85b3039f");
   });
 
   test("t42_error_codes_unchanged", async () => {
