@@ -46,6 +46,8 @@ export interface FormatCapabilities {
   origin: boolean;
   /** The event that says an agent stopped the run's agent through a manager (`agent_stopped`). Format 1 never wrote it. */
   agentStops: boolean;
+  /** The event that says a manager ran a command in the run's worktree (`manager_command`, TASK-WSPC). Format 1 never wrote it. */
+  managerCommands: boolean;
   /** The event that says a version of an attachment was stored (`attachment_written`, T-45). */
   attachments: boolean;
   /** The pipeline features a snapshot of this format can use. */

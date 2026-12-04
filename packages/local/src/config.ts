@@ -9,6 +9,7 @@ import {
   AGENT_LOG_KINDS,
   AGENT_LOG_MODES,
   type AgentsConfig,
+  COMMAND_NAME_PATTERN,
   DEFAULT_AGENTS,
   DEFAULT_TASK_ON_RUN,
   defaultAgentLog,
@@ -88,6 +89,11 @@ export interface DecisionsConfig {
     start_task: boolean;
     /** `manager_stop_agent`: stop the agent of a run. */
     stop_agent: boolean;
+    /**
+     * `manager_exec`: run any command line in a working copy of the project (TASK-WSPC). Read only as committed,
+     * at every call.
+     */
+    exec: boolean;
   };
 }
 
@@ -134,6 +140,11 @@ export interface ProjectConfig {
    * the agent never edits it. A block that cannot be used stops `kodel mcp`.
    */
   mcp: { roles: RoleOverrides };
+  /**
+   * The project's named commands (TASK-WSPC), by name: what `manager_run_command` runs in a working copy. Committed
+   * with the project; a manager reads them only as committed, so a working copy cannot add one.
+   */
+  commands: Record<string, string>;
 }
 
 export { DEFAULT_AGENTS };
@@ -157,6 +168,7 @@ export const DEFAULT_DECISIONS: DecisionsConfig = {
     cancel_run: false,
     start_task: false,
     stop_agent: false,
+    exec: false,
   },
 };
 export const DEFAULT_TASKS: TasksConfig = {
@@ -331,6 +343,25 @@ const roleOverrideSchema = z
   .object({ add: toolNames.optional(), remove: toolNames.optional() })
   .strict();
 
+/** The most named commands a project keeps, and the longest command line. */
+export const MAX_COMMANDS = 50;
+export const MAX_COMMAND_CHARS = 2_000;
+
+/** `commands`: a name (`build`, `test:unit`) to the command line a shell runs. */
+export const commandsSchema = z
+  .record(
+    z
+      .string()
+      .regex(
+        COMMAND_NAME_PATTERN,
+        "a command's name is lower-case letters, digits, `_`, `.`, `:` and `-`",
+      ),
+    z.string().trim().min(1).max(MAX_COMMAND_CHARS),
+  )
+  .refine((commands) => Object.keys(commands).length <= MAX_COMMANDS, {
+    message: `at most ${MAX_COMMANDS} commands`,
+  });
+
 // Strict at every level: a misspelled role or key must not leave a tool served that the person removed.
 const mcpSchema = z
   .object({
@@ -381,6 +412,7 @@ const configSchema = z
             cancel_run: z.boolean().optional(),
             start_task: z.boolean().optional(),
             stop_agent: z.boolean().optional(),
+            exec: z.boolean().optional(),
           })
           .strict()
           .optional(),
@@ -411,6 +443,7 @@ const configSchema = z
     engines: enginesSchema.optional(),
     serve: serveSchema.optional(),
     mcp: mcpSchema.optional(),
+    commands: commandsSchema.optional(),
   })
   .strict();
 
@@ -503,6 +536,7 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
         engines: {},
         serve: serveRulesOf(undefined),
         mcp: { roles: {} },
+        commands: {},
       };
     }
     throw error;
@@ -614,6 +648,7 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
         cancel_run: parsed.data.decisions?.agent?.cancel_run ?? DEFAULT_DECISIONS.agent.cancel_run,
         start_task: parsed.data.decisions?.agent?.start_task ?? DEFAULT_DECISIONS.agent.start_task,
         stop_agent: parsed.data.decisions?.agent?.stop_agent ?? DEFAULT_DECISIONS.agent.stop_agent,
+        exec: parsed.data.decisions?.agent?.exec ?? DEFAULT_DECISIONS.agent.exec,
       },
     },
     tasks: {
@@ -631,6 +666,7 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     engines: parsed.data.engines ?? {},
     serve: serveRulesOf(parsed.data.serve),
     mcp: { roles: mcpRoles },
+    commands: parsed.data.commands ?? {},
   };
 }
 

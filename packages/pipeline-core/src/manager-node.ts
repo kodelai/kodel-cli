@@ -21,6 +21,8 @@ export interface ManagerRights {
   cancelRun: boolean;
   startTask: boolean;
   stopAgent: boolean;
+  /** `decisions.agent.exec`: any command line in a working copy (`manager_exec`). */
+  exec: boolean;
 }
 
 /** The rights of a project whose committed configuration cannot be read: none (closed). */
@@ -30,6 +32,7 @@ export const NO_MANAGER_RIGHTS: ManagerRights = {
   cancelRun: false,
   startTask: false,
   stopAgent: false,
+  exec: false,
 };
 
 /** Reads the rights in `project`, at every call. A failure is "none", with the reason. */

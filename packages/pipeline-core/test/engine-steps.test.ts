@@ -712,6 +712,9 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "HISTORY_UNAVAILABLE",
       // NE3N: a cancel of a run that has completed or failed.
       "RUN_FINISHED",
+      "UNKNOWN_WORKSPACE",
+      "PATH_REFUSED",
+      "FILE_NOT_FOUND",
     ]);
   });
 });

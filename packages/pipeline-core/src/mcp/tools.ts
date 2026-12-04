@@ -74,6 +74,8 @@ export interface AgentDecisionFlags {
   startTask?: boolean;
   /** `decisions.agent.stop_agent`: the manager may stop the agent of a run. */
   stopAgent?: boolean;
+  /** `decisions.agent.exec` as committed: the manager may run any command line in a working copy (TASK-WSPC). */
+  exec?: boolean;
   /**
    * The session tools the keys switch on (worked out from `startTask` and `stopAgent` by `serverInstructions`): start
    * and send under `start_task`, stop under `stop_agent`.

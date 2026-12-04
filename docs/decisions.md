@@ -14,6 +14,7 @@ decisions:
     cancel_run: false      # a manager may cancel a run when told to (never a worker or a server with no role)
     start_task: false      # a manager may start a task's run and agent when told to
     stop_agent: false      # a manager may stop the agent of a run when told to
+    exec: false            # a manager may run any command line in a working copy (read only as committed)
 ```
 
 The server reads the block when it starts, so a change applies the next time the agent connects. If the
@@ -143,6 +144,26 @@ stdio and the one `kodel daemon run --mcp` gives a token without `--read-only`.
 `stop_agent` answers `CONFIG_INVALID` for the whole project config, not only for the new tools: with the keys in the
 file, every command of that build that reads the config fails, until the keys are taken out. Keep them out of a
 config that an older kodel also reads.
+
+### `exec`: a manager that runs any command
+
+`exec` gives a manager (`--role manager`, and the manager of the node; never a worker or a server with no role)
+`manager_exec`: any command line, run by the shell in one of the project's working copies (`docs/mcp-roles.md`, "The
+workspace tools"). The project's **named** commands need no key: `manager_run_command` runs only what the `commands`
+block of the committed config names, for example
+
+```yaml
+commands:
+  build: bun run build
+  test: bun test
+```
+
+`exec` is read **only as committed** (`HEAD` of the checkout), on the manager of one project as on the manager of the
+node, when the server starts and again at every call: a key turned on only in the working copy, where a worker's shell
+could have written it, gives nothing. A command can write anything the person's user can; the tool's text tells the
+manager to look and check with it and to leave changes to the code to a session (`manager_session_start`), but kodel
+cannot hold it to that, which is why this switch is the person's. Every command, named or not, leaves a line in the
+audit and, in a run's worktree, the journal event `manager_command` (`docs/run-formats.md`).
 
 There is no switch for `ack`, `resume` or `seal`: they stay with a person, and the config refuses a key
 for them. An agent that can propose a change of the pipeline and also accept it can weaken the checks
@@ -337,7 +358,7 @@ A manager session of the node (`docs/daemon.md`) decides in **several projects**
 read from one config at start. They are, at every call and in the project asked about, the keys of `decisions.agent`
 **as committed** (`HEAD` of the checkout): a key turned on only in the working copy, where a worker's shell could have
 written it, gives the manager nothing, and a project whose config is not in git gives it no right at all. The keys mean
-what they mean for the manager of one project (`start_task`, `stop_agent`; `force` only on the person's word in the
+what they mean for the manager of one project (`start_task`, `stop_agent`, `exec`; `force` only on the person's word in the
 conversation); the other keys are not served to a manager of the node in this build. Everything else of 5M9D holds:
 the servers of the agents a run is worked with decide nothing, and a manager's server starts only inside the process
 of a live manager session.

@@ -972,7 +972,24 @@ export type RunEvent =
    * names who asked (the stop record of the session can be removed), so only journaled; the state keeps
    * nothing. The words are the agent's, redacted by the host and bounded here.
    */
-  | { type: "agent_stopped"; instruction?: string };
+  | { type: "agent_stopped"; instruction?: string }
+  /**
+   * A manager ran a command in the run's worktree (TASK-WSPC): one of the project's named commands, or a command
+   * line of its own under `decisions.agent.exec`. A fact of the history, only journaled; the state keeps nothing.
+   * The command line is redacted by the host and bounded here.
+   */
+  | {
+      type: "manager_command";
+      kind: "named" | "exec";
+      name?: string;
+      command: string;
+      exit: number;
+      timed_out: boolean;
+      duration_ms: number;
+    };
+
+/** The longest command line a `manager_command` event keeps. */
+export const MANAGER_COMMAND_MAX = 2_000;
 
 /** Why a worker is gone: its holder vanished, its timeout killed it, it exited outside a wait, or it never started. */
 export type WorkerGoneReason = "lost" | "killed" | "exited" | "not_started";
@@ -2093,6 +2110,7 @@ class Machine {
     if (event.type === "agent_session_named") return this.agentSessionNamed(event);
     if (event.type === "worker_note") return this.workerNote(event);
     if (event.type === "agent_stopped") return this.agentStopped(event);
+    if (event.type === "manager_command") return this.managerCommand(event);
     if (event.type === "usage_recorded") return this.usageRecorded(event);
     if (event.type === "usage_failed") return this.usageFailed(event);
     if (event.type === "tool_calls_recorded") return this.toolCallsRecorded(event);
@@ -2759,6 +2777,34 @@ class Machine {
       by: "agent",
       via: "manager",
       ...(words === undefined || words === "" ? {} : { agent_instruction: words }),
+    });
+  }
+
+  /**
+   * Journal that a manager ran a command in the run's worktree. Like `agent_stopped`, whatever does not hold is a
+   * quiet no-op (a run that ended, a format with no place for it, a malformed event): the command has already run.
+   */
+  private managerCommand(event: Extract<RunEvent, { type: "manager_command" }>) {
+    if (this.ended || !this.caps.managerCommands) throw new Repeat();
+    if (
+      (event.kind !== "named" && event.kind !== "exec") ||
+      typeof event.command !== "string" ||
+      !Number.isInteger(event.exit) ||
+      typeof event.timed_out !== "boolean" ||
+      !Number.isFinite(event.duration_ms) ||
+      (event.name !== undefined && typeof event.name !== "string")
+    ) {
+      throw new Repeat();
+    }
+    this.log("manager_command", {
+      by: "agent",
+      via: "manager",
+      kind: event.kind,
+      ...(event.name === undefined ? {} : { name: event.name.slice(0, 64) }),
+      command: event.command.slice(0, MANAGER_COMMAND_MAX),
+      exit: event.exit,
+      ...(event.timed_out ? { timed_out: true } : {}),
+      duration_ms: Math.max(0, Math.trunc(event.duration_ms)),
     });
   }
 

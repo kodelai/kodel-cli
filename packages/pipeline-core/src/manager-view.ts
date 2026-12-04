@@ -23,6 +23,13 @@ import {
 import { redactText } from "./redact";
 import type { RunReport } from "./report";
 import type { SessionEvent } from "./sessions/events";
+import type {
+  CommittedCommands,
+  ManagerCommandRecord,
+  WorkspaceExec,
+  WorkspaceFiles,
+  WorkspaceGit,
+} from "./workspaces";
 
 type Obj = Record<string, unknown>;
 
@@ -146,7 +153,7 @@ export interface ManagerHost {
    * What `decisions.agent` allows the manager to do, read from the config at each call: a key turned
    * off since the server started takes the tool away at once. A host without it allows nothing.
    */
-  agentKeys?(): Promise<{ start_task: boolean; stop_agent: boolean }>;
+  agentKeys?(): Promise<{ start_task: boolean; stop_agent: boolean; exec?: boolean }>;
   /**
    * Start a task by request (`decisions.agent.start_task`). The host sets who and from where (an agent,
    * through the manager), never the caller; it throws `TASK_NOT_FOUND` and `INVALID_ARGUMENTS` (the
@@ -168,6 +175,16 @@ export interface ManagerHost {
   sessionSend?(input: { wid: string; text: string }): Promise<SessionActData>;
   /** Stop a session; its worktree stays (`decisions.agent.stop_agent`). */
   sessionStop?(input: { wid: string }): Promise<SessionActData>;
+  /** The working copies of the project and their files (TASK-WSPC). */
+  workspaceFiles?: WorkspaceFiles;
+  /** The git of the working copies: reads only. */
+  workspaceGit?: WorkspaceGit;
+  /** Commands run in a working copy: `manager_run_command`, and `manager_exec` under `decisions.agent.exec`. */
+  workspaceExec?: WorkspaceExec;
+  /** The project's named commands as committed, read at each call. */
+  projectCommands?(): Promise<CommittedCommands>;
+  /** Write a command down: the audit, and the journal of the run whose worktree it ran in. */
+  recordCommand?(record: ManagerCommandRecord): Promise<{ journaled: boolean }>;
 }
 
 export interface SessionsData {

@@ -56,3 +56,5 @@ export * from "./usage";
 export * from "./usage-record";
 export * from "./usage-report";
 export * from "./version";
+export * from "./workspace-view";
+export * from "./workspaces";

@@ -92,8 +92,8 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
 
 - **Rights.** In a project the manager may do what the manager server of that project may, by the keys of
   `decisions.agent` **as committed** (a key on only in the working copy gives nothing, a project whose config is not in git
-  gives nothing): `manager_start_task` and `manager_stop_agent` need their key, and `force` the word of the person in
-  the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
+  gives nothing): `manager_start_task` and `manager_stop_agent` need their key, `manager_exec` needs `exec`, and `force`
+  the word of the person in the conversation. What no agent can do (`ack`, trust, `seal`, `task approve`, applying a pipeline proposal) is not
   there. One check reads the rights, at every call.
 - **Sessions started by hand.** The manager sees and drives the sessions of the Worker mode (`kx-<wid>`, `docs/web.md`)
   of every project: `manager_sessions` lists them (the ones this conversation opened say `yours: true`) and
@@ -106,6 +106,11 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   the person to confirm; a manager is refused there (`why: confirm`) and never confirms. A session a manager opened
   carries the conversation as its parent and `started: {by: agent, via: manager}`, a stop by it `via: manager`; the
   window lists it like any other.
+- **Working copies.** The manager reads the files and the git of each project's main checkout and of the worktrees of
+  its runs and sessions (`manager_workspaces`, `manager_files`, `manager_file_read`, `manager_file_search`,
+  `manager_git_log`, `manager_git_diff`, `manager_git_show`), and runs the project's named commands as committed
+  (`manager_run_command`); always served, every one with `project`. Paths stay inside the workspace and secret files are
+  refused (`docs/mcp-roles.md`, "The workspace tools"). Each command leaves a line in `web/audit.log`.
 - **A conversation** is one session or a chain of them, each continuing the one before; all carry one name
   `km-<n>` (`kodel agent ls` lists them under "manager sessions of the node"), and the window's `id` is the id of the
   first. A message to a conversation that is not running continues it with the same engine, after a stop, a death of

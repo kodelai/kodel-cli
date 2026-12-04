@@ -362,7 +362,10 @@ describe("pipes adapter, terminal sessions without a terminal", () => {
     const spec = stored.spec as Record<string, unknown>;
     expect("size" in spec).toBe(false);
     expect("env" in spec).toBe(false);
-    expect(JSON.stringify(stored)).not.toContain("132");
+    // Nowhere in the record: looked for by its keys, not by the number, which a start time or a machine id can hold.
+    const text = JSON.stringify(stored);
+    expect(text).not.toContain('"cols"');
+    expect(text).not.toContain('"rows"');
     expect(spec.envNames).toEqual(["SECRET"]);
   });
 

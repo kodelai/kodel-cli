@@ -59,6 +59,7 @@ export const NOT_A_SIGN_OF_LIFE: readonly string[] = [
   "agent_session_named",
   "worker_note",
   "agent_stopped",
+  "manager_command",
 ];
 
 const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
