@@ -98,6 +98,7 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/v1/projects"),
     ("DELETE", "/v1/projects/{id}"),
     ("POST", "/v1/projects/{id}/serve"),
+    ("GET", "/v1/projects/{id}/settings"),
     ("POST", "/v1/projects/{id}/settings"),
 ];
 
