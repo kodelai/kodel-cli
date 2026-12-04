@@ -212,12 +212,6 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
         )}
       </header>
       {load === undefined ? <p class="empty">Loading…</p> : null}
-      {load?.status === "off" ? (
-        <p class="empty">
-          Tasks are off in this project. Turn them on with <code>tasks: {"{ enabled: true }"}</code>{" "}
-          in <code>.kodel/config.yaml</code>.
-        </p>
-      ) : null}
       {load?.status === "error" ? <p class="empty t-bad">{load.message}</p> : null}
       {load?.status === "ready" ? (
         rows.length === 0 ? (

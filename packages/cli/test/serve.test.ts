@@ -61,6 +61,7 @@ import type { WebApi } from "../src/web/handler";
 import { serveLauncherOf, serveWorkerOf } from "../src/worker-factory";
 import { createSessionWorkerLauncher, execChild } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasks } from "./task-settings";
 
 const ONE = [
   "name: one",
@@ -89,8 +90,7 @@ const posix = test.skipIf(process.platform === "win32");
 
 // The workers of these tests are today's `claude -p` (a script stands for it): the project says so,
 // in the committed config and in every rewrite of it (the block is used only as committed).
-const TASKS =
-  "tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\nengines:\n  claude:\n    worker: print\n";
+const TASKS = "engines:\n  claude:\n    worker: print\n";
 const SERVE_ON = "serve:\n  enabled: true\n  start:\n    - pipeline: one\n";
 
 let dir: string;
@@ -113,10 +113,13 @@ function project(config: string) {
   git("commit", "-q", "-m", "initial");
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   stateDir = realpathSync(mkdtempSync(join(tmpdir(), "kodel-serve-state-")));
   made.push(stateDir);
   project(`worktree:\n  mode: off\n${TASKS}`);
+  // The tasks of the project, as the test's own reads and the commands (under `stateDir`) find them.
+  await writeKdlTasks(dir);
+  await writeKdlTasks(dir, { KODEL_STATE_DIR: stateDir });
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -160,7 +163,6 @@ async function cli(
 
 async function seedTask(title: string): Promise<string> {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const made_ = await opened.service.create({ title });
   if (!made_.ok) throw new Error("could not seed the task");
   return (made_.task as { key: string }).key;
@@ -761,7 +763,6 @@ describe("t46 kodel serve --status shows the queues", () => {
       `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  max_workers: 1\n  max_runs: 1\n  start:\n    - pipeline: one\n`,
     );
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    if (!opened) throw new Error("tasks are off");
     // Shaped like a token; put together here so that no file holds one.
     const secret = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
     const seed = async (input: Record<string, unknown>): Promise<string> => {
@@ -985,7 +986,6 @@ async function realWorld(hang = false) {
     engines: async () => ({ ok: true, engines: { claude: { worker: "print" } } }),
   });
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const h = host();
   const lines: string[] = [];
   const daemon = createServeDaemon({

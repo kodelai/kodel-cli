@@ -60,7 +60,6 @@ export type TaskCreator = (input: NewTaskInput) => Promise<{ key: string }>;
 
 export type TasksHandle =
   | { status: "on"; source: TasksSource; comment?: TaskCommenter; create?: TaskCreator }
-  | { status: "off" }
   | { status: "error"; message: string };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -231,9 +230,8 @@ export function messageOf(error: unknown): string {
   return plain(error instanceof Error ? error.message : String(error)).trim();
 }
 
-/** The tasks for both screens. A handle that is off or broken reads as itself; a failed read is an error state. */
+/** The tasks for both screens. A broken handle reads as itself; a failed read is an error state. */
 export async function loadTasks(handle: TasksHandle): Promise<TasksLoad> {
-  if (handle.status === "off") return { status: "off" };
   if (handle.status === "error") return { status: "error", message: plain(handle.message) };
   try {
     const screen = await page(handle.source, {
@@ -272,7 +270,7 @@ export async function loadTask(handle: TasksHandle, key: string): Promise<CardSl
   if (handle.status !== "on") {
     return {
       status: "failed",
-      message: handle.status === "off" ? "Tasks are off." : plain(handle.message),
+      message: plain(handle.message),
     };
   }
   try {

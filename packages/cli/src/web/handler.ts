@@ -19,7 +19,7 @@
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
-import type { WebDiff, WebDiffRow } from "@kodel-ai/node-client";
+import type { ProjectSettingsPatch, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 import {
   type DecidedVia,
   type ForcedWarning,
@@ -339,9 +339,9 @@ const addBody = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
   .strict();
 const serveBody = z.object({ on: z.boolean() }).strict();
-/** Only the keys the window may change (TASK-WAMV adds to them), and at least one. */
+/** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
-  .object({ tasks: z.boolean().optional() })
+  .object({ tasks: z.record(z.unknown()).optional() })
   .strict()
   .refine((b) => Object.keys(b).length > 0);
 
@@ -695,7 +695,8 @@ function projectRoutes(
     }
   };
 
-  const tasksOff = () => fail(404, "tasks_off", "This server reads no tasks.");
+  // A project's server always reads tasks; only a partial API (a test's) has no reader.
+  const noTasks = () => fail(404, "not_found", "This server reads no tasks.");
 
   /** The door a person's action came through, for the history that keeps it. */
   const doorOf = (device: Device): WebVia => (isLocal(device) ? "local" : "web");
@@ -777,7 +778,6 @@ function projectRoutes(
           canDecide: api.decide !== undefined,
           canComment: api.addComment !== undefined,
           canAsk: api.ask !== undefined,
-          canTasks: api.tasks !== undefined,
           canCommentTask: api.addTaskComment !== undefined,
           canCreateTask: api.createTask !== undefined,
           canCancel: api.cancel !== undefined,
@@ -795,10 +795,10 @@ function projectRoutes(
         });
       }
       case "GET /v1/projects/{id}/tasks":
-        if (!api.tasks || !api.task) return tasksOff();
+        if (!api.tasks || !api.task) return noTasks();
         return json(200, { ok: true, tasks: redactTasks(await api.tasks(), redact) });
       case "POST /v1/projects/{id}/tasks": {
-        if (!api.tasks || !api.task) return tasksOff();
+        if (!api.tasks || !api.task) return noTasks();
         if (!api.createTask) return fail(403, "read_only", "Tasks cannot be created here.");
         const body = parse(newTaskBody, request.body);
         if (!body) return fail(400, "bad_request", "The task is not understood.");
@@ -818,7 +818,7 @@ function projectRoutes(
       case "GET /v1/projects/{id}/tasks/{key}":
       case "POST /v1/projects/{id}/tasks/{key}/comments":
       case "POST /v1/projects/{id}/tasks/{key}/start": {
-        if (!api.tasks || !api.task) return tasksOff();
+        if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
         if (key === "GET /v1/projects/{id}/tasks/{key}") {
           return json(200, { ok: true, task: redactCard(await api.task(taskKey), redact) });
@@ -1189,8 +1189,10 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return `remove project ${auditId(id)}`;
     case "POST /v1/projects/{id}/serve":
       return `turn serve for ${auditId(id)}`;
+    case "GET /v1/projects/{id}/settings":
+      return `read the settings of ${auditId(id)}`;
     default:
-      return `set tasks for ${auditId(id)}`;
+      return `change the settings of ${auditId(id)}`;
   }
 }
 
@@ -1595,16 +1597,19 @@ export function createHandler(options: HandlerOptions): Handler {
               })
             : refused(r);
         }
+        case "GET /v1/projects/{id}/settings": {
+          const r = await admin.settings(id);
+          if (!r.ok) return refused(r);
+          const { ok: _ok, ...view } = r;
+          return json(200, { ok: true, ...view });
+        }
         case "POST /v1/projects/{id}/settings": {
           const body = parseStrict(settingsBody, request.body);
-          if (body?.tasks === undefined) return bad();
-          const r = await admin.settings(id, { tasks: body.tasks });
-          return r.ok
-            ? done(`set tasks ${body.tasks ? "on" : "off"} for ${auditId(id)}`, {
-                settings: r.settings,
-                warnings: r.warnings,
-              })
-            : refused(r);
+          if (!body) return bad();
+          const r = await admin.setSettings(id, body as ProjectSettingsPatch);
+          if (!r.ok) return refused(r);
+          const { ok: _ok, ...view } = r;
+          return done(`changed the settings of ${auditId(id)}`, view);
         }
         default:
           return fail(404, "not_found", "No such thing.");

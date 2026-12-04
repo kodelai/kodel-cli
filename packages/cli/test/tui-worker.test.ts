@@ -1792,10 +1792,7 @@ describe("task_9pns the form of a new task", () => {
     const demo = update({ ...clean(onBacklog()), source: "demo" }, "n");
     expect(demo.taskForm).toBeNull();
     expect(demo.notice).toBe("creating a task is not available in --demo");
-    // With the tasks off or not yet read, `n` says why.
-    const off = update(press(withTasks(backlog(), { status: "off" }), "3"), "n");
-    expect(off.taskForm).toBeNull();
-    expect(off.notice).toContain("tasks are off");
+    // With the tasks not yet read, `n` says why.
     const unread = update(model([session("r_1", "running")]), "3");
     expect(update(unread, "n").notice).toContain("still being read");
     // With no runs and no tasks at all, `n` still works on the first screen.
@@ -2248,7 +2245,7 @@ describe("task_9pns the form of a new task", () => {
     created.length = 0;
     const options = tuiTaskOptions(handle);
     expect(options.createTask).toBeDefined();
-    expect(tuiTaskOptions({ status: "off" }).createTask).toBeUndefined();
+    expect(tuiTaskOptions({ status: "error", message: "none" }).createTask).toBeUndefined();
     expect(tuiTaskOptions("demo", NOW).createTask).toBeUndefined();
 
     const launcher = new FakeLauncher();

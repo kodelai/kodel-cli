@@ -21,6 +21,7 @@ import {
 import { openTasksForTui } from "../src/tui/tasks-open";
 import { createWorkerOptions } from "../src/tui/worker-start";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasks } from "./task-settings";
 
 const pipelineText = (name: string, prompt = "write it") =>
   [
@@ -40,14 +41,13 @@ const pipelineText = (name: string, prompt = "write it") =>
     "",
   ].join("\n");
 
-const config = (extra = "") =>
-  `worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n${extra}`;
+const config = (extra = "") => `worktree:\n  mode: off\n${extra}`;
 
 let dir: string;
 const made: string[] = [];
 const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kodel-mstart-"));
   made.push(dir);
   git("init", "-q");
@@ -59,6 +59,7 @@ beforeEach(() => {
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  await writeKdlTasks(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -70,7 +71,6 @@ const host = (extra: Partial<ConstructorParameters<typeof LocalPipelineHost>[0]>
 
 async function service() {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 

@@ -1,5 +1,5 @@
 /**
- * What the task scenarios need besides the general harness: a config that turns tasks on, tasks
+ * What the task scenarios need besides the general harness: tasks
  * that exist before the agent starts, and a way to read what it left behind. They go through the
  * same task service the agent's MCP server uses, on the same files, so a scenario asserts on what
  * is stored and never on what the agent said.
@@ -8,13 +8,15 @@ import { join } from "node:path";
 import { openTaskService } from "../../packages/local/src";
 import type { Sandbox } from "./harness";
 
-/** The project config that turns tasks on, with keys like KDL-7K3Q. */
-export const TASKS_ON = "tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n";
+/**
+ * Tasks are always on (TASK-SCVH) and kept by the person's settings of the project, under the state base the
+ * agent's server shares with these tests: the config adds nothing for them. Kept so the scenarios still read.
+ */
+export const TASKS_ON = "";
 
 /** The person's side: the task service on the same files as the agent's server. */
 export async function taskService(sandbox: Sandbox) {
   const opened = await openTaskService({ storeRoot: join(sandbox.dir, ".kodel") });
-  if (!opened) throw new Error("tasks are not turned on in this sandbox (config: TASKS_ON)");
   return opened.service;
 }
 

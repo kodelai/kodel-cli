@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { runCli } from "../src/cli";
+import { writeKdlTasksSync } from "./task-settings";
 
 let base: string;
 let main: string;
@@ -27,15 +28,13 @@ beforeEach(async () => {
   await mkdir(join(main, ".kodel"), { recursive: true });
   await mkdir(join(main, "src", "deep"), { recursive: true });
   await writeFile(join(main, "src", "deep", "a.txt"), "a");
-  await writeFile(
-    join(main, ".kodel", "config.yaml"),
-    "tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  await writeFile(join(main, ".kodel", "config.yaml"), "");
   git(main, "init", "-q");
   git(main, "config", "user.email", "t@example.com");
   git(main, "config", "user.name", "T");
   git(main, "add", "-A");
   git(main, "commit", "-q", "-m", "initial");
+  writeKdlTasksSync(main);
   linked = join(base, "linked");
   git(main, "worktree", "add", "-q", "-b", "side", linked);
   linked = await realpath(linked);
@@ -56,7 +55,7 @@ async function cliIn(cwd: string, ...args: string[]) {
       err += t;
     },
     interactive: false,
-    environment: {},
+    environment: { KODEL_STATE_DIR: process.env.KODEL_STATE_DIR },
     confirm: async () => true,
     select: async () => [],
   });

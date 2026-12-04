@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
-import { ApiError, createNodeClient } from "@kodel-ai/node-client";
+import { createNodeClient } from "@kodel-ai/node-client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { daemonRunRefused } from "./web-source";
@@ -133,18 +133,22 @@ describe("the desktop window's path against a real node", () => {
       // The socket is up a few milliseconds before the node answers.
       await until("the node is up", () => node.projects());
 
-      // Onboarding: the empty folder becomes a project, then its tracker is turned on.
+      // Onboarding: the empty folder becomes a project; its tasks are on from the start (TASK-SCVH).
       const added = await node.addProject(folder);
       expect(added.project.id).toBe("app");
       expect(added.init).toEqual({ git: true, kodel: true });
+      // The settings are the node's, read and kept under its state base; the default keeps the tasks in home.
+      expect((await node.projectSettings("app")).settings).toEqual({
+        tasks: { store: "home", adapter: "local", adapters: {} },
+      });
+      // A change of them opens the project again at the node's next look: made before it first opens it.
+      const set = await node.setProjectSettings("app", {
+        tasks: { adapters: { local: { prefix: "APP" } } },
+      });
+      expect(set.settings.tasks.adapters).toEqual({ local: { prefix: "APP" } });
+      expect(set.tasks_folder).not.toContain(folder);
       await until("the project is open", async () => {
-        try {
-          await node.tasks("app");
-          return true;
-        } catch (error) {
-          if (error instanceof ApiError && error.code === "tasks_off") return true;
-          throw error;
-        }
+        return (await node.tasks("app")).status === "ready" ? true : undefined;
       });
       // A session works in a worktree of the project's commit: the person makes the first one (an unborn branch has
       // none to cut it from).
@@ -166,8 +170,6 @@ describe("the desktop window's path against a real node", () => {
       );
       git("add", "-A");
       git("commit", "-qm", "Start");
-      const set = await node.setProjectSettings("app", { tasks: true });
-      expect(set.settings).toEqual({ tasks: true });
       node.setProject("app");
       await until("the tasks answer", async () => {
         const tasks = await node.tasks();
@@ -175,7 +177,12 @@ describe("the desktop window's path against a real node", () => {
       });
 
       // The board: a task is created, listed, read and commented on.
-      const key = await node.createTask({ title: "Say hello", body: "Print hello." });
+      // The node may have opened the project before the settings changed, and opens it again at its next look: the
+      // task is made once it reads them (its key has their prefix), so nothing below meets a project being rebuilt.
+      const key = await until("the settings are read", async () => {
+        const made = await node.createTask({ title: "Say hello", body: "Print hello." });
+        return made.startsWith("APP-") ? made : undefined;
+      });
       const listed = await node.tasks();
       expect(JSON.stringify(listed)).toContain(key);
       const card = await node.task(key);

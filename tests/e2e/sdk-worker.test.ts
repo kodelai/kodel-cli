@@ -458,11 +458,6 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       const w = world(
         [
           // `kodel serve` starts tasks only in worktrees (the default mode, auto)
-          "tasks:",
-          "  enabled: true",
-          "  adapters:",
-          "    local:",
-          "      prefix: KDL",
           "engines:",
           "  claude:",
           "    worker: sdk",
@@ -475,7 +470,6 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       );
       try {
         const opened = await openTaskService({ storeRoot: join(w.root, ".kodel") });
-        if (!opened) throw new Error("tasks are off");
         const created = await opened.service.create({ title: "Greet" });
         if (!created.ok) throw new Error("no task");
         const lines: string[] = [];

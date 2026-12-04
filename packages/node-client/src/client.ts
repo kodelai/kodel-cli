@@ -27,11 +27,10 @@ import type {
   Me,
   NewTaskInput,
   ProjectCheck,
-  ProjectSettings,
   ProjectSettingsPatch,
+  ProjectSettingsView,
   ProjectView,
   Session,
-  SettingsWarning,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
@@ -222,13 +221,19 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ project: ProjectView }>("POST", `/v1/projects/${encodeURIComponent(id)}/serve`, {
         on,
       }).then((r) => r.project),
+    /** The person's settings of the project (where its tasks are kept, the adapter), as the node keeps them. */
+    projectSettings: (id: string) =>
+      call<ProjectSettingsView & { ok: true }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/settings`,
+      ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** The node rebuilds the project at its next look and says nothing of it: read the tasks again until they answer. */
-    setProjectSettings: (id: string, settings: ProjectSettingsPatch) =>
-      call<{ settings: ProjectSettings; warnings: SettingsWarning[] }>(
+    setProjectSettings: (id: string, patch: ProjectSettingsPatch) =>
+      call<ProjectSettingsView & { ok: true }>(
         "POST",
         `/v1/projects/${encodeURIComponent(id)}/settings`,
-        settings,
-      ).then((r) => ({ settings: r.settings, warnings: r.warnings })),
+        patch,
+      ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */

@@ -86,8 +86,7 @@ function CheckView(props: { check: ProjectCheck }) {
         <p class="ws-faint">
           {check.pipelines.length === 0
             ? "No pipeline yet."
-            : `Pipelines: ${check.pipelines.join(", ")}.`}{" "}
-          Tasks {check.tasks === true ? "on" : "off"}.
+            : `Pipelines: ${check.pipelines.join(", ")}.`}
         </p>
       ) : null}
       {steps.length > 0 && check.registered === undefined ? (

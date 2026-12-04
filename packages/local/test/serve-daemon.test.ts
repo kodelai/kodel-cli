@@ -38,6 +38,7 @@ import {
   type ServeTasksPort,
   serveTasksOf,
 } from "../src";
+import { writeTaskSettings } from "./helpers/task-settings";
 
 setDefaultTimeout(60_000);
 
@@ -78,7 +79,7 @@ interface Setup {
 
 function configText(setup: Setup): string {
   const serve = setup.serve ?? ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
-  return `${["tasks:", "  enabled: true", ...serve, ...(setup.config ?? [])].join("\n")}\n`;
+  return `${[...serve, ...(setup.config ?? [])].join("\n")}\n`;
 }
 
 async function project(setup: Setup = {}): Promise<void> {
@@ -91,6 +92,8 @@ async function project(setup: Setup = {}): Promise<void> {
   await writeFile(join(dir, ".gitignore"), ".kodel/worktrees/\n.kodel/runs/\n.kodel/tasks/\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  // The tasks are kept in the project, where these tests read their files (TASK-SCVH).
+  await writeTaskSettings(dir);
 }
 
 const writeConfig = (setup: Setup) =>
@@ -122,7 +125,6 @@ function newHost(extra: Partial<ConstructorParameters<typeof LocalPipelineHost>[
 
 async function openTasks(): Promise<TaskService> {
   const opened = await openTaskService({ storeRoot: storeRoot(), clock: () => t });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 

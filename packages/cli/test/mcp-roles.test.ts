@@ -47,8 +47,7 @@ const DEMO = [
 ].join("\n");
 
 const DECISIONS = "decisions:\n  agent:\n    gate: true\n    pipeline_change: true\n";
-const TASKS =
-  "tasks:\n  enabled: true\n  on_run:\n    mode: ask\n  adapters:\n    local:\n      prefix: KDL\n";
+const TASKS = "tasks:\n  on_run:\n    mode: ask\n";
 const OFF = "worktree:\n  mode: off\n";
 
 const made: string[] = [];
@@ -203,7 +202,8 @@ const CONFIGS = [
     tasks: true,
     decides: true,
   },
-  { name: "both off", text: OFF, tasks: false, decides: false },
+  // Tasks are always on (TASK-SCVH): a config with nothing in it serves the task tools too.
+  { name: "decisions off", text: OFF, tasks: true, decides: false },
 ];
 
 describe("5m9d a server serves exactly its set", () => {
@@ -219,7 +219,7 @@ describe("5m9d a server serves exactly its set", () => {
     // The background agent's own server: the same set, whatever the config lets an agent decide.
     const dir = makeRepo(OFF + DECISIONS);
     const background = await connect(dir, ["--role", "worker", "--no-decisions", "--no-wait-hint"]);
-    await expectOnly(background, withoutTasks(ROLE_TOOLS.worker));
+    await expectOnly(background, ROLE_TOOLS.worker);
     await background.close();
   }, 120_000);
 
@@ -756,6 +756,10 @@ describe("5m9d a server that only reads", () => {
         manager_watch: { cursor, wait_s: 1 },
         manager_sessions: {},
         manager_session_log: { wid: "w00000000" },
+        // Tasks are always on (TASK-SCVH): their reads are tried too.
+        task_schema: {},
+        task_list: {},
+        task_get: { key: "TASK-2222" },
       };
       // Every tool the server lists was called: nothing it serves is left untried.
       for (const name of server.names) {

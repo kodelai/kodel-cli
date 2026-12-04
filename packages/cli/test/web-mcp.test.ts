@@ -403,16 +403,11 @@ describe("kodel daemon run --mcp", () => {
       const root = join(dir, "project");
       await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
       execFileSync("git", ["init", "-q"], { cwd: root });
-      // Tasks are on, so a call can name a task; the keys are what serves the two acting tools.
+      // Tasks are always on, so a call can name a task; the keys are what serves the two acting tools.
       await writeFile(
         join(root, ".kodel", "config.yaml"),
         [
           "version: 1",
-          "tasks:",
-          "  enabled: true",
-          "  adapters:",
-          "    local:",
-          "      prefix: KDL",
           "decisions:",
           "  agent:",
           "    start_task: true",

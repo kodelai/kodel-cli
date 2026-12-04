@@ -536,7 +536,18 @@ describe("onboard the projects of the node's machine", () => {
       { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
       { ok: true },
       { ok: true, project: { id: "my app", state: "off", serve: true } },
-      { ok: true, settings: { tasks: true }, warnings: [] },
+      {
+        ok: true,
+        settings: { tasks: { store: "home", adapter: "local", adapters: {} } },
+        tasks_folder: "~/.kodel/checkouts/k/tasks",
+        adapters: ["local"],
+      },
+      {
+        ok: true,
+        settings: { tasks: { store: "project", adapter: "local", adapters: {} } },
+        tasks_folder: "/p/.kodel/tasks",
+        adapters: ["local"],
+      },
     ];
     let next = 0;
     const { seen, fetch } = recorder(() => Response.json(answers[next++]));
@@ -555,9 +566,12 @@ describe("onboard the projects of the node's machine", () => {
     });
     await client.removeProject("my app");
     expect((await client.serveProject("my app", true)).serve).toBe(true);
-    expect(await client.setProjectSettings("my app", { tasks: true })).toEqual({
-      settings: { tasks: true },
-      warnings: [],
+    // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
+    expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
+    expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
+      settings: { tasks: { store: "project", adapter: "local", adapters: {} } },
+      tasks_folder: "/p/.kodel/tasks",
+      adapters: ["local"],
     });
     expect(
       seen.map((s) => [s.init?.method, s.url.replace("http://127.0.0.1:4317", ""), s.init?.body]),
@@ -567,7 +581,8 @@ describe("onboard the projects of the node's machine", () => {
       ["POST", "/v1/projects", JSON.stringify({ path: "/p", serve: true, id: "app" })],
       ["DELETE", "/v1/projects/my%20app", undefined],
       ["POST", "/v1/projects/my%20app/serve", JSON.stringify({ on: true })],
-      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: true })],
+      ["GET", "/v1/projects/my%20app/settings", undefined],
+      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
@@ -604,7 +619,8 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
       () => remote.serveProject("a", false),
-      () => remote.setProjectSettings("a", { tasks: false }),
+      () => remote.projectSettings("a"),
+      () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
     ]) {
       const error = await call().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ApiError);

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KodelError, type TaskFilter } from "@kodel-ai/pipeline-core";
 import { CONFIG_FILE, LocalTaskAdapter, openTaskService, TASKS_DIR } from "../src";
+import { writeTaskSettings } from "./helpers/task-settings";
 
 let root: string;
 beforeEach(async () => {
@@ -490,52 +491,69 @@ describe("the list", () => {
   });
 });
 
-describe("opening the service from the config", () => {
-  const write = (text: string) => writeFile(join(root, CONFIG_FILE), text);
-
-  test("t3_tasks_are_off_unless_the_config_turns_them_on", async () => {
-    expect(await openTaskService({ storeRoot: root })).toBeUndefined();
-    await write("tasks:\n  enabled: false\n");
-    expect(await openTaskService({ storeRoot: root })).toBeUndefined();
+describe("opening the service from the settings (TASK-SCVH)", () => {
+  // A project with an empty config; its settings are the person's, under the state base of the test.
+  let project: string;
+  let store: string;
+  beforeEach(async () => {
+    project = join(root, "p");
+    store = join(project, ".kodel");
+    await mkdir(store, { recursive: true });
+    await writeFile(join(store, CONFIG_FILE), "");
   });
+  const settings = (tasks: Parameters<typeof writeTaskSettings>[1]) =>
+    writeTaskSettings(project, tasks);
 
-  test("an enabled config gives a working service with the prefix of its own block", async () => {
-    await write("tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: ABC\n");
-    const opened = await openTaskService({ storeRoot: root });
-    expect(opened?.config.adapter).toBe("local");
-    const made = await opened?.service.create({ title: "t" });
-    expect(made).toMatchObject({ ok: true, task: { key: expect.stringMatching(/^ABC-/) } });
-  });
-
-  test("local is the adapter when none is named, and its prefix defaults to TASK", async () => {
-    await write("tasks:\n  enabled: true\n");
-    const made = await (await openTaskService({ storeRoot: root }))?.service.create({ title: "t" });
+  test("task_scvh_tasks_are_always_on_and_kept_in_home_by_default", async () => {
+    const opened = await openTaskService({ storeRoot: store });
+    expect(opened.settings).toEqual({ store: "home", adapter: "local", adapters: {} });
+    const made = await opened.service.create({ title: "t" });
     expect(made).toMatchObject({ ok: true, task: { key: expect.stringMatching(/^TASK-/) } });
+    // Nothing in the project: the file is in the project's folder under the state base.
+    expect(await readdir(store)).toEqual([CONFIG_FILE]);
+    expect(opened.folder.startsWith(process.env.KODEL_STATE_DIR ?? "")).toBe(true);
+    expect((await readdir(opened.folder)).length).toBe(1);
+  });
+
+  test("task_scvh_store_project_keeps_them_in_dot_kodel_with_the_prefix_of_its_block", async () => {
+    await settings({ store: "project", adapters: { local: { prefix: "ABC" } } });
+    const opened = await openTaskService({ storeRoot: store });
+    expect(opened.folder).toBe(join(await realpath(store), TASKS_DIR));
+    const made = await opened.service.create({ title: "t" });
+    expect(made).toMatchObject({ ok: true, task: { key: expect.stringMatching(/^ABC-/) } });
+    expect((await readdir(join(store, TASKS_DIR))).length).toBe(1);
+  });
+
+  test("task_scvh_the_config_keys_that_moved_are_refused_by_name", async () => {
+    for (const key of ["enabled: true", "adapter: local", "adapters: {}"]) {
+      await writeFile(join(store, CONFIG_FILE), `tasks:\n  ${key}\n`);
+      const error = await refused(openTaskService({ storeRoot: store }));
+      expect(error.code).toBe("CONFIG_INVALID");
+      expect(error.message).toContain(`tasks.${key.split(":")[0]} is no longer read`);
+    }
   });
 
   test("t4_the_blocks_of_other_adapters_are_ignored_whatever_is_in_them", async () => {
-    await write(
-      "tasks:\n  enabled: true\n  adapters:\n    jira:\n      nonsense: [1, 2]\n    linear: null\n",
-    );
-    expect(await openTaskService({ storeRoot: root })).toBeDefined();
+    await settings({ adapters: { jira: { nonsense: [1, 2] }, linear: {} } });
+    expect(await openTaskService({ storeRoot: store })).toBeDefined();
   });
 
   test("an unknown adapter is CONFIG_INVALID and names the known ones", async () => {
-    await write("tasks:\n  enabled: true\n  adapter: trello\n");
-    const error = await refused(openTaskService({ storeRoot: root }));
+    await settings({ adapter: "trello" });
+    const error = await refused(openTaskService({ storeRoot: store }));
     expect(error.code).toBe("CONFIG_INVALID");
     expect(error.message).toContain("trello");
     expect(error.message).toContain("local");
   });
 
   test("a bad block of the adapter in use is refused with its path in the message", async () => {
-    await write("tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: kdl\n");
-    const error = await refused(openTaskService({ storeRoot: root }));
+    await settings({ adapters: { local: { prefix: "kdl" } } });
+    const error = await refused(openTaskService({ storeRoot: store }));
     expect(error.code).toBe("CONFIG_INVALID");
     expect(error.message).toContain("tasks.adapters.local");
     expect(error.message).toContain("prefix");
-    await write("tasks:\n  enabled: true\n  adapters:\n    local:\n      prefx: KDL\n");
-    expect((await refused(openTaskService({ storeRoot: root }))).message).toContain("prefx");
+    await settings({ adapters: { local: { prefx: "KDL" } } });
+    expect((await refused(openTaskService({ storeRoot: store }))).message).toContain("prefx");
   });
 });
 

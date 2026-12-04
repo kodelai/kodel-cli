@@ -160,7 +160,7 @@ describe("jegn manager server of the node (stage 4)", () => {
 });
 
 describe("the node manager's task tools", () => {
-  /** A project with the local tracker on (`tasks.enabled`), and one with tasks off. */
+  /** A project whose tracker opens, and one whose tracker cannot be opened (settings it cannot use). */
   async function withTasks() {
     const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
@@ -169,9 +169,8 @@ describe("the node manager's task tools", () => {
     const root = await mkdtemp(join(tmpdir(), "kodel-node-tasks-"));
     const store = join(root, ".kodel");
     await mkdir(store, { recursive: true });
-    await writeFile(join(store, "config.yaml"), "version: 1\ntasks: { enabled: true }\n");
+    await writeFile(join(store, "config.yaml"), "version: 1\n");
     const opened = await openTaskService({ storeRoot: store });
-    if (opened === undefined) throw new Error("tasks did not open");
     return make(
       {},
       { tasksFor: async (project) => (project.id === "etude" ? opened.service : undefined) },
@@ -211,15 +210,15 @@ describe("the node manager's task tools", () => {
     ).toContain("Write the user docs");
   });
 
-  test("node_manager_task_tools_say_where_tasks_are_off_and_list_every_project_without_one", async () => {
+  test("node_manager_task_tools_say_where_tasks_cannot_be_opened_and_list_every_project_without_one", async () => {
     const { deps } = await withTasks();
     const off = await callManagerNodeTool(deps, "task_list", { project: "docs" });
     expect(off).toMatchObject({ ok: false });
-    expect(String(off.message)).toContain("tasks are off in project docs");
+    expect(String(off.message)).toContain("the tasks of project docs cannot be opened");
     // a write names its project: with several, none is guessed
     const unnamed = await callManagerNodeTool(deps, "task_create", { title: "x" });
     expect(String(unnamed.message)).toContain("PROJECT_REQUIRED");
-    // a list without a project covers the projects whose tasks are on
+    // a list without a project covers the projects whose tasks can be opened
     const all = (await callManagerNodeTool(deps, "task_list", {})) as {
       ok: boolean;
       by_project: Record<string, unknown>;

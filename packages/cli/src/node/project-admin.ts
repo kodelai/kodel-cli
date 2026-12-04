@@ -2,7 +2,8 @@
  * The projects of this machine as the node's page and the desktop window change them (`docs/web.md`,
  * "Projects of this machine"): `kodel project add|rm|serve` and `kodel agent doctor` as calls, an add that
  * prepares an empty folder (`git init`, the basic config of `kodel init --yes`), a check that writes
- * nothing, and the one edit of a person's config the node makes, `tasks.enabled` (`docs/daemon.md`).
+ * nothing, and the person's settings of a project, which the node keeps under its state base, not in the
+ * project (`docs/tasks.md`).
  * Who may call is the handler's business; this module answers with the status and code it refuses with.
  */
 import { execFile } from "node:child_process";
@@ -13,35 +14,39 @@ import {
   addProject,
   CONFIG_FILE,
   canonicalRoot,
+  createTaskRegistry,
   DATA_DIR,
-  editTasksEnabled as editTasksEnabledReal,
   hasMarker,
   loadConfig,
   localRegistry,
   locateProject,
-  type ProjectConfig,
-  parseConfigText,
+  projectHome,
+  readProjectSettings,
   readRegistry,
   realPath,
   removeProject,
   resolveBase,
   SAFE_CONFIG,
   setProjectServe,
-  type TasksEdit,
+  taskStoreRoot,
+  writeProjectSettings,
 } from "@kodel-ai/local";
 import type {
   EngineView,
   ProjectCheck,
-  ProjectSettings,
+  ProjectSettingsView,
   ProjectView,
-  SettingsWarning,
 } from "@kodel-ai/node-client";
 import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
 import {
   defaultProjectId,
   PROJECT_ID_PATTERN,
+  type ProjectSettings,
+  parseProjectSettings,
   type Registry,
   type RegistryEntry,
+  TASK_ADAPTER_NAME,
+  TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
@@ -102,17 +107,11 @@ export interface AdminOptions {
   /** How long a `git clone` may take; 110 s by default, under the window's longest wait for an answer. */
   cloneTimeoutMs?: number;
   fs?: Partial<AdminFs>;
-  /** Called by `settings` after the file was read again and before the rename; for tests of a race. */
-  beforeRename?: (file: string) => Promise<void>;
   /** Called by `add` after every check that needs no write, before anything is written; for tests of a race. */
   afterChecks?: (root: string) => Promise<void>;
   probe?: (options: ProbeOptions) => Promise<EngineView[]>;
   writeBasicConfig?: (root: string, options: BasicConfigOptions) => Promise<{ created: boolean }>;
-  editTasksEnabled?: (bytes: Uint8Array, on: boolean) => TasksEdit;
-  parseConfig?: (text: string) => ProjectConfig;
   now?: () => number;
-  /** The random part of a temp file's name; for tests. */
-  random?: () => string;
 }
 
 const MAX_PATH = 4096;
@@ -121,9 +120,6 @@ const CLONE_TIMEOUT_MS = 110_000;
 const MAX_URL = 2048;
 /** The name of the folder a clone makes: one plain segment. */
 const FOLDER_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
-/** A temp file of a settings edit older than this was left by a crash and is removed. */
-const STALE_TEMP_MS = 60 * 60 * 1000;
-export const SETTINGS_TEMP_PREFIX = `.${CONFIG_FILE}.kodel-tmp-`;
 
 /** What in `.kodel` is history: a config that moves it to the home folder would hide it (`docs/history.md`). */
 const HISTORY_ENTRIES = ["runs", "proposals", "tasks", "sessions.jsonl"];
@@ -226,7 +222,18 @@ type Folder = { ok: true; path: string } | { ok: false; problem: string };
 /** The project root of a usable folder: the folder itself, a main checkout's, or a marker above it. */
 type Rooted = { kind: "root"; root: string; kodel: boolean } | { kind: "above"; root: string };
 
-const settingsSchema = z.object({ tasks: z.boolean() }).strict();
+const settingsPatchSchema = z
+  .object({
+    tasks: z
+      .object({
+        store: z.enum(TASK_STORES).optional(),
+        adapter: z.string().regex(TASK_ADAPTER_NAME).optional(),
+        adapters: z.record(z.string().regex(TASK_ADAPTER_NAME), z.record(z.unknown())).optional(),
+      })
+      .strict()
+      .refine((tasks) => Object.keys(tasks).length > 0),
+  })
+  .strict();
 
 const addSchema = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
@@ -303,10 +310,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   const gitTimeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
   const probe = options.probe ?? probeEnginesReal;
   const writeBasicConfig = options.writeBasicConfig ?? writeBasicConfigReal;
-  const editTasksEnabled = options.editTasksEnabled ?? editTasksEnabledReal;
-  const parseConfig = options.parseConfig ?? parseConfigText;
   const now = options.now ?? Date.now;
-  const random = options.random ?? (() => Math.random().toString(36).slice(2, 10));
   const paths = platform === "win32" ? win32 : posix;
 
   const realOrSelf = async (path: string): Promise<string> => {
@@ -529,16 +533,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return names;
   }
 
-  async function configOf(root: string): Promise<ProjectConfig | undefined> {
-    try {
-      const file = join(root, DATA_DIR, CONFIG_FILE);
-      if (!(await fs.lstat(file)).isFile()) return undefined;
-      return parseConfig(Buffer.from(await fs.readFile(file)).toString("utf8"));
-    } catch {
-      return undefined;
-    }
-  }
-
   type RegistryRead = { ok: true; registry: Registry } | AdminFailure;
 
   async function registry(): Promise<RegistryRead> {
@@ -650,10 +644,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         kodel,
         pipelines: kodel ? await pipelineNames(root) : [],
       };
-      if (kodel) {
-        const config = await configOf(root);
-        if (config !== undefined) check.tasks = config.tasks.enabled;
-      }
       if (git.kind === "repository" && git.top !== folder.path) check.repo_root = git.top;
       const read = await registry();
       if (!read.ok) return read;
@@ -764,7 +754,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       if (!rooted.kodel) {
         try {
           const storage = (await hasHistory(root)) ? "project" : "home";
-          done.kodel = (await writeBasicConfig(root, { tasks: false, storage })).created;
+          done.kodel = (await writeBasicConfig(root, { storage })).created;
         } catch {
           return fail(
             422,
@@ -915,129 +905,96 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       return { ok: true, known: read.registry.projects.some((entry) => entry.id === id) };
     },
 
-    async settings(id, patch) {
-      const parsed = settingsSchema.safeParse(patch);
+    async settings(id) {
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      try {
+        return { ok: true, ...viewOfSettings(found.home, await readProjectSettings(found.home)) };
+      } catch (error) {
+        return settingsRefusal(error);
+      }
+    },
+
+    async setSettings(id, patch) {
+      const parsed = settingsPatchSchema.safeParse(patch);
       if (!parsed.success) {
-        return fail(400, "bad_request", "only tasks can be set here, as true or false");
-      }
-      const on = parsed.data.tasks;
-      const read = await registry();
-      if (!read.ok) return read;
-      const entry = read.registry.projects.find((project) => project.id === id);
-      if (entry === undefined) return unknownProject();
-
-      const dataDir = join(entry.path, DATA_DIR);
-      const file = join(dataDir, CONFIG_FILE);
-      const unusable = (why: string) => fail(422, "config_unusable", why);
-      try {
-        const data = await exists(dataDir);
-        if (data === undefined || !data.isDirectory()) {
-          return unusable(`the project has no ${DATA_DIR} folder (or it is a link)`);
-        }
-        const config = await exists(file);
-        if (config === undefined || !config.isFile()) {
-          return unusable(`the project has no ${DATA_DIR}/${CONFIG_FILE} file (or it is a link)`);
-        }
-      } catch {
-        return unusable(`the project's ${DATA_DIR}/${CONFIG_FILE} cannot be read`);
-      }
-      await removeStaleTemps(dataDir);
-
-      let info: FileInfo;
-      let before: Uint8Array;
-      try {
-        info = await fs.stat(file);
-        before = await fs.readFile(file);
-      } catch {
-        return unusable(`the project's ${DATA_DIR}/${CONFIG_FILE} cannot be read`);
-      }
-      const edit = editTasksEnabled(before, on);
-      if (!edit.ok) return unusable(`the config cannot be changed here: ${edit.reason}`);
-      const warnings = on ? warningsOf(edit.config, entry) : [];
-      const answer = {
-        ok: true as const,
-        settings: { tasks: on } satisfies ProjectSettings,
-        warnings,
-      };
-      if (!edit.changed) return answer;
-
-      const temp = join(dataDir, `${SETTINGS_TEMP_PREFIX}${process.pid}-${random()}`);
-      const busy = () =>
-        fail(
-          409,
-          "settings_busy",
-          "the config was being changed at the same time; nothing was written, try again",
+        return fail(
+          400,
+          "bad_request",
+          "only tasks.store (home or project), tasks.adapter and tasks.adapters can be set here",
         );
-      let written = false;
-      try {
-        const mode = info.mode & 0o777;
-        await fs.writeNew(temp, edit.bytes, mode);
-        written = true;
-        await fs.chmod(temp, mode);
-        let now: Uint8Array;
-        try {
-          const still = await fs.lstat(file);
-          if (!still.isFile()) return busy();
-          now = await fs.readFile(file);
-        } catch {
-          return busy();
-        }
-        if (!Buffer.from(now).equals(Buffer.from(before))) return busy();
-        await options.beforeRename?.(file);
-        try {
-          await fs.rename(temp, file);
-          written = false;
-        } catch (error) {
-          const code = errorCode(error);
-          if (code === "EPERM" || code === "EBUSY" || code === "EACCES") return busy();
-          throw error;
-        }
-      } catch {
-        // The OS's own words carry the path: the person is told in kodel's.
-        return unusable("the config cannot be written here (the folder may be read-only or full)");
-      } finally {
-        if (written) await fs.unlink(temp).catch(() => undefined);
       }
-      return answer;
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      const { home } = found;
+      try {
+        const current = await readProjectSettings(home);
+        const change = parsed.data.tasks ?? {};
+        const next: ProjectSettings = parseProjectSettings({
+          version: current.version,
+          tasks: {
+            store: change.store ?? current.tasks.store,
+            adapter: change.adapter ?? current.tasks.adapter,
+            adapters: { ...current.tasks.adapters, ...change.adapters },
+          },
+        });
+        // Checked as the tracker reads it: an adapter this node does not know, or a block it refuses, is not written.
+        await createTaskRegistry(taskStoreRoot(home, next)).create(next.tasks.adapter, {
+          options: next.tasks.adapters[next.tasks.adapter] ?? {},
+          clock: now,
+          random: Math.random,
+        });
+        const written = await writeProjectSettings(home, next);
+        return { ok: true, ...viewOfSettings(home, written) };
+      } catch (error) {
+        return settingsRefusal(error);
+      }
     },
   };
 
-  /** The temp files a crashed edit left beside the config, an hour old or older. */
-  async function removeStaleTemps(dataDir: string): Promise<void> {
-    let names: string[];
-    try {
-      names = await fs.readdir(dataDir);
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (!name.startsWith(SETTINGS_TEMP_PREFIX)) continue;
-      const path = join(dataDir, name);
-      try {
-        const info = await fs.lstat(path);
-        if (info.isFile() && now() - info.mtimeMs > STALE_TEMP_MS) await fs.unlink(path);
-      } catch {
-        // Gone already, or another edit's: either way not ours to report.
-      }
-    }
-  }
-}
+  type HomeFound = { ok: true; home: Awaited<ReturnType<typeof projectHome>> } | AdminFailure;
 
-/** AC-26: the person's settings that waited for the tracker and act once it is on. */
-export function warningsOf(config: ProjectConfig, entry: RegistryEntry): SettingsWarning[] {
-  const warnings: SettingsWarning[] = [];
-  if (config.decisions.agent.start_task) {
-    warnings.push({
-      code: "manager_may_start_tasks",
-      text: "decisions.agent.start_task is on in the config: a manager agent may now start tasks without kodel task approve",
-    });
+  /** The folder of a registered project's settings, under the node's own state base. */
+  async function homeOf(id: string): Promise<HomeFound> {
+    const read = await registry();
+    if (!read.ok) return read;
+    const entry = read.registry.projects.find((project) => project.id === id);
+    if (entry === undefined) return unknownProject();
+    try {
+      return {
+        ok: true,
+        home: await projectHome(entry.path, { ...environment, KODEL_STATE_DIR: options.base }),
+      };
+    } catch (error) {
+      return settingsRefusal(error);
+    }
   }
-  const anyApproval = config.serve.start.some((rule) => rule.match.approval === "any");
-  if (entry.serve === true && config.serve.enabled && anyApproval) {
-    warnings.push({
-      code: "serve_may_start_tasks",
-      text: "serve is on for this project and a serve.start rule takes any approval: the node may now start matching tasks in background agents without kodel task approve",
-    });
+
+  function viewOfSettings(
+    home: Awaited<ReturnType<typeof projectHome>>,
+    settings: ProjectSettings,
+  ): ProjectSettingsView {
+    const folder = join(taskStoreRoot(home, settings), "tasks");
+    const homeDir = options.home ?? homedir();
+    return {
+      settings: { tasks: settings.tasks },
+      tasks_folder:
+        homeDir !== "" && folder.startsWith(`${homeDir}${paths.sep}`)
+          ? `~${folder.slice(homeDir.length)}`
+          : folder,
+      adapters: createTaskRegistry(home.folder).kinds(),
+    };
   }
-  return warnings;
+
+  /** A refusal of the settings in kodel's words (a CONFIG_INVALID names the file and the key, nothing else). */
+  function settingsRefusal(error: unknown): AdminFailure {
+    if (error instanceof KodelError) {
+      return fail(422, "settings_invalid", redactText(error.message));
+    }
+    return fail(
+      422,
+      "settings_unusable",
+      "the settings cannot be read or written here (the folder may be read-only or full)",
+    );
+  }
 }

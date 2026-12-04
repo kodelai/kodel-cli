@@ -99,9 +99,10 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       registry.set(id, on);
       return { ok: true, project: view(id) };
     },
-    settings: async (id, patch) => {
-      writes.push(`settings ${id} ${patch.tasks}`);
-      return { ok: true, settings: { tasks: patch.tasks === true }, warnings: [] };
+    settings: async () => ({ ok: true, ...SETTINGS_VIEW }),
+    setSettings: async (id, patch) => {
+      writes.push(`settings ${id} ${patch.tasks?.store}`);
+      return { ok: true, ...SETTINGS_VIEW };
     },
     has: async (id) => {
       looked.push(id);
@@ -167,7 +168,14 @@ function req(method: string, path: string, options: Call = {}): WebRequest {
   };
 }
 
-/** The six calls, each with a body it takes. */
+/** What the fake admin answers for the settings of a project. */
+const SETTINGS_VIEW = {
+  settings: { tasks: { store: "home" as const, adapter: "local", adapters: {} } },
+  tasks_folder: "~/.kodel/checkouts/k/tasks",
+  adapters: ["local"],
+};
+
+/** The calls of a person about the projects of the machine, each with a body it takes. */
 const SIX = [
   { method: "GET", path: "/v1/engines", body: undefined },
   { method: "POST", path: "/v1/projects/check", body: { path: "/Users/me/new-app" } },
@@ -179,7 +187,8 @@ const SIX = [
   { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app", serve: true } },
   { method: "DELETE", path: "/v1/projects/a", body: undefined },
   { method: "POST", path: "/v1/projects/a/serve", body: { on: true } },
-  { method: "POST", path: "/v1/projects/a/settings", body: { tasks: true } },
+  { method: "GET", path: "/v1/projects/a/settings", body: undefined },
+  { method: "POST", path: "/v1/projects/a/settings", body: { tasks: { store: "project" } } },
 ] as const;
 
 describe("onboard the routes", () => {
@@ -191,6 +200,7 @@ describe("onboard the routes", () => {
       "POST /v1/projects",
       "DELETE /v1/projects/{id}",
       "POST /v1/projects/{id}/serve",
+      "GET /v1/projects/{id}/settings",
       "POST /v1/projects/{id}/settings",
     ];
     expect([...LOCAL_ONLY_ROUTES].map(String).sort()).toEqual([...six].sort());
@@ -219,6 +229,12 @@ describe("onboard the routes", () => {
       // No body: Origin is asked as of any write, JSON is not.
       "DELETE /v1/projects/a": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 200 },
       "POST /v1/projects/a/serve": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      "GET /v1/projects/a/settings": {
+        bearer: 401,
+        noCookie: 401,
+        foreignOrigin: 200,
+        notJson: 200,
+      },
       "POST /v1/projects/a/settings": {
         bearer: 401,
         noCookie: 401,
@@ -398,7 +414,8 @@ describe("onboard who reaches the six", () => {
               "POST /v1/projects": "add a project",
               "DELETE /v1/projects/a": "remove project a",
               "POST /v1/projects/a/serve": "turn serve for a",
-              "POST /v1/projects/a/settings": "set tasks for a",
+              "GET /v1/projects/a/settings": "read the settings of a",
+              "POST /v1/projects/a/settings": "change the settings of a",
             }[name]
           })`,
         ]);
@@ -414,7 +431,7 @@ describe("onboard who reaches the six", () => {
       "/v1/projects/nope/settings",
     ]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
-      const body = path.endsWith("/serve") ? { on: true } : { tasks: true };
+      const body = path.endsWith("/serve") ? { on: true } : { tasks: { store: "home" } };
       // A remote device with an unknown id learns nothing of the registry: 403, not 404.
       const remote = await n.handler.handle(
         req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),
@@ -463,12 +480,18 @@ describe("onboard what the calls answer and audit", () => {
       );
       answers.push(
         await n.handler.handle(
-          req("POST", "/v1/projects/new-app/settings", { body: { tasks: true }, ...options }),
+          req("POST", "/v1/projects/new-app/settings", {
+            body: { tasks: { store: "project" } },
+            ...options,
+          }),
         ),
       );
       answers.push(
         await n.handler.handle(
-          req("POST", "/v1/projects/new-app/settings", { body: { tasks: false }, ...options }),
+          req("POST", "/v1/projects/new-app/settings", {
+            body: { tasks: { store: "home" } },
+            ...options,
+          }),
         ),
       );
       answers.push(await n.handler.handle(req("DELETE", "/v1/projects/new-app", options)));
@@ -481,8 +504,8 @@ describe("onboard what the calls answer and audit", () => {
       "local checked a folder",
       "local added project new-app with serve on (prepared: git, config)",
       "local turned serve off for new-app",
-      "local set tasks on for new-app",
-      "local set tasks off for new-app",
+      "local changed the settings of new-app",
+      "local changed the settings of new-app",
       "local removed project new-app",
     ]);
     // The answers: the shapes of the contract, the path only to who gave it.
@@ -497,11 +520,7 @@ describe("onboard what the calls answer and audit", () => {
       },
       init: { git: true, kodel: true },
     });
-    expect(bodyOf(socket[4] as WebResponse)).toEqual({
-      ok: true,
-      settings: { tasks: true },
-      warnings: [],
-    });
+    expect(bodyOf(socket[4] as WebResponse)).toEqual({ ok: true, ...SETTINGS_VIEW });
     expect(bodyOf(socket[6] as WebResponse)).toEqual({ ok: true });
     await run({ cookie: n.cookie });
     const tcp = n.audit.splice(0);
@@ -523,7 +542,7 @@ describe("onboard what the calls answer and audit", () => {
       ],
       [
         req("POST", "/v1/projects/a/settings", { body: { decisions: {} }, local: true }),
-        "local was refused: bad_request (set tasks for a)",
+        "local was refused: bad_request (change the settings of a)",
       ],
       [
         req("POST", "/v1/projects/check", { body: { nopath: marker }, local: true }),
@@ -586,34 +605,34 @@ describe("onboard what the calls answer and audit", () => {
       {
         ok: false,
         status: 422,
-        code: "config_unusable",
-        message: "The config has an anchor in tasks.",
+        code: "settings_invalid",
+        message: "tasks.adapter: unknown",
       },
-      { ok: false, status: 409, code: "settings_busy", message: "The config changed; try again." },
+      { ok: false, status: 422, code: "settings_unusable", message: "Cannot be written." },
     ];
     let next = 0;
     const n = await node({
       admin: {
         ...fakeAdmin().admin,
-        settings: async () =>
-          results[next++] ?? { ok: true, settings: { tasks: true }, warnings: [] },
+        setSettings: async () => results[next++] ?? { ok: true, ...SETTINGS_VIEW },
       },
     });
     const set = (body: unknown, options: Call = { local: true }) =>
       n.handler.handle(req("POST", "/v1/projects/a/settings", { body, ...options }));
-    expect((await set({ tasks: true })).status).toBe(422);
-    expect((await set({ tasks: true })).status).toBe(409);
+    const home = { tasks: { store: "home" } };
+    expect((await set(home)).status).toBe(422);
+    expect((await set(home)).status).toBe(422);
     expect((await set({ tasks: "yes" })).status).toBe(400);
-    expect((await set({ tasks: true }, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(403);
-    expect((await set({ tasks: true })).status).toBe(200);
-    expect((await set({ tasks: false }, { cookie: n.cookie })).status).toBe(200);
+    expect((await set(home, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(403);
+    expect((await set(home)).status).toBe(200);
+    expect((await set(home, { cookie: n.cookie })).status).toBe(200);
     expect(n.audit).toEqual([
-      "local was refused: config_unusable (set tasks for a)",
-      "local was refused: settings_busy (set tasks for a)",
-      "local was refused: bad_request (set tasks for a)",
-      `device ${n.deviceId} (remote) was refused: local_only (set tasks for a)`,
-      "local set tasks on for a",
-      `device ${n.deviceId} (this machine) set tasks off for a`,
+      "local was refused: settings_invalid (change the settings of a)",
+      "local was refused: settings_unusable (change the settings of a)",
+      "local was refused: bad_request (change the settings of a)",
+      `device ${n.deviceId} (remote) was refused: local_only (change the settings of a)`,
+      "local changed the settings of a",
+      `device ${n.deviceId} (this machine) changed the settings of a`,
     ]);
   });
 
@@ -621,10 +640,10 @@ describe("onboard what the calls answer and audit", () => {
     const n = await node();
     const set = (raw: string, options: Call = { local: true }) =>
       n.handler.handle(req("POST", "/v1/projects/a/settings", { raw, ...options }));
-    for (const ok of ['{"tasks":true}', '{"tasks":false}']) {
+    for (const ok of ['{"tasks":{"store":"project"}}', '{"tasks":{"store":"home"}}']) {
       expect([ok, (await set(ok)).status]).toEqual([ok, 200]);
     }
-    expect(n.writes).toEqual(["settings a true", "settings a false"]);
+    expect(n.writes).toEqual(["settings a project", "settings a home"]);
     n.writes.splice(0);
     const huge = JSON.stringify({ tasks: true, pad: "x".repeat(60_000) });
     for (const bad of [
@@ -640,7 +659,8 @@ describe("onboard what the calls answer and audit", () => {
       '{"serve":{}}',
       '{"mcp":{}}',
       '{"engines":{}}',
-      '{"tasks":true,"serve":{}}',
+      '{"tasks":true}',
+      '{"tasks":{},"serve":{}}',
       '{"tasks\\u0000\\u001b[31m":true}',
       '{"tasks":true,"tasks":false}',
       '{"tasks":true,"t\\u0061sks":false}',
@@ -659,13 +679,16 @@ describe("onboard what the calls answer and audit", () => {
       }
     }
     expect(n.writes).toEqual([]);
-    const notJson = await set('{"tasks":true}', { local: true, json: false });
+    const notJson = await set('{"tasks":{"store":"home"}}', { local: true, json: false });
     expect(notJson.status).toBe(415);
     const unknown = await n.handler.handle(
-      req("POST", "/v1/projects/nope/settings", { body: { tasks: true }, local: true }),
+      req("POST", "/v1/projects/nope/settings", {
+        body: { tasks: { store: "home" } },
+        local: true,
+      }),
     );
     expect([unknown.status, bodyOf(unknown).code]).toEqual([404, "unknown_project"]);
-    const remote = await set('{"tasks":true}', { cookie: n.cookie, peer: "10.0.0.2" });
+    const remote = await set('{"tasks":{"store":"home"}}', { cookie: n.cookie, peer: "10.0.0.2" });
     expect([remote.status, bodyOf(remote).code]).toEqual([403, "local_only"]);
     expect(n.writes).toEqual([]);
   });

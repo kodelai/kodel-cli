@@ -418,7 +418,7 @@ describe("jegn a hung cycle through the real wiring", () => {
       if (decision === undefined) throw new Error("no decision");
       const { resumeWorker } = createWorkerOptions({
         host: hostOf(root),
-        tasks: { status: "off" },
+        tasks: { status: "error", message: "none" },
         launcher,
         dialog: false,
         root,
@@ -565,8 +565,19 @@ describe("jegn a config change through the node's MCP", () => {
       });
       expect(refused).toBe(404);
       await old.client.close().catch(() => undefined);
-      // A new session is served by the new build: no decision tool, and nothing decided by it.
-      const fresh = await connect(url, token);
+      // A new session is served by the new build: no decision tool, and nothing decided by it. While the project is
+      // being built again its pages answer `unknown_project`: a client asks again until it is open.
+      let opened: Awaited<ReturnType<typeof connect>> | undefined;
+      await until(
+        "the project's endpoint again",
+        async () => {
+          opened = await connect(url, token).catch(() => undefined);
+          return opened !== undefined;
+        },
+        20_000,
+      );
+      if (opened === undefined) throw new Error("no new session");
+      const fresh = opened;
       const after = (await fresh.client.listTools()).tools.map((t) => t.name);
       expect(after).not.toContain("pipeline_decide_gate");
       expect(after).toContain("manager_inbox");

@@ -199,7 +199,6 @@ function me(project: string) {
     canDecide: false,
     canComment: false,
     canAsk: false,
-    canTasks: project === "etude",
     canCommentTask: false,
     canCreateTask: project === "etude",
     canCancel: false,
@@ -231,6 +230,15 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     projects: options.projects ?? structuredClone(FAKE_PROJECTS),
     sessions: fakeSessions(),
     tasks: fakeTasks(),
+    /** The person's settings of each project, as the node keeps them. */
+    settings: new Map<
+      string,
+      {
+        store: "home" | "project";
+        adapter: string;
+        adapters: Record<string, Record<string, unknown>>;
+      }
+    >(),
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
@@ -466,6 +474,41 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         return fail(404, "project_not_found", `No project ${id}.`);
       }
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
+      if (project[2] === "settings") {
+        const view = () => {
+          const tasks = state.settings.get(id) ?? { store: "home", adapter: "local", adapters: {} };
+          return {
+            ok: true,
+            settings: { tasks },
+            tasks_folder:
+              tasks.store === "home"
+                ? `~/.kodel/checkouts/${id}/tasks`
+                : `/work/${id}/.kodel/tasks`,
+            adapters: ["local"],
+          };
+        };
+        if (req.method === "GET") return json(200, view());
+        if (req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as {
+            tasks?: {
+              store?: "home" | "project";
+              adapter?: string;
+              adapters?: Record<string, Record<string, unknown>>;
+            };
+          };
+          const was = view().settings.tasks;
+          const prefix = body.tasks?.adapters?.local?.prefix;
+          if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
+            return fail(422, "settings_invalid", "tasks.adapters.local.prefix: not a prefix");
+          }
+          state.settings.set(id, {
+            store: body.tasks?.store ?? was.store,
+            adapter: body.tasks?.adapter ?? was.adapter,
+            adapters: { ...was.adapters, ...body.tasks?.adapters },
+          });
+          return json(200, view());
+        }
+      }
       if (project[2] === "workers" && req.method === "GET") {
         return json(200, { ok: true, workers: workerList(id) });
       }
@@ -632,7 +675,19 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (project[2] === "tasks") {
         const tasks = state.tasks.get(id);
         if (req.method === "GET") {
-          if (tasks === undefined) return json(200, { ok: true, tasks: { status: "off" } });
+          if (tasks === undefined) {
+            return json(200, {
+              ok: true,
+              tasks: {
+                status: "ready",
+                rows: [],
+                more: false,
+                problems: 0,
+                todo: [],
+                todoCut: false,
+              },
+            });
+          }
           return json(200, {
             ok: true,
             tasks: {
@@ -646,11 +701,12 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           });
         }
         if (req.method === "POST") {
-          if (tasks === undefined) return fail(409, "tasks_off", `Tasks are off in ${id}.`);
+          const list = tasks ?? [];
+          state.tasks.set(id, list);
           const body = (await readBody(req)) as { title?: string; body?: string } | undefined;
           if (!body?.title) return fail(400, "bad_request", "A task needs a title.");
-          const key = `T-${tasks.length + 1}`;
-          tasks.push({
+          const key = `T-${list.length + 1}`;
+          list.push({
             key,
             title: body.title,
             state: "todo",
