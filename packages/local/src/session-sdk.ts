@@ -401,8 +401,11 @@ export interface SdkServerOptions {
   welcome(): { seq: number; capabilities: SdkCapabilities };
   /** The feed after `from`, then the text the open streams have released (one delta each). */
   replay(from: number): SessionEvent[];
-  /** A person's message: queued while a turn runs. Returns the bytes taken. */
-  send(text: string): number;
+  /**
+   * A person's message: queued while a turn runs. `host`: the host's turn, taken only when the session is idle.
+   * Returns the bytes taken (0: not taken).
+   */
+  send(text: string, host?: boolean): number;
   interrupt(): void;
   /** A person's choice of model (`SET_MODEL`). */
   setModel?(model: string): void;
@@ -525,7 +528,7 @@ export class SdkServer {
           this.drop(client, { reason: "protocol", text: "the send cannot be read" });
           return;
         }
-        const bytes = this.options.send(message.text);
+        const bytes = this.options.send(message.text, message.host === true);
         if (client.state === "ready") client.stream.write(encodeSent(bytes));
         return;
       }
@@ -1007,7 +1010,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       return [...kept, ...open];
     },
-    send: (text) => {
+    send: (text, host) => {
+      if (host) {
+        // The host's turn (decision V13): only into an idle session, never queued behind a person's message
+        // nor steered into a turn that runs; the host asks again at its next look.
+        if (inTurn !== undefined || queue.length > 0 || !started || over) return 0;
+        beginTurn(text, "wake");
+        return Buffer.byteLength(text);
+      }
       if (inTurn === undefined && started && !over) beginTurn(text, "person");
       else if (
         inTurn !== undefined &&

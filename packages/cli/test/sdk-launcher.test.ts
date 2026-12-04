@@ -402,6 +402,84 @@ describe("fhxb which mode a resume takes", () => {
   });
 });
 
+/** The scripted adapter with a send that an idle session takes and a busy one refuses (the host's turn). */
+class TurnAdapter extends NamedAdapter {
+  readonly sent: { id: string; text: string; host?: boolean }[] = [];
+  busy = false;
+  async send(id: string, text: string, opts: { host?: boolean } = {}) {
+    if (opts.host === true && this.busy) return { bytes: 0 };
+    this.sent.push({ id, text, ...(opts.host === true ? { host: true } : {}) });
+    return { bytes: text.length };
+  }
+}
+
+describe("v13 the launcher starts an agent the host drives one step at a time", () => {
+  test("v13_an_agent_the_host_drives_has_no_watcher_and_says_so_in_its_record", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag", driver: "host" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(validateSpec(spec)).toBeUndefined();
+    expect(spec.sdk?.wake).toBeUndefined();
+    expect(spec.agent).toEqual({ engine: "claude", session: UUID, driver: "host" });
+    expect(spec.sdk?.prompt).toContain("Kodel drives this run one step at a time");
+    // Its server ends a turn at each completion.
+    const argv = spec.argv ?? [];
+    const config = argv[argv.indexOf("--mcp-config") + 1] ?? "";
+    expect(config).toContain("--host-drives");
+    const status = (await launcher.statuses([RUN])).get(RUN);
+    expect(status?.hostDriven).toBe(true);
+  });
+
+  test("v13_the_host_gives_its_agent_a_turn_only_when_it_is_idle", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const id = adapter.only().id;
+    adapter.busy = true;
+    expect(await launcher.turn?.(RUN, "step b")).toBe(false);
+    adapter.busy = false;
+    expect(await launcher.turn?.(RUN, "step b")).toBe(true);
+    expect(adapter.sent).toEqual([{ id, text: "step b", host: true }]);
+  });
+
+  test("v13_an_agent_that_drives_its_run_itself_is_never_given_a_turn", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
+    expect(adapter.specs[0]?.sdk?.wake).toBeDefined();
+    await expect(launcher.turn?.(RUN, "step b") ?? Promise.resolve()).rejects.toThrow(
+      "drives its run itself",
+    );
+    expect(adapter.sent).toEqual([]);
+  });
+
+  test("v13_a_terminal_agent_drives_its_run_itself_whatever_the_host_asks", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { worker: "terminal" }));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    expect(adapter.specs[0]?.agent?.driver).toBeUndefined();
+  });
+
+  test("v13_a_resume_of_an_agent_the_host_drove_stays_the_hosts_to_drive", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const first = adapter.only();
+    await launcher.stop(RUN);
+    expect(first.status.state).toBe("killed");
+    await launcher.resume(input);
+    const resumed = adapter.specs[1];
+    expect(resumed?.agent).toEqual({
+      engine: "claude",
+      session: UUID,
+      resumes: first.id,
+      driver: "host",
+    });
+    expect(resumed?.sdk?.wake).toBeUndefined();
+  });
+});
+
 /** The records of one sdk worker as the launcher reads them. */
 const sdkEntry = (over: Partial<SessionListEntry["status"]> = {}): SessionListEntry => ({
   id: "a_000000001_fake",

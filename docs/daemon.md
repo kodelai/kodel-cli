@@ -330,6 +330,36 @@ waits; `force` goes past a full executor. The node writes the load in its record
 from the node (the TUI) counts what the node's projects have at work. A start from the TUI with no node running counts
 its own project only.
 
+### The host drives a background run (decision V13)
+
+A run whose agent the node starts in the background is the host's to drive, one step at a time, so it goes on with
+your laptop closed and no client attached. Every agent of a run the node's executor starts or resumes (the serve
+cycle's, `manager_start_task`'s, the Start of the page and of the desktop app) is started for it, when the engine runs
+as `worker: sdk`; a terminal or print agent drives its run itself as before, and so does an agent the TUI starts with
+no node.
+
+- The agent's first turn tells it to do the step `pipeline_next_step` gives it, hand it in and end its turn. Its
+  server is started with `--host-drives` (`docs/mcp-roles.md`): `pipeline_complete_step` answers `next: {host_drives:
+  {hint}}` in place of the next step (or of a `running` answer), so the turn ends at every step. A check that sends
+  the same step back, a wait for you, a stop after the step and the end of the run are answered as always.
+- At every look (5 seconds) the node reads each open run whose live agent it drives without serving it (as
+  `manager_*` reads do) and, when a step is open for an agent and no worker of a fork holds it, gives the agent one
+  turn: ``Kodel run <run>: your next step is "<step>" (attempt <n>). Call pipeline_next_step …``. The holder takes
+  that turn only while no turn runs and no message of yours waits; else the node asks again at its next look. One
+  attempt of a step is given at most twice (the second turn says the step is still open); after that the agent is
+  left as it is, and the usual signs of a quiet agent (`docs/serve.md`) tell you.
+- Nothing is given while the run waits for you (a gate, a pause, a change of its pipeline) or for the engine. After
+  your decision the next look gives the next step: no watcher runs in the agent's holder (`kodel wait` is not
+  started), and nothing is resumed for an agent that is alive. A run stopped after its step keeps its agent, idle;
+  after `kodel resume` the node gives it the next step.
+- When the run is over the node ends the agent's session, as the serve cycle does for one it started.
+- The node does this in every registered project at every look, whether its serve is on or not. The session record
+  says which agent the host drives (`driver: "host"` in `agent.json`, `docs/session-formats.md`), so a node started
+  again picks the drive up where it was; it counts the turns it gave afresh.
+
+The node decides nothing about the run by driving it: it gives the step the engine says is open, the checks still
+decide whether a step is done, and gates, pauses and stops stay yours.
+
 ## Settings of a project
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are

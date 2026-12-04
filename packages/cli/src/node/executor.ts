@@ -34,6 +34,11 @@ export interface InProcessExecutorDeps {
   engines(): Promise<string[]>;
   /** The host's queue: a start through the executor takes its place there at once. */
   queue?: HostQueue;
+  /**
+   * The host drives the runs whose agents this executor starts, one step at a time (decision V13): every start and
+   * resume of a run's agent is made for it. The node's executor; absent for a start apart from a node (the TUI).
+   */
+  hostDrives?: boolean;
   now?: () => number;
 }
 
@@ -76,6 +81,9 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
       finish: (runId) => this.finish(project, runId),
       attachable: (runId) => this.attach(project, runId),
     };
+    if (launcher.turn !== undefined) {
+      facade.turn = (runId, text) => this.turn(project, { runId, text });
+    }
     if (launcher.startSession !== undefined) {
       facade.startSession = async (input) => {
         const started = await this.start({ kind: "session", project, input });
@@ -89,6 +97,11 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
       };
     }
     return facade;
+  }
+
+  /** What a start of a run's agent carries when the host drives it. */
+  private driven(): { driver?: "host" } {
+    return this.deps.hostDrives === true ? { driver: "host" } : {};
   }
 
   async capacity(): Promise<ExecutorCapacity> {
@@ -137,11 +150,11 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
     switch (spec.kind) {
       case "run": {
         const { kind: _kind, project: _project, ...input } = spec;
-        return launcher.start(input);
+        return launcher.start({ ...input, ...this.driven() });
       }
       case "resume": {
         const { kind: _kind, project: _project, ...input } = spec;
-        return launcher.resume(input);
+        return launcher.resume({ ...input, ...this.driven() });
       }
       case "session": {
         if (launcher.startSession === undefined) {
@@ -172,6 +185,16 @@ export class InProcessExecutor implements AgentExecutor<SessionInput, WorkerStat
   async finish(project: string, runId: string): Promise<void> {
     await this.launcherOf(project).finish(runId);
     this.emit({ kind: "finished", project, runId, at: this.now() });
+  }
+
+  async turn(project: string, target: { runId: string; text: string }): Promise<boolean> {
+    const launcher = this.launcherOf(project);
+    if (launcher.turn === undefined) throw new Error("this build cannot give an agent a turn");
+    const taken = await launcher.turn(target.runId, target.text);
+    if (taken) {
+      this.emit({ kind: "turn", project, runId: target.runId, at: this.now() });
+    }
+    return taken;
   }
 
   statuses(project: string, runIds: readonly string[]): Promise<Map<string, WorkerStatus>> {

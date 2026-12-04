@@ -172,6 +172,8 @@ export interface McpConfigInput {
    * Without it the server offers none: a `-p` worker's turn ends there.
    */
   waitCommand?: string;
+  /** The node drives the agent one step at a time (`--host-drives`, decision V13). */
+  hostDrives?: boolean;
 }
 
 /**
@@ -194,6 +196,7 @@ export function workerMcpConfig(input: McpConfigInput): string {
           "worker",
           "--no-decisions",
           ...wait,
+          ...(input.hostDrives === true ? ["--host-drives"] : []),
         ],
         ...(input.stateDir === undefined ? {} : { env: { KODEL_STATE_DIR: input.stateDir } }),
       },

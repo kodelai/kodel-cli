@@ -135,6 +135,8 @@ export const agentRecordSchema = z
     source: z.enum(["chosen", "observed"]).optional(),
     /** The session whose conversation this one continues. */
     resumes: z.string().regex(SESSION_ID_PATTERN).optional(),
+    /** The host drives the agent's run one step at a time (decision V13). */
+    driver: z.literal("host").optional(),
   })
   .strict();
 

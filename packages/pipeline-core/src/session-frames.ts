@@ -240,6 +240,8 @@ export interface ByeMessage {
 export interface SendMessage {
   text: string;
   submit?: boolean;
+  /** The host's turn to an sdk session it drives: begun only when the session is idle (`SENT` with 0 bytes when not). */
+  host?: boolean;
 }
 
 const json = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value));
@@ -310,10 +312,11 @@ export const parseBye = (payload: Uint8Array): ByeMessage | undefined => {
 export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submit } = value as Record<string, unknown>;
+  const { text, submit, host } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
   if (submit !== undefined && typeof submit !== "boolean") return undefined;
-  return { text, ...(submit !== undefined ? { submit } : {}) };
+  if (host !== undefined && host !== true) return undefined;
+  return { text, ...(submit !== undefined ? { submit } : {}), ...(host === true ? { host } : {}) };
 };
 
 export const parseSent = (payload: Uint8Array): { bytes: number } | undefined => {

@@ -47,6 +47,11 @@ export interface ProjectRuntime {
    * agents started by hand still hold places of the executor.
    */
   report?(): Promise<void>;
+  /**
+   * The host's drive of the project's background runs (decision V13): the agent of each run the host drives is given
+   * its next step when it is idle, whatever the switches of serve say. Never throws.
+   */
+  drive?(): Promise<void>;
 }
 
 export interface NodeProjectView {
@@ -496,6 +501,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           await look(slot);
           // A project no serve cycle reports for still has agents a person started: they hold places.
           if (slot.state !== "active") await slot.runtime?.report?.();
+          // The host drives its runs on every look, with no client attached and whether serve is on or not.
+          if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);
           setState(slot, "error", REASONS.cycle);

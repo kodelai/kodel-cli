@@ -3091,10 +3091,16 @@ describe("t47 one live worker a run", () => {
     await launcher.resume({ runId: RUN, workdir: WORKTREE, sessionId: UUID, decision: DECISION });
     await launcher.stop(RUN);
     expect(adapter.typed).toBe(0);
-    // Nothing in the launcher, the factory, the TUI's worker code or the daemon calls `send` at all.
+    // Nothing in the launcher, the factory, the TUI's worker code or the daemon calls `send` at all, but the
+    // host's turn to an sdk agent it drives (decision V13): never a terminal, never a person's message.
+    const launcherText = readFileSync(
+      join(import.meta.dir, "../src/worker-launcher-session.ts"),
+      "utf8",
+    );
+    const sends = launcherText.match(/\.send\??\.?\([^)]*\)/g) ?? [];
+    expect(sends).toEqual([".send(latest.id, text, { host: true })"]);
     const files = [
       "../src/worker-launcher.ts",
-      "../src/worker-launcher-session.ts",
       "../src/worker-factory.ts",
       "../src/serve-command.ts",
       "../src/tui/worker-start.ts",

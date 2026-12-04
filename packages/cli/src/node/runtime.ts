@@ -5,6 +5,7 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import {
+  createHostDriver,
   createManagerReads,
   createRunGatherer,
   createServeDaemon,
@@ -161,6 +162,20 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const queue = input.queue;
   /** One reader of the runs for the reports, so an ended run is read once. */
   let reports: ReturnType<typeof createRunGatherer> | undefined;
+  // The host's drive of the runs whose agents it gives one step at a time (decision V13).
+  const turn = launcher?.turn;
+  const driver =
+    launcher === undefined || turn === undefined
+      ? undefined
+      : createHostDriver({
+          host,
+          executor: {
+            statuses: (runIds) => launcher.statuses(runIds),
+            turn: (target) => turn(target.runId, target.text),
+            finish: (runId) => launcher.finish(runId),
+          },
+          log: input.log,
+        });
   // The project's limits at the host and its share of the executor's places, through the node's queue.
   const slots: ServeSlotsPort | undefined =
     queue === undefined
@@ -204,6 +219,9 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         wanted: 0,
         ...(limits.limits.max === undefined ? {} : { cap: limits.limits.max }),
       });
+    },
+    async drive() {
+      await driver?.drive();
     },
     async close(drainMs: number) {
       if (input.webs.get(entry.id) === project) input.webs.delete(entry.id);

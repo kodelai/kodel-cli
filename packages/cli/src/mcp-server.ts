@@ -29,6 +29,7 @@ import {
   taskInstructions,
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
+import { HOST_DRIVES_INSTRUCTION } from "@kodel-ai/pipeline-core/serve";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createAgentDecider } from "./agent-decisions";
@@ -165,6 +166,8 @@ export interface ServerOptions {
   cancel?: (input: CancelInput) => Promise<CancelResult>;
   /** How long a dialog may stay open, in milliseconds; the default is long enough to read the changes. */
   dialogTimeoutMs?: number;
+  /** The host drives this server's agent one step at a time (`kodel mcp --host-drives`, decision V13). */
+  hostDrives?: boolean;
 }
 
 /**
@@ -233,10 +236,12 @@ export function createServer(
     ...(role === undefined ? {} : { role }),
     served,
   });
-  const instructions =
+  const withTasks =
     taskTools.length > 0
       ? `${base}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
       : base;
+  const instructions =
+    options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
   const server = new McpServer({ name: "kodel", version }, { instructions });
   const service = new PipelineService(host, {
     engineVersion: version,
@@ -252,6 +257,7 @@ export function createServer(
       role: role ?? "all",
     },
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
+    ...(options.hostDrives === true ? { hostDrives: true } : {}),
   });
   registerPipelineTools(server, service, {
     taskLink,

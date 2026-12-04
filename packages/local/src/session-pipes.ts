@@ -477,6 +477,7 @@ export class PipesSessionAdapter implements SessionAdapter {
               ? { session: agent.session, source: "chosen" as const }
               : {}),
             ...(agent.resumes !== undefined ? { resumes: agent.resumes } : {}),
+            ...(agent.driver === "host" ? { driver: "host" as const } : {}),
           };
     const record: SessionRecord = {
       v: SESSION_FORMAT_VERSION,
@@ -914,7 +915,7 @@ export class PipesSessionAdapter implements SessionAdapter {
   async send(
     id: string,
     text: string,
-    opts: { submit?: boolean } = {},
+    opts: { submit?: boolean; host?: boolean } = {},
   ): Promise<{ bytes: number }> {
     const dir = sessionDirOf(this.place, id);
     const status = this.settle(id);
@@ -924,7 +925,15 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (typeof record !== "string" && record.mode === "pty") {
       return this.sendToTerminal(id, text, opts.submit !== false);
     }
-    if (typeof record !== "string" && record.mode === "sdk") return this.sendToSdk(id, text);
+    if (typeof record !== "string" && record.mode === "sdk") {
+      return this.sendToSdk(id, text, opts.host === true);
+    }
+    if (opts.host === true) {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} is not driven over its engine's protocol`,
+      );
+    }
     if (typeof record === "string" || !record.spec.input) {
       throw new SessionError("UNSUPPORTED", `session ${id} was not started with input`);
     }
@@ -981,11 +990,14 @@ export class PipesSessionAdapter implements SessionAdapter {
     );
   }
 
-  /** A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). */
-  private async sendToSdk(id: string, text: string): Promise<{ bytes: number }> {
+  /**
+   * A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). The host's
+   * turn (`host`) is taken only by an idle session: `SENT` with 0 bytes says it was not.
+   */
+  private async sendToSdk(id: string, text: string, host = false): Promise<{ bytes: number }> {
     let frame: Uint8Array;
     try {
-      frame = encodeSend({ text });
+      frame = encodeSend({ text, ...(host ? { host: true } : {}) });
     } catch {
       throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
     }

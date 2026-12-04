@@ -36,7 +36,7 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
-import { ENDED_BY_SIGNAL } from "@kodel-ai/pipeline-core/serve";
+import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
 import {
   AGENT_PROFILES,
@@ -195,6 +195,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(typeof agent.session === "string" ? { session: agent.session } : {}),
     ...(source === undefined ? {} : { source }),
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
+    ...(agent.driver === "host" ? { driver: "host" as const } : {}),
   };
 }
 
@@ -362,6 +363,9 @@ export function workerStatusOf(
     // Only a terminal is written to while idle; an sdk session's output is the events of its turns.
     ...(terminal && own.idleWrites ? { idleWrites: true as const } : {}),
     ...(!unknown && entry.status.group === "unread" ? { groupUnread: true as const } : {}),
+    ...(!unknown && entry.mode === "sdk" && entry.agent?.driver === "host"
+      ? { hostDriven: true as const }
+      : {}),
   };
 }
 
@@ -566,21 +570,28 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     worker?: SessionWorker;
     /** The finished session whose name this one takes (a continued conversation). */
     takeName?: string;
+    /** The host drives the run one step at a time (decision V13); taken by an sdk agent only. */
+    driver?: "host";
   }) => {
     const { profile: p, mechanism, settings, allowed, conversation } = input;
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const terminal = mechanism === "terminal";
     const sdk = mechanism === "sdk";
+    // Only an sdk agent takes turns from the host; a terminal or print agent drives its run itself.
+    const hostDrives = sdk && input.runId !== undefined && input.driver === "host";
     const command = terminal ? settings?.terminal?.command : undefined;
-    const { mcpConfig, denied } = partsOf(p, mechanism);
+    const { mcpConfig, denied } = hostDrives
+      ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, hostDrives: true }) }
+      : partsOf(p, mechanism);
+    const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
     const id: string | undefined =
       "resume" in conversation ? conversation.resume : conversation.sessionId;
     const permissions = settings?.permissions ?? "dontAsk";
     const model = sdk ? settings?.model : undefined;
     const argv = p.workerArgv({
       mechanism,
-      prompt: input.prompt,
+      prompt,
       mcpConfig,
       allowed,
       denied,
@@ -622,7 +633,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                 engine: p.name,
                 permissions,
                 ...(model === undefined ? {} : { model }),
-                prompt: input.prompt,
+                prompt,
                 ...(id === undefined
                   ? {}
                   : "resume" in conversation
@@ -633,8 +644,9 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
                   : {}),
-                // A session with no run watches nothing: no one is told of a decision.
-                ...(input.runId === undefined
+                // A session with no run watches nothing: no one is told of a decision. Nor does one the host
+                // drives: the host gives it every step, the one after a decision too.
+                ...(input.runId === undefined || hostDrives
                   ? {}
                   : {
                       wake: {
@@ -651,6 +663,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           engine: p.name,
           ...(id === undefined ? {} : { session: id }),
           ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
+          ...(hostDrives ? { driver: "host" as const } : {}),
         },
       },
       input.takeName === undefined ? undefined : { takeName: input.takeName },
@@ -682,6 +695,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
       ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
     });
   };
 
@@ -734,6 +748,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       conversation: { resume: latest.sessionId, resumes: latest.id },
       // the link survives a resume by a person's decision: the manager is woken by this run still
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      // A run the host drove stays the host's to drive.
+      ...(latest.hostDriven === true || input.driver === "host" ? { driver: "host" as const } : {}),
     });
   };
 
@@ -1017,6 +1033,19 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       if (failed.length > 0) {
         throw new Error(`could not stop ${failed.join("; ")}`);
       }
+    },
+    async turn(runId, text) {
+      // Read again, not from the cache: the turn goes to the record that is live now.
+      const latest = (await statuses([runId])).get(runId);
+      if (latest === undefined) throw new Error(`run ${runId} has no agent of kodel`);
+      if (latest.hostDriven !== true) {
+        throw new Error(`${latest.name} drives its run itself; the host gives it no turn`);
+      }
+      if (!isLive(latest)) return false;
+      if (deps.adapter.send === undefined)
+        throw new Error("this build cannot give an agent a turn");
+      const sent = await deps.adapter.send(latest.id, text, { host: true });
+      return sent.bytes > 0;
     },
     async attachable(runId) {
       const latest = (await statuses([runId])).get(runId);
