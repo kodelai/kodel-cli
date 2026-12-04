@@ -14,6 +14,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
+import { Picker } from "./picker";
 import { type InboxView, inboxLink, inboxText, isWaiting, type ProjectRuns } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
 
@@ -435,19 +436,19 @@ export function RunsTab(props: {
               <span class="bar-sub">
                 <span class={`live ${props.live ? "on" : ""}`} />
                 {many ? (
-                  <select
+                  <Picker
                     class="project-pick"
-                    aria-label="Project"
+                    label="Project"
                     value={props.current}
-                    onChange={(e) => props.onProject((e.target as HTMLSelectElement).value)}
-                  >
-                    {groups.map((g) => (
-                      <option key={g.project} value={g.project}>
-                        {g.project}
-                        {g.state === "error" || g.state === "missing" ? ` (${g.state})` : ""}
-                      </option>
-                    ))}
-                  </select>
+                    options={groups.map((g) => ({
+                      value: g.project,
+                      label:
+                        g.state === "error" || g.state === "missing"
+                          ? `${g.project} (${g.state})`
+                          : g.project,
+                    }))}
+                    onChange={props.onProject}
+                  />
                 ) : (
                   props.current
                 )}

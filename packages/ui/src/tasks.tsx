@@ -3,6 +3,7 @@
  * The Tasks tab and the card of one task: what the terminal's Tasks screen shows. A person can comment on
  * a task and make a new one; nothing else is written from here.
  */
+
 import {
   type ActionAnswer,
   type CardSlot,
@@ -17,6 +18,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { Fold, Modal, TextBox } from "./ui";
 
@@ -330,33 +332,25 @@ export function StartSheet(props: {
         <p class="muted small">Starting anyway goes past what is shown above, and nothing else.</p>
       ) : null}
       {pipelines.length > 1 ? (
-        <select
+        <Picker
           class="field"
-          aria-label="Pipeline"
+          label="Pipeline"
           value={pipeline}
-          onChange={(e) => setPipeline((e.target as HTMLSelectElement).value)}
-        >
-          {pipelines.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
+          options={pipelines.map((p) => ({ value: p, label: p }))}
+          onChange={setPipeline}
+        />
       ) : null}
       {engines.length > 1 ? (
-        <select
+        <Picker
           class="field"
-          aria-label="Engine"
+          label="Engine"
           value={engine}
-          onChange={(e) => setEngine((e.target as HTMLSelectElement).value)}
-        >
-          <option value="">Engine: as the project says</option>
-          {engines.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Engine: as the project says" },
+            ...engines.map((name) => ({ value: name, label: name })),
+          ]}
+          onChange={setEngine}
+        />
       ) : null}
       {ask.note ? <p class="muted small">{ask.note}</p> : null}
     </Modal>

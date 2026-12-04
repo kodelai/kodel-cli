@@ -5,8 +5,10 @@
  * the tasks: where they are kept and the adapter that keeps them.
  */
 import type { ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { draftOf, draftProblem, patchOf, type SettingsDraft, sameDraft } from "./settings-model";
 
@@ -85,109 +87,138 @@ export function ProjectSettingsScreen(props: { project: string }) {
 
   return (
     <div class="ws-view ws-set-place" id="ws-settings" data-project={project}>
-      <div class="ws-ap ws-set">
-        <div class="ws-ap-top">
-          <h1>Settings of {project}</h1>
-          <p class="ws-faint">Yours, kept by the node on its machine: not in the repository.</p>
-        </div>
-        {view === undefined || draft === undefined ? (
-          error === undefined ? (
-            <p class="ws-faint ws-ap-status">Reading the settings…</p>
+      {view === undefined || draft === undefined ? (
+        <div class="ws-set">
+          <SettingsHead project={project} />
+          {error === undefined ? (
+            <p class="ws-faint">Reading the settings…</p>
           ) : (
             <p class="ws-bad" id="ws-set-error">
               {error}
             </p>
-          )
-        ) : (
-          <form
-            class="ws-ap-form"
-            id="ws-set-tasks"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (changed && problem === undefined && !busy) void save();
-            }}
-          >
+          )}
+        </div>
+      ) : (
+        <form
+          class="ws-set"
+          id="ws-set-tasks"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (changed && problem === undefined && !busy) void save();
+          }}
+        >
+          <SettingsHead project={project}>
+            <span class="ws-faint" id="ws-set-saved">
+              {saved ? "Saved. The node reads them at its next look." : ""}
+            </span>
+            <button
+              type="submit"
+              class="ws-btn primary"
+              id="ws-set-save"
+              disabled={!changed || problem !== undefined || busy}
+            >
+              {busy ? "Saving…" : "Save"}
+            </button>
+          </SettingsHead>
+          {error !== undefined ? (
+            <p class="ws-bad" id="ws-set-error">
+              {error}
+            </p>
+          ) : null}
+          <section class="ws-set-sec">
             <h2 class="ws-set-h">Tasks</h2>
-            <fieldset class="ws-ap-field ws-set-stores">
-              <legend class="ws-ap-lbl">Where they are kept</legend>
-              {STORES.map((s) => (
-                <label key={s.value} class="ws-set-store">
-                  <input
-                    type="radio"
-                    name="store"
-                    value={s.value}
+            <Row
+              name="Where they are kept"
+              tip={STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
+            >
+              <fieldset class="ws-seg" aria-label="Where the tasks are kept">
+                {STORES.map((s) => (
+                  <button
+                    key={s.value}
+                    type="button"
                     data-store={s.value}
-                    checked={draft.store === s.value}
-                    onChange={() => change({ store: s.value })}
-                  />
-                  <span>
-                    <b>{s.title}</b>
-                    <span class="ws-faint"> {s.text}</span>
-                  </span>
-                </label>
-              ))}
-              <span class="ws-faint" id="ws-set-folder">
-                Now in <code>{view.tasks_folder}</code>.
+                    aria-pressed={draft.store === s.value}
+                    title={s.text}
+                    onClick={() => change({ store: s.value })}
+                  >
+                    {s.title}
+                  </button>
+                ))}
+              </fieldset>
+              <span class="ws-faint ws-set-note" id="ws-set-folder">
+                Now in <code>{view.tasks_folder}</code>
               </span>
               {storeMoved ? (
-                <span class="ws-faint" id="ws-set-moved">
+                <span class="ws-faint ws-set-note" id="ws-set-moved">
                   The tasks already kept in the other place are not moved.
                 </span>
               ) : null}
-            </fieldset>
-            <label class="ws-ap-field">
-              <span class="ws-ap-lbl">Adapter</span>
-              <select
+            </Row>
+            <Row
+              name="Adapter"
+              tip="The program that keeps the tasks: local keeps one file per task."
+            >
+              <Picker
                 id="ws-set-adapter"
-                class="ws-ap-input"
+                label="Adapter"
                 value={draft.adapter}
-                onChange={(e) => change({ adapter: (e.target as HTMLSelectElement).value })}
-              >
-                {[...new Set([...view.adapters, draft.adapter])].map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={[...new Set([...view.adapters, draft.adapter])].map((name) => ({
+                  value: name,
+                  label: name,
+                }))}
+                onChange={(adapter) => change({ adapter })}
+              />
+            </Row>
             {draft.adapter === "local" ? (
-              <label class="ws-ap-field">
-                <span class="ws-ap-lbl">Prefix of the keys</span>
+              <Row
+                name="Prefix of the keys"
+                tip={`New tasks get keys like ${draft.prefix || "TASK"}-7KQ2: 2 to 10 capital letters.`}
+              >
                 <input
                   id="ws-set-prefix"
-                  class="ws-ap-input"
+                  class="ws-ap-input ws-set-short"
                   placeholder="TASK"
+                  aria-label="Prefix of the keys"
                   value={draft.prefix}
                   {...PLAIN_TEXT}
                   onInput={(e) =>
                     change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
                   }
                 />
-                <span class="ws-faint">New tasks get keys like {draft.prefix || "TASK"}-7KQ2.</span>
-              </label>
+                {problem !== undefined ? <span class="ws-bad ws-set-note">{problem}</span> : null}
+              </Row>
             ) : null}
-            {problem !== undefined ? <p class="ws-bad">{problem}</p> : null}
-            {error !== undefined ? (
-              <p class="ws-bad" id="ws-set-error">
-                {error}
-              </p>
-            ) : null}
-            <div class="ws-ap-acts">
-              <span class="ws-faint" id="ws-set-saved">
-                {saved ? "Saved. The node reads them at its next look." : ""}
-              </span>
-              <button
-                type="submit"
-                class="ws-btn primary"
-                id="ws-set-save"
-                disabled={!changed || problem !== undefined || busy}
-              >
-                {busy ? "Saving…" : "Save"}
-              </button>
-            </div>
-          </form>
-        )}
+          </section>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function SettingsHead(props: { project: string; children?: ComponentChildren }) {
+  return (
+    <header class="ws-set-head">
+      <div>
+        <h1>Settings of {props.project}</h1>
+        <p class="ws-faint">Yours, kept by the node on its machine: not in the repository.</p>
       </div>
+      {props.children ? <div class="ws-set-acts">{props.children}</div> : null}
+    </header>
+  );
+}
+
+/** One setting: its name and a hint behind (i) on the left, its value on the right. */
+function Row(props: { name: string; tip: string; children: ComponentChildren }) {
+  return (
+    <div class="ws-srow">
+      <div class="ws-srow-name">
+        <span>{props.name}</span>
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover */}
+        <span class="ws-info" tabIndex={0} role="note" aria-label={props.tip} data-tip={props.tip}>
+          i
+        </span>
+      </div>
+      <div class="ws-srow-val">{props.children}</div>
     </div>
   );
 }

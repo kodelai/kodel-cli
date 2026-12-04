@@ -23,13 +23,13 @@ describe("the settings of a project", () => {
     await openSettings("etude");
     await expect($(".ws")).toHaveAttribute("data-route", "settings");
     await expect($("#ws-set-tasks")).toBeDisplayed();
-    await expect($('input[data-store="home"]')).toBeSelected();
+    await expect($('button[data-store="home"]')).toHaveAttribute("aria-pressed", "true");
     await expect($("#ws-set-folder")).toHaveText(expect.stringContaining("~/.kodel"));
     await expect($("#ws-set-save")).toBeDisabled();
   });
 
   it("saves a change and reads it back", async () => {
-    await $('input[data-store="project"]').click();
+    await $('button[data-store="project"]').click();
     await expect($("#ws-set-moved")).toBeDisplayed();
     await $("#ws-set-prefix").setValue("ETU");
     await $("#ws-set-save").click();
@@ -38,7 +38,7 @@ describe("the settings of a project", () => {
     // Read again from the node: leave and come back.
     await go("#/");
     await openSettings("etude");
-    await expect($('input[data-store="project"]')).toBeSelected();
+    await expect($('button[data-store="project"]')).toHaveAttribute("aria-pressed", "true");
     await expect($("#ws-set-prefix")).toHaveValue("ETU");
   });
 

@@ -59,13 +59,8 @@ describe("the home", () => {
   it("opens a session for a worker in the chosen project, with no task", async () => {
     await $("#ws-mode-worker").click();
     await expect($("#ws-new-send")).toBeDisabled();
-    // The driver's own select sends no event, so the page would not see the choice: pick as a person does.
-    await browser.execute(() => {
-      const select = document.querySelector("#ws-new-project") as HTMLSelectElement;
-      select.value = "etude";
-      select.dispatchEvent(new Event("input", { bubbles: true }));
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await $("#ws-new-project").click();
+    await $('#ws-new-project-list button[data-value="etude"]').click();
     await $("#ws-new-text").setValue("Why are the tests slow?");
     await $("#ws-new-send").click();
     // The session is the centre, with what was written as its first message, and no task was made.

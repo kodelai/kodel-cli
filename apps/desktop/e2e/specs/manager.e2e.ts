@@ -39,12 +39,9 @@ describe("a manager session", () => {
     await $("#ws-mode-manager").click();
     // The engines come from the node after the page has loaded.
     await $("#ws-new-engine").waitForExist();
-    await expect($("#ws-new-engine")).toHaveValue("claude");
-    await browser.execute(() => {
-      const select = document.querySelector("#ws-new-engine") as HTMLSelectElement;
-      select.value = "codex";
-      select.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await expect($("#ws-new-engine")).toHaveAttribute("data-value", "claude");
+    await $("#ws-new-engine").click();
+    await $('#ws-new-engine-list button[data-value="codex"]').click();
     await $("#ws-new-text").setValue("Which runs failed today?");
     await $("#ws-new-send").click();
     await expect($("#ws-manager-state")).toHaveAttribute("title", expect.stringContaining("codex"));
@@ -53,7 +50,7 @@ describe("a manager session", () => {
     await browser.execute(() => {
       location.hash = "#/";
     });
-    await expect($("#ws-new-engine")).toHaveValue("codex");
+    await expect($("#ws-new-engine")).toHaveAttribute("data-value", "codex");
     await browser.execute(() => localStorage.removeItem("kodel.manager.engine"));
   });
 

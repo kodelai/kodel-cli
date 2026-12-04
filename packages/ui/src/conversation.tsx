@@ -4,6 +4,7 @@
  * a person started by hand on a project (the Worker mode). The conversation is what the session's events make of it
  * (`chat-model.ts`, the same as a run's agent chat), and the input below. Nothing here decides for the agent.
  */
+
 import {
   type AgentView,
   ApiError,
@@ -17,6 +18,7 @@ import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-mod
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
+import { Picker } from "./picker";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 
 const MAX_TEXT = 16_000;
@@ -177,34 +179,31 @@ export function Conversation<V extends ConversationView>(props: {
         <h1>{titleOf(current, chat, props.fallback)}</h1>
         {props.extra?.(current)}
         {current?.capabilities.setModel && chat.models !== undefined && chat.models.length > 0 ? (
-          <select
+          <Picker
             class="ws-opt ws-model"
             id={`${pre}-model`}
-            aria-label="Model"
+            label="Model"
             title="The model of the next turns"
             value={picked ?? chat.model ?? ""}
+            placeholder="Model"
             disabled={busy}
-            onInput={(e) => {
-              const model = (e.target as HTMLSelectElement).value;
-              if (model === "") return;
+            options={[
+              ...chat.models.map((m) => ({
+                value: m.id,
+                label: m.label,
+                ...(m.description ? { note: m.description } : {}),
+              })),
+              ...[picked ?? chat.model]
+                .filter(
+                  (m): m is string => m !== undefined && !chat.models?.some((o) => o.id === m),
+                )
+                .map((m) => ({ value: m, label: m })),
+            ]}
+            onChange={(model) => {
               setPicked(model);
               void act(() => ops.setModel(model));
             }}
-          >
-            {(picked ?? chat.model) === undefined ? <option value="">Model</option> : null}
-            {chat.models.map((m) => (
-              <option key={m.id} value={m.id} title={m.description}>
-                {m.label}
-              </option>
-            ))}
-            {[picked ?? chat.model]
-              .filter((m): m is string => m !== undefined && !chat.models?.some((o) => o.id === m))
-              .map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-          </select>
+          />
         ) : null}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (

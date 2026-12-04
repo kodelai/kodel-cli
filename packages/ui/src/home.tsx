@@ -3,6 +3,7 @@
  * The home of the workspace: the board of the projects (`board-model.ts`) and, below it, the input of a new session.
  * A task card opens the task's window on the right; a run card opens the run in the centre.
  */
+
 import type {
   ManagerEngine,
   ManagerRef,
@@ -22,6 +23,7 @@ import {
 } from "./board-model";
 import { useClient } from "./context";
 import type { NodeData } from "./node-data";
+import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
@@ -358,50 +360,37 @@ function Composer(props: {
             ))}
           </fieldset>
           {worker && workerEngines.length > 0 ? (
-            <select
+            <Picker
               id="ws-new-worker-engine"
               class="ws-opt"
               value={workerEngine}
-              aria-label="Engine of the session"
+              label="Engine of the session"
               title="The engine is chosen when the session starts; the model can be changed later"
-              onInput={(e) => setWorkerEngine((e.target as HTMLSelectElement).value)}
-            >
-              {workerEngines.map((e) => (
-                <option key={e.name} value={e.name}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
+              options={workerEngines.map((e) => ({ value: e.name, label: e.name }))}
+              onChange={setWorkerEngine}
+            />
           ) : null}
           {!worker && engines !== undefined && engines.length > 1 ? (
-            <select
+            <Picker
               id="ws-new-engine"
               class="ws-opt"
               value={engine}
-              aria-label="Engine of the manager"
-              onInput={(e) => props.setEngine((e.target as HTMLSelectElement).value)}
-            >
-              {engines.map((e) => (
-                <option key={e.name} value={e.name}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
+              label="Engine of the manager"
+              options={engines.map((e) => ({ value: e.name, label: e.name }))}
+              onChange={props.setEngine}
+            />
           ) : null}
-          <select
+          <Picker
             id="ws-new-project"
             class="ws-opt"
             value={project}
-            aria-label="Project"
-            onInput={(e) => setProject((e.target as HTMLSelectElement).value)}
-          >
-            <option value="">{worker ? "Pick a project…" : "All projects"}</option>
-            {served.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.id}
-              </option>
-            ))}
-          </select>
+            label="Project"
+            options={[
+              { value: "", label: worker ? "Pick a project…" : "All projects" },
+              ...served.map((p) => ({ value: p.id, label: p.id })),
+            ]}
+            onChange={setProject}
+          />
         </div>
         <div class={`ws-cbox m-${mode}`}>
           {!worker && refs.length > 0 ? (

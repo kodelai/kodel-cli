@@ -2825,51 +2825,266 @@ body:has(.ws) {
 .ws-projmenu .ws-projadd:hover {
   color: var(--ws-ink);
 }
-/* The settings of a project: the add-project card, one section per group. */
+/* The settings of a project (settings.tsx): the whole centre, one compact row per setting. */
 .ws-set-place {
-  display: flex;
-  justify-content: center;
-  padding: 48px 24px;
   overflow: auto;
 }
-.ws-set-h {
-  margin: 0;
-  font-size: 14px;
+.ws-set {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 22px 28px 40px;
+}
+.ws-set-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-set-head h1 {
+  margin: 0 0 4px;
+  font-size: 17px;
   font-weight: 600;
 }
-.ws-set-stores {
+.ws-set-head p {
   margin: 0;
-  padding: 0;
-  border: 0;
-  gap: 8px;
+  font-size: 12.5px;
 }
-.ws-set-store {
+.ws-set-acts {
   display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 8px 10px;
-  border: 1px solid var(--ws-line);
-  border-radius: 9px;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.ws-set-acts .ws-btn {
+  padding: 6px 16px;
+  font-size: 13px;
+}
+.ws-set-sec {
+  display: grid;
+}
+.ws-set-h {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-muted);
+}
+.ws-srow {
+  display: grid;
+  grid-template-columns: minmax(160px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.ws-srow-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+.ws-srow-val {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+.ws-set-note {
+  font-size: 12px;
+}
+.ws-set-note code {
+  font-size: 11.5px;
+}
+.ws-set-short {
+  flex: none;
+  width: 140px;
+  padding: 5px 10px;
+}
+.ws-info {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--ws-faint);
+  border-radius: 50%;
+  color: var(--ws-faint);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-style: italic;
+  font-family: Georgia, serif;
+  cursor: help;
+}
+.ws-info:hover,
+.ws-info:focus-visible {
+  color: var(--ws-ink);
+  border-color: var(--ws-ink);
+  outline: none;
+}
+.ws-info:hover::after,
+.ws-info:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 20;
+  width: max-content;
+  max-width: 300px;
+  white-space: pre-line;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-line-2);
   background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+  color: var(--ws-ink);
+  font: 400 12px / 1.4 inherit;
+  font-family: inherit;
+  font-style: normal;
+}
+/* Two or three choices side by side, one of them on. */
+.ws-seg {
+  margin: 0;
+  min-width: 0;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+}
+.ws-seg button {
+  border: 0;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
   cursor: pointer;
 }
-/* Not the page's text input (the global `input` rule): a plain radio beside its text. */
-.ws-set-store input {
-  flex: none;
-  width: auto;
-  margin: 3px 0 0;
-  padding: 0;
-  border: 0;
-  accent-color: var(--ws-ink);
+.ws-seg button:hover {
+  color: var(--ws-ink);
 }
-.ws-set-store > span {
-  flex: 1;
+.ws-seg button[aria-pressed="true"] {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+
+/* The drop-down of the screens (picker.tsx). */
+.ws-picker {
+  position: relative;
+  display: inline-block;
   min-width: 0;
-  font-size: 13px;
-  line-height: 1.4;
 }
-.ws-set .ws-ap-acts {
+.ws-picker-btn {
+  display: inline-flex;
   align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 120px;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 8px;
+  background: var(--ws-bg, var(--band));
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-picker-btn:hover:not(:disabled),
+.ws-picker-btn[aria-expanded="true"] {
+  border-color: var(--ws-faint, var(--muted));
+}
+.ws-picker-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ws-picker-btn svg {
+  flex: none;
+  color: var(--ws-muted, var(--muted));
+}
+.ws-picker-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-picker-list {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  min-width: 100%;
+  width: max-content;
+  max-width: 360px;
+  max-height: 280px;
+  overflow: auto;
+  display: grid;
+  gap: 1px;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 10px;
+  background: var(--ws-bg, var(--band));
+  box-shadow: var(--ws-shadow, 0 8px 24px rgb(0 0 0 / 0.35));
+}
+.ws-picker-list.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.ws-picker-list button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-picker-list button.on {
+  background: var(--ws-sunk, var(--line));
+}
+.ws-picker-list button[aria-selected="true"] .ws-picker-lbl {
+  font-weight: 600;
+}
+.ws-picker-note {
+  font-size: 11.5px;
+  color: var(--ws-muted, var(--muted));
+  white-space: normal;
+}
+/* A picker in the place of a small select: as small as it was. */
+.ws-opt.ws-picker {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.ws-opt .ws-picker-btn {
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.field.ws-picker,
+.field.ws-picker .ws-picker-btn {
+  width: 100%;
+}
+.project-pick.ws-picker .ws-picker-btn {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
 }
 
 /* The model of a session, in its header (conversation.tsx). */
