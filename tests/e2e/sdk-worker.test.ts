@@ -152,7 +152,15 @@ function world(config: string, engine: "claude" | "codex" | "opencode" = "claude
     rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
   });
   const environment: Record<string, string | undefined> = {
-    PATH: `${engine === "codex" ? codex.bin : engine === "opencode" ? opencode.bin : bin}:${process.env.PATH ?? ""}`,
+    // The three engines found on the node's machine are these fakes, whatever the machine of the test has installed:
+    // the engine of the test first.
+    PATH: [
+      engine === "codex" ? codex.bin : engine === "opencode" ? opencode.bin : bin,
+      bin,
+      codex.bin,
+      opencode.bin,
+      process.env.PATH ?? "",
+    ].join(":"),
     HOME: state,
     KODEL_STATE_DIR: state,
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
