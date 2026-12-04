@@ -184,7 +184,7 @@ describe("ph1arch the archive of a project on a file node", () => {
     expect(await codeOf(importProjectArchive(bytes, { root: other, env: otherEnv }))).toBe(
       "ARCHIVE_INVALID",
     );
-    expect(await readdir(join(other, ".kodel"))).toEqual(["config.yaml", "pipelines"]);
+    expect((await readdir(join(other, ".kodel"))).sort()).toEqual(["config.yaml", "pipelines"]);
     // a tampered archive is refused before anything is looked at
     const tampered = new Uint8Array(bytes);
     const at = new TextDecoder().decode(bytes).indexOf("WID-1");
