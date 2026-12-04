@@ -101,7 +101,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
     },
     spec: async (input) => {
       // the person's choice in the manager: block; one value for the argv and for the sdk, so they agree
-      const model = (await deps.registry()).manager?.engines.claude?.model;
+      const model = input.model ?? (await deps.registry()).manager?.engines.claude?.model;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
         args: deps.self.args,

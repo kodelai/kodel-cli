@@ -46,6 +46,7 @@ import {
   type NativeLaunch,
   parseHello,
   parseSend,
+  parseSetModel,
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
@@ -130,6 +131,8 @@ export interface EngineReady {
   observed?: boolean;
   /** Only for showing (D-8). */
   engineVersion?: string;
+  /** The models a person may switch to (an engine that declares `setModel` and names them). */
+  models?: { id: string; label: string; description?: string }[];
 }
 
 export interface EngineSession {
@@ -152,6 +155,8 @@ export interface EngineSession {
    * engine is not ready.
    */
   nativeAttach?(): { argv: string[]; env: Record<string, string> } | undefined;
+  /** The model of the turns from the next one on (only where the adapter declares `setModel`). */
+  setModel?(model: string): void;
   /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
   end(): void;
 }
@@ -398,6 +403,8 @@ export interface SdkServerOptions {
   /** A person's message: queued while a turn runs. Returns the bytes taken. */
   send(text: string): number;
   interrupt(): void;
+  /** A person's choice of model (`SET_MODEL`). */
+  setModel?(model: string): void;
   /** How a person's own program of the engine joins the session (`NATIVE_ASK`), or why not. */
   native?(): NativeLaunch;
 }
@@ -524,6 +531,15 @@ export class SdkServer {
       case FRAME.INTERRUPT:
         this.options.interrupt();
         return;
+      case FRAME.SET_MODEL: {
+        const model = parseSetModel(frame.payload);
+        if (model === undefined) {
+          this.drop(client, { reason: "protocol", text: "the model cannot be read" });
+          return;
+        }
+        this.options.setModel?.(model);
+        return;
+      }
       case FRAME.NATIVE_ASK: {
         const launch = this.options.native?.() ?? {
           refused: "this session's engine takes no program of its own beside the holder",
@@ -1019,6 +1035,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         }
       }
     },
+    setModel: (model) => {
+      if (over || engine === undefined || !adapter.capabilities.setModel) return;
+      if (engine.setModel === undefined) return;
+      try {
+        engine.setModel(model);
+      } catch {
+        return; // the engine is going
+      }
+      out({ ...head(), type: "session.model", model: label(model) });
+    },
   });
 
   // ── the end
@@ -1348,6 +1374,15 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             ? { engineVersion: label(ready.engineVersion) }
             : {}),
           capabilities: adapter.capabilities,
+          ...(ready.models !== undefined && ready.models.length > 0
+            ? {
+                models: ready.models.slice(0, 64).map((m) => ({
+                  id: label(m.id),
+                  label: label(m.label),
+                  ...(m.description === undefined ? {} : { description: label(m.description) }),
+                })),
+              }
+            : {}),
         });
         started = true;
         if (sdk.prompt !== "")

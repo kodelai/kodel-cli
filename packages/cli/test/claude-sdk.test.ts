@@ -110,7 +110,7 @@ describe("fhxb the recorded streams of claude", () => {
     expect(CLAUDE_CAPABILITIES).toEqual({
       interrupt: true,
       steer: false,
-      setModel: false,
+      setModel: true,
       rewind: false,
       fork: false,
       compact: false,

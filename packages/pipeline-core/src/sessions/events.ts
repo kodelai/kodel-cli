@@ -100,6 +100,9 @@ const tokens = z
   })
   .strict();
 
+/** A model the engine offers to switch to: its id, how it is shown, and a line about it. */
+const modelChoice = z.object({ id: label, label: label, description: text.optional() }).strict();
+
 const usageWindow = z
   .object({
     name: label,
@@ -118,7 +121,11 @@ const shapes = {
     /** Only for showing: no decision is made from it (D-8). */
     engineVersion: label.optional(),
     capabilities: capabilitiesSchema,
+    /** The models a person may switch to (an engine that declares `setModel` and names them). */
+    models: z.array(modelChoice).max(64).optional(),
   },
+  /** The model of the next turns changed: a person chose it (`setModel`). */
+  "session.model": { model: label },
   "session.status": { status: z.enum(["working", "idle", "error"]) },
   "turn.started": { turn, origin: z.enum(["start", "person", "wake"]) },
   /** What a person sent, as the engine was given it (redacted and cut like every completed text); a steer has no turn of its own. */
@@ -371,4 +378,17 @@ export function eventText(event: SessionEvent): string | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * The model a session's feed says it ran with last: the latest `session.model` (a person's choice), else the model
+ * of its `session.started`. Nothing when neither names one (the engine's default).
+ */
+export function modelOfFeed(events: readonly SessionEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i] as SessionEvent;
+    if (event.type === "session.model") return event.model;
+    if (event.type === "session.started") return event.model;
+  }
+  return undefined;
 }

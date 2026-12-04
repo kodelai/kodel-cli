@@ -231,6 +231,7 @@ the daemon neither starts nor wakes it. There is no ceiling on how many a person
 | `GET /v1/projects/<project>/workers/<wid>` | `{"ok":true,"worker"}`; `404 not_found` for an unknown one and for a session of a run |
 | `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
 | `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
+| `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
 | `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
 
 `WorkerView` is the agent's view (`id` is the record, `name` is `kx-<wid>`) with `wid`, `task`, `title` (the first line of

@@ -813,7 +813,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       workdir: input.workdir,
       prompt: input.text,
       mechanism: "sdk",
-      settings: found.settings,
+      settings:
+        input.model === undefined ? found.settings : { ...found.settings, model: input.model },
       allowed,
       conversation: { resume: input.previous.conversation, resumes: input.previous.id },
       startedBy: input.startedBy ?? { by: "person", via: "web" },

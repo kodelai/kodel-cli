@@ -317,6 +317,9 @@ export function createNodeClient(options: NodeClientOptions) {
     managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
       call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
+    /** The model of the conversation from its next turn on; one that sleeps takes it when it is continued. */
+    managerModel: (id: string, model: string) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/model`, { model }),
     managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
     agentSession: (id: string) =>
@@ -351,6 +354,9 @@ export function createNodeClient(options: NodeClientOptions) {
       events(`${worker(wid, project)}/events${native ? "?native=1" : ""}`, handlers),
     workerSend: (wid: string, text: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/send`, { text }),
+    /** The model of the session from its next turn on; one that sleeps takes it when it is continued. */
+    workerModel: (wid: string, model: string, project?: string) =>
+      call<{ ok: true }>("POST", `${worker(wid, project)}/model`, { model }),
     workerInterrupt: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>

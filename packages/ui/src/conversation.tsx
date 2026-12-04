@@ -50,6 +50,8 @@ export interface ConversationOps<V extends ConversationView> {
   get(): Promise<V>;
   /** To a session that is over (asleep after a while without a turn), the node continues it in a new one. */
   send(text: string): Promise<unknown>;
+  /** The model from the next turn on; a session that sleeps takes it when it is continued. */
+  setModel(model: string): Promise<unknown>;
   interrupt(): Promise<unknown>;
 }
 
@@ -78,6 +80,8 @@ export function Conversation<V extends ConversationView>(props: {
   const [busy, setBusy] = useState(false);
   /** Counts the continuations: the stream of a session that was over ended, and a new one is opened. */
   const [round, setRound] = useState(0);
+  /** The model the person picked here, shown until the feed says the session took it. */
+  const [picked, setPicked] = useState<string | undefined>();
   const body = useRef<HTMLDivElement>(null);
   const pre = `ws-${kind}`;
 
@@ -119,6 +123,9 @@ export function Conversation<V extends ConversationView>(props: {
     });
     return () => stream.close();
   }, [id, round]);
+
+  // The feed said a model: it is the one shown from now on.
+  useEffect(() => setPicked(undefined), [chat.model]);
 
   useEffect(() => {
     const b = body.current;
@@ -169,6 +176,36 @@ export function Conversation<V extends ConversationView>(props: {
         />
         <h1>{titleOf(current, chat, props.fallback)}</h1>
         {props.extra?.(current)}
+        {current?.capabilities.setModel && chat.models !== undefined && chat.models.length > 0 ? (
+          <select
+            class="ws-opt ws-model"
+            id={`${pre}-model`}
+            aria-label="Model"
+            title="The model of the next turns"
+            value={picked ?? chat.model ?? ""}
+            disabled={busy}
+            onInput={(e) => {
+              const model = (e.target as HTMLSelectElement).value;
+              if (model === "") return;
+              setPicked(model);
+              void act(() => ops.setModel(model));
+            }}
+          >
+            {(picked ?? chat.model) === undefined ? <option value="">Model</option> : null}
+            {chat.models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {m.label}
+              </option>
+            ))}
+            {[picked ?? chat.model]
+              .filter((m): m is string => m !== undefined && !chat.models?.some((o) => o.id === m))
+              .map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+          </select>
+        ) : null}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (
           <button

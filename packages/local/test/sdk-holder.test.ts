@@ -24,6 +24,7 @@ import {
   encodeInterrupt,
   encodeSdkHello,
   encodeSend,
+  encodeSetModel,
   eventLine,
   FRAME,
   type Frame,
@@ -687,6 +688,44 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     }
     expect(world.tail()).toContain("[turn 3] ok");
     expect(client.bye?.reason).toBe("killed");
+  });
+
+  test("model_a_person_sets_reaches_the_engine_and_the_feed", async () => {
+    const world = start({
+      capabilities: { setModel: true },
+      models: [
+        { id: "sonnet", label: "Sonnet", description: "Efficient" },
+        { id: "opus", label: "Opus" },
+      ],
+    });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const started = ofType(world.feed(), "session.started")[0];
+    expect(started?.models).toEqual([
+      { id: "sonnet", label: "Sonnet", description: "Efficient" },
+      { id: "opus", label: "Opus" },
+    ]);
+    const client = world.connect();
+    client.write(encodeSetModel("opus"));
+    await eventually(() => ofType(world.feed(), "session.model").length === 1);
+    expect(ofType(world.feed(), "session.model")[0]?.model).toBe("opus");
+    expect(world.adapter.calls.filter((c) => c.kind === "model")).toEqual([
+      { kind: "model", model: "opus" },
+    ]);
+    world.signal();
+    await world.done;
+  });
+
+  test("model_is_not_set_on_an_engine_that_does_not_declare_it", async () => {
+    const world = start({});
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    client.write(encodeSetModel("opus"));
+    client.write(encodeSend({ text: "after" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    expect(ofType(world.feed(), "session.model")).toEqual([]);
+    expect(world.adapter.calls.some((c) => c.kind === "model")).toBe(false);
+    world.signal();
+    await world.done;
   });
 
   test("idle_session_ends_itself_after_its_idle_time_and_a_turn_puts_it_off", async () => {

@@ -11,6 +11,8 @@ import type { StartOptions } from "@kodel-ai/local";
 import {
   isTerminalState,
   MANAGER_NODE_RULES,
+  MODEL_NAME,
+  modelOfFeed,
   type SdkCapabilities,
   type SessionAdapter,
   SessionError,
@@ -36,6 +38,7 @@ export type ManagerErrorCode =
   | "not_found"
   | "not_running"
   | "cannot_resume"
+  | "not_supported"
   | "bad_request";
 
 export class ManagerError extends Error {
@@ -91,6 +94,8 @@ export interface ManagerEngineDef {
     /** A new conversation of the engine (the id this node chose), or the one to continue. */
     sessionId?: string;
     resume?: string;
+    /** The model a person chose for the conversation; the node's default (`manager:` block) when absent. */
+    model?: string;
   }): Promise<Pick<SessionSpec, "argv" | "env" | "sdk" | "agent">>;
 }
 
@@ -126,6 +131,11 @@ export interface ManagerService {
   get(id: string): Promise<ManagerViewData>;
   start(input: { text: string; refs?: ManagerRef[]; engine?: string }): Promise<ManagerViewData>;
   send(id: string, input: { text: string; refs?: ManagerRef[] }): Promise<void>;
+  /**
+   * The model of the conversation from its next turn on: told to its session when one runs, else kept for the session
+   * that continues it. `bad_request` for a name that is not a model's, `not_supported` for an engine that cannot.
+   */
+  setModel(id: string, model: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   /** The events of a conversation after a cursor: every session of the chain in order. */
@@ -150,6 +160,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   let enginesKnown: ManagerEngineChoice[] = [];
   const reasons = new Map<string, string>();
   const titles = new Map<string, string>();
+  /** The model a person chose for a conversation while none of its sessions ran, by its first session's id. */
+  const chosenModels = new Map<string, string>();
 
   const refreshEngines = async (): Promise<ManagerEngineChoice[]> => {
     if (now() - enginesAt < ENGINES_CACHE_MS && enginesAt !== 0) return enginesKnown;
@@ -334,12 +346,25 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     previous?: SessionListEntry;
   }): Promise<StartResult> => {
     const sessionId = input.resume === undefined ? deps.uuid() : undefined;
+    // A continued conversation keeps its model: the one a person chose while it slept, else the one it ran with last.
+    let model: string | undefined;
+    let first: string | undefined;
+    if (input.previous !== undefined) {
+      const chain = await chainOf(input.previous.id);
+      first = chain[0]?.id;
+      model = first === undefined ? undefined : chosenModels.get(first);
+      for (let i = chain.length - 1; model === undefined && i >= 0; i--) {
+        model = modelOfFeed(await feedOf((chain[i] as SessionListEntry).id));
+      }
+    }
     const built = await input.engine.spec({
       prompt: promptOf(input.text, input.recap),
       personText: input.text,
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
+      ...(model === undefined ? {} : { model }),
     });
+    if (first !== undefined) chosenModels.delete(first);
     const spec: Omit<SessionSpec, "name"> = {
       ...built,
       cwd: deps.home,
@@ -560,6 +585,32 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       const text = `${input.text}${await refLines(input.refs)}`;
       await chainOf(id);
       await resume(id, text);
+    },
+
+    async setModel(id, model) {
+      if (!MODEL_NAME.test(model))
+        throw new ManagerError("bad_request", "that is not the name of a model");
+      const chain = await chainOf(id);
+      const head = chain[chain.length - 1] as SessionListEntry;
+      const first = (chain[0] as SessionListEntry).id;
+      if (head.status.state === "running" && sessions.setModel !== undefined) {
+        const feed = await feedOf(head.id);
+        const started = feed.find((e) => e.type === "session.started");
+        if (started?.type === "session.started" && !started.capabilities.setModel) {
+          throw new ManagerError(
+            "not_supported",
+            `${head.agent?.engine ?? "this engine"} cannot change its model`,
+          );
+        }
+        try {
+          await sessions.setModel(head.id, model);
+          return;
+        } catch (error) {
+          if (!(error instanceof SessionError)) throw error;
+          // gone since the list was read: kept for the session that continues it
+        }
+      }
+      chosenModels.set(first, model);
     },
 
     async interrupt(id) {

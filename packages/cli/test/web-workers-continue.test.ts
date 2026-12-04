@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import { type SessionEvent, sdkCapabilities } from "@kodel-ai/pipeline-core";
 import { workerSessions } from "../src/web/workers";
 import type { ContinueSessionInput } from "../src/worker-launcher";
 import { fake, sessionId } from "./web-workers-support";
@@ -125,5 +125,55 @@ describe("how long an idle session keeps its process", () => {
     expect(spec(59_999)).toContain("idle_stop_ms");
     expect(spec(1.5e6 + 0.5)).toContain("idle_stop_ms");
     expect(spec("15m")).toContain("idle_stop_ms");
+  });
+});
+
+describe("the model of a session by hand", () => {
+  test("model_of_a_live_session_goes_to_its_holder", async () => {
+    const f = fake();
+    const set: [string, string][] = [];
+    f.deps.adapter.setModel = async (id, model) => void set.push([id, model]);
+    f.add({ id: sessionId(1), name: NAME, worker: WORKER });
+    const sessions = workerSessions(f.deps);
+    // an engine that declares no setModel is refused
+    expect(await sessions.setModel(WID, "opus")).toMatchObject({
+      ok: false,
+      code: "not_supported",
+    });
+    f.feed = [{ ...f.feed[0], capabilities: sdkCapabilities({ setModel: true }) } as SessionEvent];
+    expect(await sessions.setModel(WID, "opus")).toEqual({ ok: true });
+    expect(set).toEqual([[sessionId(1), "opus"]]);
+    expect(await sessions.setModel(WID, "not a model")).toMatchObject({
+      ok: false,
+      code: "not_supported",
+    });
+  });
+
+  test("model_chosen_while_asleep_is_the_one_the_session_continues_with", async () => {
+    const { continued, sessions } = asleepWorker();
+    expect(await sessions.setModel(WID, "sonnet")).toEqual({ ok: true });
+    await sessions.send(WID, "go on");
+    expect(continued[0]?.model).toBe("sonnet");
+  });
+
+  test("model_a_session_ran_with_last_is_kept_when_it_continues", async () => {
+    const { f, continued, sessions } = asleepWorker();
+    const feed = [
+      {
+        v: 1,
+        seq: 1,
+        ts: 1,
+        type: "session.started",
+        engine: "claude",
+        nativeId: "n",
+        permissions: "dontAsk",
+        model: "opus",
+        capabilities: {},
+      },
+      { v: 1, seq: 2, ts: 2, type: "session.model", model: "haiku" },
+    ] as never as SessionEvent[];
+    f.deps.adapter.feed = async () => feed;
+    await sessions.send(WID, "go on");
+    expect(continued[0]?.model).toBe("haiku");
   });
 });

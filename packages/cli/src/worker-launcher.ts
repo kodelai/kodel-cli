@@ -198,6 +198,8 @@ export interface ContinueSessionInput {
   worker: SessionWorker;
   parent?: string;
   startedBy?: Started;
+  /** The model to continue with (the one it ran with last, or a person's choice); the config's when absent. */
+  model?: string;
 }
 
 export interface ResumeInput {

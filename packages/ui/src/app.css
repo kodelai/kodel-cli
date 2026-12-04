@@ -2806,3 +2806,8 @@ body:has(.ws) {
 .ws-projmenu .ws-projadd:hover {
   color: var(--ws-ink);
 }
+
+/* The model of a session, in its header (conversation.tsx). */
+.ws-model {
+  max-width: 180px;
+}

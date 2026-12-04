@@ -26,6 +26,8 @@ export const FRAME = {
   INTERRUPT: 0x05,
   /** sdk: how a person's own program of the engine joins the session (an engine whose `nativeAttach` is live). */
   NATIVE_ASK: 0x06,
+  /** sdk: the model of the next turns (an engine whose `setModel` is declared). */
+  SET_MODEL: 0x07,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -46,6 +48,7 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.SEND,
   FRAME.INTERRUPT,
   FRAME.NATIVE_ASK,
+  FRAME.SET_MODEL,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
@@ -374,6 +377,19 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
 };
 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
+
+/** What a model is named by: an engine's own id or alias (`sonnet`, `claude-opus-5-5`, `openai/gpt-5`), never more. */
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,127}$/;
+
+export const encodeSetModel = (model: string): Uint8Array =>
+  encodeFrame(FRAME.SET_MODEL, json({ model }));
+
+/** The model a `SET_MODEL` names, or `undefined` for a payload that does not name one. */
+export const parseSetModel = (payload: Uint8Array): string | undefined => {
+  const value = parse(payload);
+  const model = (value as { model?: unknown } | null | undefined)?.model;
+  return typeof model === "string" && MODEL_NAME.test(model) ? model : undefined;
+};
 
 /**
  * How a person's own program of the engine joins a live session beside the holder (`kodel agent attach` on an engine

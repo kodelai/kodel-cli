@@ -91,7 +91,14 @@ export type ClaudeItem =
   /** claude asks the host something (`can_use_tool`, a dialog, a hook) and waits for a `control_response`. */
   | { kind: "request"; requestId: string; subtype: string; toolName?: string; input?: unknown }
   /** The answer to a control request of the host (`initialize`, `interrupt`). */
-  | { kind: "response"; requestId?: string; ok: boolean; version?: string }
+  | {
+      kind: "response";
+      requestId?: string;
+      ok: boolean;
+      version?: string;
+      /** The models `initialize` names (`value`, `displayName`, `description`), at most 64. */
+      models?: { id: string; label: string; description?: string }[];
+    }
   | { kind: "quiet" }
   | { kind: "unknown"; why: string };
 
@@ -284,6 +291,7 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
         ...(typeof inner?.claude_code_version === "string"
           ? { version: inner.claude_code_version }
           : {}),
+        ...(Array.isArray(inner?.models) ? { models: claudeModelsOf(inner.models) } : {}),
       };
     }
     case "keep_alive":
@@ -439,6 +447,27 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
     }
     // Everything else a print worker writes is nothing the card shows.
     cannotShow();
+  }
+  return out;
+}
+
+/** The models of claude's answer to `initialize`: each with a string `value`; its name and its line when it has them. */
+export function claudeModelsOf(
+  raw: unknown[],
+): { id: string; label: string; description?: string }[] {
+  const out: { id: string; label: string; description?: string }[] = [];
+  for (const item of raw.slice(0, 64)) {
+    if (!isObject(item) || typeof item.value !== "string" || item.value === "") continue;
+    out.push({
+      id: item.value,
+      label:
+        typeof item.displayName === "string" && item.displayName !== ""
+          ? item.displayName
+          : item.value,
+      ...(typeof item.description === "string" && item.description !== ""
+        ? { description: item.description }
+        : {}),
+    });
   }
   return out;
 }

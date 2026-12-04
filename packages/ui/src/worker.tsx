@@ -22,6 +22,7 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
         // A session that was over is continued in a new one: the list learns its state again.
         data.refreshWorkers(project);
       },
+      setModel: (model) => api.workerModel(wid, model, project),
       interrupt: () => api.workerInterrupt(wid, project),
     }),
     [api, project, wid],

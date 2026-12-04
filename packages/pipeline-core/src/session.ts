@@ -684,6 +684,11 @@ export interface SessionAdapter {
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */
   interrupt?(id: string): Promise<void>;
   /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setModel`: the model of the turns from the
+   * next one on (`MODEL_NAME`). The holder says it in the feed (`session.model`).
+   */
+  setModel?(id: string, model: string): Promise<void>;
+  /**
    * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
    * feed kept, then the text an open stream has released so far, then each new event as it comes).
    */

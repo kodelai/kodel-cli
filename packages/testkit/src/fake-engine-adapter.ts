@@ -64,6 +64,8 @@ export interface FakeEngineScript {
   readyMs?: number;
   engineVersion?: string;
   capabilities?: Partial<SdkCapabilities>;
+  /** The models it offers (with `capabilities.setModel`). */
+  models?: { id: string; label: string; description?: string }[];
   /** One per turn, in order. */
   turns?: FakeEngineTurn[];
   /** Every turn past `turns`; by default a call of kodel and a short message. */
@@ -82,6 +84,7 @@ export type FakeEngineCall =
   | { kind: "send"; text: string }
   | { kind: "steer"; text: string; taken: boolean }
   | { kind: "interrupt" }
+  | { kind: "model"; model: string }
   | { kind: "end" };
 
 const DEFAULT_TURN: FakeEngineTurn = {
@@ -265,6 +268,7 @@ export class FakeEngineAdapter implements EngineAdapter {
         nativeId,
         ...(script.observed ? { observed: true } : {}),
         ...(script.engineVersion !== undefined ? { engineVersion: script.engineVersion } : {}),
+        ...(script.models !== undefined ? { models: script.models } : {}),
       };
     })();
 
@@ -289,6 +293,7 @@ export class FakeEngineAdapter implements EngineAdapter {
         interrupted = true;
         abort?.();
       },
+      setModel: (model: string) => record({ kind: "model", model }),
       end: () => {
         record({ kind: "end" });
         if (!gone) child.kill("SIGTERM");

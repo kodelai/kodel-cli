@@ -23,6 +23,8 @@ import {
 } from "@kodel-ai/local";
 import type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
+  MODEL_NAME,
+  modelOfFeed,
   type SessionAdapter,
   type SessionEvent,
   type SessionListEntry,
@@ -111,6 +113,11 @@ export interface WorkerSessions {
   ) => Promise<(Awaited<ReturnType<WebAgent["agentEvents"]>> & { agent: WorkerView }) | undefined>;
   interrupt(wid: string): Promise<WorkerAct>;
   send(wid: string, text: string): Promise<WorkerAct>;
+  /** The model from the next turn on; a session that is over takes it when it is continued. */
+  setModel(
+    wid: string,
+    model: string,
+  ): Promise<WorkerAct | { ok: false; code: "not_supported"; reason: string }>;
   /** A person's stop; `via` says the path (the page by default, `manager` for a manager's). */
   stop(wid: string, via?: StopVia): Promise<WorkerAct>;
 }
@@ -124,7 +131,7 @@ export interface WorkerWorkdir {
 }
 
 export interface WorkerSessionsDeps {
-  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop" | "feed">;
+  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop" | "feed" | "setModel">;
   /** The launcher's start of a session with no run. */
   startSession(input: StartSessionInput): Promise<{ id: string; name: string }>;
   /** The launcher's continuation of one that is over; absent: a message to it is refused. */
@@ -181,6 +188,8 @@ const isLive = (entry: SessionListEntry): boolean =>
 
 export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   const newWid = deps.newWid ?? newWorkerId;
+  /** The model a person chose for a session while it did not run, by `wid`: the session that continues it takes it. */
+  const chosenModels = new Map<string, string>();
 
   /** The sessions started by hand: a name of ours, a `worker` record, an sdk session, a record that can be read. */
   const ours = (entry: SessionListEntry): entry is SessionListEntry & { worker: SessionWorker } =>
@@ -562,6 +571,11 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           reason: `${entry.name} is ${stateLabel(entry)}: its folder is not known`,
         };
       }
+      // The model it ran with last, or the one a person chose while it slept.
+      let model = chosenModels.get(wid);
+      if (model === undefined && deps.adapter.feed !== undefined) {
+        model = modelOfFeed(await deps.adapter.feed(entry.id, 0).catch(() => []));
+      }
       try {
         await deps.continueSession({
           wid,
@@ -570,7 +584,9 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           previous: { id: entry.id, conversation, engine },
           worker: entry.worker,
           ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+          ...(model === undefined ? {} : { model }),
         });
+        chosenModels.delete(wid);
       } catch (error) {
         return {
           ok: false,
@@ -578,6 +594,39 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           reason: `${entry.name} could not be continued: ${plain(deps.redact(messageOf(error)))}`,
         };
       }
+      return { ok: true };
+    },
+
+    async setModel(wid, model) {
+      const entry = await find(wid);
+      if (entry === undefined) return missing(wid);
+      if (!MODEL_NAME.test(model)) {
+        return { ok: false, code: "not_supported", reason: "that is not the name of a model" };
+      }
+      if (isLive(entry) && deps.adapter.setModel !== undefined) {
+        const events =
+          deps.adapter.feed === undefined
+            ? []
+            : await deps.adapter.feed(entry.id, 0).catch(() => []);
+        const started = events.find((e) => e.type === "session.started");
+        if (started?.type === "session.started" && !started.capabilities.setModel) {
+          return {
+            ok: false,
+            code: "not_supported",
+            reason: `${entry.agent?.engine ?? "this engine"} cannot change its model`,
+          };
+        }
+        try {
+          await deps.adapter.setModel(entry.id, model);
+          return { ok: true };
+        } catch (error) {
+          const code = (error as { code?: string }).code;
+          if (code !== "NOT_RUNNING" && code !== "NOT_FOUND" && code !== "NOT_ATTACHABLE")
+            throw error;
+          // gone since the list was read: kept for the session that continues it
+        }
+      }
+      chosenModels.set(wid, model);
       return { ok: true };
     },
 

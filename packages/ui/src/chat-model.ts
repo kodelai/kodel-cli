@@ -46,6 +46,10 @@ export interface ChatState {
   live?: { turn: number; text: string };
   working: boolean;
   limits?: { name: string; used: number }[];
+  /** The models the engine offers to switch to, as its latest session said them. */
+  models?: { id: string; label: string; description?: string }[];
+  /** The model of the next turns: a person's choice, else the one the session started with. */
+  model?: string;
 }
 
 export const EMPTY_CHAT: ChatState = { lines: [], working: false };
@@ -67,6 +71,14 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
   });
   const key = String(e.seq);
   switch (e.type) {
+    case "session.started":
+      return {
+        ...state,
+        ...(e.models === undefined ? {} : { models: e.models }),
+        ...(e.model === undefined ? {} : { model: e.model }),
+      };
+    case "session.model":
+      return { ...state, model: e.model };
     case "session.status":
       return { ...state, working: e.status === "working" };
     case "turn.started":

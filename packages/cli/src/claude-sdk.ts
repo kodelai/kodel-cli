@@ -39,6 +39,8 @@ export const CLAUDE_ENGINE = "claude";
 export const CLAUDE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   usageLimits: true,
+  // `set_model`, a control request of the protocol: the model of the turns from the next one on.
+  setModel: true,
   nativeAttach: "sequential",
 });
 
@@ -102,6 +104,16 @@ export const claudeControlRequest = (
   type: "control_request",
   request_id: requestId,
   request: { subtype },
+});
+
+/** The control request that sets the model of the next turns. */
+export const claudeSetModelRequest = (
+  requestId: string,
+  model: string,
+): Record<string, unknown> => ({
+  type: "control_request",
+  request_id: requestId,
+  request: { subtype: "set_model", model },
 });
 
 /** The answer to a question of claude's: a refusal. */
@@ -355,7 +367,9 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // A pipe that closes under a write is claude going: its exit says so.
     stdin.on("error", () => {});
 
-    let settle: ((version?: string) => void) | undefined;
+    let settle:
+      | ((version?: string, models?: { id: string; label: string; description?: string }[]) => void)
+      | undefined;
     let fail: ((error: Error) => void) | undefined;
     const initializeId = `kodel-${++requests}`;
     const reader = new ClaudeStreamReader(
@@ -368,7 +382,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
         unknown: (why) => listener.unknown(why),
         respond: write,
         answered: (item) => {
-          if (item.requestId === initializeId) settle?.(item.version);
+          if (item.requestId === initializeId) settle?.(item.version, item.models);
         },
       },
       { resumed: request.resume !== undefined },
@@ -400,13 +414,14 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // The SDK's first request: claude answers it with its version. One that does not answer is let go.
     const ready = new Promise<EngineReady>((resolve, reject) => {
       const timer = setTimeout(() => settle?.(), this.options.initializeMs ?? CLAUDE_INITIALIZE_MS);
-      settle = (version) => {
+      settle = (version, models) => {
         settle = undefined;
         fail = undefined;
         clearTimeout(timer);
         resolve({
           nativeId: conversation,
           ...(version === undefined ? {} : { engineVersion: version }),
+          ...(models === undefined || models.length === 0 ? {} : { models }),
         });
       };
       fail = (error) => {
@@ -426,6 +441,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
         reader.interrupting();
         write(claudeControlRequest(`kodel-${++requests}`, "interrupt"));
       },
+      setModel: (model) => write(claudeSetModelRequest(`kodel-${++requests}`, model)),
       end: () => {
         if (!stdin.destroyed && !stdin.writableEnded) stdin.end();
       },

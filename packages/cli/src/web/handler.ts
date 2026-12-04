@@ -24,6 +24,7 @@ import {
   type DecidedVia,
   type ForcedWarning,
   KodelError,
+  MODEL_NAME,
   redactText,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
@@ -328,6 +329,7 @@ const startWorkerBody = z.object({
 });
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
+const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 
 const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
@@ -1019,6 +1021,16 @@ function projectRoutes(
         );
         return json(200, { ok: true });
       }
+      case "POST /v1/projects/{id}/workers/{wid}/model": {
+        if (!api.workers) return fail(403, "read_only", "The model cannot be changed here.");
+        const body = parse(modelBody, request.body);
+        if (!body) return fail(400, "bad_request", "That is not the name of a model.");
+        const done = await api.workers.setModel(wid, body.model);
+        if (!done.ok)
+          return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
+        audit(`device ${device.id} set the model of the session ${wid}`);
+        return json(200, { ok: true });
+      }
       case "POST /v1/projects/{id}/workers/{wid}/interrupt": {
         if (!api.workers) return fail(403, "read_only", "The session cannot be interrupted here.");
         const done = await api.workers.interrupt(wid);
@@ -1378,6 +1390,13 @@ export function createHandler(options: HandlerOptions): Handler {
           options.audit(
             `device ${device.id} sent a message to the manager ${id} (${body.text.length} characters)`,
           );
+          return json(200, { ok: true });
+        }
+        case "POST /v1/managers/{manager}/model": {
+          const body = parse(modelBody, request.body);
+          if (!body) return fail(400, "bad_request", "That is not the name of a model.");
+          await service.setModel(id, body.model);
+          options.audit(`device ${device.id} set the model of the manager ${id}`);
           return json(200, { ok: true });
         }
         case "POST /v1/managers/{manager}/interrupt":

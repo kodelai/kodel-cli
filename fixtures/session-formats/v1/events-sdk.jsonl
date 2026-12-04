@@ -15,3 +15,4 @@
 {"v":1,"seq":15,"ts":1700000000000,"type":"tool.completed","turn":2,"tool":"tool_2_0","ok":true,"summary":"plan.md"}
 {"v":1,"seq":16,"ts":1700000000000,"type":"error","message":"the engine went away"}
 {"v":1,"seq":17,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}
+{"v":1,"seq":18,"ts":1700000000000,"type":"session.model","model":"sonnet"}
