@@ -13,7 +13,7 @@ import type {
   ServeRecordHandle,
 } from "@kodel-ai/local";
 import { NodeRecordRefused, ServeRecordRefused } from "@kodel-ai/local";
-import { redactText } from "@kodel-ai/pipeline-core";
+import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
 import type { NODE_PROJECT_STATES, NodeRecord, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 
@@ -35,6 +35,11 @@ export interface ProjectRuntime {
   serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined): ServeDaemon;
   /** Takes no new call; waits for the calls and the engine work in hand, at most `drainMs`. */
   close(drainMs: number): Promise<void>;
+  /**
+   * Tells the host's queue what the project has at work when no serve cycle does (its serve is off or idle): its
+   * agents started by hand still hold places of the executor.
+   */
+  report?(): Promise<void>;
 }
 
 export interface NodeProjectView {
@@ -69,6 +74,8 @@ export interface NodeDaemonDeps {
   record: NodeRecordHandle;
   /** A fingerprint of the kodel build on disk; a change stops the node with 75. */
   buildStamp?: () => Promise<string | undefined>;
+  /** The host's queue of the node's executor: its load goes into the node record, a project taken away frees its places. */
+  queue?: HostQueue;
   /** One line of the node's log (already free of secrets: it carries fixed words and ids). */
   log(line: string): void;
   /** One line of the audit, beside the log: what the person must be able to find later. */
@@ -232,6 +239,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
    * the serve record is let go after it.
    */
   const drop = (slot: Slot) => {
+    deps.queue?.forget(slot.entry.id);
     slot.cycle?.controller.abort();
     const cycle = slot.cycle?.done ?? Promise.resolve();
     retire(slot);
@@ -387,9 +395,11 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   };
 
   const writeRecord = async () => {
+    const load = deps.queue?.load();
     const projects: NodeRecord["projects"] = order.flatMap((id) => {
       const slot = slots.get(id);
       if (slot === undefined) return [];
+      const working = load?.projects[id];
       return [
         {
           id,
@@ -401,11 +411,18 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           ...(slot.servingSince === undefined || slot.state !== "active"
             ? {}
             : { serving_since: slot.servingSince }),
+          ...(working === undefined ? {} : { working }),
         },
       ];
     });
     const written = await deps.record
-      .write({ cycle_at: deps.now(), projects })
+      .write({
+        cycle_at: deps.now(),
+        projects,
+        ...(load === undefined
+          ? {}
+          : { agents: { max_agents: load.max_agents, working: load.working } }),
+      })
       .catch((error: unknown) => ({ ok: false as const, error }));
     if (written.ok) {
       recordProblem = undefined;
@@ -421,6 +438,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   };
 
   const tick = async () => {
+    // Reports older than a few looks no longer hold places: a project whose cycle stopped frees them.
+    deps.queue?.look();
     let entries: RegistryEntry[] | undefined;
     try {
       entries = await deps.readRegistry();
@@ -455,6 +474,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         }
       }
       order = entries.map((e) => e.id);
+      // The projects whose cycles share the executor's places out: each reports before any gets one.
+      deps.queue?.expect(entries.filter((e) => e.serve).map((e) => e.id));
     }
     await Promise.all(
       order.map(async (id) => {
@@ -462,6 +483,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         if (slot === undefined) return;
         try {
           await look(slot);
+          // A project no serve cycle reports for still has agents a person started: they hold places.
+          if (slot.state !== "active") await slot.runtime?.report?.();
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);
           setState(slot, "error", REASONS.cycle);

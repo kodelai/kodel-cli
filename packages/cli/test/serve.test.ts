@@ -33,10 +33,13 @@ import {
   openTaskService,
   ownProcessGroup,
   PipesSessionAdapter,
+  projectHome,
+  readProjectSettings,
   type ServeCycleResult,
   type ServeDaemon,
   servePlace,
   serveTasksOf,
+  writeProjectSettings,
 } from "@kodel-ai/local";
 import type { AgentDecider } from "@kodel-ai/pipeline-core/mcp";
 import {
@@ -607,7 +610,9 @@ describe("t44 kodel serve --status", () => {
       });
       expect(out).toContain(`serve: active (pid ${process.pid}, since`);
       expect(out).toContain(`state base:  ${stateDir}`);
-      expect(out).toContain("limits:      working 0 of 1, alive 0, runs with a worker 0 of 1");
+      expect(out).toContain(
+        "limits:      working 0 (agents.max none, the executor's max_agents 4), sessions started by hand 0, alive 0, runs with a worker 0 of 1",
+      );
       expect(out).toContain("rule 1:      pipeline one, approval required");
       // What the next cycle would do is not shown here (TASK-H9QP).
       expect(out).not.toContain("next cycle");
@@ -760,7 +765,7 @@ describe("t46 kodel serve --status shows the queues", () => {
   test("t46_status_prints_the_queues", async () => {
     writeFileSync(
       join(storeRoot(), "config.yaml"),
-      `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  max_workers: 1\n  max_runs: 1\n  start:\n    - pipeline: one\n`,
+      `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  start:\n    - pipeline: one\n`,
     );
     const opened = await openTaskService({ storeRoot: storeRoot() });
     // Shaped like a token; put together here so that no file holds one.
@@ -1104,12 +1109,18 @@ describe("t44 the real session adapter", () => {
 });
 
 describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)", () => {
-  const LIMITS =
-    "serve:\n  enabled: true\n  max_workers: 1\n  max_runs: 3\n  start:\n    - pipeline: one\n";
+  const LIMITS = "serve:\n  enabled: true\n  start:\n    - pipeline: one\n";
 
   /** Two runs with a worker in a terminal each: the first waits at its gate, the second has a step open. */
   async function twoRuns() {
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}${LIMITS}`);
+    // The limits are the host's: one agent of the project at work, three runs with an agent.
+    const home = await projectHome(dir, { KODEL_STATE_DIR: stateDir });
+    const settings = await readProjectSettings(home);
+    await writeProjectSettings(home, {
+      ...settings,
+      agents: { ...settings.agents, max: 1, max_runs: 3 },
+    });
     const h = host();
     const launcher = new FakeLauncher();
     const started: string[] = [];
@@ -1161,7 +1172,9 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
     const before = [...snapshot(dir), ...snapshot(stateDir)];
     // The worker at its gate is alive and holds no worker place; both runs hold a run place.
     const out = await status(h, launcher, launcher.started + 60_000);
-    expect(out).toContain("limits:      working 1 of 1, alive 2, runs with a worker 2 of 3");
+    expect(out).toContain(
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+    );
     expect(out).not.toContain("stalled:");
     // It reads and writes nothing, and acts on nothing.
     expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);
@@ -1194,7 +1207,9 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
       `stalled:     kw-${working} (run ${working}): quiet for 7200 s; it holds a worker place and a run place; nothing stops it but you: kodel agent attach kw-${working}, or kodel agent stop kw-${working}`,
     );
     expect(out).not.toContain(`stalled:     kw-${waiting}`);
-    expect(out).toContain("limits:      working 1 of 1, alive 2, runs with a worker 2 of 3");
+    expect(out).toContain(
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+    );
     // A daemon that started a moment ago has not watched it for that long: nothing is listed yet.
     const place = servePlace({ base: stateDir, root: dir });
     const record = await acquireServeRecord(place, { now: later - 5_000, build: "test" });

@@ -4,5 +4,6 @@
  * main entry; it imports no `node:` module.
  */
 export * from "./plan";
+export * from "./points";
 export * from "./record";
 export * from "./resume";

@@ -17,6 +17,7 @@ import {
   parsePipeline,
   TELL_CHANGES_NOTE,
 } from "@kodel-ai/pipeline-core";
+import { defaultProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { createLatchRunner, type LatchRunner } from "../../testkit/src/latch-runner";
 import {
   DISPATCH_DEADLINE_MS,
@@ -24,11 +25,22 @@ import {
   LocalHost,
   type LocalRun,
   logVisitOf,
+  projectHome,
   SHARED_TREE_NOTE,
   SNAPSHOT_DEADLINE_MS,
   type WorkdirProvider,
+  writeProjectSettings,
 } from "../src";
 import type { CommandResult } from "../src/command";
+
+/** `agents.max_parallel` is the person's setting at the host: the project's settings under the test's state base. */
+async function hostMaxParallel(root: string, max: number): Promise<void> {
+  const defaults = defaultProjectSettings();
+  await writeProjectSettings(await projectHome(root), {
+    ...defaults,
+    agents: { ...defaults.agents, max_parallel: max },
+  });
+}
 
 let dir: string;
 beforeEach(async () => {
@@ -592,6 +604,7 @@ describe("t40 the host runs the branches of a fork at the same time", () => {
       join(dir, ".kodel", "config.yaml"),
       "worktree:\n  mode: off\nagents:\n  max_parallel: 1\n",
     );
+    await hostMaxParallel(dir, 1);
     const h = new LocalHost(AGENT_FORK, { root: dir, heartbeatMs: 0 });
     const { run } = await h.start("split the work");
     await run.completeStep("plan", 1);
@@ -630,6 +643,7 @@ describe("t40 the host runs the branches of a fork at the same time", () => {
       join(dir, ".kodel", "config.yaml"),
       "worktree:\n  mode: off\nagents:\n  subagents: yes\n  max_parallel: 1\n",
     );
+    await hostMaxParallel(dir, 1);
     const h = new LocalHost(AGENT_FORK, { root: dir, heartbeatMs: 0 });
     const { run } = await h.start("split the work");
     await run.completeStep("plan", 1);

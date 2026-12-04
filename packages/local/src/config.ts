@@ -29,7 +29,7 @@ import {
   TASK_ON_RUN_MODES,
   type TaskOnRunMode,
 } from "@kodel-ai/pipeline-core";
-import type { ServeRules } from "@kodel-ai/pipeline-core/serve";
+import type { ServeConfig } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { z } from "zod";
 import { canBeWorkerEngine, type EngineProfile, enginesSchema } from "./engines";
@@ -134,7 +134,7 @@ export interface ProjectConfig {
    * What `kodel serve` may do (TASK-G8KM, T-44): the person's block, off by default. Without `start`
    * rules the daemon starts nothing and only resumes and watches.
    */
-  serve: ServeRules;
+  serve: ServeConfig;
   /**
    * Which tools each role of `kodel mcp` serves, over the built-in lists (5M9D). The person's block:
    * the agent never edits it. A block that cannot be used stops `kodel mcp`.
@@ -145,14 +145,37 @@ export interface ProjectConfig {
    * with the project; a manager reads them only as committed, so a working copy cannot add one.
    */
   commands: Record<string, string>;
+  /**
+   * Keys of the config that moved to the host and are no longer read (`MOVED_TO_HOST`): passed over, so a config
+   * written before the move still opens; the node says once where each one went.
+   */
+  moved?: string[];
 }
+
+/**
+ * Limits that are the host's now, not the repository's (`docs/serve.md`, "The limits"), each with where it went. A
+ * config that still has one opens; the key is not read.
+ */
+export const MOVED_TO_HOST: Readonly<Record<string, string>> = {
+  "serve.max_workers":
+    "executor.max_agents in the node's projects.yaml, and agents.max in the project's settings at the host",
+  "serve.max_runs": "agents.max_runs in the project's settings at the host",
+  "agents.max_parallel": "agents.max_parallel in the project's settings at the host",
+};
+
+/** The words for keys that moved to the host. */
+export const movedWords = (keys: readonly string[]): string =>
+  keys
+    .map(
+      (key) =>
+        `${key} in .kodel/config.yaml is no longer read: the limit is ${MOVED_TO_HOST[key] ?? "the host's"}`,
+    )
+    .join("; ");
 
 export { DEFAULT_AGENTS };
 
-export const DEFAULT_SERVE: ServeRules = {
+export const DEFAULT_SERVE: ServeConfig = {
   enabled: false,
-  max_workers: 1,
-  max_runs: 1,
   stalled_after_s: 1800,
   start: [],
 };
@@ -277,8 +300,9 @@ const names = z.array(z.string().min(1).max(64)).max(64);
 export const serveSchema = z
   .object({
     enabled: z.boolean().optional(),
-    max_workers: z.number().int().min(1).max(64).optional(),
-    max_runs: z.number().int().min(1).max(64).optional(),
+    // Moved to the host (`MOVED_TO_HOST`): accepted and not read.
+    max_workers: z.unknown().optional(),
+    max_runs: z.unknown().optional(),
     stalled_after_s: z.number().int().min(0).max(86_400).optional(),
     start: z
       .array(
@@ -308,11 +332,9 @@ export const serveSchema = z
   .strict();
 
 /** The `serve` block with its defaults. */
-export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): ServeRules {
+export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): ServeConfig {
   return {
     enabled: given?.enabled ?? DEFAULT_SERVE.enabled,
-    max_workers: given?.max_workers ?? DEFAULT_SERVE.max_workers,
-    max_runs: given?.max_runs ?? DEFAULT_SERVE.max_runs,
     stalled_after_s: given?.stalled_after_s ?? DEFAULT_SERVE.stalled_after_s,
     start: (given?.start ?? []).map((rule) => ({
       pipeline: rule.pipeline,
@@ -439,7 +461,8 @@ const configSchema = z
     agents: z
       .object({
         subagents: z.enum(["auto", "yes", "no"]).optional(),
-        max_parallel: z.number().int().min(1).max(64).optional(),
+        // Moved to the host (`MOVED_TO_HOST`): accepted and not read.
+        max_parallel: z.unknown().optional(),
         claim_ttl_s: z.number().int().min(1).max(86_400).optional(),
       })
       .strict()
@@ -625,6 +648,11 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     parsed.data.engines ?? {},
   );
   if (engineProblem !== undefined) throw refused(engineProblem);
+  const moved = [
+    ...(parsed.data.serve?.max_workers === undefined ? [] : ["serve.max_workers"]),
+    ...(parsed.data.serve?.max_runs === undefined ? [] : ["serve.max_runs"]),
+    ...(parsed.data.agents?.max_parallel === undefined ? [] : ["agents.max_parallel"]),
+  ];
   let version: { version: string; major: number };
   try {
     version = parseVersion(parsed.data.version ?? 1);
@@ -664,7 +692,9 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     history: mergeHistory(parsed.data.history),
     agents: {
       subagents: parsed.data.agents?.subagents ?? DEFAULT_AGENTS.subagents,
-      max_parallel: parsed.data.agents?.max_parallel ?? DEFAULT_AGENTS.max_parallel,
+      // The steps of a fork held at once are the person's setting at the host (`agents.max_parallel` of the
+      // project's settings, `docs/serve.md`); the host puts it in when it answers.
+      max_parallel: DEFAULT_AGENTS.max_parallel,
       claim_ttl_s: parsed.data.agents?.claim_ttl_s ?? DEFAULT_AGENTS.claim_ttl_s,
     },
     storage: parsed.data.storage ?? "project",
@@ -673,6 +703,7 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     serve: serveRulesOf(parsed.data.serve),
     mcp: { roles: mcpRoles },
     commands: parsed.data.commands ?? {},
+    ...(moved.length === 0 ? {} : { moved }),
   };
 }
 

@@ -1087,7 +1087,7 @@ describe("every stored format against the current engine", () => {
     expect(await store.olderKodelNote()).toBe("");
     await writeFile(
       join(root, ".kodel", "config.yaml"),
-      "worktree:\n  mode: off\nagents:\n  max_parallel: 2\n",
+      "worktree:\n  mode: off\nagents:\n  claim_ttl_s: 120\n",
     );
     const note = await store.olderKodelNote();
     expect(note).toContain("`agents:` block");

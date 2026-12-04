@@ -5,13 +5,17 @@
  */
 import {
   createServeDaemon,
+  movedWords,
   openTaskService,
+  readRegistry,
   readServeStatus,
   type ServeHostPort,
   type ServePlace,
   type ServeTasksPort,
   serveTasksOf,
+  soloSlots,
 } from "@kodel-ai/local";
+import { emptyRegistry, maxAgentsOf } from "@kodel-ai/pipeline-core/node";
 import type { ServeStartRule } from "@kodel-ai/pipeline-core/serve";
 import { plain } from "./plain";
 import { serveLauncherOf } from "./worker-factory";
@@ -33,6 +37,8 @@ export interface ServeStatusInput {
   dataDir: string;
   host: ServeHostPort;
   launcher: WorkerLauncher;
+  /** The project's sessions started by hand that live: they hold places. */
+  sessions?: () => Promise<number>;
   place: ServePlace;
   version: string;
   out: (text: string) => void;
@@ -94,6 +100,14 @@ export async function printServeStatus(input: ServeStatusInput): Promise<void> {
     host: input.host,
     launcher: serveLauncherOf(input.launcher),
     ...(opened.tasks === undefined ? {} : { tasks: opened.tasks }),
+    // Alone: the project's cap and the executor's max_agents, as the registry of this state base says it.
+    slots: soloSlots({
+      root: input.root,
+      env: { ...process.env, KODEL_STATE_DIR: input.place.base },
+      maxAgents: async () =>
+        maxAgentsOf(await readRegistry(input.place.base).catch(() => emptyRegistry())),
+      ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+    }),
     log: () => undefined,
     version: input.version,
     now: () => now,
@@ -112,15 +126,31 @@ export async function printServeStatus(input: ServeStatusInput): Promise<void> {
     out(`config:      ${plain(answer.reason)}; a daemon would be idle\n`);
     return;
   }
-  const { rules, plan } = answer;
+  const { rules, plan, limits, grant, sessions } = answer;
+  for (const key of answer.moved ?? []) {
+    out(`config:      ${plain(movedWords([key]))}; remove it\n`);
+  }
   if (!rules.enabled) out("config:      serve.enabled is not true; a daemon would be idle\n");
   // Disabled, a daemon acts on nothing: what waits is what it would take up once enabled.
   const waitLabel = rules.enabled ? "waits:      " : "if enabled: ";
-  // Two limits, two counts: the agents that are working (a worker whose run only waits for you holds
-  // no such place) and the runs that have a worker; `alive` is every live agent process.
+  // The limits at the host: the agents at work (a worker whose run only waits for you holds no place; a
+  // session started by hand that lives holds one) against the places this project may use now, and the
+  // runs that have a worker against the project's cap of open runs; `alive` is every live agent process.
+  const cap = limits.max === undefined ? "none" : String(limits.max);
+  const executor =
+    grant.max_agents === undefined ? "" : `, the executor's max_agents ${grant.max_agents}`;
+  const short =
+    grant.short === undefined
+      ? ""
+      : grant.short === "cap"
+        ? "; the project's cap is reached"
+        : grant.short === "max_agents"
+          ? "; the executor is full"
+          : "; another project's turn";
   out(
-    `limits:      working ${plan.counts.workers} of ${plan.counts.max_workers}, alive ${plan.counts.alive}, runs with a worker ${plan.counts.runs.length} of ${plan.counts.max_runs}\n`,
+    `limits:      working ${plan.counts.workers + sessions} (agents.max ${cap}${executor}${short}), sessions started by hand ${sessions}, alive ${plan.counts.alive}, runs with a worker ${plan.counts.runs.length} of ${plan.counts.max_runs}\n`,
   );
+
   for (const quiet of plan.stalled) {
     const places = [
       ...(quiet.holdsWorker ? ["a worker place"] : []),

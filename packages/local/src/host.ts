@@ -168,6 +168,7 @@ import {
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
 import { patchBetween } from "./patch";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
+import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
 import { RunStartCache } from "./session-finder";
@@ -1217,14 +1218,20 @@ export class LocalRun {
     const { options } = this.host;
     const storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
     const forced = options.agentHints?.wait;
+    // The steps of a fork held at once are the person's setting at the host, not the repository's: settings that
+    // cannot be read leave the default, as a bad config does.
+    const { limits } = await readAgentLimits(options.root, options.environment ?? process.env);
     try {
       const config = await loadConfig(storeRoot);
-      return { wait: forced ?? config.agent_hints.wait, agents: config.agents };
+      return {
+        wait: forced ?? config.agent_hints.wait,
+        agents: { ...config.agents, max_parallel: limits.max_parallel },
+      };
     } catch {
       // Only what failed falls back: a valid `agent_hints` block is kept beside a bad `agents` value.
       return {
         wait: forced ?? (await loadAgentHints(storeRoot)).wait,
-        agents: { ...DEFAULT_AGENTS },
+        agents: { ...DEFAULT_AGENTS, max_parallel: limits.max_parallel },
       };
     }
   }

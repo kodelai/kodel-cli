@@ -25,15 +25,21 @@ import {
 import {
   admitStart,
   ruleFor,
-  type ServeRules,
+  type ServeConfig,
   type ServeTaskView,
   type StartWarning,
 } from "@kodel-ai/pipeline-core/serve";
+import { type ManualLimits, runPlaces } from "./host-limits";
 import { serveWorkerOf } from "./worker-factory";
 import type { WorkerLauncher } from "./worker-launcher";
 
-/** The limits and rules of `serve` that a start by hand reads: places are counted by the daemon's rule. */
-export type ManualServe = Pick<ServeRules, "max_workers" | "max_runs" | "start">;
+/**
+ * What a start by hand reads: the `serve.start` rules of the project config, and the limits at the host (the project's
+ * settings and the executor's load); places are counted by the daemon's rule. Without `limits` there is no limit.
+ */
+export interface ManualServe extends Pick<ServeConfig, "start"> {
+  limits?: ManualLimits;
+}
 
 /** The part of the host a start by hand uses; `LocalPipelineHost` fits it. */
 export interface ManualStartHost extends GatherHostPort {
@@ -145,14 +151,23 @@ export type ManualStartResult =
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/** The words for a warning; `limit` names the `serve` key that is reached. */
-export function warningOf(task: ServeTaskView, warning: StartWarning): ManualWarning {
+/** The words for a warning; `full` names the limit that is reached, as the person finds it in the settings. */
+export function warningOf(
+  task: ServeTaskView,
+  warning: StartWarning,
+  limits?: ManualLimits,
+): ManualWarning {
   if (warning.why === "full") {
     const c = warning.counts;
+    const bound = limits === undefined ? "max_agents" : runPlaces(limits).bound;
     const reason =
       warning.limit === "max_runs"
-        ? `serve.max_runs is reached: ${c.runs} of ${c.max_runs} runs are open`
-        : `serve.max_workers is reached: ${c.workers} of ${c.max_workers} agents are working`;
+        ? `the project's agents.max_runs is reached: ${c.runs} of ${c.max_runs} runs with an agent are open`
+        : bound === "cap" && limits?.project.max !== undefined
+          ? `the project's agents.max is reached: ${c.workers + limits.sessions} of ${limits.project.max} of its agents are at work`
+          : limits === undefined
+            ? `no place is free: ${c.workers} of ${c.max_workers} agents are at work`
+            : `the executor is full: ${c.workers + limits.sessions + limits.executor.others} of max_agents ${limits.executor.max_agents} agents are at work over every project`;
     return { why: "full", reason, counts: c };
   }
   return { why: warning.why, reason: readinessWords(task, warning.links) };
@@ -229,9 +244,14 @@ async function assess(
     runs: gathered.runs,
     unreadable: gathered.unreadable,
     unreadable_open: gathered.unreadableOpen,
-    ...(serve === undefined
+    ...(serve?.limits === undefined
       ? {}
-      : { limits: { max_workers: serve.max_workers, max_runs: serve.max_runs } }),
+      : {
+          limits: {
+            max_workers: runPlaces(serve.limits).max,
+            max_runs: serve.limits.project.max_runs,
+          },
+        }),
   });
   if (!admitted.ok) {
     if (admitted.why === "done") {
@@ -278,7 +298,10 @@ async function assess(
     task,
     serve,
     pipelines: listed,
-    warnings: admitted.warnings.map((raw) => ({ raw, words: warningOf(task.view, raw) })),
+    warnings: admitted.warnings.map((raw) => ({
+      raw,
+      words: warningOf(task.view, raw, serve?.limits),
+    })),
     ...(check.note === undefined ? {} : { note: check.note }),
     engine,
     ...(rule === undefined ? {} : { rule }),

@@ -47,5 +47,22 @@ describe("the settings of a project", () => {
     await expect($("#ws-set-tasks")).toHaveText(expect.stringContaining("2 to 10 capital"));
     // Typed in lower case, it is shown in capitals: a one-letter prefix is still too short.
     await expect($("#ws-set-save")).toBeDisabled();
+    await $("#ws-set-prefix").setValue("ETU");
+  });
+
+  it("sets the limits of the project's agents and reads them back", async () => {
+    await expect($("#ws-set-maxRuns")).toHaveValue("1");
+    await expect($("#ws-set-max")).toHaveValue("");
+    await $("#ws-set-max").setValue("65");
+    await expect($("#ws-set-agents-problem")).toBeDisplayed();
+    await expect($("#ws-set-save")).toBeDisabled();
+    await $("#ws-set-max").setValue("3");
+    await $("#ws-set-maxRuns").setValue("2");
+    await $("#ws-set-save").click();
+    await expect($("#ws-set-saved")).toHaveText(expect.stringContaining("Saved"));
+    await go("#/");
+    await openSettings("etude");
+    await expect($("#ws-set-max")).toHaveValue("3");
+    await expect($("#ws-set-maxRuns")).toHaveValue("2");
   });
 });

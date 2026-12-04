@@ -842,6 +842,33 @@ describe("settings", () => {
     });
   });
 
+  test("ph1exec_the_limits_of_a_projects_agents_are_set_at_the_host", async () => {
+    const root = await registered();
+    expect(await admin().settings("app")).toMatchObject({
+      settings: { agents: { max_runs: 1, max_parallel: 8 } },
+    });
+    // Only the keys given change, and a change of the tasks keeps the limits (and the other way round).
+    expect(await admin().setSettings("app", { agents: { max: 3, max_runs: 2 } })).toMatchObject({
+      ok: true,
+      settings: { agents: { max: 3, max_runs: 2, max_parallel: 8 } },
+    });
+    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+      settings: { tasks: { store: "project" }, agents: { max: 3, max_runs: 2 } },
+    });
+    // `max: null` takes the cap away.
+    const cleared = await admin().setSettings("app", { agents: { max: null } });
+    expect(cleared.ok && cleared.settings.agents).toEqual({ max_runs: 2, max_parallel: 8 });
+    expect(cleared.ok && cleared.settings.tasks.store).toBe("project");
+    // Out of bounds, or a key the host does not keep: refused, nothing written.
+    for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_workers: 2 }, {}]) {
+      expect(await admin().setSettings("app", { agents } as never)).toMatchObject({
+        ok: false,
+        code: "bad_request",
+      });
+    }
+    expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
+  });
+
   test("task_scvh_settings_of_a_home_project_live_beside_its_history", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
     await admin().setSettings("app", { tasks: { adapters: { local: { prefix: "APP" } } } });

@@ -140,6 +140,7 @@ describe("the desktop window's path against a real node", () => {
       // The settings are the node's, read and kept under its state base; the default keeps the tasks in home.
       expect((await node.projectSettings("app")).settings).toEqual({
         tasks: { store: "home", adapter: "local", adapters: {} },
+        agents: { max_runs: 1, max_parallel: 8 },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
       const set = await node.setProjectSettings("app", {

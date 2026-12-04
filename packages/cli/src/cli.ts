@@ -48,6 +48,7 @@ import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
   type Decision,
   deadBranchNote,
+  HostQueue,
   isTerminalState,
   type JournalRecord,
   KodelError,
@@ -73,7 +74,7 @@ import {
   type TaskSummary,
   type ToolResult,
 } from "@kodel-ai/pipeline-core";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -133,6 +134,7 @@ import {
   runMonitor,
 } from "./monitor-command";
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
+import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
 import { stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
@@ -618,7 +620,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * background workers and the ports of a cancel. A command uses the project of its folder; `kodel
    * daemon` builds one set for each project of the registry (TASK-JEGN).
    */
-  const scopeOf = (locate: () => Promise<ProjectRoot>) => {
+  /**
+   * The host's queue and the in-process executor of the node, while `kodel daemon run` runs in this process: the
+   * projects of the node start and stop their agents through the executor and count their places in the queue.
+   */
+  let nodeHost: { queue: HostQueue; executor: InProcessExecutor } | undefined;
+
+  /** `node`: the id of the project in the node's registry, when the scope is one of the node's projects. */
+  const scopeOf = (locate: () => Promise<ProjectRoot>, node?: string) => {
     // Found once, the first time it is needed.
     let found: Promise<ProjectRoot> | undefined;
     const project = (): Promise<ProjectRoot> => {
@@ -665,11 +674,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     const storeRoot = async () => (await project()).dataDir;
 
-    /** The one launcher of background workers, for `tui` and `serve` alike (`worker-factory.ts`). */
+    /**
+     * The one launcher of background workers, for `tui` and `serve` alike (`worker-factory.ts`). In the node it is
+     * reached through the node's executor: every start and stop of an agent of the project goes through it.
+     */
     const openWorkerLauncher = async (engines?: () => Promise<UnattendedEngines>) => {
       const { root, dataDir } = await project();
       const { openWorkerLauncher: open } = await import("./worker-factory");
-      return open({
+      const launcher = await open({
         root,
         dataDir,
         environment: env.environment ?? process.env,
@@ -677,6 +689,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         ...(env.platform === undefined ? {} : { platform: env.platform }),
         ...(engines === undefined ? {} : { engines }),
       });
+      if (node === undefined || nodeHost === undefined) return launcher;
+      return nodeHost.executor.launcherFor(node, launcher);
     };
 
     /**
@@ -720,6 +734,24 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       };
     };
+    /**
+     * What a start by hand reads, at each start: the `serve.start` rules of the config, and the limits at the host
+     * (the project's settings, its sessions started by hand, the executor's load).
+     */
+    const manualServe = async (): Promise<import("./manual-start").ManualServe> => {
+      const { root, dataDir } = await project();
+      const { manualLimits } = await import("./host-limits");
+      const start = (await loadConfig(dataDir)).serve.start;
+      const limits = await manualLimits({
+        root,
+        environment: env.environment ?? process.env,
+        sessions: async () => (await sessionAdapter()).list(),
+        ...(node === undefined || nodeHost === undefined
+          ? {}
+          : { node: { project: node, queue: nodeHost.queue } }),
+      });
+      return { start, limits };
+    };
     return {
       project,
       resolvePlace,
@@ -729,6 +761,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       openWorkerLauncher,
       sessionAdapter,
       cancelPorts,
+      manualServe,
     };
   };
   type ProjectScope = ReturnType<typeof scopeOf>;
@@ -1015,7 +1048,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     },
   ) {
     const { role, readOnly, toolSet } = input;
-    const { storagePlace, resolvePlace, openWorkerLauncher, cancelPorts } = input.scope ?? main;
+    const { storagePlace, resolvePlace, openWorkerLauncher, cancelPorts, manualServe } =
+      input.scope ?? main;
     const overrides = await loadMcpRoles(resolved.dataDir);
     let tasks: TaskService | undefined;
     let runLink: RunTaskLink | undefined;
@@ -1232,7 +1266,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           launcher: () => (launcher ??= openWorkerLauncher()),
           ...(tasks === undefined ? {} : { tasks }),
           // Read at each call: an edit of the limits applies to the next start.
-          serve: async () => (await loadConfig(resolved.dataDir)).serve,
+          serve: manualServe,
           dialog: async () => (await loadConfig(resolved.dataDir)).decisions.dialog,
           worktreesDir: async () =>
             resolve(resolved.root, (await loadConfig(resolved.dataDir)).worktree.dir),
@@ -1319,7 +1353,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           host: h,
           launcher: () => (launcher ??= scope.openWorkerLauncher()),
           ...(opened === undefined ? {} : { tasks: opened.service }),
-          serve: async () => (await loadConfig(dataDir)).serve,
+          serve: scope.manualServe,
           dialog: async () => (await loadConfig(dataDir)).decisions.dialog,
           worktreesDir: async () => resolve(root, (await loadConfig(dataDir)).worktree.dir),
           root,
@@ -1995,7 +2029,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           root,
           version: pkg.version,
           // Read at each start: an edit of the limits applies to the next one.
-          serve: async () => (await loadConfig(dataDir)).serve,
+          serve: main.manualServe,
           ...(worktreesDir === undefined ? {} : { worktreesDir }),
         }),
         // `x`: the very cancel of `kodel run cancel`.
@@ -2052,8 +2086,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
 
   /** The scope of a registered project: its root is the registry's, never the command's folder. */
   const scopeOfEntry = (entry: RegistryEntry) =>
-    scopeOf(() =>
-      findProjectRoot(entry.path, { explicit: entry.path, env: env.environment ?? {} }),
+    scopeOf(
+      () => findProjectRoot(entry.path, { explicit: entry.path, env: env.environment ?? {} }),
+      entry.id,
     );
 
   const daemon = program
@@ -2164,7 +2199,30 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const started = Date.now();
         const build = `${BUILD.version}+${BUILD.commit}`;
         let url = "";
+        // The host and its executor in this process: the queue shares the executor's places out to the projects,
+        // and every start and stop of an agent of a project goes through the executor.
+        let maxAgents = DEFAULT_MAX_AGENTS;
+        const queue = new HostQueue(() => maxAgents);
+        const { InProcessExecutor } = await import("./node/executor");
+        const { probeEngines } = await import("./engine-probe");
+        nodeHost = {
+          queue,
+          executor: new InProcessExecutor({
+            maxAgents: () => maxAgents,
+            engines: async () =>
+              (await probeEngines({ environment, platform }))
+                .filter((engine) => engine.found)
+                .map((engine) => engine.name),
+            queue,
+          }),
+        };
         exitCode = await runNode({
+          queue: {
+            queue,
+            setMaxAgents: (max) => {
+              maxAgents = max;
+            },
+          },
           base,
           build,
           platform,
@@ -2192,6 +2250,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               version: pkg.version,
               log,
               webs,
+              queue,
             }),
           startWeb: async (node) => {
             // The conversations with a manager of the node: built once, with the node. Not on Windows, which has no sessions.
@@ -2279,6 +2338,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             dataDir,
             host: await scope.host(),
             launcher: await scope.openWorkerLauncher(),
+            sessions: async () => {
+              const { liveHandSessions } = await import("./host-limits");
+              return liveHandSessions(await (await scope.sessionAdapter()).list());
+            },
             place: servePlace({ base, root }),
             version: pkg.version,
             out: env.out,

@@ -54,9 +54,24 @@ const entrySchema = z
   })
   .strict();
 
+/** The agents this machine runs at work at once by default: its executor's capacity (`docs/daemon.md`). */
+export const DEFAULT_MAX_AGENTS = 4;
+export const MAX_AGENTS_LIMIT = 64;
+
+const executorSchema = z
+  .object({ max_agents: z.number().int().min(1).max(MAX_AGENTS_LIMIT).optional() })
+  .strict();
+
+/** What the person set for the executor of the node: the machine that runs the agents. */
+export interface ExecutorSettings {
+  /** Agents at work at once on this machine, over every project and every kind of start. */
+  max_agents: number;
+}
+
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
+    executor: executorSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
     manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
@@ -77,6 +92,8 @@ export interface Registry {
   /** The version as the file said it; a write never raises it. A new file is version 1. */
   version: number;
   projects: RegistryEntry[];
+  /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
+  executor?: ExecutorSettings;
   /** The `manager:` block, when it is there and right. */
   manager?: ManagerConfig;
   /** Why the block is not used (the text names the key); the projects work all the same. */
@@ -86,6 +103,10 @@ export interface Registry {
 }
 
 export const emptyRegistry = (): Registry => ({ version: 1, projects: [] });
+
+/** The agents the node's executor runs at work at once: the registry's `executor.max_agents`, else the default. */
+export const maxAgentsOf = (registry: Pick<Registry, "executor">): number =>
+  registry.executor?.max_agents ?? DEFAULT_MAX_AGENTS;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (
@@ -164,7 +185,13 @@ export function parseRegistry(raw: unknown): Registry {
     }
     paths.set(entry.path, index);
   });
-  const registry: Registry = { version, projects };
+  const registry: Registry = {
+    version,
+    projects,
+    ...(parsed.data.executor?.max_agents === undefined
+      ? {}
+      : { executor: { max_agents: parsed.data.executor.max_agents } }),
+  };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
     const block = managerBlock(parsed.data.manager, version);
@@ -191,13 +218,17 @@ export function defaultProjectId(folderName: string): string | undefined {
 
 /** The text of the registry as the node writes it; `serve` is written only when on. */
 export function registryText(registry: Registry): string {
+  const executor =
+    registry.executor === undefined ? undefined : { max_agents: registry.executor.max_agents };
   const checked = parseRegistry({
     version: registry.version,
+    ...(executor === undefined ? {} : { executor }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: registry.projects.map((entry) => ({ ...entry })),
   });
   return stringify({
     version: checked.version,
+    ...(executor === undefined ? {} : { executor }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: checked.projects.map((entry) =>
       entry.serve

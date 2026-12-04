@@ -22,6 +22,8 @@ a file of yours with a strict schema; the commands below rewrite it whole (comme
 
 ```yaml
 version: 1
+executor:
+  max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
     path: /home/me/code/etude  # the real path of the main checkout; one entry per checkout
@@ -42,6 +44,10 @@ and two clones that keep their history in one place (`storage: home` with one `p
 added. A running node picks a change up at its next cycle (5 seconds). A file it refuses (an unknown
 `version` or key, a bad value) leaves a running node on the last one it read, and a node started with it
 refuses with 78; the message names the key.
+
+The `executor:` block is yours too: `max_agents` is how many agents the machine runs at work at once, over every
+project and every kind of start (below, "Host and executor"). The commands keep it as it is; a running node reads it
+again at every look.
 
 ### The `manager:` block
 
@@ -295,11 +301,32 @@ adds a project with `kodel project add`, at the machine.
   the project's pages answer `404 unknown_project` until the node has opened it. The node announces the entry with
   `event: node` when it lists it, before the project is open, and sends nothing when it is: a client asks again.
 
+## Host and executor
+
+The node is two things in one process. The **host** keeps the projects, their history, their tasks and the queue, and
+decides what starts. The **executor** is the machine that runs the agents: it says what it can run (`max_agents`, the
+engines it finds) and runs what the host gives it. Today the executor lives in the node's own process, over the
+launcher of each project (its holders, its terminal and sdk workers); later an executor may be another machine that
+speaks one protocol with the host, shared with the runner of Kodel Server, and nothing that calls it changes then.
+
+Everything that starts, stops or reaches an agent of a registered project goes through the executor: the serve cycle's
+starts and resumes, `manager_start_task`, the Start of the page and of the desktop app, the sessions started by hand
+(the Worker mode), a stop, the end of the session of a run that is over, an attach. It runs each one with the project's
+launcher, says what it did to whoever watches it, and counts a start by hand in the host's queue at once.
+
+The host shares the executor's places out by its queue (`docs/serve.md`, "The limits"): every served project reports at
+its cycle what it has at work and what it wants; a project that no cycle reports for (its serve off, or idle) reports
+what it has at work all the same, since its agents started by hand hold places. A start by hand takes a place and never
+waits; `force` goes past a full executor. The node writes the load in its record at every look, so a start made apart
+from the node (the TUI) counts what the node's projects have at work. A start from the TUI with no node running counts
+its own project only.
+
 ## Settings of a project
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
 kept (`store`: `home` or `project`) and the adapter that keeps them, with its block (`docs/tasks.md`, "Where tasks are
-kept"). The node keeps them under its state base, in the folder of the project
+kept"), and the limits of its agents (`agents.max`, `agents.max_runs`, `agents.max_parallel`; `docs/serve.md`, "The
+limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.
 
@@ -341,9 +368,13 @@ On Windows it says to stop the node with Ctrl-C in its terminal, or through its 
   "url": "http://127.0.0.1:4317",
   "mcp": true,
   "ask": false,
-  "projects": [{ "id": "etude", "path": "/home/me/code/etude", "state": "active", "serving_since": 1796112001000 }]
+  "projects": [{ "id": "etude", "path": "/home/me/code/etude", "state": "active", "serving_since": 1796112001000, "working": 1 }],
+  "agents": { "max_agents": 4, "working": 1 }
 }
 ```
+
+`agents` is the executor's load at the node's last look (its `max_agents`, and the agents at work over every project,
+with the places handed out and not yet reported), and each project's `working` its own share; both optional.
 
 A second node refuses while the recorded process is alive; one whose process is gone (or whose pid now names
 another process) is taken over. The format has one codec (`pipeline-core/src/node/record.ts`; unknown optional

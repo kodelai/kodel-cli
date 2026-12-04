@@ -212,7 +212,10 @@ describe("onboard the desktop's first steps against a real node", () => {
       const read = await call(socket, "GET", "/v1/projects/app/settings");
       expect([read.status, read.json.settings]).toEqual([
         200,
-        { tasks: { store: "home", adapter: "local", adapters: {} } },
+        {
+          tasks: { store: "home", adapter: "local", adapters: {} },
+          agents: { max_runs: 1, max_parallel: 8 },
+        },
       ]);
       const set = await call(socket, "POST", "/v1/projects/app/settings", {
         tasks: { store: "project" },

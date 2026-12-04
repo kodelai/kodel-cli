@@ -6,18 +6,23 @@
  */
 import {
   createManagerReads,
+  createRunGatherer,
   createServeDaemon,
   type LocalPipelineHost,
   openTaskService,
   type ProjectRoot,
+  readAgentLimits,
   type ServeRecordHandle,
+  type ServeSlotsPort,
   type ServeTasksPort,
   type StoragePlace,
   serveTasksOf,
 } from "@kodel-ai/local";
-import type { InboxItem } from "@kodel-ai/pipeline-core";
+import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
 import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
+import { servePlaces } from "@kodel-ai/pipeline-core/serve";
+import { liveHandSessions } from "../host-limits";
 import { openMonitorSource } from "../monitor-command";
 import type { WorkHandle } from "../tui/decide";
 import type { WebApi } from "../web/handler";
@@ -32,6 +37,8 @@ export interface RuntimeScope {
   host(): Promise<LocalPipelineHost>;
   storagePlace(): Promise<StoragePlace>;
   openWorkerLauncher(): Promise<WorkerLauncher>;
+  /** The project's session records (`kodel agent ls`): its sessions started by hand hold places. */
+  sessionAdapter?(): Promise<{ list(): Promise<SessionListEntry[]> }>;
 }
 
 export interface BuiltWeb {
@@ -53,6 +60,8 @@ export interface OpenRuntimeInput<S extends RuntimeScope> {
   log(line: string): void;
   /** The pages' view of the projects: the runtime puts its part in, and takes it out when it closes. */
   webs: Map<string, NodeWebProject>;
+  /** The host's queue of the node's executor; absent: the project counts its places alone. */
+  queue?: HostQueue;
 }
 
 /** Every string of a value through the project's redaction: what leaves the process is redacted. */
@@ -131,6 +140,28 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     },
   };
   input.webs.set(entry.id, project);
+  const sessions = async (): Promise<number> => {
+    if (scope.sessionAdapter === undefined) return 0;
+    return liveHandSessions(await (await scope.sessionAdapter()).list().catch(() => []));
+  };
+  const queue = input.queue;
+  /** One reader of the runs for the reports, so an ended run is read once. */
+  let reports: ReturnType<typeof createRunGatherer> | undefined;
+  // The project's limits at the host and its share of the executor's places, through the node's queue.
+  const slots: ServeSlotsPort | undefined =
+    queue === undefined
+      ? undefined
+      : {
+          async limits() {
+            const read = await readAgentLimits(root, input.environment);
+            if (read.problem !== undefined) {
+              throw new Error(`the project's settings at the host cannot be read: ${read.problem}`);
+            }
+            return read.limits;
+          },
+          sessions,
+          grant: (report) => queue.report(entry.id, report),
+        };
   return {
     serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined) {
       if (launcher === undefined) throw new Error("no agents run on Windows");
@@ -140,10 +171,23 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         host,
         launcher: serveLauncherOf(launcher),
         ...(tasks === undefined ? {} : { tasks }),
+        ...(slots === undefined ? {} : { slots }),
         record,
         log: input.log,
         version: input.version,
         ...(memory === undefined ? {} : { memory }),
+      });
+    },
+    async report() {
+      if (queue === undefined || launcher === undefined) return;
+      // What the project has at work without a serve cycle: its runs' agents that work and its live sessions.
+      reports ??= createRunGatherer({ host, launcher: serveLauncherOf(launcher), now: Date.now });
+      const gathered = await reports.gather();
+      const limits = await readAgentLimits(root, input.environment);
+      queue.report(entry.id, {
+        working: servePlaces(gathered.runs, gathered.unreadable).workers + (await sessions()),
+        wanted: 0,
+        ...(limits.limits.max === undefined ? {} : { cap: limits.limits.max }),
       });
     },
     async close(drainMs: number) {

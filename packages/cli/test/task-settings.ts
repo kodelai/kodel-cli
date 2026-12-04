@@ -5,7 +5,7 @@
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutKey, projectHome, resolveBase, writeProjectSettings } from "@kodel-ai/local";
-import { projectSettingsText } from "@kodel-ai/pipeline-core/node";
+import { DEFAULT_AGENT_LIMITS, projectSettingsText } from "@kodel-ai/pipeline-core/node";
 
 export async function writeTaskSettings(
   root: string,
@@ -18,6 +18,7 @@ export async function writeTaskSettings(
 ): Promise<void> {
   await writeProjectSettings(await projectHome(root, env), {
     version: 1,
+    agents: { ...DEFAULT_AGENT_LIMITS },
     tasks: {
       store: tasks.store ?? "project",
       adapter: tasks.adapter ?? "local",
@@ -44,6 +45,7 @@ export function writeKdlTasksSync(
     join(folder, "settings.yaml"),
     projectSettingsText({
       version: 1,
+      agents: { ...DEFAULT_AGENT_LIMITS },
       tasks: { store: "project", adapter: "local", adapters: { local: { prefix: "KDL" } } },
     }),
   );

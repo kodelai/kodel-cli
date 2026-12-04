@@ -259,6 +259,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         adapters: Record<string, Record<string, unknown>>;
       }
     >(),
+    /** The limits of each project's agents, as the node keeps them in the same settings. */
+    limits: new Map<string, { max?: number; max_runs: number; max_parallel: number }>(),
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
@@ -554,9 +556,10 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (project[2] === "settings") {
         const view = () => {
           const tasks = state.settings.get(id) ?? { store: "home", adapter: "local", adapters: {} };
+          const agents = state.limits.get(id) ?? { max_runs: 1, max_parallel: 8 };
           return {
             ok: true,
-            settings: { tasks },
+            settings: { tasks, agents },
             tasks_folder:
               tasks.store === "home"
                 ? `~/.kodel/checkouts/${id}/tasks`
@@ -572,8 +575,26 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
               adapter?: string;
               adapters?: Record<string, Record<string, unknown>>;
             };
+            agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
           };
           const was = view().settings.tasks;
+          const limits = view().settings.agents;
+          const bounded = (n: unknown) =>
+            n === undefined || (Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 64);
+          const asked = body.agents ?? {};
+          if (
+            !bounded(asked.max ?? undefined) ||
+            !bounded(asked.max_runs) ||
+            !bounded(asked.max_parallel)
+          ) {
+            return fail(400, "bad_request", "agents: each limit is 1 to 64");
+          }
+          const max = asked.max === undefined ? limits.max : (asked.max ?? undefined);
+          state.limits.set(id, {
+            ...(max === undefined ? {} : { max }),
+            max_runs: asked.max_runs ?? limits.max_runs,
+            max_parallel: asked.max_parallel ?? limits.max_parallel,
+          });
           const prefix = body.tasks?.adapters?.local?.prefix;
           if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
             return fail(422, "settings_invalid", "tasks.adapters.local.prefix: not a prefix");

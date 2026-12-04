@@ -20,8 +20,12 @@ import {
   type SocketConnect,
   servePlace,
 } from "@kodel-ai/local";
-import { redactText } from "@kodel-ai/pipeline-core";
-import { REGISTRY_READ_VERSION, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
+import {
+  maxAgentsOf,
+  REGISTRY_READ_VERSION,
+  type RegistryEntry,
+} from "@kodel-ai/pipeline-core/node";
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
@@ -91,6 +95,8 @@ export interface RunNodeInput {
   signal?: AbortSignal;
   /** For tests: the loop's timing. */
   cycleMs?: number;
+  /** The host's queue of the node's executor: told the executor's `max_agents` at each read of the registry. */
+  queue?: { queue: HostQueue; setMaxAgents(max: number): void };
 }
 
 /** Runs the node until a signal (0), a new build on disk (75) or a refusal at the start (78). */
@@ -100,7 +106,9 @@ export async function runNode(input: RunNodeInput): Promise<number> {
   // fixed by a restart.
   let entries: RegistryEntry[];
   try {
-    entries = (await readRegistry(input.base)).projects;
+    const registry = await readRegistry(input.base);
+    entries = registry.projects;
+    input.queue?.setMaxAgents(maxAgentsOf(registry));
   } catch (error) {
     input.err(`kodel: ${plain(error instanceof Error ? error.message : String(error))}\n`);
     return NODE_EXIT_REFUSED;
@@ -195,7 +203,13 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       now: Date.now,
       sleep: sleepFor,
       ...(input.cycleMs === undefined ? {} : { cycleMs: input.cycleMs }),
-      readRegistry: async () => (await readRegistry(input.base)).projects,
+      readRegistry: async () => {
+        const registry = await readRegistry(input.base);
+        // The executor's limit is read with the registry: an edit applies at the next look.
+        input.queue?.setMaxAgents(maxAgentsOf(registry));
+        return registry.projects;
+      },
+      ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
       exists: (path) =>
         stat(path).then(
           (info) => info.isDirectory(),
