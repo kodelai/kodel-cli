@@ -32,6 +32,7 @@ export const V1_CAPABILITIES: FormatCapabilities = {
   decisionSource: false,
   origin: false,
   agentStops: false,
+  stopAfterStep: false,
   managerCommands: false,
   attachments: false,
   pipelineFeatures: [],
@@ -87,6 +88,7 @@ const STATE_TABLE = {
   usage: "kept",
   toolCalls: "kept",
   engineSession: "refused",
+  stopAfterStep: "refused",
 } satisfies Record<keyof RunState, Disposition>;
 
 const NODE_TABLE = {
@@ -118,6 +120,7 @@ const VISIT_TABLE = {
   restarts: "kept",
   takeovers: "kept",
   suspended: "kept",
+  stopped: "refused",
   startedAt: "kept",
   spec: "refused",
 } satisfies Record<keyof Visit, Disposition>;
@@ -210,6 +213,8 @@ export const V2_ONLY_EVENTS = [
   "agent_stopped",
   "manager_command",
   "attachment_written",
+  "stop_marked",
+  "stop_cleared",
 ];
 /**
  * The journal field a fork adds to existing events (with `branch`, which the events of format 1 use

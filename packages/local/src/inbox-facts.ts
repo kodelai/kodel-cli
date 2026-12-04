@@ -285,6 +285,13 @@ export async function openRunFacts(
   } else if ("running" in step) {
     change = step.running.pipeline_change;
     await also(step.running.also_waiting);
+  } else if ("stopped" in step && step.stopped.standing && step.stopped.node_slug !== undefined) {
+    // Stopped after its step, as the person asked: it waits for their resume like a pause.
+    await paused(
+      step.stopped.node_slug,
+      "The run stopped after its step, as it was asked to.",
+      step.stopped.how_to_resume.cli,
+    );
   }
   if (change !== undefined) {
     // The proposal that waits is the last one the journal has; a change made in the file has no line.

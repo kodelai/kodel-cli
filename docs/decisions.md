@@ -49,6 +49,33 @@ kodel. With `decisions.agent.cancel_run` a manager's server (`--role manager`, n
 serves `manager_cancel_run`; it cancels only the runs of its own checkout, and its answer tells the agent
 to show the remove commands to the person, never to run them.
 
+## Stopping a run after its step
+
+A run whose agent should finish what it is doing and then stand (you want to look at it, or its project is about to
+move to another host, or to another executor) is stopped by a person with `kodel run stop <run>`, or the "Stop
+after step" button on the run's page in the web UI. Each asks for a confirmation. Nothing is ended and nothing
+is lost:
+
+- The agent at work finishes its step and hands it in as usual; the engine checks it. Instead of the next step it
+  is told to stop (the answer `stopped`), and ends its turn. A background agent of `worker: sdk` ends its session
+  then, as it does at the end of a run.
+- Every step that settles from then on, whatever its kind (an agent's, a command, a gate the person decides), holds
+  its route: the run pauses there with a pause of its own reason, `stop`. Engine work that is going (a command, a
+  check) runs to its end first. A fork that was about to fire fires later, once.
+- An open agent step no worker holds may have nobody at it: it is set aside at once, so a run with no agent at work
+  stands right away. An agent that was in fact working it can still hand it in.
+- A gate or a pause that already waits stays as it is; deciding it is held like any other step.
+- `kodel resume <run>` (or Resume in the TUI and the web UI) lifts the mark: every `stop` pause goes, the steps set
+  aside are handed out again and the held routes are taken. No step gets more attempts: a stop is no failure.
+  Resumed before any step settled, it only takes the mark off. `kodel daemon` resumes the run's background agent
+  after it, as after any pause.
+
+The stop is a person's command (Principle 6): no agent's tool marks a run, and `run stop` refuses inside an agent's
+session like `resume`. The host has the same call for itself (`stopAfterStep` of a run in `@kodel-ai/local`), with a
+reason, for a later move of a project or a change of executor. The journal keeps `stop_marked` (with
+`set_aside` and the reason), the `run_paused` and `run_resumed` lines of reason `stop`, and `stop_cleared` for a mark
+taken off before anything stood (`docs/run-formats.md`, "Stop after the step").
+
 ## `decisions.dialog`
 
 A client that can show a form (MCP elicitation) is asked there when a call would answer `waiting`, and

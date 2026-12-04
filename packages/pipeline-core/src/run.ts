@@ -323,6 +323,11 @@ export interface Visit {
   takeovers?: number;
   /** Engine work that was restarted too often; waits for `resume`. */
   suspended?: boolean;
+  /**
+   * An open agent step set aside when the run was marked to stop after its step (`stop_after_step`):
+   * no agent is handed it until `resume`. An agent that was working it may still complete it.
+   */
+  stopped?: boolean;
   startedAt: number;
   /**
    * The pipeline version the engine work in flight (the command, or the current check) was issued
@@ -381,7 +386,11 @@ export function inOwnBranch(state: RunState, decided: string, node: string): boo
 }
 
 export interface Pause {
-  reason: "consecutive" | "total" | "restarts";
+  /**
+   * `stop`: the run was marked to stop after its current step (`RunState.stopAfterStep`); `blocked` is
+   * the route the step would have taken, or absent for an open agent step set aside at the mark.
+   */
+  reason: "consecutive" | "total" | "restarts" | "stop";
   /** The node whose limit was hit (the one `resume` gives a fresh budget). */
   node: string;
   blocked?: BlockedRoute;
@@ -412,6 +421,11 @@ export interface RunState {
   trail: string[];
   /** Where the run waits for `resume`, one entry per paused branch (or one for a run without forks). */
   pauses: Pause[];
+  /**
+   * The run is marked to stop after its current step (`stop_after_step`): no route is taken, every
+   * step that settles pauses the run with a `stop` pause instead, until `resume` lifts the mark.
+   */
+  stopAfterStep?: StopMark;
   /** Every time a fork fired, by instance id, in order; absent until the first fork. */
   forks?: Record<string, ForkState>;
   nextVisitId: number;
@@ -472,6 +486,31 @@ export interface RunState {
    * While it is here no other session of the run is started. Absent for every run without one.
    */
   engineSession?: EngineSessionRecord;
+}
+
+/** Who marked a run to stop after its step, and when. */
+export interface StopMark {
+  at: number;
+  /** Why, in a few words (a move of the project, a change of executor); absent for a person's own stop. */
+  reason?: string;
+}
+
+/** The longest reason a stop mark keeps. */
+export const MAX_STOP_REASON = 200;
+
+/**
+ * Whether a run stands still because it was marked to stop after its step: it is marked, it is not
+ * over, and nothing of it works (no engine work, no checks, no agent step that was not set aside). A
+ * gate or another pause may wait besides. An agent that was working a step set aside may still hand
+ * it in: the host is the one that knows whether such an agent is alive.
+ */
+export function runStands(state: RunState): boolean {
+  if (state.stopAfterStep === undefined) return false;
+  if (state.status !== "running" && state.status !== "paused") return false;
+  return state.active.every(
+    (v) =>
+      v.phase === "human" || (v.phase === "agent" && v.stopped === true) || v.suspended === true,
+  );
 }
 
 /** Where the stored stream of one session ends, and what the journal vouches for. */
@@ -893,6 +932,13 @@ export type RunEvent =
    * ended or gone (the person's resume is the confirmation); without it such a pause is not lifted.
    */
   | { type: "resume"; node?: string; engineSession?: "cleared"; source?: DecidedVia }
+  /**
+   * Mark the run to stop after its current step: a person's command, the node's API, or the host
+   * itself before a move. Every step that settles from now on pauses the run (`stop`) instead of
+   * taking its route; an open agent step no claim holds is set aside at once. A gate or a pause
+   * that waits is left as it is. `resume` lifts the mark. Never an agent's tool.
+   */
+  | { type: "stop_after_step"; reason?: string; source?: DecidedVia }
   /**
    * The host that starts engine sessions found a session visit with no open record (a person's command
    * entered it, or an earlier record was cleared): the record is written and the start issued now. Not
@@ -1693,12 +1739,18 @@ class Machine {
   /** Take a route unless a limit forbids the next attempt; then the branch (or the run) pauses. */
   private proceed(route: BlockedRoute) {
     const fromRun = this.run(route.from);
+    const pauseFields = route.fork === undefined ? {} : { fork: route.fork };
+    if (this.s.stopAfterStep !== undefined) {
+      // Marked to stop after the step: the route is kept, whole (a held-back fork with its heads),
+      // and taken by `resume`.
+      this.pause({ reason: "stop", node: route.from, blocked: route, ...pauseFields });
+      return;
+    }
     if (route.heads !== undefined) {
       // A fork held back before it fired: it fires now, once, into every head.
       this.fork(this.node(route.from), route.label, route.heads, fromRun.lastFailure);
       return;
     }
-    const pauseFields = route.fork === undefined ? {} : { fork: route.fork };
     // A route into a join comes from arrivals that are settled; a branch that failed too often in a
     // row paused itself before it arrived, or arrived by a failure label the join is told about. Its
     // `from` is not looked up: a change may have removed that branch node meanwhile.
@@ -1775,6 +1827,22 @@ class Machine {
     }
     const fromRun = this.run(node.slug);
     const [first] = heads;
+    if (first !== undefined && this.s.stopAfterStep !== undefined) {
+      // Marked to stop after the step: the fork is held back before it fires, once for all heads.
+      this.pause({
+        reason: "stop",
+        node: node.slug,
+        blocked: {
+          from: node.slug,
+          label,
+          to: first,
+          rework: false,
+          ...(own ? { feedback: { ...own, from: node.slug } } : {}),
+          heads,
+        },
+      });
+      return;
+    }
     if (
       first !== undefined &&
       fromRun.status === "failed" &&
@@ -1951,6 +2019,15 @@ class Machine {
     this.s.pauses = this.s.pauses.filter(
       (p) => p.reason !== "restarts" || this.s.active.some((v) => v.suspended && v.node === p.node),
     );
+    // A step set aside at a stop mark that its agent handed in after all is no longer set aside: its
+    // checks run, and its route is held like any other while the mark stands.
+    for (const visit of this.s.active) if (visit.phase !== "agent") delete visit.stopped;
+    this.s.pauses = this.s.pauses.filter(
+      (p) =>
+        p.reason !== "stop" ||
+        p.blocked !== undefined ||
+        this.s.active.some((v) => v.stopped === true && v.node === p.node),
+    );
     const { active, pauses } = this.s;
     if (active.length === 0 && pauses.length === 0) {
       const dead = this.deadBranches();
@@ -1983,7 +2060,9 @@ class Machine {
       }
       return;
     }
-    const movable = active.some((v) => v.phase === "agent" || v.phase === "human" || !v.suspended);
+    const movable = active.some((v) =>
+      v.phase === "agent" ? v.stopped !== true : v.phase === "human" || !v.suspended,
+    );
     this.s.status = movable ? "running" : "paused";
   }
 
@@ -2125,6 +2204,7 @@ class Machine {
     if (event.type === "resume") {
       return this.resume(event.node, event.engineSession === "cleared", event.source);
     }
+    if (event.type === "stop_after_step") return this.markStop(event);
     if (event.type === "engine_session_started") return this.sessionStarted(event);
     if (event.type === "engine_start_abandoned") {
       const record = this.recordOf(event.node, event.attempt);
@@ -2138,7 +2218,14 @@ class Machine {
     if (event.type === "pipeline_accepted") return this.acceptPipeline(event);
     if (event.type === "tick" || event.type === "heartbeat") {
       if (this.s.status !== "running") throw new Repeat();
-    } else if (this.s.status !== "running") {
+    } else if (
+      this.s.status !== "running" &&
+      // A step set aside at a stop mark can still be handed in by the agent that was working it.
+      !(
+        event.type === "agent_completed" &&
+        this.s.active.some((v) => v.node === event.node && v.stopped === true)
+      )
+    ) {
       // A late result of suspended work is the same repeat whether a sibling keeps the run going
       // or the run is paused: only `resume` issues that work again.
       if (
@@ -3225,9 +3312,74 @@ class Machine {
     }
   }
 
+  /** The run is marked to stop after its current step; see the `stop_after_step` event. */
+  private markStop(event: { reason?: string; source?: DecidedVia }) {
+    if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
+    if (!this.caps.stopAfterStep) {
+      throw fail(
+        "UNSUPPORTED_FORMAT_FEATURE",
+        `run-state format ${this.s.v} has no place for a stop after the step; kodel migrate takes the run to the newest format`,
+      );
+    }
+    if (this.s.stopAfterStep !== undefined) throw new Repeat();
+    const reason = event.reason?.trim() ? event.reason.trim().slice(0, MAX_STOP_REASON) : undefined;
+    this.s.stopAfterStep = { at: this.now, ...(reason === undefined ? {} : { reason }) };
+    // An open agent step no worker holds may have nobody working it: it is set aside now, so a run
+    // with no agent at work stands at once. One whose agent is at work is handed in all the same.
+    const aside = this.s.active.filter(
+      (v) => v.phase === "agent" && liveClaim(this.s.nodes[v.node], this.now) === undefined,
+    );
+    for (const visit of aside) visit.stopped = true;
+    this.log("stop_marked", {
+      ...(reason === undefined ? {} : { reason }),
+      set_aside: aside.map((v) => v.node),
+      ...sourceMark(event.source, this.caps),
+    });
+    for (const visit of aside) {
+      this.pause({ reason: "stop", node: visit.node, ...(visit.fork ? { fork: visit.fork } : {}) });
+    }
+  }
+
+  /**
+   * A person lifts a stop mark (`resume`): every `stop` pause goes at once, the steps set aside are
+   * handed out again and the held routes are taken. The budget of no node changes: a stop is no failure.
+   */
+  private liftStop(source: DecidedVia | undefined) {
+    const stops = this.s.pauses.filter((p) => p.reason === "stop");
+    delete this.s.stopAfterStep;
+    this.s.pauses = this.s.pauses.filter((p) => p.reason !== "stop");
+    for (const visit of this.s.active) delete visit.stopped;
+    if (stops.length === 0) {
+      // Marked, and no step had settled yet: only the mark goes.
+      this.log("stop_cleared", sourceMark(source, this.caps));
+      return;
+    }
+    for (const pause of stops) {
+      this.log("run_resumed", {
+        reason: pause.reason,
+        node: pause.node,
+        ...this.forkFields(pause.fork),
+        ...sourceMark(source, this.caps),
+      });
+    }
+    for (const pause of stops) {
+      if (pause.blocked) this.proceed(pause.blocked);
+      if (this.ended) return;
+    }
+  }
+
   private resume(node: string | undefined, sessionCleared = false, source?: DecidedVia) {
     if (this.ended) throw fail("NODE_NOT_RUNNING", `the run is ${this.s.status}`);
     const { pauses } = this.s;
+    if (
+      this.s.stopAfterStep !== undefined &&
+      (node === undefined
+        ? pauses.every((p) => p.reason === "stop")
+        : pauses.some((p) => p.reason === "stop" && p.node === node))
+    ) {
+      this.liftStop(source);
+      return;
+    }
     if (pauses.length === 0) throw new Repeat();
     const named = pauses.map((p) => `"${p.node}"`).join(", ");
     const details = [{ field: "node", valid: pauses.map((p) => p.node) }];

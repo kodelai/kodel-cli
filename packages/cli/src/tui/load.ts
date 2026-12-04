@@ -70,6 +70,7 @@ const PAUSE_TEXT = {
   consecutive: "a step failed too many times in a row",
   total: "a step used up all its attempts",
   restarts: "engine work kept getting interrupted",
+  stop: "it was asked to stop after its step",
 } as const;
 
 const STEP_STATE: Record<string, StepState> = {
@@ -169,6 +170,7 @@ async function buildSession(
     ...(decided.lastWait === undefined ? {} : { lastWait: decided.lastWait }),
     ...(decided.decision === undefined ? {} : { decision: decided.decision, moved: decided.moved }),
     ...(gone === undefined ? {} : { workerGone: gone }),
+    ...(state.stopAfterStep === undefined ? {} : { stopAfterStep: "marked" as const }),
   };
   const ended =
     state.status === "completed" || state.status === "failed" || state.status === "canceled";
@@ -197,6 +199,17 @@ async function buildSession(
     return problem(full, error, state.startedAt, "This run cannot be read");
   }
   if ("waiting" in next) return fromWaiting(full, state, journal, next.waiting);
+  // Stopped after its step and standing: it waits for the person's resume like a pause.
+  if ("stopped" in next && next.stopped.standing && next.stopped.node_slug !== undefined) {
+    const stood = fromWaiting(full, state, journal, {
+      reason: "paused",
+      node_slug: next.stopped.node_slug,
+      prompt: "The run stopped after its step, as it was asked to. Resume it to go on.",
+      how_to_decide: { cli: next.stopped.how_to_resume.cli },
+      tell_the_person: "",
+    });
+    return { ...stood, stopAfterStep: "stopped" };
+  }
   const session = running(full, state, journal, "running" in next, now);
   // Besides what the run does, a person is wanted: the answer names it with an open agent step
   // (`node`) or with the engine's own work (`running`).

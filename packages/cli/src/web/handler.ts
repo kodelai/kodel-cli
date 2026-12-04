@@ -22,7 +22,7 @@
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
-import type { ProjectSettingsPatch, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
+import type { ProjectSettingsPatch, RunStopView, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 import {
   type DecidedVia,
   type ForcedWarning,
@@ -158,6 +158,8 @@ export interface WebApi {
       via?: WebVia;
     }): Promise<ManualStartResult>;
   };
+  /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
+  stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
   stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
   /**
@@ -562,6 +564,7 @@ function projectRoutes(
         at: number;
       }
     | { kind: "stop"; device: string; runId: string; at: number }
+    | { kind: "run_stop"; device: string; runId: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
         kind: "worker";
@@ -792,6 +795,7 @@ function projectRoutes(
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
+          canStopRun: api.stopRun !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
         });
@@ -964,6 +968,36 @@ function projectRoutes(
             : `${whoOf(device)} tried to stop the agent of ${runId}: refused (${result.why})`,
         );
         return json(200, { ok: true, step: "done", result: redactStop(result) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/stop": {
+        const stopRun = api.stopRun;
+        if (!stopRun) return fail(403, "read_only", "Runs cannot be stopped here.");
+        const body = parse(stopBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        if (body.flow === undefined) {
+          const flow = nextFlow++;
+          remember(flow, { kind: "run_stop", device: device.id, runId, at: clock() });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (asked?.kind !== "run_stop" || asked.device !== device.id || asked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was asked for this stop; look again.");
+        }
+        const result = await stopRun(runId, isLocal(device) ? "local" : undefined);
+        audit(
+          result.status === "refused"
+            ? `${whoOf(device)} tried to stop ${runId} after its step: refused (${result.code})`
+            : `${whoOf(device)} stopped ${runId} after its step (${result.status})`,
+        );
+        return json(200, {
+          ok: true,
+          step: "done",
+          result:
+            result.status === "refused"
+              ? { ...result, reason: redact(result.reason) }
+              : { ...result, at: result.at.map(redact) },
+        });
       }
       case "GET /v1/projects/{id}/runs/{run}/agent": {
         const agent = api.agentSession ? await api.agentSession(runId) : undefined;

@@ -248,7 +248,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | Kind | In the inbox | What it is |
 | --- | --- | --- |
 | `gate` | yes | the person approves or rejects a step |
-| `paused` | yes | a run stopped at a limit; only the person resumes it |
+| `paused` | yes | a run stopped at a limit, or after its step as the person asked (`kodel run stop`); only the person resumes it |
 | `pipeline_change` | yes | a change of a run's pipeline waits to be accepted |
 | `proposal` | yes | a pipeline proposed outside a run waits to be accepted |
 | `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |

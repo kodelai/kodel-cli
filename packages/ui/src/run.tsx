@@ -847,6 +847,8 @@ export function RunScreen(props: {
   const [instructions, setInstructions] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [stopping, setStopping] = useState<number | undefined>();
+  /** The flow of a stop of the run after its step that waits for the person's second tap. */
+  const [holding, setHolding] = useState<number | undefined>();
   // The tabs stick right under the header, whatever height the header has on this screen.
   const root = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLElement>(null);
@@ -994,7 +996,47 @@ export function RunScreen(props: {
     }
   };
 
+  const holdAsk = async () => {
+    setBusy(true);
+    try {
+      const r = await api.stopRun(id);
+      if (r.step === "confirm") setHolding(r.flow);
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const holdConfirmed = async () => {
+    if (holding === undefined) return;
+    setBusy(true);
+    try {
+      const r = await api.stopRun(id, holding);
+      setHolding(undefined);
+      if (r.step === "done") {
+        const { result } = r;
+        props.notify(
+          result.status === "refused"
+            ? result.reason
+            : result.status === "marked"
+              ? "The run stops after its current step"
+              : "The run stopped after its step",
+          result.status !== "refused",
+        );
+      }
+    } catch (e) {
+      setHolding(undefined);
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const waiting = session?.status === "waiting";
+  const holdable =
+    me.canStopRun === true &&
+    session?.stopAfterStep === undefined &&
+    (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
   const changes = detail?.changes;
@@ -1034,6 +1076,17 @@ export function RunScreen(props: {
             >
               <Icon name="tasks" />
             </a>
+          ) : null}
+          {holdable ? (
+            <button
+              type="button"
+              class="text-btn"
+              disabled={busy}
+              onClick={holdAsk}
+              title="Let the agent finish the step it is on, then hold the run until it is resumed"
+            >
+              Stop after step
+            </button>
           ) : null}
           {me.canStopAgent && (session?.status === "running" || session?.status === "waiting") ? (
             <button type="button" class="text-btn" disabled={busy} onClick={stopAsk}>
@@ -1076,6 +1129,34 @@ export function RunScreen(props: {
             is closed with it. The daemon does not start the agent again.
           </p>
         </Modal>
+      ) : null}
+
+      {holding !== undefined ? (
+        <Modal
+          title="Stop the run after its step?"
+          onClose={() => setHolding(undefined)}
+          actions={
+            <>
+              <button type="button" class="btn" onClick={() => setHolding(undefined)}>
+                Cancel
+              </button>
+              <button type="button" class="btn primary" disabled={busy} onClick={holdConfirmed}>
+                Stop after step
+              </button>
+            </>
+          }
+        >
+          <p class="muted small">
+            The agent finishes the step it is on and is told to stop; no next step is started. A
+            gate or a pause that waits stays as it is. Resume the run to go on.
+          </p>
+        </Modal>
+      ) : null}
+
+      {session?.stopAfterStep === "marked" ? (
+        <div class="warn-line">Stops after its current step, as asked.</div>
+      ) : session?.stopAfterStep === "stopped" ? (
+        <div class="warn-line">Stopped after its step, as asked. Resume it to go on.</div>
       ) : null}
 
       {refs.length > 1 ? (

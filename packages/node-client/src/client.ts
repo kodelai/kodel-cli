@@ -30,6 +30,7 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  RunStopView,
   Session,
   StartResultView,
   StartWorkerAnswer,
@@ -297,6 +298,13 @@ export function createNodeClient(options: NodeClientOptions) {
       body: { pipeline?: string; engine?: string; flow?: number },
       project?: string,
     ) => call<ActionAnswer<StartResultView>>("POST", `${task(key, project)}/start`, body),
+    /** Stops a run after its current step: first a question (`confirm`), then with its `flow`. */
+    stopRun: (id: string, flow?: number) =>
+      call<ActionAnswer<RunStopView>>(
+        "POST",
+        `${run(id)}/stop`,
+        flow === undefined ? {} : { flow },
+      ),
     stopAgent: (id: string, flow?: number) =>
       call<ActionAnswer<StopResultView>>(
         "POST",

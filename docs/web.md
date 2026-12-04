@@ -116,6 +116,15 @@ answer says what is left: a task that stays open (its key), the branch, the work
 remove them, and any agent that could not be stopped. A finished run cannot be canceled. Each cancel is a
 line of the server's audit log with the device and the reason, redacted.
 
+## Stopping a run after its step
+
+A run that is going and not marked yet has a **Stop after step** button in its header, except with `--demo`. It asks
+to confirm, and only a second request from the same device marks the run, as `kodel run stop` does
+(`docs/decisions.md`, "Stopping a run after its step"): the agent finishes the step it is on and is told to stop,
+and the run holds until it is resumed. The page then says "Stops after its current step" while a step still runs to
+its end, and "Stopped after its step" once the run stands; a stopped run waits like a paused one, and its Resume
+lets it go on. Each stop is a line of the server's audit log.
+
 ## Starting a task and stopping an agent
 
 Two buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
@@ -333,7 +342,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |

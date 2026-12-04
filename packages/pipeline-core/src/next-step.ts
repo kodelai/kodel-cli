@@ -23,6 +23,7 @@ import {
   liveClaim,
   type RunState,
   type RunStatus,
+  runStands,
   type Visit,
 } from "./run";
 
@@ -235,6 +236,22 @@ export type NextStep =
       };
     }
   | {
+      /**
+       * The run was marked to stop after its current step and holds there until a person resumes it
+       * (`kodel resume`): the agent ends its work on the run. Not the end of the run.
+       */
+      stopped: {
+        /** The step the run holds after (the first that settled or was set aside), when one has. */
+        node_slug?: string;
+        /** Nothing of the run works any more; false while a step handed in still has its checks to run. */
+        standing: boolean;
+        /** Why the run was marked, when it was not a person's own stop (a move of the project). */
+        reason?: string;
+        how_to_resume: { cli: string };
+        tell_the_person: string;
+      };
+    }
+  | {
       done: true;
       run_status: RunStatus;
       /** What the agent should pass on to the person at the end; added by a host that has something to say. */
@@ -245,7 +262,16 @@ const PAUSE_TEXT = {
   consecutive: "a node failed too many times in a row",
   total: "a node used up all its attempts",
   restarts: "engine work kept getting interrupted",
+  stop: "it was asked to stop after its step",
 } as const;
+
+const TELL_STOPPED =
+  "This run was asked to stop after its current step, and it holds there: no step is handed out " +
+  "until a person resumes it, and your work on this run is over. Do not call pipeline_next_step " +
+  "again, do not take or start another step, and do not start a command that waits for the run. " +
+  "If you started workers for steps of this run, let them report first. Then tell the person, in " +
+  "the language they use and in one or two sentences, what you finished and that the command in " +
+  "`how_to_resume` lets the run go on (do not run it), and end your turn.";
 
 /** Added by the host to a gate's `tell_the_person` when the answer carries `changes_note`. */
 export const TELL_CHANGES_NOTE =
@@ -516,6 +542,7 @@ function forWorker(
   const tell = tellWorker(waitWordsOf(state.runId, options));
   if ("waiting" in step) return { waiting: { ...step.waiting, tell_the_person: tell } };
   if ("done" in step) return { ...step, tell_the_person: tell };
+  if ("stopped" in step) return { stopped: { ...step.stopped, tell_the_person: tell } };
   if ("running" in step) {
     // The plain hint tells whoever asked to wait or to talk to the person: neither is a worker's.
     return {
@@ -573,6 +600,7 @@ function nextStepBase(
   const step = baseStep(spec, state, now, registry, wait, options);
   const pending = options.pending;
   if (!pending || "done" in step) return step;
+  if ("stopped" in step) return step;
   const { blocking, ...change } = pending;
   if ("waiting" in step) {
     if (!blocking) return { waiting: { ...step.waiting, pipeline_change: change } };
@@ -660,8 +688,35 @@ function baseStep(
     return parts.length === 0 ? undefined : parts.join(" ");
   };
 
+  // Marked to stop after the step: the agent is told to stop, unless a person has something else to
+  // decide first (a gate, another pause), or a worker asks for its own step that is still open.
+  if (state.stopAfterStep !== undefined) {
+    const otherWait = gates.length > 0 || state.pauses.some((p) => p.reason !== "stop");
+    const ownStep =
+      options.nodeSlug !== undefined &&
+      state.active.some(
+        (v) => v.node === options.nodeSlug && v.phase === "agent" && v.stopped !== true,
+      );
+    if (!otherWait && !ownStep) {
+      const at = state.pauses.find((p) => p.reason === "stop")?.node;
+      const reason = state.stopAfterStep.reason;
+      return {
+        stopped: {
+          ...(at === undefined ? {} : { node_slug: at }),
+          standing: runStands(state),
+          ...(reason === undefined ? {} : { reason }),
+          how_to_resume: { cli: `kodel resume ${state.runId}` },
+          tell_the_person: TELL_STOPPED,
+        },
+      };
+    }
+  }
+
   // `paused` means nothing can move; a pause of one branch while another goes on is not this.
-  const pause = state.status === "paused" ? state.pauses[0] : undefined;
+  const pause =
+    state.status === "paused"
+      ? (state.pauses.find((p) => p.reason !== "stop") ?? state.pauses[0])
+      : undefined;
   if (pause) {
     const also = alsoWaiting(pause.node);
     return {
@@ -676,7 +731,8 @@ function baseStep(
     };
   }
 
-  const open = state.active.filter((v) => v.phase === "agent");
+  // A step set aside at a stop mark is handed to nobody until the person resumes the run.
+  const open = state.active.filter((v) => v.phase === "agent" && v.stopped !== true);
   // Who reads the step's instruction: a worker in every answer it is given (a take, a renewal, its own
   // step back after a failed check), the coordinator in a fork worked in parallel, else the agent itself.
   const stepOf = (
