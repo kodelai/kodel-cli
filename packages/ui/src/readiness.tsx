@@ -141,7 +141,5 @@ function Item(props: { item: ReadinessItem }) {
 
 /** The node writes a command between backticks: shown as code, the rest as text. */
 function withCode(text: string) {
-  return text.split("`").map((part, i) =>
-    i % 2 === 1 ? <code key={i}>{part}</code> : part,
-  );
+  return text.split("`").map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
 }
