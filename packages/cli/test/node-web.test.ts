@@ -410,6 +410,7 @@ describe("jegn the node's /v1 API", () => {
       "GET /healthz none",
       "POST /v1/pair none",
       "GET /v1/node device",
+      "GET /v1/node/readiness device",
       "GET /v1/projects device",
       "GET /v1/inbox device",
       "GET /v1/events device",

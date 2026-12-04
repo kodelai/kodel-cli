@@ -14,6 +14,7 @@ import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
+import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
 import { TaskPanel } from "./task-panel";
@@ -339,6 +340,9 @@ function Left(props: {
         <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
           Tasks
         </NavLink>
+        <NavLink id="ws-readiness-link" href="#/readiness" on={route.kind === "readiness"}>
+          Node readiness
+        </NavLink>
       </nav>
       <div class="ws-hist" id="ws-sessions">
         {column.managers.length > 0 ? (
@@ -481,6 +485,8 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
       );
     case "settings":
       return <ProjectSettingsScreen key={route.project} project={route.project} />;
+    case "readiness":
+      return <ReadinessScreen />;
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>

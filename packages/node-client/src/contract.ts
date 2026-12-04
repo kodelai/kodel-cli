@@ -675,3 +675,37 @@ export interface InboxView {
   node_slug?: string;
   command?: string;
 }
+
+/**
+ * How one thing a node needs stands (`GET /v1/node/readiness`): `ok` holds, `problem` stops the node from working on
+ * its own, `unknown` cannot be told from here (or only some agents care), `off` is not set up and is not needed.
+ */
+export type ReadinessState = "ok" | "problem" | "unknown" | "off";
+
+/** One line of the check, in kodel's own words: never what a program printed. */
+export interface ReadinessItem {
+  /** Stable within one answer: `platform`, `git`, `engine:claude`, `signed_in:claude`, `repo:<project>`, ... */
+  id: string;
+  label: string;
+  state: ReadinessState;
+  /** What was found: a version, a folder, an address with no credential, the reason. */
+  value?: string;
+  /** What to do on the node's machine; given for `problem` and `unknown`. */
+  fix?: string;
+}
+
+/** The node's machine, its engines, or one registered project. */
+export interface ReadinessGroup {
+  title: string;
+  /** The project the group is about; absent for the machine and the engines. */
+  project?: string;
+  items: ReadinessItem[];
+}
+
+/** Whether a node can work on its own: on a server, with nobody at its terminal (`docs/daemon.md`, "On a server"). */
+export interface NodeReadiness {
+  /** No item is a `problem`. */
+  ready: boolean;
+  checked_at: number;
+  groups: ReadinessGroup[];
+}

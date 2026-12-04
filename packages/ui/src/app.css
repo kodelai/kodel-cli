@@ -2948,6 +2948,47 @@ body:has(.ws) {
   font-family: inherit;
   font-style: normal;
 }
+/* The readiness of the node (readiness.tsx): the rows of the settings, a dot a state, what to do under the value. */
+.ws-rd-ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+#ws-rd-verdict,
+#ws-rd-again {
+  white-space: nowrap;
+}
+.ws-rd-row {
+  padding: 6px 0;
+}
+.ws-rd-row .ws-srow-name,
+.ws-rd-val {
+  min-height: 24px;
+}
+.ws-rd-row .ws-srow-name .ws-dot {
+  flex: none;
+}
+.ws-rd-row code {
+  font-size: 11.5px;
+}
+.ws-dot.d-none {
+  background: var(--ws-faint);
+}
+.ws-rd-val {
+  display: grid;
+  gap: 2px;
+  align-content: center;
+  min-width: 0;
+}
+.ws-rd-found {
+  overflow-wrap: anywhere;
+}
+.ws-rd-fix {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ws-rd-fix::before {
+  content: "→ ";
+}
 /* Two or three choices side by side, one of them on. */
 .ws-seg {
   margin: 0;

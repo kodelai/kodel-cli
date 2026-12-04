@@ -2101,6 +2101,36 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       entry.id,
     );
 
+  /** The registered projects as the readiness check opens them (`node/readiness.ts`): the facts `agent doctor` reads. */
+  const readinessProjects = async (
+    base: string,
+  ): Promise<import("./node/readiness").ReadinessProject[]> =>
+    (await readRegistry(base)).projects.map((entry) => ({
+      id: entry.id,
+      open: async () => {
+        const scope = scopeOfEntry(entry);
+        const { root, dataDir } = await scope.project();
+        const config = await loadConfig(dataDir);
+        const worktreesDir = resolve(root, config.worktree.dir);
+        return {
+          root,
+          worktreesDir,
+          preflight: async () => {
+            const launcher = await scope.openWorkerLauncher();
+            const pipelines = (await (await scope.host()).list()).pipelines.length;
+            return await launcher.preflight({
+              dialog: config.decisions.dialog,
+              taskLink: false,
+              noTask: true,
+              pipelines,
+              worktreesDir,
+              unattended: true,
+            });
+          },
+        };
+      },
+    }));
+
   const daemon = program
     .command("daemon")
     .description(
@@ -2291,6 +2321,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               });
             }
             const { createNodeAdmin } = await import("./node/project-admin");
+            const { createReadiness } = await import("./node/readiness");
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
@@ -2299,6 +2330,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 createNodeAdmin({ base, platform, environment }),
                 () => node() !== undefined,
               ),
+              readiness: createReadiness({
+                platform,
+                environment,
+                projects: () => readinessProjects(base),
+              }),
               announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],
@@ -2363,6 +2399,103 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       });
     });
+
+  daemon
+    .command("check")
+    .description(
+      "Say whether the node can work on its own here: git, the engines installed and signed in, and for each registered project git's access to its repository, the trust of its folder and whether an agent can start; only reads",
+    )
+    .action(async () => {
+      const environment = env.environment ?? process.env;
+      const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+      const base = resolveBase(environment);
+      const { checkReadiness } = await import("./node/readiness");
+      const { readinessLines } = await import("./node/server-unit");
+      const readiness = await checkReadiness({
+        platform,
+        environment,
+        projects: () => readinessProjects(base),
+      });
+      const colour = env.outIsTerminal === true && (environment.NO_COLOR ?? "") === "";
+      for (const line of readinessLines(readiness, colour)) env.out(`${line}\n`);
+      if (!readiness.ready) exitCode = 1;
+    });
+
+  daemon
+    .command("unit")
+    .description(
+      "Print a systemd unit that runs the node on this machine (a server); writes nothing: put it in place yourself",
+    )
+    .option(
+      "--system",
+      "a unit of the machine's systemd, run as --user, instead of your own (systemctl --user)",
+    )
+    .option("--user <name>", "the account a --system unit runs as (you by default)")
+    .option("--port <port>", "the port the node listens on", "4317")
+    .option(
+      "--host <address>",
+      "the address it listens on (a Tailscale address, or 127.0.0.1 behind a proxy)",
+    )
+    .option(
+      "--url <address>",
+      "the address it is opened at from outside (a TLS proxy, Tailscale Serve)",
+    )
+    .option("--ask", "pass --ask to kodel daemon run")
+    .option("--mcp", "pass --mcp to kodel daemon run")
+    .action(
+      async (opts: {
+        system?: boolean;
+        user?: string;
+        port: string;
+        host?: string;
+        url?: string;
+        ask?: boolean;
+        mcp?: boolean;
+      }) => {
+        const environment = env.environment ?? process.env;
+        const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+        if (platform !== "linux") {
+          throw new UserError(
+            "kodel daemon unit prints a systemd unit, which is for Linux; docs/daemon.md has a launchd one for macOS",
+          );
+        }
+        const port = Number(opts.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+          throw new UserError(`--port must be a port number (got ${opts.port})`);
+        }
+        if (opts.user !== undefined && opts.system !== true) {
+          throw new UserError("--user goes with --system: a unit of your own runs as you");
+        }
+        const { systemdUnit } = await import("./node/server-unit");
+        const { probeEngines } = await import("./engine-probe");
+        const { findOnPath } = await import("./worker-launcher-session");
+        const { userInfo } = await import("node:os");
+        const self = env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [resolve(process.argv[1] ?? "kodel")],
+        };
+        const git = await findOnPath("git", environment);
+        const engines = (await probeEngines({ environment, platform }))
+          .map((engine) => engine.path)
+          .filter((path): path is string => path !== undefined);
+        const stateDir = environment.KODEL_STATE_DIR;
+        env.out(
+          systemdUnit({
+            exec: self.exec,
+            args: self.args,
+            scope: opts.system === true ? "system" : "user",
+            ...(opts.system === true ? { user: opts.user ?? userInfo().username } : {}),
+            ...(opts.host === undefined ? {} : { host: opts.host }),
+            port,
+            ...(opts.url === undefined ? {} : { url: opts.url }),
+            ...(opts.mcp === true ? { mcp: true } : {}),
+            ...(opts.ask === true ? { ask: true } : {}),
+            ...(stateDir === undefined || stateDir === "" ? {} : { stateDir: resolve(stateDir) }),
+            programs: [...(git === undefined ? [] : [git]), ...engines],
+          }),
+        );
+      },
+    );
 
   daemon
     .command("stop")

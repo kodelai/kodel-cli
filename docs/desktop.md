@@ -254,6 +254,17 @@ kodel web pair
 
 then, in the app, "Add a remote node…" with `http://100.101.102.103:4317` (or the `https://` address of the proxy)
 and the code. `kodel web devices` on the server lists the app as a device; `kodel web revoke <id>` unpairs it.
+`docs/daemon.md`, "On a server", walks through the whole setup of such a server: the engines and git, the systemd unit
+`kodel daemon unit` prints, and `kodel daemon check`.
+
+**Node readiness.** "Node readiness" in the left column (`#/readiness`, `packages/ui/src/readiness.tsx`) shows
+whether the open node can run tasks on its own: its machine (git), its engines (installed, signed in), and for each
+project whether git reaches `origin`, whether the folder the agents work in is trusted, and whether the node can
+start an agent there. One compact row a thing, a dot for its state (green holds, red is a problem, amber is not
+known, grey is not set up and not needed) and under it what to do on the node's machine. It reads
+`GET /v1/node/readiness`, which is not a local-only call: a remote node answers it to the paired app (`routes.rs`
+allows it on both), and it is the same check as `kodel daemon check` there. "Check again" asks anew; the node keeps
+an answer ten seconds. A node of an older build answers 404, and the screen says to update kodel there.
 
 ## The kodel the app carries
 

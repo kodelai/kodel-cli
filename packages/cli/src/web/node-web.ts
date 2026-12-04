@@ -7,6 +7,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { bindNodeSocket } from "@kodel-ai/local";
+import type { NodeReadiness } from "@kodel-ai/node-client";
 import {
   type InboxItem,
   type Repository as RepositoryView,
@@ -131,6 +132,8 @@ export interface NodeWebOptions {
    * to a call from this machine only. Absent for `--demo`: those routes are then not found.
    */
   admin?: NodeAdmin;
+  /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
+  readiness?: { check(): Promise<NodeReadiness> };
 }
 
 const NOT_YET: AdminFailure = {
@@ -248,6 +251,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     secureCookie: publicUrl?.protocol === "https:",
     audit,
     ...(options.admin === undefined ? {} : { admin: options.admin }),
+    ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     remoteUrl: options.url !== undefined,
   });
   const tokens = new TokenStore(dir);
