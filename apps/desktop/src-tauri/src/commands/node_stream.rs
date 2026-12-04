@@ -1,5 +1,6 @@
-//! `node_stream_open` and `node_stream_close`: a stream of the node (`GET /v1/events`, a run's agent events)
-//! over its unix socket, its body handed to the window through a `tauri::ipc::Channel` as it comes.
+//! `node_stream_open` and `node_stream_close`: a stream of a node (`GET /v1/events`, a run's agent events) over
+//! this machine's socket or from a remote node, its body handed to the window through a `tauri::ipc::Channel` as
+//! it comes.
 //!
 //! Rust only carries the bytes. Parsing the events, `Last-Event-ID` and the reconnect stay in the frontend
 //! (`fetchEvents` of `@kodel-ai/node-client`), which reads this stream as the body of a `fetch` answer: the
@@ -12,7 +13,6 @@
 
 use std::time::Duration;
 
-use http_body_util::BodyExt;
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -43,14 +43,15 @@ pub struct StreamAnswer {
 
 #[tauri::command]
 pub async fn node_stream_open(
-    node: State<'_, Node>,
+    state: State<'_, Node>,
+    node: Option<String>,
     path: String,
     headers: Option<Vec<(String, String)>>,
     channel: Channel<StreamMessage>,
 ) -> Result<StreamAnswer, CommandError> {
-    allowed("GET", &path, Kind::Stream)?;
-    let socket = node.socket()?;
-    let streams = node.streams().clone();
+    let target = state.target(node.as_deref()).await?;
+    allowed("GET", &path, Kind::Stream, target.is_remote())?;
+    let streams = state.streams().clone();
     let Some(id) = streams.reserve() else {
         return Err(CommandError::new(
             NODE_TOO_MANY_STREAMS,
@@ -58,8 +59,8 @@ pub async fn node_stream_open(
         ));
     };
     let headers = headers.unwrap_or_default();
-    let open = client::send(
-        socket,
+    let open = client::send_to(
+        &target,
         client::Outgoing {
             method: "GET",
             target: &path,
@@ -111,7 +112,7 @@ async fn pump(
                 }
                 return;
             }
-            frame = body.frame() => frame,
+            frame = body.chunk() => frame,
         };
         let message = match frame {
             None => {
@@ -129,11 +130,8 @@ async fn pump(
                 });
                 return;
             }
-            Some(Ok(frame)) => match frame.into_data() {
-                Ok(data) => StreamMessage::Chunk {
-                    text: text.push(&data),
-                },
-                Err(_) => continue,
+            Some(Ok(data)) => StreamMessage::Chunk {
+                text: text.push(&data),
             },
         };
         if matches!(&message, StreamMessage::Chunk { text } if text.is_empty()) {

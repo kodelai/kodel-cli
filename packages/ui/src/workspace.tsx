@@ -387,12 +387,16 @@ function Left(props: {
         ))}
       </div>
       <div class="ws-nodes" id="ws-nodes">
-        <div class="ws-node" data-live={data.live}>
-          <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
-          <b>This node</b>
-          <span class="ws-sp" />
-          <span class="ws-faint">{data.live ? "live" : "offline"}</span>
-        </div>
+        {platform.nodes ? (
+          platform.nodes({ live: data.live })
+        ) : (
+          <div class="ws-node" data-live={data.live}>
+            <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
+            <b>This node</b>
+            <span class="ws-sp" />
+            <span class="ws-faint">{data.live ? "live" : "offline"}</span>
+          </div>
+        )}
         {platform.sideFooter ? <div class="ws-footer">{platform.sideFooter}</div> : null}
       </div>
     </aside>

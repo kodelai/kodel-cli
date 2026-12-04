@@ -1,8 +1,10 @@
 /** @jsxImportSource preact */
 /**
- * The desktop's own level above the shared screens: whether its node is there and speaks this API; then the
- * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to the node's
- * unix socket (`node/ipc-fetch.ts`). One local node for now; the factory of several nodes builds on this.
+ * The desktop's own level above the shared screens: which node is open (this machine's, over its unix socket, or a
+ * remote one the app paired with a code of `kodel web pair`), whether it is there and speaks this API; then the
+ * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to that node
+ * (`node/ipc-fetch.ts`). One node is open at a time; the list holds every node the person paired, and the left
+ * column switches between them (`node/picker.tsx`).
  */
 import { createNodeClient } from "@kodel-ai/node-client";
 import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
@@ -13,8 +15,15 @@ import {
   cliCommandStatus,
   installCliCommand,
   isCommandError,
+  LOCAL_NODE,
+  type NodeEntry,
+  type NodesAnswer,
   nodeConfig,
+  nodeForget,
+  nodePair,
+  nodeSelect,
   nodeStart,
+  nodesList,
   traySetWaiting,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
@@ -22,6 +31,7 @@ import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
+import { NodePicker, PairScreen } from "./node/picker.tsx";
 import { type NodeWatch, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
 
@@ -30,8 +40,6 @@ const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
 
 /** How often a node that is not there is asked again. */
 const RETRY_MS = 3_000;
-
-const nodeFetch = ipcFetch();
 
 function KodelStatus() {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
@@ -62,8 +70,8 @@ async function settle<T>(p: Promise<T>): Promise<T | CommandError> {
  */
 type View =
   | NodeState
-  | { kind: "starting"; socket: string }
-  | { kind: "start_failed"; socket: string; code: string; message: string };
+  | { kind: "starting"; where: string }
+  | { kind: "start_failed"; where: string; code: string; message: string };
 
 /** The heading of a failed start, by the shell's code. */
 const START_FAILED_TITLE: Record<string, string> = {
@@ -112,6 +120,8 @@ function Notice(props: {
   children: ComponentChildren;
   onRetry?: () => void;
   onStart?: () => void;
+  /** The nodes the person can open instead. */
+  picker?: ComponentChildren;
 }) {
   return (
     <div class="pair node-notice" id="node-state" data-state={props.state}>
@@ -128,6 +138,7 @@ function Notice(props: {
           Try again
         </button>
       ) : null}
+      {props.picker ? <div class="node-notice-picker">{props.picker}</div> : null}
       <KodelStatus />
       <CliCommand />
     </div>
@@ -148,22 +159,26 @@ function mismatchText(got: string | null): string {
 
 function NodeNotice(props: {
   node: Exclude<View, { kind: "ready" }>;
+  /** The open node is a remote one: the texts name its address, and the app starts nothing there. */
+  remote: boolean;
   onRetry: () => void;
-  /** Starts the node; absent where the app does not start one (a socket it was pointed at). */
+  /** Starts the node; absent where the app does not start one (a socket it was pointed at, a remote node). */
   onStart?: () => void;
+  picker: ComponentChildren;
 }) {
-  const { node, onRetry, onStart } = props;
-  const where = <code>{node.socket}</code>;
+  const { node, remote, onRetry, onStart, picker } = props;
+  const where = <code>{node.where}</code>;
+  const at = remote ? <>at {where}</> : <>on {where}</>;
   switch (node.kind) {
     case "connecting":
       return (
-        <Notice state="connecting" title="Connecting…">
-          <p class="muted">Looking for the Kodel node on {where}.</p>
+        <Notice state="connecting" title="Connecting…" picker={picker}>
+          <p class="muted">Looking for the Kodel node {at}.</p>
         </Notice>
       );
     case "starting":
       return (
-        <Notice state="starting" title="Starting the Kodel node…">
+        <Notice state="starting" title="Starting the Kodel node…" picker={picker}>
           <p class="muted">
             Nothing answered on {where}, so the app starts the node of this computer (
             <code>kodel daemon run</code>). It keeps running when the app is closed.
@@ -176,6 +191,7 @@ function NodeNotice(props: {
           state="start_failed"
           title={START_FAILED_TITLE[node.code] ?? "The Kodel node could not be started"}
           onRetry={onStart ?? onRetry}
+          picker={picker}
         >
           <p id="node-start-detail">
             <code>{node.code}</code>: {node.message}
@@ -187,12 +203,26 @@ function NodeNotice(props: {
         </Notice>
       );
     case "unreachable":
-      return (
+      return remote ? (
+        <Notice
+          state="unreachable"
+          title="The remote node does not answer"
+          onRetry={onRetry}
+          picker={picker}
+        >
+          <p>
+            Nothing answers {at} ({node.detail}). Is <code>kodel daemon run</code> running there,
+            and can this computer reach that address?
+          </p>
+          <p class="muted">Trying again every few seconds…</p>
+        </Notice>
+      ) : (
         <Notice
           state="unreachable"
           title="Kodel is not running"
           onStart={onStart}
           onRetry={onRetry}
+          picker={picker}
         >
           <p>
             Nothing answers on {where} ({node.detail}).{" "}
@@ -204,15 +234,29 @@ function NodeNotice(props: {
       );
     case "api_mismatch":
       return (
-        <Notice state="api_mismatch" title="This node speaks another API version" onRetry={onRetry}>
-          <p>The node on {where} answers, but not in a way this app understands.</p>
+        <Notice
+          state="api_mismatch"
+          title="This node speaks another API version"
+          onRetry={onRetry}
+          picker={picker}
+        >
+          <p>The node {at} answers, but not in a way this app understands.</p>
           <p id="node-api-detail">{mismatchText(node.got)}</p>
         </Notice>
       );
     case "error":
       return (
-        <Notice state="error" title="The node answered with an error" onRetry={onRetry}>
-          <p>
+        <Notice
+          state="error"
+          title={
+            node.code === "not_paired"
+              ? "This app is no longer paired with the node"
+              : "The node answered with an error"
+          }
+          onRetry={onRetry}
+          picker={picker}
+        >
+          <p id="node-error-detail">
             <code>{node.code}</code>: {node.message}
           </p>
         </Notice>
@@ -220,10 +264,19 @@ function NodeNotice(props: {
   }
 }
 
+/** This machine's node alone: the list before it is read, or where it cannot be. */
+const LOCAL_ONLY: NodesAnswer = {
+  current: LOCAL_NODE,
+  nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "" }],
+};
+
 export function Shell() {
-  const [node, setNode] = useState<View>({ kind: "connecting", socket: "…" });
+  const [node, setNode] = useState<View>({ kind: "connecting", where: "…" });
   const [socket, setSocket] = useState<string | undefined>();
   const [canStart, setCanStart] = useState(false);
+  const [list, setList] = useState<NodesAnswer | undefined>();
+  /** The screen that pairs a new remote node is open. */
+  const [adding, setAdding] = useState(false);
   // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
   // node the person stopped is not started again behind their back (`node/autostart.ts`).
   const autoStart = useRef(new AutoStart());
@@ -231,44 +284,74 @@ export function Shell() {
   useEffect(() => {
     nodeConfig()
       .then((config) => {
-        setNode({ kind: "connecting", socket: config.socket });
         setCanStart(config.canStart);
         setSocket(config.socket);
       })
       .catch((e: unknown) => {
-        setNode({ kind: "error", socket: "(no socket)", ...asCommandError(e) });
+        setNode({ kind: "error", where: "(no socket)", ...asCommandError(e) });
+      });
+    nodesList()
+      .then(setList)
+      .catch((e: unknown) => {
+        console.warn("nodes:", e);
+        setList(LOCAL_ONLY);
       });
   }, []);
 
+  const current: NodeEntry | undefined = list?.nodes.find((n) => n.id === list.current);
+  const currentId = current?.id;
+  const remote = current?.kind === "remote";
+  /** Where the open node is: this machine's socket, or a remote node's address. */
+  const where = remote ? current?.address : socket;
+  const fetchNode = useMemo(
+    () => (currentId === undefined ? undefined : ipcFetch(undefined, currentId)),
+    [currentId],
+  );
+  // The node the shown state is about: a check of a node that is no longer open changes nothing.
+  const openId = useRef(currentId);
+  openId.current = currentId;
+  const [shownFor, setShownFor] = useState<string | undefined>();
+  const show = useCallback((id: string | undefined, view: View | ((shown: View) => View)) => {
+    if (id !== openId.current) return;
+    setShownFor(id);
+    setNode(view);
+  }, []);
+
   const start = useCallback(async () => {
-    if (socket === undefined) return;
-    setNode({ kind: "starting", socket });
+    if (where === undefined || fetchNode === undefined) return;
+    const id = currentId;
+    show(id, { kind: "starting", where });
     try {
       await nodeStart();
     } catch (e) {
       const error = asCommandError(e);
       if (error.code !== "NODE_START_UNAVAILABLE") {
-        setNode({ kind: "start_failed", socket, ...error });
+        show(id, { kind: "start_failed", where, ...error });
         return;
       }
     }
-    setNode(await probeNode(socket, nodeFetch));
-  }, [socket]);
+    show(id, await probeNode(where, fetchNode));
+  }, [where, fetchNode, currentId, show]);
 
   const check = useCallback(async () => {
-    if (socket === undefined) return;
-    const probed = await probeNode(socket, nodeFetch);
-    if (autoStart.current.take(probed.kind, canStart)) {
+    if (where === undefined || fetchNode === undefined) return;
+    const id = currentId;
+    const probed = await probeNode(where, fetchNode, undefined, remote);
+    // Only this machine's node is started by the app.
+    if (!remote && id === openId.current && autoStart.current.take(probed.kind, canStart)) {
       await start();
       return;
     }
     // A failed start stays on screen until the node answers (one that came up late, or one the person started).
-    setNode((current) =>
-      probed.kind === "unreachable" && current.kind === "start_failed" ? current : probed,
+    show(id, (shown) =>
+      probed.kind === "unreachable" && shown.kind === "start_failed" ? shown : probed,
     );
-  }, [socket, canStart, start]);
+  }, [where, fetchNode, currentId, remote, canStart, start, show]);
 
+  // A node that is opened is checked before its screens are shown.
   useEffect(() => {
+    if (where === undefined) return;
+    show(currentId, { kind: "connecting", where });
     void check();
   }, [check]);
 
@@ -280,20 +363,55 @@ export function Shell() {
 
   // Each new thing that waits at a gate or a pause while the app runs is told once (`node/notes.ts`), for as long as
   // the app runs: a new stream or a node that came back does not tell it again.
-  const notes = useRef(new WaitNotes());
-  // The tray counts what waits in every project, from the node's stream that `App` opens (`node/watch.ts`); the
-  // same stream tells the shell when the node changed or went away, and the shell checks it again.
+  // One memory per node: two nodes may each have a project of the same id.
+  const notes = useRef(new Map<string, WaitNotes>());
+  // The tray counts what waits in every project of the open node, from the node's stream that `App` opens
+  // (`node/watch.ts`); the same stream tells the shell when the node changed or went away, and the shell checks it.
   const [waiting, setWaiting] = useState<Record<string, number>>({});
-  const ready = node.kind === "ready";
+
+  /** Opens another node: what waits is counted again from its stream. */
+  const choose = useCallback(
+    async (id: string) => {
+      if (id === currentId) return;
+      try {
+        const next = await nodeSelect(id);
+        setWaiting({});
+        setList(next);
+      } catch (e) {
+        console.warn("node:", e);
+      }
+    },
+    [currentId],
+  );
+
+  const forget = useCallback(async (id: string) => {
+    const next = await nodeForget(id);
+    setWaiting({});
+    setList(next);
+  }, []);
+
+  const paired = useCallback((next: NodesAnswer) => {
+    setWaiting({});
+    setList(next);
+    setAdding(false);
+  }, []);
+
+  const ready = node.kind === "ready" && shownFor === currentId;
   const watch = useMemo<NodeWatch>(
     () => ({
       waiting: (project, count) => setWaiting((w) => ({ ...w, [project]: count })),
       runs: (project, sessions) => {
-        for (const note of notes.current.next(project, sessions)) DESKTOP_PLATFORM.notify?.(note);
+        const id = currentId ?? LOCAL_NODE;
+        let seen = notes.current.get(id);
+        if (seen === undefined) {
+          seen = new WaitNotes();
+          notes.current.set(id, seen);
+        }
+        for (const note of seen.next(project, sessions)) DESKTOP_PLATFORM.notify?.(note);
       },
       changed: () => void check(),
     }),
-    [check],
+    [check, currentId],
   );
   const waitingAll = ready ? Object.values(waiting).reduce((a, b) => a + b, 0) : 0;
   useEffect(() => {
@@ -305,12 +423,29 @@ export function Shell() {
     if (!ready) document.title = "Kodel";
   }, [ready]);
 
-  // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the foot of the workspace says
-  // which kodel the app runs and offers the kodel command when there is one to install.
+  const picker = useCallback(
+    (live: boolean) =>
+      list ? (
+        <NodePicker
+          list={list}
+          live={live}
+          onChoose={(id) => void choose(id)}
+          onAdd={() => setAdding(true)}
+          onForget={forget}
+        />
+      ) : null,
+    [list, choose, forget],
+  );
+
+  // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the left column lists the nodes,
+  // and its foot says which kodel the app runs and offers the kodel command when there is one to install.
   const platform = useMemo<Platform>(
     () => ({
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
+      nodes: ({ live }) => picker(live),
+      // A remote node's projects are added on its own machine.
+      ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
         <>
           <KodelStatus />
@@ -318,33 +453,50 @@ export function Shell() {
         </>
       ),
     }),
-    [],
+    [picker, remote, current?.address],
   );
 
-  // One client for the node, its calls over the IPC: the screens pick the project themselves.
+  // One client for the open node, its calls over the IPC: the screens pick the project themselves.
   const client = useMemo(
     () =>
-      watchedClient(
-        createNodeClient({ baseUrl: NODE_ORIGIN, auth: { kind: "transport" }, fetch: nodeFetch }),
-        watch,
-      ),
-    [watch],
+      fetchNode === undefined
+        ? undefined
+        : watchedClient(
+            createNodeClient({
+              baseUrl: NODE_ORIGIN,
+              auth: { kind: "transport" },
+              fetch: fetchNode,
+            }),
+            watch,
+          ),
+    [fetchNode, watch],
   );
 
-  if (node.kind !== "ready") {
+  if (adding) {
+    return (
+      <PairScreen pair={nodePair} onPaired={paired} onCancel={() => setAdding(false)} drag={MAC} />
+    );
+  }
+  if (node.kind !== "ready" || shownFor !== currentId || client === undefined) {
     return (
       <NodeNotice
-        node={node}
+        node={
+          node.kind === "ready" || shownFor !== currentId
+            ? { kind: "connecting", where: where ?? "…" }
+            : node
+        }
+        remote={remote}
         onRetry={() => void check()}
-        {...(canStart ? { onStart: () => void start() } : {})}
+        {...(canStart && !remote ? { onStart: () => void start() } : {})}
+        picker={picker(false)}
       />
     );
   }
   return (
-    <div id="node-state" data-state="ready">
+    <div id="node-state" data-state="ready" data-node={currentId}>
       <ClientContext.Provider value={client}>
         <PlatformContext.Provider value={platform}>
-          <App />
+          <App key={currentId} />
         </PlatformContext.Provider>
       </ClientContext.Provider>
     </div>

@@ -17,6 +17,9 @@ export const config: WebdriverIO.Config = {
     stateBase = mkdtempSync(join(tmpdir(), "kfd-"));
     writeFileSync(join(stateBase, "fake-kodel.mode"), "go");
     process.env.KODEL_STATE_DIR = stateBase;
+    // The app's list of nodes and their secrets: in the temporary folder, never the person's.
+    process.env.KODEL_DESKTOP_DATA_DIR = join(stateBase, "app-data");
+    process.env.KODEL_DESKTOP_SECRET_STORE = "file";
     delete process.env.KODEL_DESKTOP_NODE_SOCKET;
     process.env.KODEL_DESKTOP_KODEL = join(tauriDir, "tests", "fixtures", "kodel-daemon");
   },

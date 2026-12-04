@@ -54,6 +54,16 @@ pub const NODE_START_FAILED: &str = "NODE_START_FAILED";
 pub const NODE_START_TIMEOUT: &str = "NODE_START_TIMEOUT";
 /// The node's record names a live `kodel daemon`, and nothing answers on its socket.
 pub const NODE_NOT_ANSWERING: &str = "NODE_NOT_ANSWERING";
+/// The address of a remote node is not one the app takes (`src/node/remote.rs`).
+pub const BAD_NODE_ADDRESS: &str = "BAD_NODE_ADDRESS";
+/// The window named a node the app does not know.
+pub const NODE_UNKNOWN: &str = "NODE_UNKNOWN";
+/// The node refused the pairing code (wrong, used, older than five minutes, too many tries).
+pub const NODE_PAIR_REFUSED: &str = "NODE_PAIR_REFUSED";
+/// The app has no credential for a remote node it knows (the keychain lost it): pair it again.
+pub const NODE_NOT_PAIRED: &str = "NODE_NOT_PAIRED";
+/// The list of nodes could not be read or written in the app's data folder.
+pub const NODES_STORE_FAILED: &str = "NODES_STORE_FAILED";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";

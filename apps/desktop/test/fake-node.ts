@@ -13,6 +13,11 @@
  *   one fixed line; and per project the sessions started by hand (`workers`, the Worker mode), the same way. A
  *   session on task `T-1` asks first: its engine's settings are not the committed ones.
  *
+ * With `remote`, it also listens on a loopback TCP port as a node on another machine does (`address`): there
+ * `POST /v1/pair` takes the given code from the node's own origin and sets the device's credential as its cookie,
+ * and every other call but `/healthz` needs that credential as `Authorization: Bearer` (401 `not_paired` without
+ * it, or once `revoked`); the test handle is not served there.
+ *
  * `mode` makes it misbehave the ways the screens must show: `down` drops every connection, `no-header` answers
  * without `Kodel-Api` (an older kodel), `other-version` speaks version 2, `not-local` refuses `/v1` with 401 (a node
  * that does not take its socket as the way in). The tests change it with `POST /__test` over the socket (a body of
@@ -101,16 +106,26 @@ export const fakeManagerAnswer = (text: string, refs: { project: string; task: s
     refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
   }.`;
 
+/** A node on another machine: its pairing code, and the credential the pairing hands out. */
+export interface FakeRemote {
+  code: string;
+  credential: string;
+}
+
 export interface FakeNodeOptions {
   mode?: FakeMode;
   projects?: FakeProject[];
   /** Where to listen; a socket in a temporary folder of its own when absent. */
   socket?: string;
+  /** Also listen on a loopback TCP port as a remote node (above). */
+  remote?: FakeRemote;
 }
 
 /** What `POST /__test` changes: `sessions` replaces the runs of the projects it names and sends `event: runs` for them. */
 export interface FakeChange {
   mode?: FakeMode;
+  /** A remote node no longer takes its credential (`kodel web revoke`), or takes it again. */
+  revoked?: boolean;
   projects?: FakeProject[];
   sessions?: Record<string, FakeSession[]>;
 }
@@ -118,6 +133,11 @@ export interface FakeChange {
 export interface FakeNode {
   /** The node's socket. */
   socket: string;
+  /** With `remote`: `http://127.0.0.1:<port>`. */
+  address?: string;
+  /** With `remote`: the devices paired over TCP, by name. */
+  paired: string[];
+  revoked: boolean;
   mode: FakeMode;
   projects: FakeProject[];
   sessions: Map<string, FakeSession[]>;
@@ -234,6 +254,9 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
+    address: undefined as string | undefined,
+    paired: [] as string[],
+    revoked: false,
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -286,20 +309,74 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     for (const s of streams) send(s, "managers", { managers: managerList() });
   };
 
-  const server = createServer((req, res) => {
-    void handle(req, res).catch((e: unknown) => {
-      if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: false, code: "fake_failed", message: String(e) }));
+  const serve = (tcp: boolean) =>
+    createServer((req, res) => {
+      void handle(req, res, tcp).catch((e: unknown) => {
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, code: "fake_failed", message: String(e) }));
+      });
     });
-  });
+  const server = serve(false);
+  const tcpServer = options.remote ? serve(true) : undefined;
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
+  /** What a remote node answers before its API: the pairing, and the refusal of a call without the credential. */
+  async function asRemote(
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    remote: FakeRemote,
+  ): Promise<boolean> {
+    const answer = (status: number, body: unknown, extra: Record<string, string> = {}) => {
+      res.writeHead(status, { "kodel-api": "1", "content-type": "application/json", ...extra });
+      res.end(JSON.stringify(body));
+      return true;
+    };
+    if (path === "/__test") return answer(404, { ok: false, code: "not_found", message: "No." });
+    if (path === "/v1/pair" && req.method === "POST") {
+      const body = (await readBody(req)) as { code?: string; name?: string } | undefined;
+      if (req.headers.origin !== state.address) {
+        return answer(403, {
+          ok: false,
+          code: "foreign_origin",
+          message: "Requests from other sites are refused.",
+        });
+      }
+      if (body?.code !== remote.code) {
+        return answer(403, {
+          ok: false,
+          code: "bad_code",
+          message:
+            "This code is wrong, used or older than five minutes. Run `kodel web pair` for a new one.",
+        });
+      }
+      state.paired.push(body.name ?? "");
+      return answer(
+        200,
+        { ok: true, device: { id: "fakedev", name: body.name ?? "", createdAt: Date.now() } },
+        { "set-cookie": `kodel_device=${remote.credential}; Path=/; HttpOnly; SameSite=Strict` },
+      );
+    }
+    const letIn = !state.revoked && req.headers.authorization === `Bearer ${remote.credential}`;
+    if (path !== "/healthz" && !letIn) {
+      return answer(401, {
+        ok: false,
+        code: "not_paired",
+        message: "This device is not paired. Run `kodel web pair`.",
+      });
+    }
+    return false;
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse, tcp: boolean) {
     const url = new URL(req.url ?? "/", "http://fake");
     const path = url.pathname;
+
+    if (tcp && options.remote && (await asRemote(req, res, path, options.remote))) return;
 
     // The handle of the tests, outside the API and its modes.
     if (path === "/__test" && req.method === "POST") {
       const body = (await readBody(req)) as FakeChange | undefined;
+      if (body?.revoked !== undefined) state.revoked = body.revoked;
       if (body?.mode) state.mode = body.mode;
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
@@ -670,6 +747,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
   }
 
   await new Promise<void>((resolve) => server.listen(state.socket, resolve));
+  if (tcpServer) {
+    await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", resolve));
+    const port = (tcpServer.address() as { port: number }).port;
+    state.address = `http://127.0.0.1:${port}`;
+  }
 
   return Object.assign(state, {
     emitRuns(project: string) {
@@ -681,6 +763,10 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     close() {
       for (const s of streams) s.end();
       streams.clear();
+      if (tcpServer) {
+        tcpServer.closeAllConnections();
+        tcpServer.close();
+      }
       // Bun's server may already count itself closed once its connections are gone; that is closed enough.
       return new Promise<void>((resolve, reject) => {
         server.close((e) => {

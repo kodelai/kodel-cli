@@ -1,6 +1,7 @@
-//! `node_fetch`: one call of the window to its node, over the node's unix socket (`src/node/`). Only a path of
-//! the allow-list goes out (`node::routes`), with only the headers `/v1` reads; the answer comes back as the node
-//! gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
+//! `node_fetch`: one call of the window to a node: this machine's over its unix socket, or a remote one over HTTPS
+//! with the app's credential there (`src/node/`). Only a path of the allow-list goes out (`node::routes`; to a
+//! remote node not the person's local commands), with only the headers `/v1` reads; the answer comes back as the
+//! node gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
 //! here but by `node_stream_open`.
 
 use std::time::Duration;
@@ -20,6 +21,8 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchRequest {
+    /// The node: `local` (or none) for this machine's, else the id of a remote node (`nodes_list`).
+    pub node: Option<String>,
     pub method: String,
     /// The path with its query: `/v1/projects/etude/runs/r_1/diff?path=a.ts`.
     pub path: String,
@@ -37,11 +40,16 @@ pub struct FetchAnswer {
     pub body: String,
 }
 
-/// The allow-list's verdict on a request, for the kind of reading the command does.
-pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError> {
+/// The allow-list's verdict on a request, for the kind of reading the command does and the node it goes to.
+pub fn allowed(method: &str, path: &str, kind: Kind, remote: bool) -> Result<(), CommandError> {
     let shown: String = path.chars().take(120).collect();
     let refused = |why: String| CommandError::new(NODE_PATH_REFUSED, why);
-    match routes::check(method, path) {
+    let checked = if remote {
+        routes::check_remote(method, path)
+    } else {
+        routes::check(method, path)
+    };
+    match checked {
         Ok(route) if route.kind == kind => Ok(()),
         Ok(_) | Err(Refusal::WrongKind(_)) => Err(refused(match kind {
             Kind::Json => format!("{method} {shown:?} is a stream: open it with node_stream_open"),
@@ -68,11 +76,16 @@ pub async fn node_fetch(
     node: State<'_, Node>,
     request: FetchRequest,
 ) -> Result<FetchAnswer, CommandError> {
-    allowed(&request.method, &request.path, Kind::Json)?;
-    let socket = node.socket()?;
+    let target = node.target(request.node.as_deref()).await?;
+    allowed(
+        &request.method,
+        &request.path,
+        Kind::Json,
+        target.is_remote(),
+    )?;
     let within = timeout_of(request.timeout_ms);
-    let (head, body) = client::fetch(
-        socket,
+    let (head, body) = client::fetch_from(
+        &target,
         client::Outgoing {
             method: &request.method,
             target: &request.path,
@@ -95,15 +108,17 @@ mod tests {
 
     #[test]
     fn a_stream_is_not_fetched_and_a_json_path_is_not_streamed() {
-        assert!(allowed("GET", "/v1/projects", Kind::Json).is_ok());
-        assert!(allowed("GET", "/v1/events", Kind::Stream).is_ok());
-        let err = allowed("GET", "/v1/events", Kind::Json).unwrap_err();
-        assert_eq!(err.code, NODE_PATH_REFUSED);
-        assert!(err.message.contains("node_stream_open"), "{err}");
-        let err = allowed("GET", "/v1/projects", Kind::Stream).unwrap_err();
-        assert!(err.message.contains("node_fetch"), "{err}");
-        let err = allowed("POST", "/mcp", Kind::Json).unwrap_err();
-        assert_eq!(err.code, NODE_PATH_REFUSED);
+        for remote in [false, true] {
+            assert!(allowed("GET", "/v1/projects", Kind::Json, remote).is_ok());
+            assert!(allowed("GET", "/v1/events", Kind::Stream, remote).is_ok());
+            let err = allowed("GET", "/v1/events", Kind::Json, remote).unwrap_err();
+            assert_eq!(err.code, NODE_PATH_REFUSED);
+            assert!(err.message.contains("node_stream_open"), "{err}");
+            let err = allowed("GET", "/v1/projects", Kind::Stream, remote).unwrap_err();
+            assert!(err.message.contains("node_fetch"), "{err}");
+            let err = allowed("POST", "/mcp", Kind::Json, remote).unwrap_err();
+            assert_eq!(err.code, NODE_PATH_REFUSED);
+        }
     }
 
     #[test]

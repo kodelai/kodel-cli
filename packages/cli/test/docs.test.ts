@@ -27,7 +27,7 @@ import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
 import { AGENT_TEXT_LIMIT } from "../src/web/agent";
-import { SCOPE } from "../src/web/scope";
+import { LOCAL_ONLY_ROUTES, SCOPE } from "../src/web/scope";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -372,15 +372,9 @@ describe("vakc the docs name the monitor", () => {
 });
 
 describe("projects from the window (AC-14)", () => {
-  // The six calls of the desktop's onboarding: a person's commands, open only to a local call.
-  const ROUTES = [
-    "GET /v1/engines",
-    "POST /v1/projects/check",
-    "POST /v1/projects",
-    "DELETE /v1/projects/{id}",
-    "POST /v1/projects/{id}/serve",
-    "POST /v1/projects/{id}/settings",
-  ];
+  // The calls of the desktop's onboarding: a person's commands, open only to a local call. The code's own list, so the
+  // documentation is held to whatever it holds.
+  const ROUTES: string[] = [...LOCAL_ONLY_ROUTES];
 
   test("onboard_docs_and_instructions_name_the_new_routes", () => {
     // The table of "Projects of this machine" in docs/web.md is the routes of the code, no more and no less.
@@ -444,7 +438,7 @@ describe("projects from the window (AC-14)", () => {
       "docs/mcp-roles.md": ["are changed only by the person"],
       "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
       "AGENTS.md": [
-        "Six calls of the node's API are the person's commands",
+        "Seven calls of the node's API are the person's commands",
         "the socket and these calls are not for the agent",
         "`KODEL_REQUIRE_NODE=1`",
         "which no agent tool offers and no agent may make",
@@ -458,7 +452,7 @@ describe("projects from the window (AC-14)", () => {
     expect(flat(web)).toContain("`local_only`");
 
     // The instructions of every server say the socket and the calls are not for the agent; the manager's
-    // server names the six paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).
+    // server names the seven paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).
     for (const text of [
       serverInstructions({}),
       serverInstructions({ role: "worker" }),
@@ -472,6 +466,7 @@ describe("projects from the window (AC-14)", () => {
     for (const path of [
       "GET /v1/engines",
       "POST /v1/projects/check",
+      "POST /v1/projects/clone",
       "POST /v1/projects`",
       "DELETE /v1/projects/{id}",
       "POST /v1/projects/{id}/serve",

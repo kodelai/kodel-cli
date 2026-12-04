@@ -3,7 +3,7 @@
  * serves only what is here, so this table is the whole surface and a test pins it.
  *
  * - `none`: the page's own files, the health check and the redeeming of a pairing code.
- * - `device`: a paired device, by its cookie: a person.
+ * - `device`: a paired device, by its cookie or its credential as `Authorization: Bearer`: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
  * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a

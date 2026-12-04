@@ -37,6 +37,16 @@ tauri-plugin-wdio-webdriver = { version = "1.5", optional = true }
 # The system's folder chooser, for adding a project. As with notifications, the window is granted none of its
 # permissions: only the app's own `pick_folder` command calls it. Apache-2.0 OR MIT (rfd under it: MIT).
 tauri-plugin-dialog = "2.8.4"
+# HTTPS to a remote node (`src/node/remote.rs`). Already in the tree through tauri (without TLS); here with rustls
+# and the system's trust store (rustls-platform-verifier), so a node behind a company CA or a Tailscale certificate
+# is trusted as the browser trusts it. No HTTP/2 or proxy features: one plain HTTP/1.1 client. All MIT/Apache-2.0.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# The crypto of rustls: `ring` (Apache-2.0 AND ISC), not the default aws-lc-rs, whose C build needs cmake and
+# whose license carries OpenSSL's terms.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# The keychain (src/secrets.rs): the platform-neutral API of the keyring ecosystem; each platform's store is
+# named below. (`keyring` 4 itself is a sample wrapper that its authors tell applications not to link.)
+keyring-core = "1.1"
 
 # Whether the session has a tray (a StatusNotifierWatcher on D-Bus) before the window is hidden to it. Already
 # in the tree through the notification plugin.
@@ -47,10 +57,25 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# The Secret Service over libdbus, which tao already links; the zbus store would add a second D-Bus stack.
+# `crypto-rust`: the secret crosses the bus encrypted, without OpenSSL.
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
+# Named only to read the kind of a Secret Service error (locked, prompt dismissed, unavailable).
+dbus-secret-service = "4.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The login Keychain, through security-framework (bindings of the Security framework of macOS).
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+# Named only to read the OSStatus of a keychain error (locked, refused).
+security-framework = "3.7"
 
 [dev-dependencies]
 tauri = { version = "~2.12.7", features = ["test", "tray-icon"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# To build the D-Bus errors the tests of the Secret Service classification need.
+dbus = "0.9"
 
 [features]
 e2e = ["dep:tauri-plugin-wdio-webdriver"]

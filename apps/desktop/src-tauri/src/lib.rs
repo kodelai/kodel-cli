@@ -6,6 +6,7 @@ pub mod commands;
 pub mod error;
 pub mod kodel;
 pub mod node;
+pub mod secrets;
 pub mod tray;
 
 use std::time::Duration;
@@ -72,6 +73,20 @@ pub fn page_loaded<R: Runtime>(
     }
 }
 
+/// Reads the remote nodes from the app's data folder, with their secrets in the keychain. A list that cannot be read
+/// leaves the app with this machine's node alone, and says why.
+fn open_remotes<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let lookup = |name: &str| std::env::var(name).ok();
+    let Some(dir) = node::remotes::data_dir(lookup, app.path().app_data_dir().ok()) else {
+        eprintln!("kodel-desktop: no data folder: remote nodes are not kept");
+        return;
+    };
+    let secrets = secrets::Secrets::for_app(&dir, lookup);
+    if let Err(e) = app.state::<Node>().remotes().open(&dir, secrets) {
+        eprintln!("kodel-desktop: the remote nodes are not read: {e}");
+    }
+}
+
 /// Starts the app. With `--smoke` it exits 0 once the main window has loaded its page, and 1 if it has not
 /// within [`SMOKE_TIMEOUT`]: the check that a built bundle starts and finds its frontend.
 pub fn run() {
@@ -97,9 +112,13 @@ pub fn run() {
     } else {
         Node::from_env()
     };
-    let mut builder = configure(tauri::Builder::default(), kodel, node).setup(|app| {
+    let mut builder = configure(tauri::Builder::default(), kodel, node).setup(move |app| {
         if let Err(e) = tray::create(app.handle()) {
             eprintln!("kodel-desktop: no tray icon: {e}");
+        }
+        // The remote nodes the person paired; a smoke check reads none (it runs with the builder's data folder).
+        if !smoke {
+            open_remotes(app.handle());
         }
         Ok(())
     });
