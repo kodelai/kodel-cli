@@ -178,7 +178,7 @@ export async function callManagerNodeTool(
   }
 }
 
-/** A task tool in one project, or `task_list` in every project whose tasks are on. */
+/** A task tool in one project, or `task_list` in every project whose tasks can be opened. */
 async function callTaskTool(
   deps: ManagerNodeDeps,
   projects: NodeProjectRef[],
@@ -189,7 +189,7 @@ async function callTaskTool(
   const off = (project: NodeProjectRef) =>
     failure(
       "INVALID_ARGUMENTS",
-      `tasks are off in project ${project.id}: the person turns them on (tasks.enabled in its config)`,
+      `the tasks of project ${project.id} cannot be opened: its task settings or its config cannot be used (the person fixes them; kodel task doctor in the project says why)`,
     );
   const runOne = async (project: NodeProjectRef): Promise<ToolResult | undefined> => {
     const service = await deps.tasksFor?.(project);
@@ -204,7 +204,7 @@ async function callTaskTool(
       if (answer !== undefined) by[project.id] = answer;
     }
     if (Object.keys(by).length === 0) {
-      return failure("INVALID_ARGUMENTS", "no project of the node has its tasks on");
+      return failure("INVALID_ARGUMENTS", "the tasks of no project of the node can be opened");
     }
     return { ok: true, by_project: by };
   }

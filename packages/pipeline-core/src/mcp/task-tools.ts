@@ -25,8 +25,8 @@ import { keepOnly, type ToolSpec } from "./tools";
 export const TASK_TOOLS_VERSION = 2;
 
 /**
- * Added to the server's instructions only when tasks are enabled; when they are off the agent is
- * told nothing about them.
+ * Added to the server's instructions whenever the tracker could be opened; when it could not the agent
+ * is told nothing about tasks.
  */
 export const TASK_INSTRUCTIONS = [
   "Tasks: this server also keeps a backlog of the repository's tasks (the task_* tools).",
@@ -404,8 +404,8 @@ export async function invokeTaskTool(
 }
 
 /**
- * Put the task tools on an MCP server: those in `only` (all without it). Call it only when tasks are
- * enabled. Returns what it registered.
+ * Put the task tools on an MCP server: those in `only` (all without it). Call it only when the tracker
+ * could be opened. Returns what it registered.
  */
 export function registerTaskTools(
   server: McpServer,

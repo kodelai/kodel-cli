@@ -386,8 +386,11 @@ async function sdkPart() {
     put("session-sdk.json", mask(read(live.id, "session.json")));
     put("status-running-sdk.json", mask(read(live.id, "status.json")));
     await turns(live.id, 1);
-    // A person picks another model between the turns: the feed says so (`session.model`).
+    // A person picks another model between the turns: the feed says so.
     await adapter.setModel(live.id, "sonnet");
+    for (let i = 0; i < 200 && !feedOf(live.id).some((e) => e.type === "session.model"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     await adapter.send(live.id, "go on");
     await adapter.wait(live.id, { timeoutMs: 15000 });
     put("status-exited-sdk.json", mask(read(live.id, "status.json")));

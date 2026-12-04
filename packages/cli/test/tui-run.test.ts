@@ -490,7 +490,10 @@ describe("task_g4jy_the_end_of_the_loop_is_safe", () => {
     const t = terminal();
     const done = runTui(t.stdin, t.stdout, async () => demoSessions(BASE), "demo", {
       loadDetail: async (id) => demoGateDetail(id, BASE) ?? demoRunningDetail(id, BASE),
-      loadTasks: () => new Promise((resolve) => setTimeout(() => resolve({ status: "off" }), 150)),
+      loadTasks: () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ status: "error", message: "none" }), 150),
+        ),
       loadTask: async () => ({ status: "loading" }),
     });
     await wait(60);

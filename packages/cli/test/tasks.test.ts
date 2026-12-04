@@ -7,6 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { Command } from "commander";
 import { runCli, withPlural } from "../src/cli";
 import { formatSchema } from "../src/task-format";
+import { writeKdlTasks, writeTaskSettings } from "./task-settings";
 
 let dir: string;
 beforeEach(async () => {
@@ -24,7 +25,11 @@ afterEach(async () => {
 const { KODEL_ENGINE: _engineMark, ...OUTSIDE_ENGINE } = process.env as Record<string, string>;
 
 const config = (text: string) => writeFile(join(dir, ".kodel", "config.yaml"), text);
-const ENABLED = "tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n";
+// Tasks are always on (TASK-SCVH); most tests keep them in the project with keys `KDL-…`, as the person's settings
+// of the project say (`useKdl`). The config itself says nothing of them.
+const ENABLED = "";
+const STATE = { KODEL_STATE_DIR: process.env.KODEL_STATE_DIR };
+const useKdl = () => writeKdlTasks(dir);
 
 async function cli(...args: string[]) {
   let out = "";
@@ -38,7 +43,7 @@ async function cli(...args: string[]) {
       err += t;
     },
     interactive: false,
-    environment: {},
+    environment: STATE,
     confirm: async () => true,
     select: async () => [],
   });
@@ -54,32 +59,31 @@ async function add(...args: string[]): Promise<string> {
   return key;
 }
 
-describe("t3_tasks_are_off_by_default", () => {
-  test("every task command refuses and says how to turn them on", async () => {
+describe("task_scvh tasks are always on", () => {
+  test("task_scvh_every_command_works_with_no_settings_and_keeps_the_tasks_out_of_the_project", async () => {
+    const key = await add("x");
+    expect(key).toMatch(/^TASK-/);
     for (const args of [
-      ["task", "add", "x"],
       ["task", "list"],
-      ["task", "show", "KDL-2222"],
-      ["task", "set", "KDL-2222", "--title", "y"],
+      ["task", "show", key],
       ["task", "schema"],
       ["task", "doctor"],
     ]) {
       const result = await cli(...args);
-      expect(result.code, args.join(" ")).toBe(1);
-      expect(result.err, args.join(" ")).toContain("tasks are off");
-      expect(result.err).toContain("tasks.enabled");
-      expect(result.out).toBe("");
+      expect([args.join(" "), result.code, result.err]).toEqual([args.join(" "), 0, ""]);
     }
-  });
-
-  test("an explicit enabled: false is the same", async () => {
-    await config("tasks:\n  enabled: false\n");
-    expect((await cli("task", "list")).err).toContain("tasks are off");
-  });
-
-  test("nothing is written when tasks are off", async () => {
-    await cli("task", "add", "x");
     await expect(readdirOrEmpty(join(dir, ".kodel", "tasks"))).resolves.toEqual([]);
+    // doctor names where they are: the project's folder under the state base.
+    const doctor = (await cli("task", "doctor")).out;
+    expect(doctor).toContain(`settings: ${process.env.KODEL_STATE_DIR}`);
+    expect(doctor).toContain("checkouts");
+  });
+
+  test("task_scvh_a_leftover_enabled_key_is_refused_by_name", async () => {
+    await config("tasks:\n  enabled: true\n");
+    const result = await cli("task", "list");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("tasks.enabled is no longer read");
   });
 });
 
@@ -91,6 +95,7 @@ async function readdirOrEmpty(path: string): Promise<string[]> {
 describe("the commands", () => {
   beforeEach(async () => {
     await config(ENABLED);
+    await useKdl();
   });
 
   test("add, list, show and set work on one task", async () => {
@@ -286,6 +291,7 @@ describe("the commands", () => {
 describe("task links at the command line (T-45)", () => {
   test("t45_cli_links_show_and_set", async () => {
     await config(ENABLED);
+    await useKdl();
     const first = await add("First");
     const second = await add("Second");
     const third = await add("Third", "--depends-on", first, "--depends-on", second);
@@ -363,6 +369,7 @@ describe("task links at the command line (T-45)", () => {
 describe("the header of the list", () => {
   test("task list starts with a header and aligns the columns", async () => {
     await config(ENABLED);
+    await useKdl();
     const a = await add("Short", "--priority", "high");
     const b = await add("A much longer title", "--priority", "low");
     await cli("task", "set", b, "--comment", "the latest note");
@@ -386,6 +393,7 @@ describe("the header of the list", () => {
 
   test("the latest comment stays under its row, and approval, subtasks and parent are columns", async () => {
     await config(ENABLED);
+    await useKdl();
     const parent = await add("Parent");
     const child = await add("Child", "--parent", parent);
     await cli("task", "set", child, "--comment", "note here");
@@ -399,6 +407,7 @@ describe("the header of the list", () => {
 
   test("--no-headers drops the header and nothing else; --json is the same either way", async () => {
     await config(ENABLED);
+    await useKdl();
     await add("Only");
     const withHeader = (await cli("task", "list")).out.split("\n");
     const without = (await cli("task", "list", "--no-headers")).out.split("\n");
@@ -412,11 +421,13 @@ describe("the header of the list", () => {
 
   test("an empty list prints no header", async () => {
     await config(ENABLED);
+    await useKdl();
     expect((await cli("task", "list")).out).toBe("no tasks\n");
   });
 
   test("control characters in a title cannot break the table", async () => {
     await config(ENABLED);
+    await useKdl();
     await add("bad\u001b[2Jtitle");
     const out = (await cli("task", "list")).out;
     expect(out).not.toContain("\u001b");
@@ -428,6 +439,7 @@ describe("the header of the list", () => {
 describe("refusals are one readable line", () => {
   beforeEach(async () => {
     await config(ENABLED);
+    await useKdl();
   });
 
   test("an unknown task, an unknown status and an empty change", async () => {
@@ -454,7 +466,7 @@ describe("refusals are one readable line", () => {
   });
 
   test("a config that cannot be used says so by name", async () => {
-    await config("tasks:\n  enabled: true\n  adapter: trello\n");
+    await writeTaskSettings(dir, { adapter: "trello" });
     const result = await cli("task", "list");
     expect(result.code).toBe(1);
     expect(result.err).toContain("CONFIG_INVALID");
@@ -484,16 +496,9 @@ describe("tasks over MCP", () => {
   const text = (result: unknown) =>
     ((result as { content: { text: string }[] }).content[0] as { text: string }).text;
 
-  test("t3_with_tasks_off_the_agent_has_no_task_tools_and_is_told_nothing", async () => {
-    const { client } = await connect();
-    const { tools } = await client.listTools();
-    expect(tools.some((t) => t.name.startsWith("task_"))).toBe(false);
-    expect(client.getInstructions() ?? "").not.toContain("task_schema");
-    await client.close();
-  });
-
-  test("with tasks on the agent has the five tools and the instructions", async () => {
+  test("task_scvh_the_agent_always_has_the_five_tools_and_the_instructions", async () => {
     await config(ENABLED);
+    await useKdl();
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).filter((n) => n.startsWith("task_"))).toEqual([
@@ -512,6 +517,7 @@ describe("tasks over MCP", () => {
 
   test("an agent creates a task, the person sees it in the CLI, and the person's change shows to the agent", async () => {
     await config(ENABLED);
+    await useKdl();
     const { client } = await connect();
     const created = JSON.parse(
       text(
@@ -537,6 +543,7 @@ describe("tasks over MCP", () => {
 
   test("an agent finds a problem in the middle of a run: the task is tied to the run and the run goes on", async () => {
     // The directory is not a git repository, so patches are off.
+    await useKdl();
     await config(`${ENABLED}worktree:\n  mode: off\nhistory:\n  changes: { enabled: false }\n`);
     await mkdir(join(dir, ".kodel", "pipelines"), { recursive: true });
     await writeFile(
@@ -585,6 +592,7 @@ describe("tasks over MCP", () => {
 
   test("t6_a_parameter_the_adapter_cannot_honour_never_comes_through", async () => {
     await config(ENABLED);
+    await useKdl();
     const { client } = await connect();
     const result = await client.callTool({
       name: "task_create",
@@ -596,7 +604,7 @@ describe("tasks over MCP", () => {
   });
 
   test("a config that cannot be used does not take the pipelines down with it", async () => {
-    await config("tasks:\n  enabled: true\n  adapter: trello\n");
+    await writeTaskSettings(dir, { adapter: "trello" });
     const { client, stderr } = await connect();
     let message = "";
     stderr?.on("data", (chunk: Buffer) => {
@@ -615,6 +623,7 @@ describe("tasks over MCP", () => {
 describe("plural aliases of the command groups", () => {
   test("kodel tasks works like kodel task", async () => {
     await config(ENABLED);
+    await useKdl();
     const added = await cli("tasks", "add", "Aliased");
     expect(added.code).toBe(0);
     const listed = await cli("tasks", "list");
@@ -654,7 +663,7 @@ describe("tasks an agent made or changed (T-44)", () => {
         err += t;
       },
       interactive: who.interactive,
-      environment: who.environment ?? {},
+      environment: { ...STATE, ...who.environment },
       confirm: async (question) => {
         asked.push(question);
         return who.yes ?? true;
@@ -669,6 +678,7 @@ describe("tasks an agent made or changed (T-44)", () => {
 
   test("t44_task_add_and_set_mark_without_a_terminal", async () => {
     await config(ENABLED);
+    await useKdl();
     const byPerson = keyOf((await as(person, "task", "add", "Typed at a terminal")).out);
     expect(await shown(byPerson)).not.toContain("waits for approval");
     const fromScript = keyOf(
@@ -698,6 +708,7 @@ describe("tasks an agent made or changed (T-44)", () => {
 
   test("t44_approve_is_a_persons_command", async () => {
     await config(ENABLED);
+    await useKdl();
     const key = keyOf((await as({ interactive: false }, "task", "add", "An agent's idea")).out);
 
     const script = await as({ interactive: false }, "task", "approve", key);

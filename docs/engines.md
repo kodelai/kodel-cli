@@ -348,7 +348,7 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 | `steer` (a message enters a running turn) | no: it waits for the turn's end | yes (`turn/steer`) | yes, at the next step of the turn |
 | `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
 | `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
-| `setModel` | yes (a `set_model` control request between turns) | no | no |
+| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | no | no |
 | `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
 | What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
 | `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |

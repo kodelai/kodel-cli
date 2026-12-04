@@ -63,12 +63,13 @@ This repository adds these rules:
   `nc -U`, a client written for the purpose). The deny lists of a background agent (claude, opencode) refuse a
   command that names it; that stops the plain command, not a script, and codex has no deny list, so the rule
   here is the rule.
-- Seven calls of the node's API are the person's commands, like `kodel project add|rm|serve`: `GET /v1/engines`,
+- Eight calls of the node's API are the person's commands, like `kodel project add|rm|serve`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
-  `POST /v1/projects/{id}/serve` and `POST /v1/projects/{id}/settings` (`docs/web.md`, "Projects of this machine").
+  `POST /v1/projects/{id}/serve`, `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
+  (`docs/web.md`, "Projects of this machine").
   They are open only to a local call (the socket, or this machine's own address), and the socket and these calls are
   not for the agent: never make one, over `curl`, a script or any client. They can clone a repository, create `.git`
-  and `.kodel/config.yaml` in a folder, register it, turn serve on and switch the task tracker, which is the person's
+  and `.kodel/config.yaml` in a folder, register it, turn serve on and change where its tasks are kept, which is the person's
   to decide.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it
   in the background (Claude Code: the Bash tool with `run_in_background`) when an answer offers it (a
@@ -128,10 +129,12 @@ A step may keep a file with the run instead of in the project (a plan, a screens
 them at a gate beside the changed files (`docs/attachments.md`). An image is stored as given, not scanned
 for secrets: never put a secret in one.
 
-Tasks (`docs/tasks.md`) are off unless `.kodel/config.yaml` has `tasks: { enabled: true }`; when they are on the
-server also offers the `task_*` tools. When the user asks you to "create a task" for something you should not
-fix now, use `task_create` (after one `task_schema`) and tell the user the key; change a status only when
-asked. Do not edit the files in `.kodel/tasks/` by hand: the tools keep their format and their keys.
+Tasks (`docs/tasks.md`) are always on: the server offers the `task_*` tools. Where they are kept (in the person's
+home by default, or in `.kodel/tasks/`) and the adapter are the person's settings of the project, kept by the node
+under its state base, not in the project: never write them. When the user asks you to "create a task" for
+something you should not fix now, use `task_create` (after one `task_schema`) and tell the user the key; change a
+status only when asked. Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools
+keep their format and their keys.
 
 The server has roles (`docs/mcp-roles.md`): `kodel mcp --role worker` serves the tools a run is worked with,
 `--role manager` the tools for looking after the runs (the history, the tasks, `manager_inbox` and the other
@@ -205,7 +208,7 @@ The engine is meant to be shared with Kodel Server: the server implements the sa
 3. **Redact at every write path.** Nothing reaches history without going through `redact`. The one exception is an image a step keeps with the run: it cannot be redacted, so it is stored as given and marked `not scanned for secrets` everywhere it is listed (`docs/attachments.md`).
 4. **The engine knows nothing about transport or I/O.** Keep `@kodel-ai/pipeline-core` free of MCP, CLI, `node:fs`, `node:child_process` and clock access; those come in through adapters.
 5. **Side effects behind traits** (clock, filesystem, process execution) so tests can fake them.
-6. **Humans decide trust.** Trust, gate decisions, `ack`, `seal`, cancelling a run (`kodel run cancel`) and accepting a change of a run's pipeline, or a new or changed pipeline outside a run, are never available as agent-callable MCP tools. The agent may propose (`pipeline_propose_change`); only a person's command puts it in place. The one exception is a project that turns it on in its config (`decisions.agent`, off by default, never for `ack`; a cancel only on a manager's server, `decisions.agent.cancel_run`): the server's instructions then say when the agent may decide, and the journal marks it (`docs/decisions.md`). One door is open by design, not through a tool: the node's local socket (`node.sock`, `docs/daemon.md`, "Local sign-in") signs in any process of the person's OS user as the person, an agent with a shell included. That is an accepted risk, taken for the desktop app, and what comes over it is marked `local` in the audit and in the history of a run; the risk now also covers the seven calls that clone, add, remove and set up a project (a clone, a `.git` and a `.kodel/config.yaml` in any folder, serve, the task tracker of a registered project), which no agent tool offers and no agent may make; everything that comes over the network stays under this principle.
+6. **Humans decide trust.** Trust, gate decisions, `ack`, `seal`, cancelling a run (`kodel run cancel`) and accepting a change of a run's pipeline, or a new or changed pipeline outside a run, are never available as agent-callable MCP tools. The agent may propose (`pipeline_propose_change`); only a person's command puts it in place. The one exception is a project that turns it on in its config (`decisions.agent`, off by default, never for `ack`; a cancel only on a manager's server, `decisions.agent.cancel_run`): the server's instructions then say when the agent may decide, and the journal marks it (`docs/decisions.md`). One door is open by design, not through a tool: the node's local socket (`node.sock`, `docs/daemon.md`, "Local sign-in") signs in any process of the person's OS user as the person, an agent with a shell included. That is an accepted risk, taken for the desktop app, and what comes over it is marked `local` in the audit and in the history of a run; the risk now also covers the eight calls that clone, add, remove and set up a project (a clone, a `.git` and a `.kodel/config.yaml` in any folder, serve, where the tasks of a registered project are kept), which no agent tool offers and no agent may make; everything that comes over the network stays under this principle.
 7. **Node kinds and check kinds are adapters.** Handlers sit behind traits and are registered by `kind`; the engine never matches on concrete kinds, so a plugin system can be added later without engine changes.
 8. **Formats are versioned, but not kept compatible yet** (`version` on user files, `v` on every machine-written record). Until the first release a format may change in place; see "Direction and compatibility".
 

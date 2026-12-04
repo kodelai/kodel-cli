@@ -58,6 +58,7 @@ import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig, type ProjectConfig } from "../config";
 import { DEFAULT_WORKER_ENGINE } from "../engines";
 import type { RunSummary } from "../pipeline-host";
+import { settingsStamp } from "../project-settings";
 import type { RunMeta } from "../store";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
 import { createRunGatherer, ENDED } from "./gather";
@@ -407,6 +408,16 @@ export async function configStamp(storeRoot: string): Promise<string | undefined
     rest = others;
   }
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+}
+
+/**
+ * What the node compares to see that a project must be opened again: its config without `serve`, and the person's
+ * settings of it under the state base `base` (TASK-SCVH). `undefined` when the config does not parse.
+ */
+export async function projectStamp(root: string, base: string): Promise<string | undefined> {
+  const config = await configStamp(join(root, ".kodel"));
+  if (config === undefined) return undefined;
+  return `${config}:${await settingsStamp(root, { ...process.env, KODEL_STATE_DIR: base })}`;
 }
 
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {

@@ -547,7 +547,7 @@ describe("the writer behind c", () => {
   });
 
   test("task_g4jy_the_options_carry_the_writer_only_when_there_is_one", () => {
-    expect(tuiTaskOptions({ status: "off" }).addTaskComment).toBeUndefined();
+    expect(tuiTaskOptions({ status: "error", message: "none" }).addTaskComment).toBeUndefined();
     expect(tuiTaskOptions("demo", NOW).addTaskComment).toBeDefined();
     expect(
       tuiTaskOptions({ status: "on", source: pagedSource(SEVEN) }).addTaskComment,

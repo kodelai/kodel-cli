@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LocalPipelineHost } from "@kodel-ai/local";
+import { LocalPipelineHost, openTaskService } from "@kodel-ai/local";
 import { KodelError, toolsFingerprint } from "@kodel-ai/pipeline-core";
 import {
   HISTORY_TOOLS,
@@ -49,15 +49,24 @@ afterEach(async () => {
 });
 
 async function connect(host: StoppableHost, role?: "worker" | "manager") {
+  // A worker's own server always has the project's tasks (TASK-SCVH), as `kodel mcp --role worker` opens them.
+  const tasks =
+    role === undefined
+      ? undefined
+      : (await openTaskService({ storeRoot: join(dir, ".kodel") })).service;
   const options =
     role === undefined
       ? {}
       : (() => {
-          const set = serverToolSet({ role, attachments: host.attachments === true });
+          const set = serverToolSet({
+            role,
+            attachments: host.attachments === true,
+            ...(tasks === undefined ? {} : { tasks }),
+          });
           if (set.refused !== undefined) throw new Error(set.refused);
           return { role, only: set.names };
         })();
-  const server = createServer(host, "1.2.3", undefined, undefined, options);
+  const server = createServer(host, "1.2.3", tasks, undefined, options);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "claude-code", version: "2.1.0" });
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);

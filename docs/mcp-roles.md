@@ -152,7 +152,7 @@ problem only in another block, starts as before (the other block falls back to i
 block beside it still narrows the server). A config that is not YAML at all stops the server only when it has a
 top-level `mcp:` line.
 
-A known name the server cannot serve does nothing and is named on stderr: a task tool with tasks off, a decision
+A known name the server cannot serve does nothing and is named on stderr: a task tool whose tracker cannot be opened, a decision
 tool or an acting tool without its key of `decisions.agent`, a write under `--read-only`. On a server with no role a `remove` in one role
 removes a tool only when the other role does not have it either; the server says which removals do not apply.
 

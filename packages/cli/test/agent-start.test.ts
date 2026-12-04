@@ -39,6 +39,7 @@ import type { PreflightInput, StartInput, WorkerLauncher } from "../src/worker-l
 import { createSessionWorkerLauncher } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
 import { FakeSessions } from "./fake-sessions";
+import { writeKdlTasksSync } from "./task-settings";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
@@ -60,8 +61,7 @@ const ONE = [
   "",
 ].join("\n");
 
-const BASE_CONFIG =
-  "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n";
+const BASE_CONFIG = "worktree:\n  mode: off\n";
 
 let dir: string;
 const made: string[] = [];
@@ -80,6 +80,7 @@ function project(config = ""): void {
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  writeKdlTasksSync(dir);
 }
 beforeEach(() => project());
 afterEach(() => {

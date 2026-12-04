@@ -24,7 +24,6 @@ const [root, integrityDir, recordsFile, goFile, readyFile, cycles] = process.arg
 
 const host = new LocalPipelineHost({ root, heartbeatMs: 0, integrityDir });
 const opened = await openTaskService({ storeRoot: join(root, ".kodel") });
-if (!opened) throw new Error("tasks are off");
 class SharedLauncher extends ScriptedLauncher {
   private load() {
     let text = "";

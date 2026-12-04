@@ -343,7 +343,7 @@ export class LocalPipelineHost implements PipelineHost {
 
   private async linkFromConfig(): Promise<RunTaskLink | undefined> {
     try {
-      return (await openTaskService({ storeRoot: this.storeRoot }))?.runLink;
+      return (await openTaskService({ storeRoot: this.storeRoot })).runLink;
     } catch {
       return undefined;
     }

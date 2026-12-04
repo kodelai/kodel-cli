@@ -22,9 +22,8 @@ const SHOWN_BY: Partial<
   usageLimits: (events) => events.some((e) => e.type === "usage.limits"),
   // A message kodel sent during a turn, which the engine took into it.
   steer: (_events, replays) => replays.some((r) => (r.steered ?? 0) > 0),
-  // A control request kodel writes between turns: the engine answers it with no event of the stream, so no recording
-  // can show it. What is checked is the request itself (`claude-model.test.ts`).
-  setModel: () => true,
+  // kodel sets the model by a request of its own; what the stream shows is the list of models the engine offers.
+  setModel: (_events, replays) => replays.some((r) => (r.models ?? 0) > 0),
 };
 
 export interface StreamsCheck {

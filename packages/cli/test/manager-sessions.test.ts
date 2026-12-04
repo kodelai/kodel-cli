@@ -19,6 +19,7 @@ import { invokeManagerTool } from "@kodel-ai/pipeline-core/mcp";
 import { callManagerNodeTool, type ManagerNodeDeps } from "../src/manager-node-server";
 import { managerSessionPorts, taskSessionText } from "../src/manager-ports";
 import { workerSessions } from "../src/web/workers";
+import { writeKdlTasksSync } from "./task-settings";
 import { type Fake, fake, session, started } from "./web-workers-support";
 
 const KEY = "sk-ant-api03-abcdefghijklmnop";
@@ -30,16 +31,13 @@ let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "kodel-manager-sessions-"));
   mkdirSync(join(dir, ".kodel"), { recursive: true });
-  writeFileSync(
-    join(dir, ".kodel", "config.yaml"),
-    "version: 1\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  writeKdlTasksSync(dir);
+  writeFileSync(join(dir, ".kodel", "config.yaml"), "version: 1\n");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 async function tracker(): Promise<TaskService> {
   const opened = await openTaskService({ storeRoot: join(dir, ".kodel") });
-  if (opened === undefined) throw new Error("tasks are off");
   return opened.service;
 }
 

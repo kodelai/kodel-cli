@@ -57,13 +57,7 @@ describe("the project config", () => {
       pipeline: { uncommitted: "ask" },
       agent_hints: { wait: true },
       decisions: { dialog: false, agent: OFF_AGENT },
-      tasks: {
-        enabled: false,
-        adapter: "local",
-        timeout_s: 30,
-        on_run: { mode: "auto" },
-        adapters: {},
-      },
+      tasks: { timeout_s: 30, on_run: { mode: "auto" } },
       history: {
         ...DEFAULT_HISTORY,
         agent_log: DEFAULT_AGENT_LOG,
@@ -79,30 +73,16 @@ describe("the project config", () => {
     });
   });
 
-  test("t3_t4_tasks_are_off_by_default_and_the_settings_of_each_adapter_have_their_own_block", async () => {
-    expect((await loadConfig(dir)).tasks.enabled).toBe(false);
-    await write(
-      [
-        "tasks:",
-        "  enabled: true",
-        "  adapter: jira",
-        "  timeout_s: 10",
-        "  adapters:",
-        "    local:",
-        "      prefix: KDL",
-        "    jira:",
-        "      site: https://acme.atlassian.net",
-        "",
-      ].join("\n"),
-    );
-    expect((await loadConfig(dir)).tasks).toEqual({
-      enabled: true,
-      adapter: "jira",
-      timeout_s: 10,
-      on_run: { mode: "auto" },
-      // Both blocks are kept as they are: whichever adapter is in use checks its own.
-      adapters: { local: { prefix: "KDL" }, jira: { site: "https://acme.atlassian.net" } },
-    });
+  test("task_scvh_the_config_keeps_only_the_project_keys_of_tasks", async () => {
+    await write("tasks:\n  timeout_s: 10\n  on_run:\n    mode: ask\n");
+    expect((await loadConfig(dir)).tasks).toEqual({ timeout_s: 10, on_run: { mode: "ask" } });
+    // What moved to the person's settings of the project is refused by name, with where it went.
+    for (const key of ["enabled", "adapter", "adapters"]) {
+      const error = await failure(`tasks:\n  ${key}: x\n`);
+      expect(error.code).toBe("CONFIG_INVALID");
+      expect(error.message).toContain(`tasks.${key} is no longer read`);
+      expect(error.message).toContain("docs/tasks.md");
+    }
   });
 
   test("t4_a_misspelled_core_key_under_tasks_is_refused_by_name", async () => {
@@ -110,7 +90,6 @@ describe("the project config", () => {
     expect(error.code).toBe("CONFIG_INVALID");
     expect(error.message).toContain("enable");
     expect((await failure("tasks:\n  timeout_s: 0\n")).code).toBe("CONFIG_INVALID");
-    expect((await failure("tasks:\n  adapter: ''\n")).code).toBe("CONFIG_INVALID");
   });
 
   test("t5_an_unknown_top_level_key_names_a_newer_kodel_as_the_likely_cause", async () => {
@@ -236,9 +215,9 @@ describe("the project config", () => {
     expect(error.message).toContain("upgrade");
   });
   test("run_task_on_run_mode_defaults_to_auto_and_a_bad_value_names_the_three", async () => {
-    await write("tasks:\n  enabled: true\n  on_run:\n    mode: ask\n");
+    await write("tasks:\n  on_run:\n    mode: ask\n");
     expect((await loadConfig(dir)).tasks.on_run).toEqual({ mode: "ask" });
-    await write("tasks:\n  enabled: true\n  on_run: {}\n");
+    await write("tasks:\n  on_run: {}\n");
     expect((await loadConfig(dir)).tasks.on_run).toEqual({ mode: "auto" });
     await write("tasks:\n  on_run:\n    mode: sometimes\n");
     await expect(loadConfig(dir)).rejects.toThrow(/auto.*ask.*disabled/);

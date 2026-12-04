@@ -998,9 +998,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     let tasks: TaskService | undefined;
     let runLink: RunTaskLink | undefined;
     try {
-      const opened = await openTaskService({ storeRoot: resolved.dataDir });
-      tasks = opened?.service;
-      runLink = opened?.runLink;
+      const opened = await openTaskService({
+        storeRoot: resolved.dataDir,
+        env: env.environment ?? process.env,
+      });
+      tasks = opened.service;
+      runLink = opened.runLink;
     } catch (error) {
       // Any failure (an unreadable config included) leaves the pipeline tools running.
       const why = error instanceof Error ? error.message : String(error);
@@ -1275,11 +1278,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       });
     }
     const { openTasksForTui, tuiTaskOptions } = await import("./tui/tasks-open");
-    const taskReaders = tuiTaskOptions(await openTasksForTui(dataDir));
+    const taskReaders = tuiTaskOptions(
+      await openTasksForTui(dataDir, undefined, env.environment ?? process.env),
+    );
     let api = projectApi(h, root, tools, asker, taskReaders, scope.cancelPorts);
     // Start and Stop agent: through the same functions as the terminal's `s`; no key is read.
     const { webActing } = await import("./web/acting");
-    const opened = await openTaskService({ storeRoot: dataDir }).catch(() => undefined);
+    const opened = await openTaskService({
+      storeRoot: dataDir,
+      env: env.environment ?? process.env,
+    }).catch(() => undefined);
     let launcher: ReturnType<typeof scope.openWorkerLauncher> | undefined;
     api = {
       ...api,
@@ -1450,7 +1458,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (!own.ok) return own.reason;
       return holderAlive(own.session.holder) ? undefined : holderGone(own.session.id).message;
     };
-    // What the manager server of one project has: its manager host and, when its tasks are on, its task service.
+    // What the manager server of one project has: its manager host and, when its tasks can be opened, its task service.
     type ProjectParts = { host: ManagerHost; tasks: TaskService | undefined };
     const parts = new Map<string, Promise<ProjectParts>>();
     const partsOf = (entry: { id: string; path: string }): Promise<ProjectParts> => {
@@ -1632,7 +1640,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "agents to set up, comma-separated: claude-code, codex, opencode, all",
     )
     .option("-y, --yes", "ask nothing: use the flags and the agents found here")
-    .option("--tasks", "turn the local task tracker on (asked when not given)")
     .option(
       "--storage <mode>",
       "where the history is kept: home (~/.kodel/projects/<id>, the default; written into a new config) or project (.kodel)",
@@ -1650,7 +1657,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       async (opts: {
         agent?: string;
         yes?: boolean;
-        tasks?: true;
         storage?: string;
         serverCommand: string;
         hooks?: boolean;
@@ -1670,7 +1676,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 .map((id) => id.trim())
                 .filter(Boolean),
               yes: opts.yes ?? false,
-              tasks: opts.tasks,
               ...(opts.storage === undefined ? {} : { storage: opts.storage }),
               serverCommand: opts.serverCommand,
               hooks: opts.hooks,
@@ -1930,7 +1935,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const { cancelOptions } = await import("./tui/cancel-flow");
       const h = await host();
       const { root, dataDir } = await project();
-      const tasks = await openTasksForTui(dataDir);
+      const tasks = await openTasksForTui(dataDir, undefined, env.environment ?? process.env);
       const loadStats = createStatsLoader(h, hashSource);
       const tools = createDecisionTools(h, { hardStop: () => stopAndWait(h) });
       // The background agents (`s`): the records live where `kodel agent` keeps them, and the worker's
@@ -3199,22 +3204,23 @@ Examples:
   }
 
   async function tasksService(): Promise<TaskService> {
+    return (await openedTasks()).service;
+  }
+
+  async function openedTasks(): Promise<Awaited<ReturnType<typeof openTaskService>>> {
     let opened: Awaited<ReturnType<typeof openTaskService>>;
     try {
-      opened = await openTaskService({ storeRoot: await storeRoot() });
+      opened = await openTaskService({
+        storeRoot: await storeRoot(),
+        env: env.environment ?? process.env,
+      });
     } catch (error) {
       if (error instanceof KodelError) {
         throw new UserError(`${error.code}: ${plain(error.message)}`);
       }
       throw error;
     }
-    if (!opened) {
-      throw new KodelError(
-        "TASKS_DISABLED",
-        "tasks are off: set tasks.enabled to true in .kodel/config.yaml (restart the MCP server to give the agent the tools)",
-      );
-    }
-    return opened.service;
+    return opened;
   }
 
   /** The answer of the service, or a refusal as an error of the command. */
@@ -3258,7 +3264,7 @@ Examples:
   });
 
   const task = withPlural(program.command("task")).description(
-    "The tasks of this repository (they are off until tasks.enabled is set in the config)",
+    "The tasks of this project (where they are kept: docs/tasks.md)",
   );
 
   task
@@ -3467,10 +3473,13 @@ Examples:
     .command("doctor")
     .description("Check that the task adapter is set up and can be reached")
     .action(async () => {
-      const service = await tasksService();
-      const answer = answered(await service.verify());
+      const opened = await openedTasks();
+      const answer = answered(await opened.service.verify());
       const problems = answer.problems as { message: string }[];
       env.out(`adapter: ${plain(String(answer.adapter))}\n`);
+      // Where they are kept is the person's setting of the project on this machine (TASK-SCVH).
+      env.out(`settings: ${plain(opened.home.file)}\n`);
+      if (opened.settings.adapter === "local") env.out(`tasks: ${plain(opened.folder)}\n`);
       if (problems.length === 0) {
         env.out("ok\n");
         return;

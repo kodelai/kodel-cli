@@ -248,7 +248,7 @@ export function App() {
               onProject={choose}
               onMore={() => setMore(true)}
             />
-          ) : tab === "tasks" && me.canTasks ? (
+          ) : tab === "tasks" ? (
             <TasksTab me={me} onMore={() => setMore(true)} notify={notify} />
           ) : (
             <Soon title={TABS.find((t) => t.tab === tab)?.label ?? ""} />

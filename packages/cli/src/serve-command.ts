@@ -22,7 +22,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 async function openTasks(dataDir: string): Promise<{ tasks?: ServeTasksPort; problem?: string }> {
   try {
     const opened = await openTaskService({ storeRoot: dataDir });
-    return opened === undefined ? {} : { tasks: serveTasksOf(opened.service) };
+    return { tasks: serveTasksOf(opened.service) };
   } catch (error) {
     return { problem: error instanceof Error ? error.message : String(error) };
   }

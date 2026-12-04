@@ -44,6 +44,7 @@ import {
   type SessionLauncherDeps,
 } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasksSync } from "./task-settings";
 
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
 const RUN = "r_0mw53d7fj_o2lc";
@@ -162,13 +163,11 @@ beforeEach(() => {
   git("config", "user.name", "T");
   mkdirSync(join(dir, ".kodel", "pipelines"), { recursive: true });
   writeFileSync(join(dir, ".kodel", "pipelines", "one.yaml"), PIPELINE);
-  writeFileSync(
-    join(dir, ".kodel", "config.yaml"),
-    "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  writeFileSync(join(dir, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  writeKdlTasksSync(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -176,7 +175,6 @@ afterEach(() => {
 
 async function service() {
   const opened = await openTaskService({ storeRoot: join(dir, ".kodel") });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 

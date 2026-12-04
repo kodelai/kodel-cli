@@ -405,7 +405,8 @@ describe("projects from the window (AC-14)", () => {
         "by the socket alone",
         "`kodel project add`",
         "`POST /v1/projects/<project>/settings`",
-        "**single edit**",
+        "`GET /v1/projects/<project>/settings`",
+        "It never touches the project's config or",
         "the page opened at `127.0.0.1`",
       ],
       "docs/daemon.md": [
@@ -414,22 +415,18 @@ describe("projects from the window (AC-14)", () => {
         "the same lines `kodel init --yes` writes",
         "`git init`",
         "The config is not committed by kodel",
-        "A single edit, byte for byte",
-        "`decisions`, `storage`, `project_id`, `serve`, `mcp`, `engines`",
-        "the only place where kodel edits a config you wrote",
-        "TASK-WAMV",
-        "sends no event",
-        "Turning tasks on wakes up what you set before",
-        "(dormant ones) start to act",
+        "Checked before it is written",
+        "no call edits a config you wrote",
+        "It moves no task",
         "an agent in a sandbox that can reach the socket included",
-        "switch the task tracker of a registered project",
+        "change where the tasks of a registered project are kept",
       ],
       "docs/tasks.md": [
-        "### Turning them on from the window",
-        "`decisions.agent.start_task`",
-        "`approval: any`",
+        "## Where tasks are kept",
+        "Tasks are **always on**",
         "<root>/.kodel/tasks/",
-        "Dormant settings of yours start to act",
+        "Changing `store` moves no file",
+        "is refused with a message that names it",
       ],
       "docs/serve.md": [
         "Only the person turns serve on",
@@ -439,7 +436,7 @@ describe("projects from the window (AC-14)", () => {
       "docs/mcp-roles.md": ["are changed only by the person"],
       "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
       "AGENTS.md": [
-        "Seven calls of the node's API are the person's commands",
+        "Eight calls of the node's API are the person's commands",
         "the socket and these calls are not for the agent",
         "`KODEL_REQUIRE_NODE=1`",
         "which no agent tool offers and no agent may make",
@@ -471,12 +468,14 @@ describe("projects from the window (AC-14)", () => {
       "POST /v1/projects`",
       "DELETE /v1/projects/{id}",
       "POST /v1/projects/{id}/serve",
-      "POST /v1/projects/{id}/settings",
+      "POST /v1/projects/{id}/settings`",
     ]) {
       expect(looker, path).toContain(path);
     }
-    // The header of the config parser says the one edit the node makes.
-    expect(flat(read("packages/local/src/config.ts"))).toContain("one allow-listed edit");
+    // TASK-SCVH: the node writes no config of the person's; their settings of a project are kept apart.
+    expect(flat(read("packages/local/src/config.ts"))).toContain(
+      "the node does not write it either",
+    );
   });
 });
 

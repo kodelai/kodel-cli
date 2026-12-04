@@ -14,6 +14,7 @@ import { invokeManagerTool } from "@kodel-ai/pipeline-core/mcp";
 import { managerPorts } from "../src/manager-ports";
 import type { ManualServe } from "../src/manual-start";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasksSync } from "./task-settings";
 
 const pipelineText = (name: string) =>
   [
@@ -42,13 +43,11 @@ function repo(pipelines: string[]) {
   for (const name of pipelines) {
     writeFileSync(join(dir, ".kodel", "pipelines", `${name}.yaml`), pipelineText(name));
   }
-  writeFileSync(
-    join(dir, ".kodel", "config.yaml"),
-    "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  writeFileSync(join(dir, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  writeKdlTasksSync(dir);
 }
 
 beforeEach(() => repo(["one"]));
@@ -58,7 +57,6 @@ afterEach(() => {
 
 async function tracker(): Promise<TaskService> {
   const opened = await openTaskService({ storeRoot: join(dir, ".kodel") });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 

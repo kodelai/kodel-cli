@@ -592,10 +592,7 @@ describe("t47 kodel agent doctor through the command", () => {
     home = mkdtempSync(join(tmpdir(), "kodel-doctor-home-"));
     mkdirSync(join(dir, ".kodel", "pipelines"), { recursive: true });
     // `worker: print`: under `bun test` no terminal runs, and the verdict should get past that.
-    writeFileSync(
-      join(dir, ".kodel", "config.yaml"),
-      "tasks:\n  enabled: true\nengines:\n  claude:\n    worker: print\n",
-    );
+    writeFileSync(join(dir, ".kodel", "config.yaml"), "engines:\n  claude:\n    worker: print\n");
     writeFileSync(
       join(dir, ".kodel", "pipelines", "one.yaml"),
       "name: one\nnodes:\n  - slug: write\n    kind: agent\n    prompt: write it\nedges: []\n",

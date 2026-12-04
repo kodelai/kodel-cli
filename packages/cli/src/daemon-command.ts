@@ -5,17 +5,16 @@
  * on); the exit codes are the ones a service manager reads (75: start me again, 78: do not).
  */
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
 import {
   acquireNodeRecord,
   acquireServeRecord,
-  configStamp,
   type NodePlace,
   type NodeRecordHandle,
   NodeRecordRefused,
   nodePlace,
   nodeSocketPlace,
   probeSocket,
+  projectStamp,
   readNodeRecord,
   readRegistry,
   type SocketConnect,
@@ -202,7 +201,8 @@ export async function runNode(input: RunNodeInput): Promise<number> {
           (info) => info.isDirectory(),
           () => false,
         ),
-      stamp: (entry) => configStamp(join(entry.path, ".kodel")),
+      // The person's settings of the project (its tasks) are kept apart from its config: a change of either opens it again.
+      stamp: (entry) => projectStamp(entry.path, input.base),
       open: (entry) => input.open(entry, (line) => log(`${entry.id}: ${line}`)),
       acquireServe: (entry) =>
         acquireServeRecord(servePlace({ base: input.base, root: entry.path }), {
