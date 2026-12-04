@@ -515,8 +515,6 @@ const FREE_TEXT_FIELDS = [
   "changesNote",
   // The words an agent gave a stop (`agent_stopped`).
   "instruction",
-  // The command line a manager ran (`manager_command`).
-  "command",
 ] as const;
 
 function redactEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
@@ -524,6 +522,10 @@ function redactEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
   for (const field of FREE_TEXT_FIELDS) {
     const value = copy[field];
     if (typeof value === "string") copy[field] = redactText(value, rules);
+  }
+  // The command line a manager ran; only that event's: a check's `command` is the pipeline's own text.
+  if (copy["type"] === "manager_command" && typeof copy["command"] === "string") {
+    copy["command"] = redactText(copy["command"], rules);
   }
   // The words the agent says the person gave it are the agent's input like any other text.
   const by = copy["byAgent"];
