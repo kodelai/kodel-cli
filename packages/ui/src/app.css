@@ -2160,7 +2160,8 @@ body:has(.ws) {
 }
 .ws-board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(170px, 1fr));
+  /* A column is no wider than a card should be: a long title wraps instead of widening the board. */
+  grid-template-columns: repeat(5, minmax(200px, 300px));
   gap: 14px;
   align-items: start;
   min-width: max-content;
@@ -2210,6 +2211,7 @@ body:has(.ws) {
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .ws-foot {
   display: flex;
