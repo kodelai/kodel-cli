@@ -231,7 +231,8 @@ describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
       );
       expect(row("`usageLimits`")[i], engine).toMatch(yesNo(caps.usageLimits));
       expect(row("`nativeAttach`")[i], engine).toMatch(new RegExp(`^\`${caps.nativeAttach}\``));
-      for (const off of ["setModel", "rewind", "fork", "compact", "turnDiff", "todo"] as const) {
+      expect(row("`setModel`")[i], engine).toMatch(yesNo(caps.setModel));
+      for (const off of ["rewind", "fork", "compact", "turnDiff", "todo"] as const) {
         expect(caps[off], `${engine} ${off}`).toBe(false);
       }
       const versions = readdirSync(join(REPO, "fixtures/engine-streams", engine));

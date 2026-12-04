@@ -320,7 +320,7 @@ async function sdkPart() {
   const token = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
   const script = {
     engineVersion: "1.0.0",
-    capabilities: { usageLimits: true },
+    capabilities: { usageLimits: true, setModel: true },
     turns: [
       {
         steps: [
@@ -386,6 +386,8 @@ async function sdkPart() {
     put("session-sdk.json", mask(read(live.id, "session.json")));
     put("status-running-sdk.json", mask(read(live.id, "status.json")));
     await turns(live.id, 1);
+    // A person picks another model between the turns: the feed says so (`session.model`).
+    await adapter.setModel(live.id, "sonnet");
     await adapter.send(live.id, "go on");
     await adapter.wait(live.id, { timeoutMs: 15000 });
     put("status-exited-sdk.json", mask(read(live.id, "status.json")));
