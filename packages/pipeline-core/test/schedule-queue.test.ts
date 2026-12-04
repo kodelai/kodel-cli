@@ -55,7 +55,14 @@ describe("t46 queues", () => {
   test("t46_schedule_is_pure", () => {
     const dir = join(import.meta.dir, "..", "src", "schedule");
     const files = readdirSync(dir).filter((name) => name.endsWith(".ts"));
-    expect(files.sort()).toEqual(["index.ts", "links.ts", "queue.ts", "rank.ts", "ready.ts"]);
+    expect(files.sort()).toEqual([
+      "index.ts",
+      "links.ts",
+      "queue.ts",
+      "rank.ts",
+      "ready.ts",
+      "slots.ts",
+    ]);
     for (const name of files) {
       const text = readFileSync(join(dir, name), "utf8");
       const sources = [...text.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1] as string);
@@ -64,7 +71,7 @@ describe("t46 queues", () => {
         expect({
           name,
           source,
-          ok: /^\.\/(links|queue|rank|ready)$|^\.\.\/tasks$/.test(source),
+          ok: /^\.\/(links|queue|rank|ready|slots)$|^\.\.\/tasks$/.test(source),
         }).toEqual({ name, source, ok: true });
       }
       expect(/\bDate\b|Math\.random|process\.|localeCompare/.test(text)).toBe(false);
