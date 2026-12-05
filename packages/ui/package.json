@@ -12,7 +12,8 @@
     "./projects": "./src/projects.ts",
     "./workspace-model": "./src/workspace-model.ts",
     "./board-model": "./src/board-model.ts",
-    "./readiness-model": "./src/readiness-model.ts"
+    "./readiness-model": "./src/readiness-model.ts",
+    "./draft-store": "./src/draft-store.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",

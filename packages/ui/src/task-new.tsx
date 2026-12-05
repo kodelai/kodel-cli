@@ -5,6 +5,7 @@
  */
 import { useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { isServed } from "./projects";
@@ -17,19 +18,39 @@ const PRIORITIES = [
   { value: "low", label: "Low" },
 ] as const;
 
+interface TaskDraft {
+  title: string;
+  body: string;
+  priority: string;
+  project?: string;
+}
+
 export function NewTaskScreen(props: { data: NodeData; project?: string }) {
   const { data } = props;
   const api = useClient();
   const served = data.projects.filter(isServed).map((p) => p.id);
-  const [project, setProject] = useState(props.project ?? data.project ?? served[0]);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [priority, setPriority] = useState("");
+  // What was typed survives a node that drops and a reload (draft.ts).
+  const [draft, setDraft, clearDraft] = useDraft<TaskDraft>(
+    "task-new",
+    { title: "", body: "", priority: "" },
+    (d) => d.title.trim() === "" && d.body.trim() === "",
+  );
+  const { title, body, priority } = draft;
+  const setTitle = (v: string) => setDraft({ ...draft, title: v });
+  const setBody = (v: string) => setDraft({ ...draft, body: v });
+  const setPriority = (v: string) => setDraft({ ...draft, priority: v });
+  const [project, setProject] = useState(
+    props.project ?? draft.project ?? data.project ?? served[0],
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
   const back = () => {
     location.hash = "#/";
+  };
+  const cancel = () => {
+    clearDraft();
+    back();
   };
   const create = async () => {
     if (title.trim() === "" || project === undefined || busy) return;
@@ -44,6 +65,7 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
         ...(priority === "" ? {} : { priority }),
       });
       data.notify(`Created ${key}`, true);
+      clearDraft();
       back();
     } catch (e) {
       setError((e as Error).message);
@@ -72,7 +94,10 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
               value={project}
               label="Project"
               options={served.map((id) => ({ value: id, label: id }))}
-              onChange={setProject}
+              onChange={(v) => {
+                setProject(v);
+                setDraft({ ...draft, project: v });
+              }}
             />
           </div>
         ) : null}
@@ -133,7 +158,7 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
             <code>kodel task approve</code>.
           </span>
           <span class="ws-tn-btns">
-            <button type="button" class="ws-btn" onClick={back}>
+            <button type="button" class="ws-btn" onClick={cancel}>
               Cancel
             </button>
             <button

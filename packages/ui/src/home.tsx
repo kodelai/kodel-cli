@@ -22,6 +22,7 @@ import {
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { isServed } from "./projects";
@@ -277,7 +278,8 @@ function Composer(props: {
   const { data, filter, mode, setMode, refs, engines, engine } = props;
   const served = data.projects.filter(isServed);
   const [project, setProject] = useState(filter.all ? "" : filter.project);
-  const [text, setText] = useState("");
+  // What was typed survives a node that drops and a reload (draft.ts); sending clears it.
+  const [text, setText] = useDraft("composer", "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   // A project picked on the left is the one a new session is about, until the person picks another here.
