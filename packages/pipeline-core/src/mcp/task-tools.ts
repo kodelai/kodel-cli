@@ -99,6 +99,46 @@ export function taskInstructions(
   return lines.join("\n");
 }
 
+/**
+ * How a conversation a person works in by hand stands to tasks (TS4): the Worker mode's session (`kx-<wid>`) or an
+ * interactive agent with this server. The agent of a background run is given none.
+ */
+export interface SessionTaskHint {
+  /** The task the session was started on: the agent is told its key and offered nothing. */
+  task?: string;
+  /** Offer once to create or link a task when the person asks for a change of the code (`agent_hints.suggest_task`). */
+  suggest: boolean;
+  /** The source a task_create with no `source` goes to; named only when the project has several. */
+  defaultSource?: string;
+}
+
+/**
+ * The rule about the task of a session worked by hand. It goes first in the instructions, unnumbered: a client may
+ * cut long instructions (Claude Code keeps only their beginning), and a rule after the others would not reach the
+ * agent. It never makes a task a condition of the work: a refusal ends the offer for the conversation.
+ */
+export function sessionTaskRule(hint: SessionTaskHint, served?: readonly string[]): string[] {
+  const names = served === undefined ? undefined : new Set(served);
+  const has = (name: string) => names === undefined || names.has(name);
+  if (hint.task !== undefined) {
+    return [
+      `Tasks in this conversation. It was started on task ${hint.task}: the work done here is for it.${has("task_get") ? " Read it with task_get when you need its text." : ""} Do not offer to create another task for this work.`,
+    ];
+  }
+  if (!hint.suggest || !has("task_create")) return [];
+  const where =
+    hint.defaultSource === undefined
+      ? ""
+      : ` (in ${hint.defaultSource} unless they name another source)`;
+  const check = has("task_get") ? "; check that it exists with task_get" : "";
+  const tie = has("task_link_run")
+    ? " When they agree to a task, created or named, tie this session to it with task_link_run."
+    : " When they agree to a task, created or named, mention its key in what you report and in your commits.";
+  return [
+    `Tasks in this conversation. Work without a task is allowed: never refuse, hold back or delay a change because there is no task. When the person asks you to change the code and this conversation has no task (no task key was given to you and you are not working a pipeline run), ask them once, in the same answer in which you take up the work, whether to create a task for it with task_create${where} or to tie it to a task that exists (its key${check}). Ask only once in this conversation: if they decline or go on without answering, work without a task and do not ask again.${tie}`,
+  ];
+}
+
 export interface TaskToolDescriptor extends ToolSpec {
   run(service: TaskService, input: Record<string, unknown>): Promise<ToolResult>;
 }

@@ -581,9 +581,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     // Only an sdk agent takes turns from the host; a terminal or print agent drives its run itself.
     const hostDrives = sdk && input.runId !== undefined && input.driver === "host";
     const command = terminal ? settings?.terminal?.command : undefined;
+    // A session started by hand (no run) has the server of one: it knows the task it was started on (TS4).
+    const manual =
+      input.runId === undefined && input.personFirst === true
+        ? { ...(input.worker?.task === undefined ? {} : { task: input.worker.task }) }
+        : undefined;
     const { mcpConfig, denied } = hostDrives
       ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, hostDrives: true }) }
-      : partsOf(p, mechanism);
+      : manual !== undefined
+        ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, manual }) }
+        : partsOf(p, mechanism);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
     const id: string | undefined =
       "resume" in conversation ? conversation.resume : conversation.sessionId;
