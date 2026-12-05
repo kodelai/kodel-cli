@@ -143,63 +143,79 @@ export function PairScreen(props: {
   const value = (set: (v: string) => void) => (e: Event) =>
     set((e.target as HTMLInputElement).value);
   return (
-    <form class="pair node-pair" id="node-pair" onSubmit={(e) => void submit(e)}>
+    <div class="ws-solo ws-ap-place" data-tauri-drag-region>
       {props.drag ? <div class="desktop-drag" data-tauri-drag-region /> : null}
-      <h1>Add a remote node</h1>
-      <p>
-        Connect this app to <code>kodel daemon run</code> on another machine. On that machine, run{" "}
-        <code>kodel web pair</code> and type the code it shows here; it works once, for five
-        minutes.
-      </p>
-      <label>
-        Address
-        <input
-          id="node-pair-address"
-          value={address}
-          placeholder="https://build-box.example.com"
-          autocomplete="off"
-          spellcheck={false}
-          onInput={value(setAddress)}
-        />
-      </label>
-      <p class="muted">
-        <code>https://</code>, or <code>http://</code> on a local network or Tailscale only: the
-        app's credential crosses the network with every call.
-      </p>
-      <label>
-        Pairing code
-        <input
-          id="node-pair-code"
-          value={code}
-          autocomplete="off"
-          spellcheck={false}
-          onInput={value(setCode)}
-        />
-      </label>
-      <label>
-        Name in this app (optional)
-        <input id="node-pair-name" value={name} onInput={value(setName)} />
-      </label>
-      {error ? (
-        <p class="bad" id="node-pair-error">
-          {error}
-        </p>
-      ) : null}
-      <button
-        type="submit"
-        class="btn primary wide"
-        id="node-pair-submit"
-        disabled={busy || address.trim() === "" || code.trim() === ""}
-      >
-        {busy ? "Pairing…" : "Pair"}
-      </button>
-      <button type="button" class="btn wide" id="node-pair-cancel" onClick={props.onCancel}>
-        Cancel
-      </button>
-      <p class="muted">
-        The node lists this app as a paired device (<code>kodel web devices</code>); a person there
-        unpairs it with <code>kodel web revoke</code>.
-      </p>
-    </form>
+      <form class="ws-ap node-pair" id="node-pair" onSubmit={(e) => void submit(e)}>
+        <div class="ws-ap-top">
+          <h1>Connect a remote node</h1>
+          <p class="ws-faint">
+            On that machine run <code>kodel web pair</code>, then enter its address and the code.
+            The code works once, for five minutes.
+          </p>
+        </div>
+        <label class="ws-ap-field">
+          <span class="ws-ap-lbl">Address</span>
+          <input
+            id="node-pair-address"
+            class="ws-ap-input"
+            value={address}
+            placeholder="https://build-box.example.com"
+            autocomplete="off"
+            spellcheck={false}
+            onInput={value(setAddress)}
+          />
+          <span class="ws-faint node-pair-hint">
+            https://, or http:// on a local network or Tailscale only.
+          </span>
+        </label>
+        <div class="node-pair-two">
+          <label class="ws-ap-field">
+            <span class="ws-ap-lbl">Pairing code</span>
+            <input
+              id="node-pair-code"
+              class="ws-ap-input"
+              value={code}
+              placeholder="000-000"
+              autocomplete="off"
+              spellcheck={false}
+              onInput={value(setCode)}
+            />
+          </label>
+          <label class="ws-ap-field">
+            <span class="ws-ap-lbl">Name in this app</span>
+            <input
+              id="node-pair-name"
+              class="ws-ap-input"
+              value={name}
+              placeholder="optional"
+              onInput={value(setName)}
+            />
+          </label>
+        </div>
+        {error ? (
+          <p class="bad" id="node-pair-error">
+            {error}
+          </p>
+        ) : null}
+        <div class="ws-ap-acts">
+          <span class="ws-faint node-pair-hint">
+            Unpaired there with <code>kodel web revoke</code>.
+          </span>
+          <span class="node-pair-btns">
+            <button type="button" class="ws-btn" id="node-pair-cancel" onClick={props.onCancel}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              class="ws-btn primary"
+              id="node-pair-submit"
+              disabled={busy || address.trim() === "" || code.trim() === ""}
+            >
+              {busy ? "Pairing…" : "Pair"}
+            </button>
+          </span>
+        </div>
+      </form>
+    </div>
   );
 }

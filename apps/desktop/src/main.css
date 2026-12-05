@@ -132,9 +132,36 @@
   padding-top: 10px;
   border-top: 1px solid var(--line, rgba(127, 127, 127, 0.25));
 }
-.node-pair label {
-  margin-top: 12px;
+/* Pairing a remote node (node/picker.tsx): the card of the screen that adds a project, narrower. */
+.ws-ap.node-pair {
+  width: min(440px, 100%);
+  gap: 16px;
 }
-.node-pair .btn.wide {
-  margin-top: 10px;
+.ws-ap.node-pair h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+.ws-ap.node-pair code {
+  font-size: 12px;
+}
+.node-pair-hint {
+  font-size: 11.5px;
+}
+.node-pair-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.node-pair-btns {
+  display: flex;
+  gap: 8px;
+}
+.node-pair .ws-ap-acts {
+  align-items: center;
+  margin-top: 4px;
+}
+.node-pair .bad {
+  margin: 0;
+  font-size: 12.5px;
 }
