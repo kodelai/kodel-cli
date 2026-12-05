@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KodelError, type TaskFilter } from "@kodel-ai/pipeline-core";
-import { CONFIG_FILE, LocalTaskAdapter, openTaskService, TASKS_DIR } from "../src";
+import { CONFIG_FILE, LocalTaskAdapter, openTaskService, projectHome, TASKS_DIR } from "../src";
 import { writeTaskSettings } from "./helpers/task-settings";
 
 let root: string;
@@ -506,7 +506,11 @@ describe("opening the service from the settings (TASK-SCVH)", () => {
 
   test("task_scvh_tasks_are_always_on_and_kept_in_home_by_default", async () => {
     const opened = await openTaskService({ storeRoot: store });
-    expect(opened.settings).toEqual({ store: "home", adapter: "local", adapters: {} });
+    expect(opened.settings).toEqual({
+      store: "home",
+      sources: [{ kind: "local", name: "local", options: {} }],
+      default_create: "local",
+    });
     const made = await opened.service.create({ title: "t" });
     expect(made).toMatchObject({ ok: true, task: { key: expect.stringMatching(/^TASK-/) } });
     // Nothing in the project: the file is in the project's folder under the state base.
@@ -515,8 +519,8 @@ describe("opening the service from the settings (TASK-SCVH)", () => {
     expect((await readdir(opened.folder)).length).toBe(1);
   });
 
-  test("task_scvh_store_project_keeps_them_in_dot_kodel_with_the_prefix_of_its_block", async () => {
-    await settings({ store: "project", adapters: { local: { prefix: "ABC" } } });
+  test("task_scvh_store_project_keeps_them_in_dot_kodel_with_the_prefix_of_its_source", async () => {
+    await settings({ store: "project", sources: [{ kind: "local", prefix: "ABC" }] });
     const opened = await openTaskService({ storeRoot: store });
     expect(opened.folder).toBe(join(await realpath(store), TASKS_DIR));
     const made = await opened.service.create({ title: "t" });
@@ -533,26 +537,26 @@ describe("opening the service from the settings (TASK-SCVH)", () => {
     }
   });
 
-  test("t4_the_blocks_of_other_adapters_are_ignored_whatever_is_in_them", async () => {
-    await settings({ adapters: { jira: { nonsense: [1, 2] }, linear: {} } });
-    expect(await openTaskService({ storeRoot: store })).toBeDefined();
-  });
-
-  test("an unknown adapter is CONFIG_INVALID and names the known ones", async () => {
-    await settings({ adapter: "trello" });
+  test("an unknown kind of source is CONFIG_INVALID and names the known ones", async () => {
+    await settings({ sources: [{ kind: "trello", prefix: "TR" }] });
     const error = await refused(openTaskService({ storeRoot: store }));
     expect(error.code).toBe("CONFIG_INVALID");
     expect(error.message).toContain("trello");
     expect(error.message).toContain("local");
   });
 
-  test("a bad block of the adapter in use is refused with its path in the message", async () => {
-    await settings({ adapters: { local: { prefix: "kdl" } } });
+  test("a bad prefix or an option of the local source is refused with its key in the message", async () => {
+    const home = await projectHome(project);
+    await mkdir(home.folder, { recursive: true });
+    await writeFile(
+      home.file,
+      "version: 3\ntasks:\n  sources:\n    - kind: local\n      prefix: kdl\n",
+    );
     const error = await refused(openTaskService({ storeRoot: store }));
     expect(error.code).toBe("CONFIG_INVALID");
-    expect(error.message).toContain("tasks.adapters.local");
+    expect(error.message).toContain("tasks.sources");
     expect(error.message).toContain("prefix");
-    await settings({ adapters: { local: { prefx: "KDL" } } });
+    await settings({ sources: [{ kind: "local", options: { prefx: "KDL" } }] });
     expect((await refused(openTaskService({ storeRoot: store }))).message).toContain("prefx");
   });
 });

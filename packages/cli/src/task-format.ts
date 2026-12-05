@@ -139,6 +139,8 @@ export function formatTask(task: Task, subtasks: SubtaskRef[], plain: Plain): st
 
 interface SchemaAnswer {
   adapter: string;
+  /** With several sources: the one the schema is of. */
+  source?: string;
   capabilities: TaskAdapterCapabilities;
   statuses: { name: string; state: string; description?: string }[];
   priorities?: { name: string; description?: string }[];
@@ -161,6 +163,7 @@ export function formatSchema(answer: SchemaAnswer, plain: Plain): string {
   ].filter((c): c is string => typeof c === "string");
   const lines = [
     `adapter: ${plain(answer.adapter)}`,
+    ...(answer.source === undefined ? [] : [`source: ${plain(answer.source)}`]),
     ...(enabled.length > 0
       ? ["capabilities:", ...enabled.map((c) => `  ${c}`)]
       : ["capabilities: none"]),

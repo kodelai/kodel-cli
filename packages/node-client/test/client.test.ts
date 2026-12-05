@@ -538,14 +538,24 @@ describe("onboard the projects of the node's machine", () => {
       { ok: true, project: { id: "my app", state: "off", serve: true } },
       {
         ok: true,
-        settings: { tasks: { store: "home", adapter: "local", adapters: {} } },
+        settings: {
+          tasks: {
+            store: "home",
+            sources: [{ kind: "local", name: "local", options: {} }],
+            default_create: "local",
+          },
+        },
         tasks_folder: "~/.kodel/checkouts/k/tasks",
         adapters: ["local"],
       },
       {
         ok: true,
         settings: {
-          tasks: { store: "project", adapter: "local", adapters: {} },
+          tasks: {
+            store: "project",
+            sources: [{ kind: "local", name: "local", options: {} }],
+            default_create: "local",
+          },
           agents: { max_runs: 1, max_parallel: 8 },
         },
         tasks_folder: "/p/.kodel/tasks",
@@ -573,7 +583,11 @@ describe("onboard the projects of the node's machine", () => {
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
     expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
       settings: {
-        tasks: { store: "project", adapter: "local", adapters: {} },
+        tasks: {
+          store: "project",
+          sources: [{ kind: "local", name: "local", options: {} }],
+          default_create: "local",
+        },
         agents: { max_runs: 1, max_parallel: 8 },
       },
       tasks_folder: "/p/.kodel/tasks",

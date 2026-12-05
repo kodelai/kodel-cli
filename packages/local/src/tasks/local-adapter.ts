@@ -110,31 +110,30 @@ const CAPABILITIES: TaskAdapterCapabilities = {
   links: true,
 };
 
-const optionsSchema = z
-  .object({
-    prefix: z
-      .string()
-      .regex(
-        /^[A-Z][A-Z0-9]{1,9}$/,
-        "must be 2-10 capital letters or digits, starting with a letter",
-      )
-      .default(DEFAULT_PREFIX),
-  })
-  .strict();
+const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
 
-/** The block `tasks.adapters.local` of the config; a missing block is an empty one. */
-export function parseLocalOptions(options: unknown): { prefix: string } {
-  const parsed = optionsSchema.safeParse(options ?? {});
-  if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    const keys = first && "keys" in first ? `: ${(first.keys as string[]).join(", ")}` : "";
-    const where = first?.path.join(".");
+/**
+ * The local source of `tasks.sources`: its `prefix` (the keys it makes; `TASK` when absent) and its `options`,
+ * which it has none of.
+ */
+export function parseLocalOptions(options: unknown, prefix?: string): { prefix: string } {
+  const where = "tasks.sources (the local source)";
+  if (
+    options !== undefined &&
+    options !== null &&
+    (typeof options !== "object" || Array.isArray(options) || Object.keys(options).length > 0)
+  ) {
+    const keys =
+      typeof options === "object" && options !== null ? `: ${Object.keys(options).join(", ")}` : "";
+    throw new KodelError("CONFIG_INVALID", `${where}: the local source takes no options${keys}`);
+  }
+  if (prefix !== undefined && !PREFIX.test(prefix)) {
     throw new KodelError(
       "CONFIG_INVALID",
-      `tasks.adapters.local: ${first?.message ?? "invalid"}${keys}${where ? ` (at "${where}")` : ""}`,
+      `${where}: prefix must be 2-10 capital letters or digits, starting with a letter`,
     );
   }
-  return parsed.data;
+  return { prefix: prefix ?? DEFAULT_PREFIX };
 }
 
 // A link list that is not a short list of short strings makes the file a problem, like any other
@@ -1136,7 +1135,7 @@ export class LocalTaskAdapter implements TaskAdapter {
 /** The factory the host registers for the `local` kind; it closes over the store root. */
 export function localTaskAdapter(storeRoot: string) {
   return (ctx: TaskAdapterContext): TaskAdapter => {
-    const { prefix } = parseLocalOptions(ctx.options);
+    const { prefix } = parseLocalOptions(ctx.options, ctx.prefix);
     return new LocalTaskAdapter({ storeRoot, prefix, clock: ctx.clock, random: ctx.random });
   };
 }

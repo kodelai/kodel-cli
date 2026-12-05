@@ -194,7 +194,11 @@ async function callTaskTool(
   const runOne = async (project: NodeProjectRef): Promise<ToolResult | undefined> => {
     const service = await deps.tasksFor?.(project);
     if (service === undefined) return undefined;
-    const tools = buildTaskTools(service.capabilities, MANAGER_NODE_TOOL_NAMES);
+    const tools = buildTaskTools(
+      service.capabilities,
+      MANAGER_NODE_TOOL_NAMES,
+      service.sources.map((source) => source.name),
+    );
     return invokeTaskTool(service, tools, name, input);
   };
   if (named === undefined && TASK_FAN_OUT.has(name) && projects.length > 1) {

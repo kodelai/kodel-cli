@@ -2983,6 +2983,14 @@ body:has(.ws) {
   width: 140px;
   padding: 5px 10px;
 }
+.ws-set-sources {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .ws-info {
   position: relative;
   display: inline-grid;

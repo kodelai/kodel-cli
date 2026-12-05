@@ -811,7 +811,13 @@ describe("settings", () => {
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({
       ok: true,
-      settings: { tasks: { store: "home", adapter: "local", adapters: {} } },
+      settings: {
+        tasks: {
+          store: "home",
+          sources: [{ kind: "local", name: "local", options: {} }],
+          default_create: "local",
+        },
+      },
       adapters: ["local"],
     });
     expect(answer.ok && answer.tasks_folder).toContain(join(base, "checkouts"));
@@ -842,12 +848,16 @@ describe("settings", () => {
     const root = await registered();
     const before = await tree(root);
     const answer = await admin().setSettings("app", {
-      tasks: { store: "project", adapters: { local: { prefix: "APP" } } },
+      tasks: { store: "project", sources: [{ kind: "local", prefix: "APP" }] },
     });
     expect(answer).toMatchObject({
       ok: true,
       settings: {
-        tasks: { store: "project", adapter: "local", adapters: { local: { prefix: "APP" } } },
+        tasks: {
+          store: "project",
+          sources: [{ kind: "local", name: "local", prefix: "APP", options: {} }],
+          default_create: "local",
+        },
       },
       tasks_folder: join(root, ".kodel", "tasks"),
     });
@@ -861,7 +871,7 @@ describe("settings", () => {
     expect(back).toMatchObject({ settings: { tasks: { store: "project" } } });
     // Only the keys given change.
     expect(await admin().setSettings("app", { tasks: { store: "home" } })).toMatchObject({
-      settings: { tasks: { store: "home", adapters: { local: { prefix: "APP" } } } },
+      settings: { tasks: { store: "home", sources: [{ prefix: "APP" }] } },
     });
   });
 
@@ -894,10 +904,10 @@ describe("settings", () => {
 
   test("task_scvh_settings_of_a_home_project_live_beside_its_history", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
-    await admin().setSettings("app", { tasks: { adapters: { local: { prefix: "APP" } } } });
+    await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
     const text = await readFile(join(base, "projects", "app-k3f9a2x1", "settings.yaml"), "utf8");
     expect(text).toContain("prefix: APP");
-    expect(text).toContain("version: 2");
+    expect(text).toContain("version: 3");
   });
 
   test("task_scvh_settings_refuse_what_the_tracker_would_not_read_and_write_nothing", async () => {
@@ -906,9 +916,10 @@ describe("settings", () => {
     const before = await tree(base);
     const a = admin();
     for (const patch of [
-      { tasks: { adapter: "trello" } },
-      { tasks: { adapters: { local: { prefix: "kdl" } } } },
-      { tasks: { adapters: { local: { prefx: "KDL" } } } },
+      { tasks: { sources: [{ kind: "trello", prefix: "TR" }] } },
+      { tasks: { sources: [{ kind: "local", prefix: "kdl" }] } },
+      { tasks: { sources: [{ kind: "local", options: { prefx: "KDL" } }] } },
+      { tasks: { default_create: "nowhere" } },
     ]) {
       expect({ patch, answer: await a.setSettings("app", patch) }).toMatchObject({
         patch,
@@ -945,7 +956,7 @@ describe("settings", () => {
     const [folder] = await readdir(join(base, "checkouts"));
     await writeFile(
       join(base, "checkouts", folder ?? "", "settings.yaml"),
-      "version: 2\ntasks:\n  enabled: true\n",
+      "version: 3\ntasks:\n  enabled: true\n",
     );
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });

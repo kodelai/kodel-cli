@@ -4,7 +4,11 @@ import type { ProjectSettings } from "@kodel-ai/node-client";
 import { agentsProblem, draftOf, patchOf, sameDraft } from "../../ui/src/settings-model";
 
 const saved: ProjectSettings = {
-  tasks: { store: "home", adapter: "local", adapters: {} },
+  tasks: {
+    store: "home",
+    sources: [{ kind: "local", name: "local", options: {} }],
+    default_create: "local",
+  },
   agents: { max_runs: 1, max_parallel: 8 },
 };
 
@@ -29,5 +33,36 @@ describe("ph1exec the limits on the settings screen", () => {
       expect(agentsProblem({ ...draft, ...bad })).toContain("1 to 64");
     }
     expect(agentsProblem({ ...draft, max: "64", maxRuns: "10" })).toBeUndefined();
+  });
+});
+
+describe("task_8hwk the task sources on the settings screen", () => {
+  const two: ProjectSettings = {
+    ...saved,
+    tasks: {
+      store: "home",
+      sources: [
+        { kind: "local", name: "local", options: {} },
+        { kind: "plugin:tracker", name: "tracker", prefix: "MDA", options: { space: "MDA" } },
+      ],
+      default_create: "local",
+    },
+  };
+
+  test("task_8hwk_the_screen_sends_the_sources_back_with_the_new_prefix_and_the_default", () => {
+    const draft = draftOf(two);
+    expect(draft).toMatchObject({ prefix: "", defaultCreate: "local" });
+    expect(patchOf(two, { ...draft, defaultCreate: "tracker" })).toEqual({
+      tasks: { default_create: "tracker" },
+    });
+    // A new prefix of the local source keeps the other sources as they were.
+    expect(patchOf(two, { ...draft, prefix: "KDL" })).toEqual({
+      tasks: {
+        sources: [
+          { kind: "local", name: "local", options: {}, prefix: "KDL" },
+          { kind: "plugin:tracker", name: "tracker", prefix: "MDA", options: { space: "MDA" } },
+        ],
+      },
+    });
   });
 });

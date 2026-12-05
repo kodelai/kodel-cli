@@ -180,6 +180,17 @@ describe("t44 starting tasks", () => {
     expect(startsOf(after.actions)).toEqual([]);
   });
 
+  test("task_8hwk_a_rule_can_keep_to_some_task_sources", () => {
+    const local = { ...task("KDL-1"), source: "local" };
+    const tracker = { ...task("MDA-1"), source: "tracker" };
+    expect(matchesRule(local, { source: ["local"] })).toBe(true);
+    expect(matchesRule(tracker, { source: ["local"] })).toBe(false);
+    expect(matchesRule(tracker, { source: ["local", "tracker"] })).toBe(true);
+    expect(matchesRule(tracker, {})).toBe(true);
+    // a task whose source is not said is not one of the sources named
+    expect(matchesRule(task("T-1"), { source: ["local"] })).toBe(false);
+  });
+
   test("t44_rule_matches", () => {
     const t = task("T-1", { status: "todo", priority: "high", parent: "T-P" });
     expect(matchesRule(t, {})).toBe(true);

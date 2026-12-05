@@ -316,6 +316,18 @@ export const serveSchema = z
               .optional(),
             match: z
               .object({
+                source: z
+                  .array(
+                    z
+                      .string()
+                      .regex(
+                        /^[a-z][a-z0-9_-]{0,31}$/,
+                        "a source is the name of one in tasks.sources",
+                      ),
+                  )
+                  .min(1)
+                  .max(16)
+                  .optional(),
                 status: names.optional(),
                 priority: names.optional(),
                 parent: z.string().min(1).max(64).optional(),
@@ -340,6 +352,7 @@ export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): Se
       pipeline: rule.pipeline,
       ...(rule.engine === undefined ? {} : { engine: rule.engine }),
       match: {
+        ...(rule.match?.source === undefined ? {} : { source: rule.match.source }),
         ...(rule.match?.status === undefined ? {} : { status: rule.match.status }),
         ...(rule.match?.priority === undefined ? {} : { priority: rule.match.priority }),
         ...(rule.match?.parent === undefined ? {} : { parent: rule.match.parent }),

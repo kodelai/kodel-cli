@@ -139,14 +139,20 @@ describe("the desktop window's path against a real node", () => {
       expect(added.init).toEqual({ git: true, kodel: true });
       // The settings are the node's, read and kept under its state base; the default keeps the tasks in home.
       expect((await node.projectSettings("app")).settings).toEqual({
-        tasks: { store: "home", adapter: "local", adapters: {} },
+        tasks: {
+          store: "home",
+          sources: [{ kind: "local", name: "local", options: {} }],
+          default_create: "local",
+        },
         agents: { max_runs: 1, max_parallel: 8 },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
       const set = await node.setProjectSettings("app", {
-        tasks: { adapters: { local: { prefix: "APP" } } },
+        tasks: { sources: [{ kind: "local", prefix: "APP" }] },
       });
-      expect(set.settings.tasks.adapters).toEqual({ local: { prefix: "APP" } });
+      expect(set.settings.tasks.sources).toEqual([
+        { kind: "local", name: "local", prefix: "APP", options: {} },
+      ]);
       expect(set.tasks_folder).not.toContain(folder);
       await until("the project is open", async () => {
         return (await node.tasks("app")).status === "ready" ? true : undefined;
