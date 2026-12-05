@@ -19,6 +19,7 @@ import {
   COLUMNS,
   type Column,
   cardNote,
+  cardTone,
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
@@ -140,13 +141,13 @@ function CardView(props: {
   if (props.row) {
     return (
       <div class="ws-lrow" data-card={id} data-project={card.project}>
-        <span class={`ws-dot d-${card.column}`} />
+        <span class={`ws-dot d-${cardTone(card)}`} />
         <a class="ws-cmain" href={href}>
           {task ? <span class="ws-mono ws-faint">{task}</span> : null}
           <span class="ws-ct">{title}</span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
+        <span class={`ws-pill p-${cardTone(card)}`}>{cardNote(card)}</span>
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -165,14 +166,14 @@ function CardView(props: {
         <span class="ws-ct">{title}</span>
         {card.kind === "task" ? (
           <span class="ws-foot">
-            <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
+            <span class={`ws-pill p-${cardTone(card)}`}>{cardNote(card)}</span>
           </span>
         ) : null}
       </a>
       {card.kind === "run" ? (
         <div class="ws-cfoot">
           <a
-            class={`ws-pill ws-cstat p-${card.column}`}
+            class={`ws-pill ws-cstat p-${cardTone(card)}`}
             href={runWindowHash(card.project, card.run.id)}
             data-status-of={card.run.id}
             title="The run's window beside the board: its steps, changes and time"

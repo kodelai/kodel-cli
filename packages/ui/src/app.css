@@ -1972,8 +1972,12 @@ button.ws-sproj:hover {
 .ws-dot.d-done {
   background: var(--ws-done);
 }
-.ws-sess .ws-dot.d-done {
+.ws-dot.d-off,
+.ws-dot.d-canceled {
   background: var(--ws-faint);
+}
+.ws-dot.d-failed {
+  background: var(--ws-fail);
 }
 .ws-nodes {
   border-top: 1px solid var(--ws-line);
@@ -2286,6 +2290,12 @@ body:has(.ws) {
 }
 .ws-pill.p-done {
   color: var(--ws-done);
+}
+.ws-pill.p-failed {
+  color: var(--ws-fail);
+}
+.ws-pill.p-canceled {
+  color: var(--ws-faint);
 }
 
 .ws-composer {

@@ -26,6 +26,7 @@ import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
+  dotOf,
   flipWindow,
   hashOf,
   leftColumnOf,
@@ -33,6 +34,7 @@ import {
   type ProjectFilter,
   projectOfRun,
   roomForWindow,
+  runStateText,
   settingsHash,
   targetOf,
   toggleWindow,
@@ -328,8 +330,8 @@ function Left(props: {
 }) {
   const { data, route, filter } = props;
   const column = useMemo(
-    () => leftColumnOf(data.managers, data.workers, filter),
-    [data.managers, data.workers, filter],
+    () => leftColumnOf(data.managers, data.workers, filter, data.runs),
+    [data.managers, data.workers, filter, data.runs],
   );
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
@@ -385,6 +387,34 @@ function Left(props: {
             <span class="ws-t">{manager.title}</span>
           </a>
         ))}
+        {column.work.length > 0 ? (
+          <GroupHead
+            id="ws-group-work"
+            label="Work"
+            folded={isFolded("work")}
+            count={column.work.length}
+            onToggle={() => toggle("work")}
+          />
+        ) : null}
+        {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
+          const state = runStateText(run);
+          return (
+            <a
+              key={`r:${project}:${run.id}`}
+              class="ws-sess"
+              href={workHash(project, run.id)}
+              data-run={run.id}
+              data-project={project}
+              data-task={run.taskKey}
+              aria-current={run.id === current}
+              title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
+            >
+              <span class={`ws-dot d-${dotOf(run)}`} />
+              <span class="ws-t">{run.title}</span>
+              {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
+            </a>
+          );
+        })}
         <GroupHead
           id="ws-group-sessions"
           label="Sessions"
@@ -416,10 +446,23 @@ function Left(props: {
                   data-worker={worker.wid}
                   data-project={group.project}
                   aria-current={`${group.project}/${worker.wid}` === current}
-                  title={`${group.project} · ${worker.title}`}
+                  title={[
+                    group.project,
+                    worker.title,
+                    group.folded[worker.wid]
+                      ? `${group.folded[worker.wid]} earlier on ${worker.task}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 >
                   <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
                   <span class="ws-t">{worker.title}</span>
+                  {group.folded[worker.wid] ? (
+                    <span class="ws-a" data-folded={group.folded[worker.wid]}>
+                      +{group.folded[worker.wid]}
+                    </span>
+                  ) : null}
                 </a>
               ),
             )}

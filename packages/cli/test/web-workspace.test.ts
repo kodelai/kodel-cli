@@ -73,7 +73,7 @@ describe("ws the sessions of the left column", () => {
     ["notes", { sessions: [run("c", 20, "done")] }],
   ]);
 
-  test("ws_left_column_has_managers_and_the_sessions_by_hand_by_project_not_runs", () => {
+  test("ws_left_column_has_managers_and_the_sessions_by_hand_by_project", () => {
     const manager = (id: string, last_at: number) => ({
       id,
       name: id,
@@ -101,9 +101,83 @@ describe("ws the sessions of the left column", () => {
     const one = leftColumnOf([manager("km-1", 5)], workers, { all: false, project: "notes" });
     expect(one).toEqual({
       managers: [],
-      sessions: [{ project: "notes", workers: [worker("w3", 30)] }],
+      work: [],
+      sessions: [{ project: "notes", workers: [worker("w3", 30)], folded: {} }],
     });
-    expect(leftColumnOf(null, new Map(), { all: true })).toEqual({ managers: [], sessions: [] });
+    expect(leftColumnOf(null, new Map(), { all: true })).toEqual({
+      managers: [],
+      work: [],
+      sessions: [],
+    });
+  });
+
+  test("run_feed_left_column_has_one_entry_a_task_its_latest_run", () => {
+    const of = (id: string, status: Session["status"], taskKey?: string): Session => ({
+      ...run(id, 0, status),
+      ...(taskKey === undefined ? {} : { taskKey }),
+    });
+    const byProject = new Map([
+      [
+        "etude",
+        {
+          sessions: [
+            of("r_000000001_aaaa", "canceled", "T-1"),
+            of("r_000000003_aaaa", "waiting", "T-1"),
+            of("r_000000002_aaaa", "failed", "T-1"),
+            of("r_000000004_aaaa", "done", "T-2"),
+            of("r_000000005_aaaa", "running"),
+            // A task's run that still works is its current one, though an ended one came later.
+            of("r_000000009_aaaa", "canceled", "T-3"),
+            of("r_000000007_aaaa", "running", "T-3"),
+          ],
+        },
+      ],
+      ["notes", { sessions: [of("r_000000006_aaaa", "done", "N-1")] }],
+    ]);
+    const work = (filter: Parameters<typeof leftColumnOf>[2]) =>
+      leftColumnOf(null, new Map(), filter, byProject).work.map((w) => `${w.project}:${w.run.id}`);
+    // What runs or waits first, then the ended ones, the newest first; a task's earlier runs are in its feed.
+    expect(work({ all: true })).toEqual([
+      "etude:r_000000007_aaaa",
+      "etude:r_000000005_aaaa",
+      "etude:r_000000003_aaaa",
+      "notes:r_000000006_aaaa",
+      "etude:r_000000004_aaaa",
+    ]);
+    expect(work({ all: false, project: "notes" })).toEqual(["notes:r_000000006_aaaa"]);
+  });
+
+  test("run_feed_left_column_folds_the_sessions_of_one_task_into_its_newest", () => {
+    const worker = (wid: string, last_at: number, task?: string) =>
+      ({
+        id: `kx-${wid}`,
+        name: `kx-${wid}`,
+        mode: "sdk",
+        state: "exited",
+        capabilities: {},
+        wid,
+        title: `Work on task ${task ?? "-"}`,
+        branch: "b",
+        shared: false,
+        started_at: 1,
+        last_at,
+        ...(task === undefined ? {} : { task }),
+      }) as never;
+    const workers = new Map([
+      [
+        "etude",
+        [
+          worker("w1", 10, "T-1"),
+          worker("w2", 60, "T-1"),
+          worker("w3", 30, "T-1"),
+          worker("w4", 20),
+          worker("w5", 50, "T-2"),
+        ],
+      ],
+    ]);
+    const [group] = leftColumnOf(null, workers, { all: true }).sessions;
+    expect(group?.workers.map((w) => w.wid)).toEqual(["w2", "w5", "w4"]);
+    expect(group?.folded).toEqual({ w2: 2 });
   });
 
   test("ws_a_run_is_found_in_its_project", () => {
@@ -115,7 +189,8 @@ describe("ws the sessions of the left column", () => {
     const dots = (["waiting", "failed", "unreadable", "running", "done", "canceled"] as const).map(
       (s) => dotOf(run("x", 0, s)),
     );
-    expect(dots).toEqual(["wait", "fail", "fail", "run", "done", "done"]);
+    // A canceled run is neutral: green is for a run that passed.
+    expect(dots).toEqual(["wait", "fail", "fail", "run", "done", "off"]);
   });
 });
 

@@ -13,7 +13,7 @@ import { PLAIN_TEXT } from "./prompt";
 import { nameOf } from "./run";
 import { StartButton } from "./start";
 import { clockOf } from "./task-feed-model";
-import { dotOf, systemCommentOf, taskHash, taskRunsOf } from "./workspace-model";
+import { dotOf, runStateText, systemCommentOf, taskHash, taskRunsOf } from "./workspace-model";
 
 function LinkList(props: {
   title: string;
@@ -125,11 +125,7 @@ export function TaskPanel(props: {
       {latest !== undefined ? (
         <div class="ws-tp-latest ws-faint" data-run={latest}>
           <span class={`ws-dot d-${latestSession ? dotOf(latestSession) : "done"}`} />
-          <span class="ws-t">
-            {[nameOf(latestSession) ?? latestSession?.title ?? latest, latestSession?.step]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
+          <span class="ws-t">{latestSession ? runStateText(latestSession) : latest}</span>
         </div>
       ) : null}
       {earlier.length > 0 ? (
