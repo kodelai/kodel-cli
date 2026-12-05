@@ -334,18 +334,20 @@ export class PluginProcess {
 
   /** Close stdin and give the plugin a moment to end on its own. */
   async stop(graceMs = 1_000): Promise<void> {
-    if (!this.child || this.ended !== undefined) return;
-    this.child.stdin?.end();
+    const child = this.child;
+    if (!child || this.ended !== undefined) return;
+    // Held while it ends, so a command that waits for it is not left with nothing to wait on.
+    this.hold();
     await new Promise<void>((resolve) => {
       const t = setTimeout(() => {
         this.kill("it did not end after its input closed");
         resolve();
       }, graceMs);
-      t.unref?.();
-      this.child?.once("exit", () => {
+      child.once("exit", () => {
         clearTimeout(t);
         resolve();
       });
+      child.stdin?.end();
     });
   }
 

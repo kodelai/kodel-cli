@@ -201,3 +201,26 @@ describe("plugin process", () => {
     expect(p.alive).toBe(true);
   });
 });
+
+describe("a one-shot command", () => {
+  test("pc62_stop_keeps_the_caller_alive_until_the_plugin_ends", async () => {
+    const root = await writeMemoryTracker(join(tmp(), "stop"));
+    const storage = join(root, "..", "storage");
+    mkdirSync(storage, { recursive: true });
+    const script = join(root, "..", "run.ts");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(
+      script,
+      `import { PluginProcess } from ${JSON.stringify(join(import.meta.dir, "../src/plugins/process.ts"))};
+const p = new PluginProcess({ plugin: "t", hostScript: ${JSON.stringify(HOST_SCRIPT)}, root: ${JSON.stringify(root)}, entry: ${JSON.stringify(join(root, "plugin.mjs"))}, storageDir: ${JSON.stringify(storage)}, env: {}, options: {}, surfaces: ["tasks"] });
+await p.start();
+await p.request("tasks.list", { args: [{ state: ["todo"], limit: 1 }] }, 5000);
+await p.stop();
+console.log("stopped");
+`,
+    );
+    const out = Bun.spawnSync([process.execPath, script], { stdout: "pipe", stderr: "pipe" });
+    expect(out.stdout.toString()).toContain("stopped");
+    expect(out.exitCode).toBe(0);
+  });
+});
