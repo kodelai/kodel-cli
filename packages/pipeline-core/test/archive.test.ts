@@ -23,7 +23,7 @@ const SESSION = "a_0mx5ybxva_0001";
 const settings = (uuid = UUID, epoch = 2) =>
   text(
     [
-      "version: 2",
+      "version: 3",
       "project:",
       `  uuid: ${uuid}`,
       `  epoch: ${epoch}`,
@@ -34,7 +34,8 @@ const settings = (uuid = UUID, epoch = 2) =>
       "      primary: true",
       "tasks:",
       "  store: home",
-      "  adapter: local",
+      "  sources:",
+      "    - kind: local",
       "agents:",
       "  max: 3",
       "",
@@ -320,7 +321,7 @@ describe("ph1arch the archive of a project", () => {
     shaped.sections.sessions[2] = { path: `${SESSION}/tail.txt`, bytes: text(`push ${token}\n`) };
     expect(codeOf(() => encodeProjectArchive(shaped, sha256))).toBe("SECRET_IN_RECORD");
     expect(messageOf(() => encodeProjectArchive(shaped, sha256))).not.toContain(token);
-    // in the settings of the project too (a task adapter's block)
+    // in the settings of the project too (the options of a task source)
     const settingsSecret = fixture();
     settingsSecret.sections.settings = [
       {
@@ -329,8 +330,8 @@ describe("ph1arch the archive of a project", () => {
           new TextDecoder()
             .decode(settings())
             .replace(
-              "  adapter: local\n",
-              "  adapter: local\n  adapters:\n    jira:\n      api_token: abc\n",
+              "    - kind: local\n",
+              "    - kind: local\n    - kind: jira\n      prefix: JR\n      options:\n        api_token: abc\n",
             ),
         ),
       },

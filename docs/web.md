@@ -383,7 +383,7 @@ other place the answer is `403 local_only`.
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
 | POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, the adapter, the limits of its agents) |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
 | POST | `/v1/projects/<project>/settings` | changes them |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
@@ -433,15 +433,15 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
   `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","adapter","adapters"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
   kept"; the defaults when there is no file), the folder the task files are in (the home folder written `~`), and the
-  adapters this node knows. Codes: `unknown_project` 404, `local_only` 403, `settings_invalid` 422 (a file that does
+  kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `local_only` 403, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"adapter"?,"adapters"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`
-  (at least one of the two) and answers as the `GET` does, with what was written. Only the keys given change; a block in
-  `adapters` replaces the block of that adapter; each limit is 1 to 64, and `"max": null` takes the project's cap away
-  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (an adapter this node does not know, a block it refuses)
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`
+  (at least one of the two) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
+  replaces the whole list (each entry `{"kind","name"?,"prefix"?,"options"?}`, the local one added when it is not in it); each limit is 1 to 64, and `"max": null` takes the project's cap away
+  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one prefix)
   before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or
   its repository. Codes: `bad_request` 400 (an empty body, an unknown key, a value of the wrong kind),
   `unknown_project` 404, `local_only` 403, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be

@@ -46,7 +46,6 @@ import {
   parseProjectSettings,
   type Registry,
   type RegistryEntry,
-  TASK_ADAPTER_NAME,
   TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
@@ -228,8 +227,9 @@ const settingsPatchSchema = z
     tasks: z
       .object({
         store: z.enum(TASK_STORES).optional(),
-        adapter: z.string().regex(TASK_ADAPTER_NAME).optional(),
-        adapters: z.record(z.string().regex(TASK_ADAPTER_NAME), z.record(z.unknown())).optional(),
+        // each source is checked by the codec of the settings, which names the key it refuses
+        sources: z.array(z.record(z.unknown())).min(1).max(16).optional(),
+        default_create: z.string().max(64).optional(),
       })
       .strict()
       .refine((tasks) => Object.keys(tasks).length > 0)
@@ -935,7 +935,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          "only tasks.store (home or project), tasks.adapter, tasks.adapters and agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) can be set here",
+          "only tasks.store (home or project), tasks.sources, tasks.default_create and agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) can be set here",
         );
       }
       const found = await homeOf(id);
@@ -952,8 +952,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           ...(current.project === undefined ? {} : { project: current.project }),
           tasks: {
             store: change.store ?? current.tasks.store,
-            adapter: change.adapter ?? current.tasks.adapter,
-            adapters: { ...current.tasks.adapters, ...change.adapters },
+            sources: change.sources ?? current.tasks.sources,
+            default_create: change.default_create ?? current.tasks.default_create,
           },
           agents: {
             ...(max === undefined ? {} : { max }),
@@ -961,12 +961,21 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
             max_parallel: limits.max_parallel ?? current.agents.max_parallel,
           },
         });
-        // Checked as the tracker reads it: an adapter this node does not know, or a block it refuses, is not written.
-        await createTaskRegistry(taskStoreRoot(home, next)).create(next.tasks.adapter, {
-          options: next.tasks.adapters[next.tasks.adapter] ?? {},
-          clock: now,
-          random: Math.random,
-        });
+        // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
+        const kinds = createTaskRegistry(taskStoreRoot(home, next));
+        for (const source of next.tasks.sources) {
+          try {
+            await kinds.create(source.kind, {
+              options: source.options,
+              ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+              clock: now,
+              random: Math.random,
+            });
+          } catch (error) {
+            if (!(error instanceof KodelError)) throw error;
+            throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
+          }
+        }
         const written = await writeProjectSettings(home, next);
         return { ok: true, ...viewOfSettings(home, written) };
       } catch (error) {

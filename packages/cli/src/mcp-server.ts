@@ -121,10 +121,15 @@ export function serverToolSet(input: {
       // The manager's acting tools exist only under their own key, as the decision tools do.
       ...MANAGER_TOOLS.filter((tool) => servedUnderKeys(tool.name, input.agentDecisions)),
       ...HISTORY_TOOLS,
-      ...(input.tasks === undefined ? [] : buildTaskTools(input.tasks.capabilities)),
+      ...(input.tasks === undefined
+        ? []
+        : buildTaskTools(input.tasks.capabilities, undefined, sourceNames(input.tasks))),
     ],
   });
 }
+
+/** The names of the project's task sources, for the tools that take one when there are several. */
+const sourceNames = (tasks: TaskService): string[] => tasks.sources.map((source) => source.name);
 
 export interface ServerOptions {
   /** The role the server was started with (`--role`); absent for a server with none. */
@@ -217,7 +222,9 @@ export function createServer(
     ],
     only,
   );
-  const taskTools = tasks ? keepOnly(buildTaskTools(tasks.capabilities, only), only) : [];
+  const taskTools = tasks
+    ? keepOnly(buildTaskTools(tasks.capabilities, only, sourceNames(tasks)), only)
+    : [];
   const all = [
     ...pipelineTools,
     ...keepOnly(HISTORY_TOOLS, only),

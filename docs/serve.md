@@ -112,6 +112,7 @@ serve:
   start:                   # absent or []: starts nothing, only resumes and watches
     - pipeline: dev        # the first rule whose match fits a task wins
       match:               # every key optional; an empty match is every `todo` task you approved
+        source: [local]            # the task sources (tasks.sources names) it takes; every source without it
         status: [todo]             # exact status names
         priority: [urgent, high]   # any of
         parent: TASK-AB12          # direct children only
@@ -133,6 +134,13 @@ that rule's `pipeline` is the one the task starts with; a task no rule fits is n
 required` (the default) a task that waits for your approval does not fit the rule, so a later rule with
 `approval: any` may take it. In the example a person's urgent child of TASK-AB12 starts with `dev`, and every
 other `todo` task, an agent's too, starts with `triage`. A key a rule does not know is an error that names it.
+
+With several task sources (`docs/tasks.md`, "Several task sources") the daemon reads them all, and `match.source`
+keeps a rule to some of them: tasks of another tracker can be left to you to start by hand while approved local
+ones start on their own. A task of a source that cannot attach a run or cannot keep the mark of a task an agent
+made is never started by the daemon, whatever the rules say; you start it by hand. The priorities of a rule are
+compared within each source's own list: the order puts the sources' priorities one after another, in the order of
+the settings.
 
 A rule's `engine` names the engine of the agents it starts; without it they are claude. It must name an engine
 that can be a worker, with a profile in `engines` where that engine needs one (`serve.start[<n>].engine: "<name>"
@@ -166,6 +174,7 @@ serve`), see `docs/run-formats.md`.
 A task is started when all of these hold:
 
 - its state is `todo` and one of your rules matches it (the first one that does decides the pipeline);
+- its source can attach a run and keep the mark of a task an agent made;
 - no run names it, and the tracker lists no run for it besides the one it was found in;
 - it does not wait for your approval (below), unless the rule that matched it says `approval: any`;
 - its links let it go (see [Task links](#task-links-what-waits-and-in-which-order));

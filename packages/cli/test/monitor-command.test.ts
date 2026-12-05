@@ -888,7 +888,9 @@ describe("vakc kodel monitor over a real project", () => {
     // folder of this checkout (whatever the reader makes of it, it must leave it as it is).
     writeFileSync(join(dataDir, "config.yaml"), "worktree:\n  mode: off\n");
     const tasks = await openTaskService({ storeRoot: dataDir, env: environment });
-    await tasks.service.adapter.create(
+    const local = tasks.service.sources[0];
+    if (local === undefined) throw new Error("no local source");
+    await local.adapter.create(
       { title: "made by an agent", created_by: "agent" },
       { signal: new AbortController().signal },
     );

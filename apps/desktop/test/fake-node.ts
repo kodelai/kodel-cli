@@ -257,8 +257,13 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       string,
       {
         store: "home" | "project";
-        adapter: string;
-        adapters: Record<string, Record<string, unknown>>;
+        sources: {
+          kind: string;
+          name: string;
+          prefix?: string;
+          options: Record<string, unknown>;
+        }[];
+        default_create: string;
       }
     >(),
     /** The limits of each project's agents, as the node keeps them in the same settings. */
@@ -580,7 +585,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (req.method === "GET" && project[2] === "me") return json(200, me(id));
       if (project[2] === "settings") {
         const view = () => {
-          const tasks = state.settings.get(id) ?? { store: "home", adapter: "local", adapters: {} };
+          const tasks = state.settings.get(id) ?? {
+            store: "home",
+            sources: [{ kind: "local", name: "local", options: {} }],
+            default_create: "local",
+          };
           const agents = state.limits.get(id) ?? { max_runs: 1, max_parallel: 8 };
           return {
             ok: true,
@@ -597,8 +606,13 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const body = ((await readBody(req)) ?? {}) as {
             tasks?: {
               store?: "home" | "project";
-              adapter?: string;
-              adapters?: Record<string, Record<string, unknown>>;
+              sources?: {
+                kind: string;
+                name?: string;
+                prefix?: string;
+                options?: Record<string, unknown>;
+              }[];
+              default_create?: string;
             };
             agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
           };
@@ -620,14 +634,20 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             max_runs: asked.max_runs ?? limits.max_runs,
             max_parallel: asked.max_parallel ?? limits.max_parallel,
           });
-          const prefix = body.tasks?.adapters?.local?.prefix;
+          const prefix = body.tasks?.sources?.find((s) => s.kind === "local")?.prefix;
           if (prefix !== undefined && !/^[A-Z][A-Z0-9]{1,9}$/.test(String(prefix))) {
-            return fail(422, "settings_invalid", "tasks.adapters.local.prefix: not a prefix");
+            return fail(422, "settings_invalid", "tasks.sources (the local source): not a prefix");
           }
           state.settings.set(id, {
             store: body.tasks?.store ?? was.store,
-            adapter: body.tasks?.adapter ?? was.adapter,
-            adapters: { ...was.adapters, ...body.tasks?.adapters },
+            sources:
+              body.tasks?.sources?.map((s) => ({
+                kind: s.kind,
+                name: s.name ?? s.kind,
+                ...(s.prefix === undefined ? {} : { prefix: s.prefix }),
+                options: s.options ?? {},
+              })) ?? was.sources,
+            default_create: body.tasks?.default_create ?? was.default_create,
           });
           return json(200, view());
         }
