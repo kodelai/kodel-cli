@@ -154,6 +154,11 @@ export interface NodeDaemon {
   run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
   /** One look at the registry and one cycle of each project that is free; for tests. */
   tick(): Promise<void>;
+  /**
+   * A pause the person just wrote to the registry, of the node (no `project`) or of one project: held from now on,
+   * by a cycle already going too, before the next look reads it and says it in the log.
+   */
+  notePause(change: { project?: string; paused?: AutostartPause; at: number }): void;
   /** The projects as the node sees them now, in registry order. */
   projects(): NodeProjectView[];
   /** The runtime of a project, when it has one. */
@@ -389,9 +394,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     const daemon = slot.serve?.daemon;
     if (daemon === undefined) return;
     const controller = new AbortController();
-    const hold = holdOf(slot);
     const done = daemon
-      .cycle(controller.signal, hold === undefined ? {} : { hold })
+      .cycle(controller.signal, { hold: () => holdOf(slot) })
       .then(
         (result) => {
           // A cycle of an older build of the project says nothing about the current one.
@@ -678,6 +682,22 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         ];
       }),
     runtime: (id) => slots.get(id)?.runtime,
+    notePause(change) {
+      if (change.project === undefined) {
+        const { paused: _was, ...rest } = nodeAutostart;
+        nodeAutostart = change.paused === undefined ? rest : { ...rest, paused: change.paused };
+        for (const id of order) deps.changed?.(id);
+        return;
+      }
+      const slot = slots.get(change.project);
+      if (slot === undefined) return;
+      const { paused: _was, ...rest } = slot.entry;
+      slot.entry =
+        change.paused === undefined
+          ? { ...rest, resumed_at: change.at }
+          : { ...rest, paused: change.paused };
+      deps.changed?.(change.project);
+    },
     async run(signal) {
       await buildChanged();
       let announced = false;

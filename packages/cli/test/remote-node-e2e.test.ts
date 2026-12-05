@@ -202,6 +202,9 @@ describe("the desktop window's path against a remote node", () => {
         },
       });
       try {
+        // The node would start the task on its own (one pipeline, no rule): the device pauses the project's queue
+        // first, and the person starts the task by hand (TASK-ZDXQ).
+        await node.pauseQueue(true, "app");
         // The board: a task created, read and commented on.
         const key = await node.createTask({ title: "Say hello", body: "Print hello." });
         expect(JSON.stringify(await node.task(key))).toContain("Say hello");

@@ -1116,12 +1116,12 @@ describe("kodel serve on the local host (T-44)", () => {
     const w = await world();
     const key = await w.make("Task A");
     const hold = "the project's queue is paused by laptop";
-    expect(await w.daemon.cycle(undefined, { hold })).toEqual({
+    expect(await w.daemon.cycle(undefined, { hold: () => hold })).toEqual({
       kind: "active",
       queue: { tasks: [key], why: hold },
     });
     tick();
-    await w.daemon.cycle(undefined, { hold });
+    await w.daemon.cycle(undefined, { hold: () => hold });
     expect(starts(w.launcher)).toHaveLength(0);
     expect(w.lines.filter((l) => l.includes(`no task is started: ${hold}`))).toHaveLength(1);
     // A block that does not load: idle, said once.

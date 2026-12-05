@@ -2338,7 +2338,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 environment,
                 projects: () => readinessProjects(base),
               }),
-              autostart: (input) => setAutostartPause(base, input),
+              autostart: async (input) => {
+                const paused = await setAutostartPause(base, input);
+                // Held at once, by a cycle already going too: the next look would read it up to 5 s later.
+                node()?.notePause({
+                  ...(input.project === undefined ? {} : { project: input.project }),
+                  ...(paused === undefined ? {} : { paused }),
+                  at: input.at,
+                });
+                return paused;
+              },
               announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],

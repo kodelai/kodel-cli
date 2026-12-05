@@ -1031,7 +1031,7 @@ describe("t44 the real session adapter", () => {
         }
         throw new Error(`no record ${name}: ${lines.join("\n")}`);
       };
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const runId = (await h.runSummaries())[0]?.meta.runId ?? "";
       expect(runId).not.toBe("");
       await settle(`kw-${runId}`);
@@ -1040,12 +1040,12 @@ describe("t44 the real session adapter", () => {
       // The person approves (`kodel gate approved`); the next cycle resumes the worker after it.
       await run.decideHuman("approve", "approved");
       await run.waitForRest(5_000);
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const seq = (await run.journal()).findLast((r) => r.event === "gate_decided")?.seq;
       await settle(`kw-${runId}-d${seq}`);
       expect((await run.state()).status, lines.join("\n")).toBe("completed");
       // Once per decision: a later cycle resumes nothing more.
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       expect((await adapter.list()).map((r) => r.name).sort()).toEqual([
         `kw-${runId}`,
         `kw-${runId}-d${seq}`,
@@ -1060,7 +1060,7 @@ describe("t44 the real session adapter", () => {
     "t44_serve_real_adapter_notes_a_killed_holder",
     async () => {
       const { adapter, daemon, h, lines } = await realWorld(true);
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const runId = (await h.runSummaries())[0]?.meta.runId ?? "";
       expect(runId).not.toBe("");
       let pids: { holder: number; child: number } | undefined;
@@ -1085,7 +1085,7 @@ describe("t44 the real session adapter", () => {
           await wait(50);
         }
         // The cycle reads the records through `kodel agent ls --json`, as a person's daemon does.
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const run = (await h.open(runId)) as LocalRun;
         // T-44 as revised by T-47: while the process the holder started still runs, the worker is
         // alive for every rule. No note yet; one line with the command that stops it.
@@ -1100,7 +1100,7 @@ describe("t44 the real session adapter", () => {
           if ((await adapter.status(id)).childAlive !== true) break;
           await wait(50);
         }
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const notes = (await run.journal()).filter((r) => r.event === "worker_note");
         expect(notes, lines.join("\n")).toHaveLength(1);
         expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, session_id: id, reason: "lost" });

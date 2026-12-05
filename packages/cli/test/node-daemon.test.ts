@@ -22,6 +22,8 @@ function world(entries: RegistryEntry[]) {
   };
   /** The hold each project's last cycle was given. */
   const holds = new Map<string, string | undefined>();
+  /** What each project's last cycle asks before a start: the hold as it is now. */
+  const asks = new Map<string, () => string | undefined>();
   const stamps = new Map<string, string>();
   const exists = new Set(entries.map((e) => e.path));
   const cycles: string[] = [];
@@ -59,7 +61,8 @@ function world(entries: RegistryEntry[]) {
             plan: async () => ({ config: "error", reason: "-" }),
             cycle: async (_signal, options) => {
               cycles.push(entry.id);
-              holds.set(entry.id, options?.hold);
+              holds.set(entry.id, options?.hold?.());
+              if (options?.hold !== undefined) asks.set(entry.id, options.hold);
               const next = results.get(entry.id);
               const result = next === undefined ? { kind: "active" as const } : await next();
               memories.set(entry.id, {
@@ -103,6 +106,7 @@ function world(entries: RegistryEntry[]) {
     deps,
     registry,
     holds,
+    asks,
     stamps,
     exists,
     cycles,
@@ -199,6 +203,33 @@ describe("the node's loop", () => {
     expect(node.projects().find((p) => p.id === "on")?.autostart.setting).toBe(false);
     // No serve record is let go: the cycles go on.
     expect(w.released).toEqual([]);
+  });
+
+  test("zdxq_a_pause_from_a_device_holds_the_cycle_already_going", async () => {
+    const w = world([entry("app")]);
+    let finish: () => void = () => undefined;
+    w.results.set(
+      "app",
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ kind: "active" });
+        }),
+    );
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    const ask = w.asks.get("app");
+    expect(ask?.()).toBeUndefined();
+    // The device's pause, written to the registry while the cycle runs: held before the next look reads it.
+    node.notePause({ project: "app", paused: { by: "laptop", at: 5 }, at: 5 });
+    expect(ask?.()).toBe("the project's queue is paused by laptop");
+    node.notePause({ paused: { by: "phone", at: 6 }, at: 6 });
+    expect(ask?.()).toBe("the node's queue is paused by phone");
+    node.notePause({ at: 7 });
+    node.notePause({ project: "app", at: 7 });
+    expect(ask?.()).toBeUndefined();
+    finish();
+    await settle();
   });
 
   test("jegn_every_turn_on_is_announced", async () => {

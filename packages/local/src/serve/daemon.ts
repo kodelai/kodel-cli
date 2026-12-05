@@ -377,9 +377,13 @@ export interface ServeDaemon {
   plan(): Promise<ServeStatusPlan>;
   /**
    * One cycle; between actions it stops when `signal` is aborted. `hold`: why the node starts nothing in the project
-   * now (its autostart setting, a pause of the queue); resumes, notes and finishes go on.
+   * now (its autostart setting, a pause of the queue); resumes, notes and finishes go on. It is asked again before
+   * each start, so a pause made while the cycle runs stops the starts it has not made yet.
    */
-  cycle(signal?: AbortSignal, options?: { hold?: string }): Promise<ServeCycleResult>;
+  cycle(
+    signal?: AbortSignal,
+    options?: { hold?: () => string | undefined },
+  ): Promise<ServeCycleResult>;
   /** Cycles until `signal` is aborted (exit 0), the config or the build changed (75) or the record was taken over (78). */
   run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
   /** What the daemon keeps in memory; for tests. */
@@ -1212,7 +1216,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
 
   const cycle = async (
     signal?: AbortSignal,
-    options: { hold?: string } = {},
+    options: { hold?: () => string | undefined } = {},
   ): Promise<ServeCycleResult> => {
     const at = now();
     if (lastCycleAt !== undefined && at - lastCycleAt > GAP_MS) quietFrom = at;
@@ -1238,10 +1242,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       say("active: the config loads again");
     }
     const config = loaded.config;
-    sayOnChange(
-      "hold",
-      options.hold === undefined ? undefined : `no task is started: ${options.hold}`,
-    );
+    const hold = options.hold?.();
+    sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
     sayOnChange("no_rule", config.serve.no_rule);
     sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
     let input: Awaited<ReturnType<typeof gather>>;
@@ -1249,7 +1251,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     try {
       input = {
         ...(await gather(config, at, false)),
-        ...(options.hold === undefined ? {} : { hold: options.hold }),
+        ...(hold === undefined ? {} : { hold }),
       };
       placed = await placedPlan(input);
     } catch (error) {
@@ -1293,9 +1295,15 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           case "give_up":
             await giveUp(action);
             break;
-          case "start":
+          case "start": {
+            const held = options.hold?.();
+            if (held !== undefined) {
+              sayOnChange("hold", `no task is started: ${held}`);
+              break;
+            }
             await start(action, config, limitsNow);
             break;
+          }
           case "log":
             logLine(action);
             break;
