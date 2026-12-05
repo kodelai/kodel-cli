@@ -241,7 +241,7 @@ describe("agent facts", () => {
     for (const [one, planned, said] of cases) {
       const plan = planServe({
         now: NOW,
-        rules: { enabled: true, max_workers: 1, max_runs: 1, stalled_after_s: 1800, start: [] },
+        rules: { max_workers: 1, max_runs: 1, stalled_after_s: 1800, start: [] },
         runs: [one],
         memory: { attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] },
         unreadable: [],

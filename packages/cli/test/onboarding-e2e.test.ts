@@ -1,7 +1,7 @@
 /**
  * The desktop's onboarding against a real node (TC-25): `kodel daemon run` as a process, an empty folder, and the
  * calls over the node's unix socket with no cookie: check, add, the project shows up, its tasks answer (always on),
- * its settings are read and changed, the tasks answer, a worker and a manager session open, serve goes on and off, the
+ * its settings are read and changed, the tasks answer, a worker and a manager session open, its queue is paused and resumed, the
  * project is removed. Skipped with its reason where a socket or a port cannot be bound or where this test runs
  * inside a kodel agent session; `KODEL_REQUIRE_NODE=1` (the CI job) makes a skip a failure.
  */
@@ -228,10 +228,11 @@ describe("onboard the desktop's first steps against a real node", () => {
         return (tasks.json.tasks as { status?: string } | undefined)?.status === "ready";
       });
 
-      const on = await call(socket, "POST", "/v1/projects/app/serve", { on: true });
-      expect(on.status).toBe(200);
-      const down = await call(socket, "POST", "/v1/projects/app/serve", { on: false });
-      expect(down.status).toBe(200);
+      // The person pauses the project's queue and starts it again (TASK-ZDXQ).
+      const paused = await call(socket, "POST", "/v1/projects/app/autostart", { paused: true });
+      expect(paused.status).toBe(200);
+      const resumed = await call(socket, "POST", "/v1/projects/app/autostart", { paused: false });
+      expect(resumed.status).toBe(200);
 
       const removed = await call(socket, "DELETE", "/v1/projects/app");
       expect(removed.status).toBe(200);
