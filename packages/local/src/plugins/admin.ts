@@ -12,6 +12,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import type { TaskSourcePolicy, TaskSourceSettings } from "@kodel-ai/pipeline-core/node";
 import {
   formatFrom,
+  type ObjectSchema,
   type PluginFrom,
   parseFrom,
   pluginKind,
@@ -86,6 +87,10 @@ export interface PluginStatus {
   record?: TrustRecord;
   /** For each variable the manifest declares: whether the node's secret store holds it. */
   secrets?: Record<string, boolean>;
+  /** The manifest's schema of the options, for the form of the window; read even when the options do not fit it. */
+  options_schema?: ObjectSchema;
+  /** The options as the person's settings hold them. */
+  options?: Record<string, unknown>;
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
@@ -123,7 +128,17 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       source: source.name,
       from: source.from ?? "",
       state: "broken",
+      options: source.options,
     };
+    try {
+      // The manifest alone (data): the form and the secrets are shown even when the options do not fit yet.
+      const from = parseFrom(source.from ?? "");
+      const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
+      if (manifest.options) status.options_schema = manifest.options;
+      status.secrets = await place.secrets.status(id, manifest.env);
+    } catch {
+      // said below, by the full inspection
+    }
     try {
       const c = await place.store.inspect(place.project, id, entryOf(source));
       status.summary = c.summary;
@@ -200,8 +215,14 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     from: formatFrom(from),
     ...(input.pass_env?.length ? { pass_env: input.pass_env } : {}),
   };
-  // Check the plugin against its options before anything is written.
-  await place.store.inspect(place.project, id, next as PluginEntry);
+  // Check the plugin before anything is written; options that do not fit yet are written all the same, so the
+  // window can draw their form from the manifest, and the plugin cannot be trusted until they fit.
+  try {
+    await place.store.inspect(place.project, id, next as PluginEntry);
+  } catch (e) {
+    if (!(e instanceof KodelError && e.code === "CONFIG_INVALID" && e.details?.plugin === id))
+      throw e;
+  }
   await writeProjectSettings(place.home, {
     ...settings,
     tasks: { ...settings.tasks, sources: [...others, next as unknown as TaskSourceSettings] },
@@ -209,6 +230,31 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   const status = (await pluginStatuses(place)).find((s) => s.id === id);
   if (!status)
     throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
+  return status;
+}
+
+/** Set the options of a plugin source; refused when they do not fit the manifest's schema. */
+export async function setPluginOptions(
+  place: PluginPlace,
+  id: string,
+  options: Record<string, unknown>,
+): Promise<PluginStatus> {
+  const settings = await readProjectSettings(place.home);
+  const kind = pluginKind(id);
+  const source = settings.tasks.sources.find((s) => s.kind === kind);
+  if (!source)
+    throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+  const next = { ...source, options };
+  await place.store.inspect(place.project, id, entryOf(next));
+  await writeProjectSettings(place.home, {
+    ...settings,
+    tasks: {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((s) => (s.kind === kind ? next : s)),
+    },
+  });
+  const status = (await pluginStatuses(place)).find((s) => s.id === id);
+  if (!status) throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" cannot be read back`);
   return status;
 }
 

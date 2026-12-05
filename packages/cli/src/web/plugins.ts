@@ -15,6 +15,7 @@ import {
   pluginStatuses,
   readRegistry,
   removePluginSource,
+  setPluginOptions,
   setPluginSecret,
   setWithheldVariables,
   trustPluginSource,
@@ -52,6 +53,11 @@ export interface NodePlugins {
     ref?: string,
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
   remove(project: string, plugin: string): Promise<AdminResult<Record<never, never>>>;
+  options(
+    project: string,
+    plugin: string,
+    options: Record<string, unknown>,
+  ): Promise<AdminResult<{ plugin: PluginStatus }>>;
   secret(
     project: string,
     plugin: string,
@@ -211,6 +217,12 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         await removePluginSource(p, id);
         await changed();
         return { ok: true };
+      }),
+    options: (project, id, options) =>
+      guarded(project, async (p) => {
+        const plugin = await setPluginOptions(p, id, options);
+        await changed();
+        return { ok: true, plugin };
       }),
     secret: (project, id, name, value) =>
       guarded(project, async (p) => ({

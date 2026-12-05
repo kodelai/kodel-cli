@@ -435,6 +435,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/plugins device",
       "DELETE /v1/projects/{id}/plugins/{plugin} device",
       "POST /v1/projects/{id}/plugins/{plugin}/update device",
+      "POST /v1/projects/{id}/plugins/{plugin}/options device",
       "POST /v1/projects/{id}/plugins/{plugin}/secrets device",
       "POST /v1/projects/{id}/plugins/{plugin}/trust device",
       "POST /v1/projects/{id}/plugins/{plugin}/untrust device",

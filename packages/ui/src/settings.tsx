@@ -9,6 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import {
   agentsProblem,
@@ -266,6 +267,11 @@ export function ProjectSettingsScreen(props: { project: string }) {
           </section>
         </form>
       )}
+      {view !== undefined ? (
+        <div class="ws-set">
+          <PluginsSection project={project} />
+        </div>
+      ) : null}
     </div>
   );
 }

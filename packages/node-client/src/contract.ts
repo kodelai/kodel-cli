@@ -658,6 +658,81 @@ export interface TaskSourceSettings {
   create: TaskSourcePolicy;
   /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
   transition: TaskSourcePolicy;
+  /** For a plugin's source: where its code is, a folder or `git:<url>#<commit>`. */
+  from?: string;
+  /** For a plugin's source: its variables the project's agents may still see. */
+  pass_env?: string[];
+}
+
+/** What a person reads before trusting a plugin (TASK-PC62); the window sends `hashes` back with its trust. */
+export interface PluginSummaryView {
+  plugin: string;
+  version: string;
+  from: string;
+  surfaces: string[];
+  capabilities?: string[];
+  reads: string[];
+  talks_to: string[];
+  receives: string[];
+  options: Record<string, unknown>;
+  source: Record<string, unknown>;
+  hashes: { tree: string; manifest: string; config: string };
+  files: number;
+  bytes: number;
+}
+
+/** One plugin source of a project as the window shows it (`GET /v1/projects/{id}/plugins`). */
+export interface PluginView {
+  id: string;
+  source: string;
+  from: string;
+  state: "trusted" | "changed" | "untrusted" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: { code: string; message: string };
+  summary?: PluginSummaryView;
+  record?: { trusted_at: string; via: { kind: string; device?: string }; version: string };
+  /** For each variable the plugin reads: whether the node's secret store holds it. Never the values. */
+  secrets?: Record<string, boolean>;
+  /** The schema of its options from the manifest (a subset of JSON Schema), for the form. */
+  options_schema?: PluginOptionsSchema;
+  /** The options the settings hold now. */
+  options?: Record<string, unknown>;
+}
+
+/** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
+export interface PluginOptionsSchema {
+  type: "object";
+  description?: string;
+  properties: Record<
+    string,
+    {
+      type: "string" | "number" | "integer" | "boolean" | "array";
+      description?: string;
+      enum?: (string | number)[];
+      default?: unknown;
+      format?: string;
+      items?: { type: string; enum?: (string | number)[] };
+    }
+  >;
+  required?: string[];
+}
+
+export interface PluginsView {
+  plugins: PluginView[];
+  /** Whether a paired device may trust a plugin on this node; else only a call from its own machine. */
+  trust_from_devices: boolean;
+}
+
+/** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
+export interface AddPluginInput {
+  git?: { url: string; ref?: string; path?: string };
+  folder?: string;
+  prefix: string;
+  name?: string;
+  options?: Record<string, unknown>;
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+  pass_env?: string[];
 }
 
 /** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
@@ -674,6 +749,8 @@ export interface ProjectSettingsPatch {
       options?: Record<string, unknown>;
       create?: TaskSourcePolicy;
       transition?: TaskSourcePolicy;
+      from?: string;
+      pass_env?: string[];
     }[];
     default_create?: string;
   };

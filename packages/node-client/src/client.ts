@@ -9,6 +9,7 @@
 
 import type {
   ActionAnswer,
+  AddPluginInput,
   AgentView,
   AskRef,
   AskThread,
@@ -27,6 +28,9 @@ import type {
   Me,
   NewTaskInput,
   NodeReadiness,
+  PluginSummaryView,
+  PluginsView,
+  PluginView,
   ProjectCheck,
   ProjectSettingsPatch,
   ProjectSettingsView,
@@ -252,6 +256,57 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/settings`,
         patch,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
+    /** The plugin sources of a project (TASK-PC62): trusted or not, what changed, which secrets are set. */
+    plugins: (id: string) =>
+      call<PluginsView & { ok: true }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/plugins`,
+      ).then(({ ok: _ok, ...view }) => view as PluginsView),
+    /** Fetch and add a plugin as a task source; it does not run until it is trusted. */
+    addPlugin: (id: string, input: AddPluginInput) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins`,
+        input,
+      ).then((r) => r.plugin),
+    updatePlugin: (id: string, plugin: string, ref?: string) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/update`,
+        ref === undefined ? {} : { ref },
+      ).then((r) => r.plugin),
+    removePlugin: (id: string, plugin: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}`,
+      ),
+    /** Set the options of a plugin source; the node checks them against the plugin's manifest. */
+    setPluginOptions: (id: string, plugin: string, options: Record<string, unknown>) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/options`,
+        { options },
+      ).then((r) => r.plugin),
+    /** Set (or clear, with null) one secret of a plugin in the node's store; the answer says only which are set. */
+    setPluginSecret: (id: string, plugin: string, name: string, value: string | null) =>
+      call<{ secrets: Record<string, boolean> }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/secrets`,
+        { name, value },
+      ).then((r) => r.secrets),
+    /** Trust exactly what was shown: the node refuses when the plugin changed since. */
+    trustPlugin: (id: string, plugin: string, hashes: PluginSummaryView["hashes"]) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/trust`,
+        { hashes },
+      ).then((r) => r.plugin),
+    untrustPlugin: (id: string, plugin: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
+        {},
+      ),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */

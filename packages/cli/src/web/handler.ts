@@ -384,6 +384,7 @@ const addPluginBody = z
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
+const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
 const secretBody = z
   .object({
     name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
@@ -1783,6 +1784,14 @@ export function createHandler(options: HandlerOptions): Handler {
         if (!body) return bad();
         const r = await plugins.update(id, plugin, body.ref);
         return answer(r, r.ok ? `updated plugin ${plugin} to ${r.plugin.from}` : undefined);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/options": {
+        const body = parseStrict(optionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.options(id, plugin, body.options),
+          `changed the options of plugin ${plugin}`,
+        );
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/secrets": {
         const body = parseStrict(secretBody, request.body);
