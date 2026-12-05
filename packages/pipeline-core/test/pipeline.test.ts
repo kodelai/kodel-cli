@@ -392,6 +392,14 @@ describe("placeholders", () => {
     );
   });
 
+  test("bj8k_task_key_is_a_known_placeholder_in_a_prompt_and_in_a_command", () => {
+    const text = VALID.replace("command: make", "command: git switch {{task.key}}").replace(
+      "{{task}}",
+      "{{task}} on {{task.key}}",
+    );
+    expect(validatePipeline(text).ok).toBe(true);
+  });
+
   test("{{task.slug}} is fine in a command, and {{task}} is fine in a prompt", () => {
     const text = VALID.replace("command: make", "command: make plan SLUG={{task.slug}}");
     expect(validatePipeline(text).ok).toBe(true);
