@@ -2028,7 +2028,8 @@ button.ws-sproj:hover {
 }
 /* The middle fades in when it first shows; the left column, the same before and after a switch, does not. */
 .ws-center {
-  animation: ws-late 0.15s ease both;
+  /* No fill: where animations do not run (a test's browser), the middle shows at once. */
+  animation: ws-late 0.15s ease;
 }
 
 /* The board's button for a new task, beside its views. */

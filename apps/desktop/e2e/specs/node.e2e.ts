@@ -53,7 +53,8 @@ describe("the node over its socket", () => {
   it("shows the first project added to a node that had none, without a reload", async () => {
     await setNode({ projects: [] });
     await browser.refresh();
-    await expect($("#no-project #ws-ap-open")).toBeDisplayed();
+    // The left column stays; the middle adds a project.
+    await expect($("#ws-onboarding #ws-ap-open")).toBeDisplayed();
     await setNode({ projects: FAKE_PROJECTS });
     // Asked again every few seconds: the page has no stream open while the node has no project.
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
