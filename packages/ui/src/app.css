@@ -2687,6 +2687,14 @@ body:has(.ws) {
   margin-top: 18px;
   text-align: center;
 }
+/* The nodes the window can open (the desktop): another node may be the one with the projects. */
+.ws-solo-nodes {
+  width: 280px;
+  margin: 28px auto 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--ws-line, var(--line));
+  font-size: 13px;
+}
 .ws-ap {
   display: grid;
   gap: 18px;
