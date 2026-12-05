@@ -103,7 +103,7 @@ describe("the desktop window's path against a real node", () => {
       mkdirSync(bin);
       writeFileSync(
         join(bin, "claude"),
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.330 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.335 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
         { mode: 0o755 },
       );
       // bun alone from its folder: other engines may be installed beside it.
