@@ -137,6 +137,7 @@ export function PairScreen(props: {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [copied, setCopied] = useState(false);
   const submit = async (e: Event) => {
     e.preventDefault();
     setBusy(true);
@@ -163,10 +164,28 @@ export function PairScreen(props: {
       <form class="ws-ap node-pair" id="node-pair" onSubmit={(e) => void submit(e)}>
         <div class="ws-ap-top">
           <h1>Connect a remote node</h1>
-          <p class="ws-faint">
-            On that machine run <code>kodel web pair</code>, then enter its address and the code.
-            The code works once, for five minutes.
-          </p>
+        </div>
+        <div class="node-pair-step">
+          <span class="ws-ap-lbl">1. On that machine, run</span>
+          <div class="node-pair-cmd">
+            <code>
+              <span class="node-pair-prompt">$</span> kodel web pair
+            </code>
+            <button
+              type="button"
+              class="node-pair-copy"
+              id="node-pair-copy"
+              onClick={() => {
+                void navigator.clipboard?.writeText("kodel web pair").then(() => setCopied(true));
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <span class="ws-ap-lbl">
+            2. Paste the link it prints, or enter the address and the code. The code works once, for
+            five minutes.
+          </span>
         </div>
         <label class="ws-ap-field">
           <span class="ws-ap-lbl">Address</span>
