@@ -113,6 +113,7 @@ import {
 } from "./gate-decision";
 import { INSIDE_SESSION_REFUSAL } from "./human-only";
 import { type Choice, InitError, runInit } from "./init";
+import { firstProblem } from "./manual-start";
 import {
   dialogTimeoutFrom,
   noProjectHost,
@@ -2117,12 +2118,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           worktreesDir,
           preflight: async () => {
             const launcher = await scope.openWorkerLauncher();
-            const pipelines = (await (await scope.host()).list()).pipelines.length;
+            const found = await (await scope.host()).list();
+            const problem = firstProblem(found.problems);
             return await launcher.preflight({
               dialog: config.decisions.dialog,
               taskLink: false,
               noTask: true,
-              pipelines,
+              pipelines: found.pipelines.length,
+              ...(problem === undefined ? {} : { pipelineProblem: problem }),
               worktreesDir,
               unattended: true,
             });

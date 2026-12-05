@@ -85,6 +85,7 @@ import {
   workerServedTools,
 } from "../src/worker-factory";
 import {
+  type PreflightInput,
   type StartInput,
   WORKER_TERMINAL_TIMEOUT_MS,
   WORKER_TIMEOUT_MS,
@@ -730,7 +731,7 @@ describe("task_9pns the session launcher over the scripted adapter", () => {
   test("task_9pns_preflight_refuses_before_any_run_and_an_unreadable_probe_lets_the_start_go_on", async () => {
     const adapter = new ScriptedSessionAdapter();
     const ok = { dialog: false, taskLink: true, pipelines: 1 };
-    const refusal = async (over: Partial<SessionLauncherDeps>, input = ok) => {
+    const refusal = async (over: Partial<SessionLauncherDeps>, input: PreflightInput = ok) => {
       const result = await createSessionWorkerLauncher(deps(adapter, over)).preflight(input);
       return result.ok ? undefined : result.reason;
     };
@@ -754,6 +755,17 @@ describe("task_9pns the session launcher over the scripted adapter", () => {
     );
     // task_9pns_preflight_refuses_before_any_run_no_pipeline
     expect(await refusal({}, { ...ok, pipelines: 0 })).toBe("no pipeline loads");
+    // A pipeline file that does not load is named, with the engine's reason.
+    expect(
+      await refusal(
+        {},
+        {
+          ...ok,
+          pipelines: 0,
+          pipelineProblem: 'feature.yaml: edge to refers to unknown node "done"',
+        },
+      ),
+    ).toBe('no pipeline loads: feature.yaml: edge to refers to unknown node "done"');
     // task_9pns_unreadable_probe_lets_the_start_go_on: a probe that fails, is late or prints no JSON.
     expect(await refusal({ exec: fakeExec(adapter, { throws: true }) })).toBeUndefined();
     expect(

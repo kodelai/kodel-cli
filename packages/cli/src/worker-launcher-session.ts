@@ -888,7 +888,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (deps.rules.some((rule) => rule.replace !== undefined)) {
       return refuse("a project redaction rule cannot be given to a background agent");
     }
-    if (input.pipelines === 0) return refuse("no pipeline loads");
+    if (input.pipelines === 0) {
+      return refuse(
+        input.pipelineProblem === undefined
+          ? "no pipeline loads"
+          : `no pipeline loads: ${input.pipelineProblem}`,
+      );
+    }
     const notes = found.note === undefined ? [] : [found.note];
     // Only a session in a terminal asks whether the folder is trusted, and nobody is there to answer.
     if (mechanism === "terminal" && input.worktreesDir !== undefined) {

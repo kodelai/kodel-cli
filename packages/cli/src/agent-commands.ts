@@ -78,7 +78,10 @@ export interface AgentProjectConfig {
 
 /** The part of the pipeline host those commands use; `LocalPipelineHost` fits it. */
 export interface AgentHost {
-  list(): Promise<{ pipelines: { name: string }[] }>;
+  list(): Promise<{
+    pipelines: { name: string }[];
+    problems?: { file: string; message: string }[];
+  }>;
   start(input: {
     pipeline: string;
     task: string;

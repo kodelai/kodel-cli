@@ -34,6 +34,7 @@ import {
 import { type AgentProfile, agentProfile } from "./agent-profiles";
 import { terminalSizeOf } from "./attach-client";
 import { shellQuote } from "./claude-worker";
+import { firstProblem } from "./manual-start";
 import { plain } from "./plain";
 import { probePty } from "./pty-loader";
 import { launchRun } from "./tui/worker-start";
@@ -275,7 +276,9 @@ async function startForPipeline(
     ctx.fail(error instanceof Error ? error.message : String(error));
   }
   const host = await project.host();
-  const pipelines = (await host.list()).pipelines.map((p) => p.name);
+  const found = await host.list();
+  const pipelines = found.pipelines.map((p) => p.name);
+  const problem = firstProblem(found.problems);
   if (!pipelines.includes(pipeline)) {
     ctx.fail(
       `there is no pipeline "${plain(pipeline)}"${pipelines.length > 0 ? ` (there are: ${pipelines.map(plain).join(", ")})` : ""}`,
@@ -289,6 +292,7 @@ async function startForPipeline(
     taskLink: false,
     noTask: true,
     pipelines: pipelines.length,
+    ...(problem === undefined ? {} : { pipelineProblem: problem }),
     worktreesDir: config.worktreesDir,
     ...(flags.engine === undefined ? {} : { engine: flags.engine }),
   });

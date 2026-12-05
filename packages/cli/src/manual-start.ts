@@ -43,7 +43,10 @@ export interface ManualServe extends Pick<ServeConfig, "start"> {
 
 /** The part of the host a start by hand uses; `LocalPipelineHost` fits it. */
 export interface ManualStartHost extends GatherHostPort {
-  list(): Promise<{ pipelines: { name: string }[] }>;
+  list(): Promise<{
+    pipelines: { name: string }[];
+    problems?: { file: string; message: string }[];
+  }>;
   taskLink(): Promise<unknown>;
   start(input: {
     pipeline: string;
@@ -270,9 +273,12 @@ async function assess(
     };
   }
   let listed: string[];
+  let problem: string | undefined;
   let linked: boolean;
   try {
-    listed = (await deps.host.list()).pipelines.map((p) => p.name);
+    const found = await deps.host.list();
+    listed = found.pipelines.map((p) => p.name);
+    problem = firstProblem(found.problems);
     linked = (await deps.host.taskLink()) !== undefined;
   } catch (error) {
     return notReady(messageOf(error));
@@ -286,6 +292,7 @@ async function assess(
     dialog: deps.dialog,
     taskLink: linked,
     pipelines: listed.length,
+    ...(problem === undefined ? {} : { pipelineProblem: problem }),
     ...(deps.worktreesDir === undefined ? {} : { worktreesDir: deps.worktreesDir }),
     ...(unattended ? { unattended: true } : {}),
     // The default engine is named by no field, as before engines could be chosen.
@@ -483,4 +490,12 @@ async function startLocked(
       },
     );
   }
+}
+
+/** The first pipeline file that does not load, as `file: message`, for a refusal that says why none loads. */
+export function firstProblem(
+  problems: readonly { file: string; message: string }[] | undefined,
+): string | undefined {
+  const first = problems?.[0];
+  return first === undefined ? undefined : `${first.file}: ${first.message}`;
 }

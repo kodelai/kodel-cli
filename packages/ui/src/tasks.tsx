@@ -51,7 +51,9 @@ function TaskRowView(props: { r: TaskRow }) {
   );
 }
 
-function NewTaskSheet(props: {
+export function NewTaskSheet(props: {
+  /** Where the task goes, when the screen shows several projects. */
+  project?: string;
   onClose: () => void;
   onMade: (key: string) => void;
   notify: Notify;
@@ -80,7 +82,7 @@ function NewTaskSheet(props: {
   };
   return (
     <Modal
-      title="New task"
+      title={props.project === undefined ? "New task" : `New task in ${props.project}`}
       onClose={props.onClose}
       actions={
         <>

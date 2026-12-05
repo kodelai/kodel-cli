@@ -2031,6 +2031,13 @@ button.ws-sproj:hover {
   animation: ws-late 0.15s ease both;
 }
 
+/* The board's button for a new task, beside its views. */
+.ws-newtask {
+  margin-right: 8px;
+  padding: 4px 12px;
+  font-size: 12.5px;
+}
+
 /* centre */
 .ws-center {
   display: flex;

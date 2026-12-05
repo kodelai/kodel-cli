@@ -139,6 +139,8 @@ export interface PreflightInput {
   taskLink: boolean;
   /** How many pipelines load. */
   pipelines: number;
+  /** Why a pipeline file does not load, the first one (`file: message`): said when none loads. */
+  pipelineProblem?: string;
   /** The folder the worktrees of the runs are made in: where the agent's question about trust would come. */
   worktreesDir?: string;
   /** Nobody watches the start (the daemon): what would stop at a question is refused. */
