@@ -2202,8 +2202,8 @@ body:has(.ws) {
 .ws-board {
   display: grid;
   /* A column is no wider than a card should be: a long title wraps instead of widening the board. */
-  grid-template-columns: repeat(5, minmax(200px, 300px));
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(150px, 260px));
+  gap: 10px;
   align-items: start;
   min-width: max-content;
 }
@@ -2211,7 +2211,7 @@ body:has(.ws) {
   display: grid;
   gap: 8px;
   align-content: start;
-  min-width: 170px;
+  min-width: 150px;
 }
 .ws-col h4 {
   margin: 0;
