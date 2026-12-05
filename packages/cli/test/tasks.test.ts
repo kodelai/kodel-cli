@@ -466,7 +466,7 @@ describe("refusals are one readable line", () => {
   });
 
   test("a config that cannot be used says so by name", async () => {
-    await writeTaskSettings(dir, { adapter: "trello" });
+    await writeTaskSettings(dir, { sources: [{ kind: "trello", prefix: "TR" }] });
     const result = await cli("task", "list");
     expect(result.code).toBe(1);
     expect(result.err).toContain("CONFIG_INVALID");
@@ -604,7 +604,7 @@ describe("tasks over MCP", () => {
   });
 
   test("a config that cannot be used does not take the pipelines down with it", async () => {
-    await writeTaskSettings(dir, { adapter: "trello" });
+    await writeTaskSettings(dir, { sources: [{ kind: "trello", prefix: "TR" }] });
     const { client, stderr } = await connect();
     let message = "";
     stderr?.on("data", (chunk: Buffer) => {

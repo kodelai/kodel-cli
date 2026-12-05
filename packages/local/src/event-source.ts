@@ -167,7 +167,7 @@ export interface EventSourceDeps {
   host: SourceHost;
   /** The tracker, when tasks are on. Without it the tracker is not a blind part: there is none. */
   tasks?: Pick<ServeTasksPort, "list" | "get">;
-  /** The kind of the tracker's adapter (`tasks.adapter`). Only `local` is read at every look. */
+  /** The kind of the project's task sources (`tasks.sources`), `several` for mixed ones. Only `local` is read at every look. */
   trackerKind?: string;
   /** The session records. Without it the agents are a part this reader does not watch. */
   agents?: EventAgentsPort;
