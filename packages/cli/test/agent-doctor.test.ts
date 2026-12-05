@@ -738,7 +738,8 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
         ptyProbe: () => ({ ok: false, reason }),
       });
     };
-    for (const version of ["0.0.1", "99.0.0"]) {
+    // A version below the profile's sdkMinVersion is refused (engine-version.test.ts); above it, it judges nothing.
+    for (const version of ["2.1.332", "99.0.0"]) {
       const out = await doctor({
         engines,
         pty: { ok: false, reason },

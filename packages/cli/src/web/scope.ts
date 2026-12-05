@@ -7,8 +7,8 @@
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
  * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
- * terminal. The seven routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
- * add|rm|serve`, `kodel agent doctor`, a `git clone` of a project, and the one project setting the window may change): only a call from this
+ * terminal. The routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
+ * add|rm`, `kodel agent doctor`, a `git clone` of a project, and the one project setting the window may change): only a call from this
  * machine reaches them (the node's socket, or the page at its own loopback address; `docs/web.md`).
  */
 
@@ -38,6 +38,9 @@ export const SCOPE = [
   // Whether the node can work on its own (`node/readiness.ts`): it only reads, so every paired device may ask.
   { method: "GET", path: "/v1/node/readiness", auth: "device" },
   { method: "GET", path: "/v1/projects", auth: "device" },
+  // A pause of the node's queue, or of a project's: any paired device, from here or from afar; never a token.
+  { method: "POST", path: "/v1/node/autostart", auth: "device" },
+  { method: "POST", path: "/v1/projects/{id}/autostart", auth: "device" },
   { method: "GET", path: "/v1/inbox", auth: "device" },
   { method: "GET", path: "/v1/events", auth: "device" },
   // Conversations with a manager of the node (stage 4): the node's, not a project's. `engines` is a literal and
@@ -56,7 +59,6 @@ export const SCOPE = [
   { method: "POST", path: "/v1/projects/clone", auth: "device" },
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
-  { method: "POST", path: `${P}/serve`, auth: "device" },
   { method: "GET", path: `${P}/settings`, auth: "device" },
   { method: "POST", path: `${P}/settings`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
@@ -126,7 +128,6 @@ export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/projects/clone",
   "POST /v1/projects",
   `DELETE ${P}`,
-  `POST ${P}/serve`,
   `GET ${P}/settings`,
   `POST ${P}/settings`,
 ]);

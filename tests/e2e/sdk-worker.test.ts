@@ -490,7 +490,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           log: (line) => lines.push(line),
           version: "0.0.0-test",
         });
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const runId = await until("the daemon starts a run", async () => {
           const first = (await w.host.runSummaries())[0]?.meta.runId;
           return first === undefined || first === "" ? undefined : first;
@@ -504,11 +504,11 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         if (atWait.config !== "ok") throw new Error(atWait.reason);
         expect(atWait.plan.counts).toMatchObject({ workers: 0, alive: 1 });
         expect(atWait.plan.stalled).toEqual([]);
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
 
         // The person decides: the holder tells the agent, and the daemon continues nothing beside it.
         await run.decideHuman("approve", "approved");
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         await until(
           "the approval is told",
           () => (wakes(w.fake, runId).length === 1 ? true : undefined),
@@ -521,7 +521,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           const row = await latestOf(w.adapter, `kw-${runId}`);
           return row?.status.state === "exited" ? true : undefined;
         });
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         // Exactly one continuation, the holder's message: no record of a resume, no second engine process.
         expect((await w.adapter.list()).map((r) => r.name)).toEqual([`kw-${runId}`]);
         expect(w.fake.starts()).toHaveLength(1);

@@ -74,7 +74,7 @@ export const nodeRecordSchema = z
     projects: z.array(projectSchema),
     /**
      * The newest version of the registry (`projects.yaml`) this node reads. A node of an older build does not write
-     * it, which means 1: `kodel project add|rm|serve` refuse to write a registry with a `manager:` block while such a
+     * it, which means 1: `kodel project add|rm|pause|resume` refuse to write a registry with a `manager:` block while such a
      * node runs, because it would stay on the last registry it read.
      */
     registry: z.number().int().positive().optional(),
