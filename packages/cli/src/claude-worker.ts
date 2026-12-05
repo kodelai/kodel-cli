@@ -778,6 +778,8 @@ export const claudeProfile: AgentProfile = {
   resumeAcrossModes: true,
   mechanisms: ["terminal", "print", "sdk"],
   auth: { status: "claude auth status", login: "claude auth login" },
+  // `--permission-prompts none` (sdkWorkerArgv) came in 2.1.332.
+  sdkMinVersion: { version: "2.1.332", update: "claude update" },
   wait: "background",
   workerArgv: ({ mechanism, ...input }) =>
     mechanism === "terminal"
