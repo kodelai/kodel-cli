@@ -4,6 +4,7 @@
  * `@kodel-ai/pipeline-core/plugins` subpath; it imports no `node:` module.
  */
 
+export type * from "./api";
 export * from "./manifest";
 export * from "./options-schema";
 export * from "./protocol";
