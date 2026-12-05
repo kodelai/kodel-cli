@@ -1,6 +1,6 @@
 /**
- * What the person is told outside the window: once for each new thing that waits for them at a gate or a pause, and
- * for each run that failed, from the `runs` events of a node's stream (`watch.ts`). Never twice for the same wait or
+ * What the person is told outside the window: once for each new thing that waits for them at a gate or a pause, for
+ * each run whose background agent ended outside a wait, and for each run that failed, from the `runs` events of a node's stream (`watch.ts`). Never twice for the same wait or
  * failure, and not for what already waited or had failed when the app started: the first snapshot of each project
  * is only taken in.
  *
@@ -21,13 +21,19 @@ export interface Note {
 /** The needs a notification is for: a gate to decide, a paused run. */
 const TOLD: ReadonlySet<string> = new Set(["approve", "paused"]);
 
+/** A running run whose background agent ended outside a wait: nothing drives it until the person acts. */
+const exited = (s: Session): boolean =>
+  s.status === "running" && typeof s.agentExited === "object" && s.agentExited !== null;
+
 const told = (s: Session): boolean =>
   s !== null &&
   typeof s === "object" &&
-  ((s.status === "waiting" && TOLD.has(s.need ?? "")) || s.status === "failed");
+  ((s.status === "waiting" && TOLD.has(s.need ?? "")) || s.status === "failed" || exited(s));
 
 const keyOf = (s: Session): string =>
-  `${s.id}\u0000${s.status === "failed" ? "failed" : (s.need ?? "")}\u0000${s.since}`;
+  exited(s)
+    ? `${s.id}\u0000exited\u0000${s.agentExited?.agent ?? ""}\u0000${s.agentExited?.at ?? ""}`
+    : `${s.id}\u0000${s.status === "failed" ? "failed" : (s.need ?? "")}\u0000${s.since}`;
 
 const filled = (text: unknown): text is string => typeof text === "string" && text !== "";
 
@@ -37,6 +43,15 @@ function noteOf(project: string, s: Session): Note {
     // `step` of a run that ended says why; `reason` adds the engine's words when it has more.
     if (filled(s.reason) && s.reason !== s.step) lines.push(s.reason);
     return { title: `Failed: ${s.title}`, body: lines.join("\n"), runId: s.id };
+  }
+  if (exited(s)) {
+    const gone = s.agentExited;
+    if (gone !== undefined && filled(gone.line)) lines.push(gone.line);
+    return {
+      title: `Agent ${gone?.label ?? "ended"}: ${s.title}`,
+      body: lines.join("\n"),
+      runId: s.id,
+    };
   }
   const what = s.need === "paused" ? "Paused" : "Waits for your decision";
   if (filled(s.headline)) lines.push(s.headline);

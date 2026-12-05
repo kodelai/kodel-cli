@@ -31,6 +31,7 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  RestartResultView,
   RunStopView,
   Session,
   StartResultView,
@@ -118,7 +119,8 @@ export function createNodeClient(options: NodeClientOptions) {
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
   const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
-  const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
+  const run = (id: string, project?: string) =>
+    `${projectApi(project)}/runs/${encodeURIComponent(id)}`;
   const workersApi = (project?: string) => `${projectApi(project)}/workers`;
   const worker = (wid: string, project?: string) =>
     `${workersApi(project)}/${encodeURIComponent(wid)}`;
@@ -323,6 +325,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<ActionAnswer<StopResultView>>(
         "POST",
         `${run(id)}/agent/stop`,
+        flow === undefined ? {} : { flow },
+      ),
+    /**
+     * Starts the agent of a run again where the run stands, after it ended outside a wait: first a question
+     * (`confirm`), then with its `flow`. `project`: the run's, when it is not the open one (a card of the board).
+     */
+    restartAgent: (id: string, flow?: number, project?: string) =>
+      call<ActionAnswer<RestartResultView>>(
+        "POST",
+        `${run(id, project)}/agent/restart`,
         flow === undefined ? {} : { flow },
       ),
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.

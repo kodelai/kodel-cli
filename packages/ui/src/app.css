@@ -536,6 +536,14 @@ h5 {
   font-size: 14px;
   border-bottom: 1px solid var(--line);
 }
+/* A run whose agent ended outside a wait: red, with its Restart agent beside the words. */
+.warn-line.bad {
+  color: var(--bad);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
 .md {
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -2286,6 +2294,13 @@ body:has(.ws) {
 }
 .ws-pill.p-done {
   color: var(--ws-done);
+}
+/* A failed run, or a run whose agent ended outside a wait: red, as a failed run is drawn elsewhere. */
+.ws-pill.err {
+  color: var(--bad);
+}
+.ws-card.err {
+  border-left: 3px solid var(--bad);
 }
 
 .ws-composer {

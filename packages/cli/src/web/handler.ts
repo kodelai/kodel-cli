@@ -40,6 +40,7 @@ import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { ManagerError, type ManagerService } from "../manager-service";
+import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import type { DecisionRequest } from "../tui/decide";
@@ -168,6 +169,11 @@ export interface WebApi {
   stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
   stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
+  /**
+   * Start the agent of a run again where the run stands, after it ended outside a wait (the run is kept); absent in
+   * the demo and on Windows.
+   */
+  restartAgent?(runId: string, via?: WebVia): Promise<ManualRestartResult>;
   /**
    * The agent of a run driven over its engine's protocol (`worker: sdk`): its session, and its stream (served by
    * `server.ts`, not here). Absent where the server reads no agent (the demo, Windows).
@@ -574,6 +580,7 @@ function projectRoutes(
         at: number;
       }
     | { kind: "stop"; device: string; runId: string; at: number }
+    | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
@@ -608,6 +615,8 @@ function projectRoutes(
         };
   const redactStop = (r: ManualStopResult): ManualStopResult =>
     r.status === "stopped" ? { ...r, note: redact(r.note) } : { ...r, reason: redact(r.reason) };
+  const redactRestart = (r: ManualRestartResult): ManualRestartResult =>
+    r.status === "restarted" ? r : { ...r, reason: redact(r.reason) };
 
   const startWorker = async (request: WebRequest, device: Device): Promise<WebResponse> => {
     const workers = api.workers;
@@ -805,6 +814,7 @@ function projectRoutes(
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
+          canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
@@ -978,6 +988,29 @@ function projectRoutes(
             : `${whoOf(device)} tried to stop the agent of ${runId}: refused (${result.why})`,
         );
         return json(200, { ok: true, step: "done", result: redactStop(result) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/agent/restart": {
+        const restart = api.restartAgent;
+        if (!restart) return fail(403, "read_only", "Agents cannot be started again here.");
+        const body = parse(stopBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        if (body.flow === undefined) {
+          const flow = nextFlow++;
+          remember(flow, { kind: "restart", device: device.id, runId, at: clock() });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (asked?.kind !== "restart" || asked.device !== device.id || asked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was asked for this restart; look again.");
+        }
+        const result = await restart(runId, doorOf(device));
+        audit(
+          result.status === "restarted"
+            ? `${whoOf(device)} restarted the agent of ${runId} (${result.agent})`
+            : `${whoOf(device)} tried to restart the agent of ${runId}: refused (${result.why})`,
+        );
+        return json(200, { ok: true, step: "done", result: redactRestart(result) });
       }
       case "POST /v1/projects/{id}/runs/{run}/stop": {
         const stopRun = api.stopRun;
