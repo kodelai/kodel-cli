@@ -2326,6 +2326,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
             const { createNodeAdmin } = await import("./node/project-admin");
             const { createReadiness } = await import("./node/readiness");
+            const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
+            // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
+            await refreshWithheldVariables(base, environment);
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
@@ -2338,6 +2341,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+              }),
+              plugins: nodePlugins({
+                base,
+                env: environment,
+                rootOf: async (id) =>
+                  (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (p) => p.id === id,
+                  )?.path,
               }),
               announceLater: true,
               source: {

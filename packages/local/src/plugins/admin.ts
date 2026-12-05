@@ -293,3 +293,12 @@ export async function withheldRulesOf(
   }
   return rules;
 }
+
+/** The source of a `from`, or undefined when it cannot be read. */
+export function parseFromSafe(value: string): PluginFrom | undefined {
+  try {
+    return parseFrom(value);
+  } catch {
+    return undefined;
+  }
+}

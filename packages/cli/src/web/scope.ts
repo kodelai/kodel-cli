@@ -59,6 +59,14 @@ export const SCOPE = [
   { method: "POST", path: `${P}/serve`, auth: "device" },
   { method: "GET", path: `${P}/settings`, auth: "device" },
   { method: "POST", path: `${P}/settings`, auth: "device" },
+  // The plugins of a project (TASK-PC62): data on the node until trust, which the node checks itself.
+  { method: "GET", path: `${P}/plugins`, auth: "device" },
+  { method: "POST", path: `${P}/plugins`, auth: "device" },
+  { method: "DELETE", path: `${P}/plugins/{plugin}`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/update`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/secrets`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
@@ -125,6 +133,16 @@ export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/serve`,
   `GET ${P}/settings`,
   `POST ${P}/settings`,
+]);
+/** The routes of a project's plugins: answered by the node's plugins port, `web/plugins.ts`. */
+export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/plugins`,
+  `POST ${P}/plugins`,
+  `DELETE ${P}/plugins/{plugin}`,
+  `POST ${P}/plugins/{plugin}/update`,
+  `POST ${P}/plugins/{plugin}/secrets`,
+  `POST ${P}/plugins/{plugin}/trust`,
+  `POST ${P}/plugins/{plugin}/untrust`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");
