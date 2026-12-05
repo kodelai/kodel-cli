@@ -425,6 +425,7 @@ function Left(props: {
 function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: ProjectFilter }) {
   const { data, route } = props;
   const { me, runs, project, choose } = data;
+  const platform = usePlatform();
   const runId = route.kind === "run" || route.kind === "step" ? route.id : undefined;
   const runProject = runId === undefined ? undefined : projectOfRun(runs, runId);
   // A run is read from its own project: the client's calls go there first.
@@ -484,6 +485,12 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
       return <ProjectSettingsScreen key={route.project} project={route.project} />;
     case "readiness":
       return <ReadinessScreen />;
+    case "node-add":
+      return (
+        <div class="ws-view ws-ap-place" id="ws-node-add">
+          {platform.pairNode ?? null}
+        </div>
+      );
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
@@ -556,7 +563,11 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
   const { data } = props;
   const start = targetOf(location.hash);
   const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
-  const route: WsRoute = props.empty ? { kind: "onboarding" } : chosen;
+  // With no project, only the node's own places open besides adding one.
+  const route: WsRoute =
+    props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
+      ? { kind: "onboarding" }
+      : chosen;
   const [wins, setWins] = useState<Win[]>(
     "task" in start
       ? openWindow([], {

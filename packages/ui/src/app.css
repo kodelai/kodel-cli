@@ -2014,6 +2014,22 @@ button.ws-sproj:hover {
   font-weight: 400;
 }
 
+/* What shows only when a wait lasts: a quick switch of node or project flashes nothing. */
+.ws-late {
+  animation: ws-late 0.2s ease 0.6s both;
+}
+@keyframes ws-late {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.ws {
+  animation: ws-late 0.15s ease both;
+}
+
 /* centre */
 .ws-center {
   display: flex;

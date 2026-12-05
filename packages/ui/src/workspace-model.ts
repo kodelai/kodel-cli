@@ -14,6 +14,7 @@ export type WsRoute =
   | { kind: "tasks" }
   | { kind: "settings"; project: string }
   | { kind: "readiness" }
+  | { kind: "node-add" }
   | { kind: "onboarding" };
 
 /** Where an address leads: a place in the centre, or a task to open on the right. */
@@ -77,6 +78,7 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/tasks") return { route: { kind: "tasks" } };
   if (hash === "#/readiness") return { route: { kind: "readiness" } };
+  if (hash === "#/node-add") return { route: { kind: "node-add" } };
   if (hash === "#/onboarding") return { route: { kind: "onboarding" } };
   return { route: { kind: "home" } };
 }
@@ -102,6 +104,8 @@ export function hashOf(route: WsRoute): string {
       return settingsHash(route.project);
     case "readiness":
       return "#/readiness";
+    case "node-add":
+      return "#/node-add";
     case "onboarding":
       return "#/onboarding";
   }

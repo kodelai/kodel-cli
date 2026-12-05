@@ -33,6 +33,8 @@ export interface Platform {
   nodeName?: string;
   /** More sections of the node's settings, under its readiness (the desktop: forgetting a remote node). */
   nodeSettings?: ComponentChildren;
+  /** The form that pairs a node on another machine, shown in the middle of the workspace (`#/node-add`). */
+  pairNode?: ComponentChildren;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
 }

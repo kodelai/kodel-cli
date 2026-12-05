@@ -496,13 +496,16 @@ export function Shell() {
   }, [ready]);
 
   const picker = useCallback(
-    (live: boolean) =>
+    (live: boolean, inWorkspace = false) =>
       list ? (
         <NodePicker
           list={list}
           live={live}
           onChoose={(id) => void choose(id)}
-          onAdd={() => setAdding(true)}
+          onAdd={() => {
+            if (inWorkspace) location.hash = "#/node-add";
+            else setAdding(true);
+          }}
           onSettings={(id) => {
             location.hash = "#/readiness";
             if (id !== list.current) void choose(id);
@@ -518,8 +521,22 @@ export function Shell() {
     () => ({
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
-      nodes: ({ live }) => picker(live),
-      addRemoteNode: () => setAdding(true),
+      nodes: ({ live }) => picker(live, true),
+      addRemoteNode: () => {
+        location.hash = "#/node-add";
+      },
+      pairNode: (
+        <PairScreen
+          pair={nodePair}
+          onPaired={(next) => {
+            location.hash = "#/";
+            paired(next);
+          }}
+          onCancel={() => history.back()}
+          drag={false}
+          embedded
+        />
+      ),
       ...(current ? { nodeName: current.name } : {}),
       ...(current?.kind === "remote"
         ? { nodeSettings: <NodeForget node={current} onForget={forget} /> }
@@ -533,7 +550,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker, remote, current, forget],
+    [picker, remote, current, forget, paired],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves.

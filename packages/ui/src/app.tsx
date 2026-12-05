@@ -223,7 +223,7 @@ export function App() {
         </p>
       </div>
     ) : (
-      <p class="empty">Loading…</p>
+      <p class="empty ws-late">Loading…</p>
     );
   }
   if (me === null) return <PairScreen onPaired={whoami} />;

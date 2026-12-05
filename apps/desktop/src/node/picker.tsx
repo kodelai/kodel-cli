@@ -40,7 +40,7 @@ export function NodePicker(props: {
               <span class={`ws-dot ${open ? (live ? "d-done" : "d-fail") : "d-off"}`} />
               <b>{node.name}</b>
               <span class="ws-sp" />
-              <span class="ws-faint">
+              <span class={`node-pick-state ${open ? (live ? "is-live" : "is-off") : ""}`.trim()}>
                 {open ? (live ? "live" : "offline") : node.kind === "remote" ? "remote" : ""}
               </span>
             </button>
@@ -159,6 +159,8 @@ export function PairScreen(props: {
   onCancel(): void;
   /** The strip that moves the window (macOS). */
   drag: boolean;
+  /** Shown in the middle of the workspace, beside its left column, rather than over the whole window. */
+  embedded?: boolean;
 }) {
   const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
@@ -187,8 +189,8 @@ export function PairScreen(props: {
     } else set(text);
   };
   return (
-    <div class="ws-solo ws-ap-place" data-tauri-drag-region>
-      {props.drag ? <div class="desktop-drag" data-tauri-drag-region /> : null}
+    <div class={props.embedded ? "node-pair-place" : "ws-solo ws-ap-place"} data-tauri-drag-region>
+      {props.drag && !props.embedded ? <div class="desktop-drag" data-tauri-drag-region /> : null}
       <form class="ws-ap node-pair" id="node-pair" onSubmit={(e) => void submit(e)}>
         <div class="ws-ap-top">
           <h1>Connect a remote node</h1>

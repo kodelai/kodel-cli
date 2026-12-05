@@ -91,9 +91,22 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.node-pick[aria-current="true"] .node-pick-open,
-.node-pick-open:hover {
+/* The whole row lights up, its gear included. */
+.node-pick {
+  border-radius: 6px;
+}
+.node-pick[aria-current="true"],
+.node-pick:hover {
   background: var(--ws-line, rgba(127, 127, 127, 0.12));
+}
+.node-pick-state {
+  color: var(--ws-faint, #999);
+}
+.node-pick-state.is-live {
+  color: var(--ws-done, #2f8a55);
+}
+.node-pick-state.is-off {
+  color: var(--ws-fail, #e5484d);
 }
 .node-pick .ws-dot.d-off {
   background: var(--ws-faint, #999);
@@ -119,7 +132,6 @@
 }
 .node-pick-gear:hover {
   color: var(--ws-ink, inherit);
-  background: var(--ws-line, rgba(127, 127, 127, 0.12));
 }
 .node-forget p {
   margin: 0 0 10px;
@@ -233,4 +245,15 @@
 .node-pair .bad {
   margin: 0;
   font-size: 12.5px;
+}
+
+/* The pairing form in the middle of the workspace. */
+.node-pair-place {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+/* The notice while the window looks for a node shows only when the look lasts. */
+.node-notice[data-state="connecting"] {
+  animation: ws-late 0.2s ease 0.6s both;
 }
