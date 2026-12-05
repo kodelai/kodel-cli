@@ -40,7 +40,7 @@ import { BackgroundWatch } from "./node/background.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { openTarget } from "./node/open.ts";
-import { NodePicker, PairScreen } from "./node/picker.tsx";
+import { NodeForget, NodePicker, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, teeHandlers, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM, tell } from "./platform.ts";
@@ -503,10 +503,13 @@ export function Shell() {
           live={live}
           onChoose={(id) => void choose(id)}
           onAdd={() => setAdding(true)}
-          onForget={forget}
+          onSettings={(id) => {
+            location.hash = "#/readiness";
+            if (id !== list.current) void choose(id);
+          }}
         />
       ) : null,
-    [list, choose, forget],
+    [list, choose],
   );
 
   // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the left column lists the nodes,
@@ -518,6 +521,9 @@ export function Shell() {
       nodes: ({ live }) => picker(live),
       addRemoteNode: () => setAdding(true),
       ...(current ? { nodeName: current.name } : {}),
+      ...(current?.kind === "remote"
+        ? { nodeSettings: <NodeForget node={current} onForget={forget} /> }
+        : {}),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
@@ -527,7 +533,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker, remote, current?.address, current?.name],
+    [picker, remote, current, forget],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves.

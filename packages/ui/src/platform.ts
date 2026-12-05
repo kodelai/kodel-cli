@@ -31,6 +31,8 @@ export interface Platform {
   nodes?(state: { live: boolean }): ComponentChildren;
   /** The name of the node the window shows, where the app opens more than one. */
   nodeName?: string;
+  /** More sections of the node's settings, under its readiness (the desktop: forgetting a remote node). */
+  nodeSettings?: ComponentChildren;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
 }

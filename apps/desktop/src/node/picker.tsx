@@ -4,8 +4,9 @@
  * the screen that pairs a new remote node with its address and a code of `kodel web pair` shown on that machine.
  * Rust redeems the code and keeps the device's credential (`src-tauri/src/node/remote.rs`); nothing here holds it.
  */
+import { Icon } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
-import { type CommandError, isCommandError, type NodesAnswer } from "../bridge.ts";
+import { type CommandError, isCommandError, type NodeEntry, type NodesAnswer } from "../bridge.ts";
 
 export function NodePicker(props: {
   list: NodesAnswer;
@@ -13,12 +14,10 @@ export function NodePicker(props: {
   live: boolean;
   onChoose(id: string): void;
   onAdd(): void;
-  onForget(id: string): Promise<void>;
+  /** Opens the settings of a node (its readiness, forgetting it), opening the node first. */
+  onSettings(id: string): void;
 }) {
   const { list, live } = props;
-  const [forgetting, setForgetting] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const asked = list.nodes.find((n) => n.id === forgetting);
   return (
     <div class="node-picker" id="node-picker">
       {list.nodes.map((node) => {
@@ -45,53 +44,82 @@ export function NodePicker(props: {
                 {open ? (live ? "live" : "offline") : node.kind === "remote" ? "remote" : ""}
               </span>
             </button>
-            {node.kind === "remote" ? (
-              <button
-                type="button"
-                class="node-pick-forget"
-                title={`Forget ${node.name}`}
-                aria-label={`Forget ${node.name}`}
-                onClick={() => {
-                  setError(undefined);
-                  setForgetting(node.id);
-                }}
-              >
-                ×
-              </button>
-            ) : null}
+            <button
+              type="button"
+              class="node-pick-gear"
+              title={`Settings of ${node.name}`}
+              aria-label={`Settings of ${node.name}`}
+              onClick={() => props.onSettings(node.id)}
+            >
+              <Icon name="gear" size={14} />
+            </button>
           </div>
         );
       })}
-      {asked ? (
-        <div class="node-forget" id="node-forget">
-          <p>
-            Forget <b>{asked.name}</b> ({asked.address})? This app removes its credential. The
-            device stays paired there until a person runs{" "}
-            <code>kodel web revoke {asked.device ?? "<device>"}</code> on that machine.
-          </p>
-          {error ? <p class="bad">{error}</p> : null}
-          <button
-            type="button"
-            class="btn danger"
-            id="node-forget-yes"
-            onClick={() => {
-              props
-                .onForget(asked.id)
-                .then(() => setForgetting(undefined))
-                .catch((e: unknown) => setError(messageOf(e)));
-            }}
-          >
-            Forget it
-          </button>{" "}
-          <button type="button" class="btn" onClick={() => setForgetting(undefined)}>
-            Keep it
-          </button>
-        </div>
-      ) : null}
-      <button type="button" class="btn node-add" id="node-add" onClick={props.onAdd}>
-        Add a remote node…
+      <button type="button" class="node-add" id="node-add" onClick={props.onAdd}>
+        <Icon name="plus" size={14} />
+        <span>Add a remote node</span>
       </button>
     </div>
+  );
+}
+
+/** The last section of a remote node's settings: the app forgets it (its credential), after a question. */
+export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promise<void> }) {
+  const { node } = props;
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  return (
+    <section class="ws-set-sec node-forget-sec">
+      <h2 class="ws-set-h ws-rd-title">This app</h2>
+      {asking ? (
+        <div class="node-forget" id="node-forget">
+          <p>
+            Forget <b>{node.name}</b> ({node.address})? This app removes its credential. The device
+            stays paired there until a person runs{" "}
+            <code>kodel web revoke {node.device ?? "<device>"}</code> on that machine.
+          </p>
+          {error ? <p class="ws-bad">{error}</p> : null}
+          <div class="node-forget-btns">
+            <button type="button" class="ws-btn" onClick={() => setAsking(false)}>
+              Keep it
+            </button>
+            <button
+              type="button"
+              class="ws-btn danger"
+              id="node-forget-yes"
+              onClick={() => {
+                props
+                  .onForget(node.id)
+                  .then(() => {
+                    location.hash = "#/";
+                  })
+                  .catch((e: unknown) => setError(messageOf(e)));
+              }}
+            >
+              Forget it
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Forget this node</span>
+          </div>
+          <button
+            type="button"
+            class="ws-btn danger"
+            id="node-forget-ask"
+            onClick={() => {
+              setError(undefined);
+              setAsking(true);
+            }}
+          >
+            Forget…
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 

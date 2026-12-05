@@ -340,9 +340,6 @@ function Left(props: {
         <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
           Tasks
         </NavLink>
-        <NavLink id="ws-readiness-link" href="#/readiness" on={route.kind === "readiness"}>
-          Node readiness
-        </NavLink>
       </nav>
       <div class="ws-hist" id="ws-sessions">
         {column.managers.length > 0 ? (

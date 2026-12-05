@@ -61,18 +61,15 @@ export function ReadinessScreen() {
   }, [round]);
 
   const summary = view === undefined ? undefined : readinessSummary(view);
-  const node =
-    platform.remoteNode === undefined ? "This node" : `The node at ${platform.remoteNode}`;
+  const name = platform.nodeName ?? "This node";
+  const where = platform.remoteNode === undefined ? "this computer" : platform.remoteNode;
   return (
     <div class="ws-view ws-set-place" id="ws-readiness">
       <div class="ws-set">
         <header class="ws-set-head">
           <div>
-            <h1>Node readiness</h1>
-            <p class="ws-faint">
-              {node}: can it run tasks on its own, with nobody at its machine? What to do is done
-              there.
-            </p>
+            <h1>{name}</h1>
+            <p class="ws-faint">Node on {where}</p>
           </div>
           <div class="ws-set-acts">
             {summary !== undefined ? (
@@ -95,6 +92,10 @@ export function ReadinessScreen() {
             </button>
           </div>
         </header>
+        <h2 class="ws-set-h ws-rd-title">Readiness</h2>
+        <p class="ws-faint ws-rd-lead">
+          Can it run tasks on its own, with nobody at its machine? What to do is done there.
+        </p>
         {error !== undefined ? (
           <p class="ws-bad" id="ws-rd-error">
             {error}
@@ -117,6 +118,7 @@ export function ReadinessScreen() {
             </section>
           ))
         )}
+        {platform.nodeSettings}
       </div>
     </div>
   );

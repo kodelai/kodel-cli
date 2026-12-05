@@ -2906,6 +2906,17 @@ body:has(.ws) {
 .ws-set-sec {
   display: grid;
 }
+/* A heading over several sections of a settings screen (the node's: its readiness, this app). */
+.ws-set-h.ws-rd-title {
+  margin-top: 8px;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ws-ink);
+}
+.ws-rd-lead {
+  margin: -4px 0 4px;
+}
 .ws-set-h {
   margin: 0 0 4px;
   font-size: 12px;
