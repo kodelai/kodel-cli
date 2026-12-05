@@ -3208,3 +3208,32 @@ body:has(.ws) {
 .ws-model {
   max-width: 180px;
 }
+
+/* A new task (task-new.tsx): the card of the screen that adds a project, a little wider. */
+.ws-ap.ws-tn {
+  width: min(560px, 100%);
+  gap: 16px;
+}
+.ws-tn-body {
+  resize: vertical;
+  min-height: 120px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ws-tn .ws-picker {
+  justify-self: start;
+}
+.ws-tn .ws-seg {
+  justify-self: start;
+}
+.ws-tn-note {
+  font-size: 11.5px;
+}
+.ws-tn-btns {
+  display: flex;
+  gap: 8px;
+}
+.ws-tn .ws-ap-acts {
+  align-items: center;
+}

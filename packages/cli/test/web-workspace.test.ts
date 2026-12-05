@@ -39,6 +39,9 @@ describe("ws the places of the workspace", () => {
       { kind: "tasks" },
       { kind: "readiness" },
       { kind: "onboarding" },
+      { kind: "node-add" },
+      { kind: "task-new" },
+      { kind: "task-new", project: "demo shop" },
     ];
     for (const place of places) expect(targetOf(hashOf(place))).toEqual({ route: place });
   });

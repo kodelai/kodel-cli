@@ -51,9 +51,7 @@ function TaskRowView(props: { r: TaskRow }) {
   );
 }
 
-export function NewTaskSheet(props: {
-  /** Where the task goes, when the screen shows several projects. */
-  project?: string;
+function NewTaskSheet(props: {
   onClose: () => void;
   onMade: (key: string) => void;
   notify: Notify;
@@ -82,7 +80,7 @@ export function NewTaskSheet(props: {
   };
   return (
     <Modal
-      title={props.project === undefined ? "New task" : `New task in ${props.project}`}
+      title="New task"
       onClose={props.onClose}
       actions={
         <>
@@ -129,7 +127,13 @@ export function NewTaskSheet(props: {
   );
 }
 
-export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) {
+export function TasksTab(props: {
+  me: Me;
+  onMore: () => void;
+  notify: Notify;
+  /** Opens a screen for a new task in place of the sheet (the workspace). */
+  onNew?: () => void;
+}) {
   const api = useClient();
   const [load, setLoad] = useState<TasksLoad | undefined>();
   const [query, setQuery] = useState<string | undefined>();
@@ -182,7 +186,7 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
                 type="button"
                 class="icon-btn"
                 aria-label="New task"
-                onClick={() => setMaking(true)}
+                onClick={() => (props.onNew ? props.onNew() : setMaking(true))}
               >
                 <Icon name="plus" />
               </button>

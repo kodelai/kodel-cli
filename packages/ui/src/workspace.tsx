@@ -17,6 +17,7 @@ import { isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
+import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { Toast } from "./ui";
@@ -488,13 +489,28 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
     case "tasks":
       return (
         <div class="ws-view ws-embed" id="ws-tasks-view">
-          <TasksTab me={me} onMore={() => undefined} notify={data.notify} />
+          <TasksTab
+            me={me}
+            onMore={() => undefined}
+            notify={data.notify}
+            onNew={() => {
+              location.hash = "#/task-new";
+            }}
+          />
         </div>
       );
     case "settings":
       return <ProjectSettingsScreen key={route.project} project={route.project} />;
     case "readiness":
       return <ReadinessScreen />;
+    case "task-new":
+      return (
+        <NewTaskScreen
+          key={route.project ?? ""}
+          data={data}
+          {...(route.project === undefined ? {} : { project: route.project })}
+        />
+      );
     case "node-add":
       return (
         <div class="ws-view ws-ap-place" id="ws-node-add">

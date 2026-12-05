@@ -27,7 +27,6 @@ import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
-import { NewTaskSheet } from "./tasks";
 import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
@@ -541,8 +540,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
     .map((p) => p.id);
-  const [tasks, reloadTasks] = useTasks(data, projects);
-  const [making, setMaking] = useState(false);
+  const [tasks] = useTasks(data, projects);
   // A new task goes to the project the board is narrowed to, else to the open one.
   const target = filter.all ? data.project : filter.project;
   const canCreate = data.me?.canCreateTask === true && target !== undefined;
@@ -582,8 +580,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
             class="ws-btn ws-newtask"
             id="ws-new-task"
             onClick={() => {
-              if (target !== undefined && target !== data.project) data.choose(target);
-              setMaking(true);
+              location.hash = `#/task-new/${encodeURIComponent(target ?? "")}`;
             }}
           >
             + New task
@@ -604,17 +601,6 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
           ))}
         </fieldset>
       </header>
-      {making ? (
-        <NewTaskSheet
-          {...(projects.length > 1 && target !== undefined ? { project: target } : {})}
-          onClose={() => setMaking(false)}
-          onMade={() => {
-            setMaking(false);
-            reloadTasks();
-          }}
-          notify={data.notify}
-        />
-      ) : null}
       <div class="ws-homebody">
         <Board
           data={data}
