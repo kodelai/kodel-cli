@@ -343,6 +343,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/healthz` | GET | anyone |
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
+| `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
@@ -350,8 +351,8 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
-A project in `/v1/projects` (and in the answers of `POST /v1/projects` and of its `serve`) is
-`{id, uuid, repositories?, state, reason?, serve?, serving_since?, counts?}`: `id` is the short handle of this node, the
+A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
+`{id, uuid, repositories?, state, reason?, autostart?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
 repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
 
@@ -365,13 +366,32 @@ own sign-in probes and git, at most one check at a time, and an answer is kept t
 agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
-pairing code: those are a person's commands at a terminal. A project is added, removed, switched or set up only by
-the eight calls below, and only from this machine.
+pairing code: those are a person's commands at a terminal. A project is added, removed or set up only by
+the seven calls below, and only from this machine.
+
+`/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
+`docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,
+full?}`: `setting` is the node's `autostart`, `node_paused` and `paused` a pause of the node's queue and of the
+project's (`{by, at}`: the device's name, `local` or `terminal`, and when), `why` one line in kodel's words when
+nothing starts (redacted like a reason), `queue` the keys of the tasks the node would start, in its order, and `full`
+the counts when a limit holds them (`{workers, max_workers, runs, max_runs}`).
+
+Two calls pause and resume a queue, from any paired device, here or from afar (a remote node's board has them too);
+an MCP token opens neither, and no MCP tool or config key makes them an agent's:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| POST | `/v1/node/autostart` | `{"paused": true\|false}`: stops or goes on with the queue of every project |
+| POST | `/v1/projects/<project>/autostart` | the same for one project; a resume also lifts the node's pause after dead workers there |
+
+The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
+s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
+gate resumes after your decision.
 
 ### Projects of this machine (`local only`)
 
-The desktop app's first start walks from the node to its engines, to a project, to its settings. Eight calls are for it;
-they are a person's commands like `kodel project add|rm|serve`, never an agent's (no MCP tool has them, and a token
+The desktop app's first start walks from the node to its engines, to a project, to its settings. Seven calls are for it;
+they are a person's commands like `kodel project add|rm`, never an agent's (no MCP tool has them, and a token
 opens none of them). Each asks for a device like the paths above, and then for a **local call** (below): from any
 other place the answer is `403 local_only`.
 
@@ -382,7 +402,6 @@ other place the answer is `403 local_only`.
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
 | GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, the adapter, the limits of its agents) |
 | POST | `/v1/projects/<project>/settings` | changes them |
 
@@ -417,7 +436,7 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   504, `local_only` 403. A message is kodel's own words, never git's: git's text may hold the address, and an address
   may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
   folder.
-- **`POST /v1/projects`** takes `{"path","serve"?,"id"?}` and answers `{"ok":true,"project":<the project as in
+- **`POST /v1/projects`** takes `{"path","id"?}` and answers `{"ok":true,"project":<the project as in
   /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
   window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
@@ -429,9 +448,6 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
 - **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
   projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
   An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
-- **`POST /v1/projects/<project>/serve`** takes `{"on"}` and answers `{"ok":true,"project":...}`. It writes the
-  registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
-  `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
 - **`GET /v1/projects/<project>/settings`** answers
   `{"ok":true,"settings":{"tasks":{"store","adapter","adapters"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
@@ -489,7 +505,11 @@ The page is the same code the desktop app will use, in two packages of this repo
   760 px wide (a computer, the desktop app) gets the workspace (`workspace.tsx`): the projects, the places and
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
   right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
-  not start by itself), Queue (the ones its serve starts when a place is free), Running, Waiting for me (gates,
+  not start by itself; a ready task no `serve.start` rule takes says `no rule starts it`, an agent's task `waits for
+  task approve`), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
+  not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
+  not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
+  board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,
   pauses, failed runs) and Done (the newest finished runs), with the input of a new session below; a worker's
   text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
   run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
