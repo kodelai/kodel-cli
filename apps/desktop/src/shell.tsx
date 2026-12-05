@@ -41,6 +41,7 @@ import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { openTarget } from "./node/open.ts";
 import { NodePicker, PairScreen } from "./node/picker.tsx";
+import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, teeHandlers, watchedClient } from "./node/watch.ts";
 import { DESKTOP_PLATFORM, tell } from "./platform.ts";
 
@@ -81,14 +82,6 @@ type View =
   | NodeState
   | { kind: "starting"; where: string }
   | { kind: "start_failed"; where: string; code: string; message: string };
-
-/** The heading of a failed start, by the shell's code. */
-const START_FAILED_TITLE: Record<string, string> = {
-  KODEL_NOT_FOUND: "kodel was not found",
-  NODE_START_FAILED: "The Kodel node did not start",
-  NODE_START_TIMEOUT: "The Kodel node did not come up in time",
-  NODE_NOT_ANSWERING: "The Kodel node does not answer",
-};
 
 /**
  * The `kodel` command in the PATH, and the button that installs it (or replaces another kodel). `quiet` (the foot of
@@ -138,18 +131,20 @@ function Notice(props: {
       <h1>{props.title}</h1>
       {props.children}
       {props.onStart ? (
-        <button type="button" id="node-start" class="btn primary wide" onClick={props.onStart}>
+        <button type="button" id="node-start" class="btn primary" onClick={props.onStart}>
           Start the node
         </button>
       ) : null}
       {props.onRetry ? (
-        <button type="button" id="node-retry" class="btn primary wide" onClick={props.onRetry}>
+        <button type="button" id="node-retry" class="btn primary" onClick={props.onRetry}>
           Try again
         </button>
       ) : null}
       {props.picker ? <div class="node-notice-picker">{props.picker}</div> : null}
-      <KodelStatus />
-      <CliCommand />
+      <footer class="node-notice-foot">
+        <KodelStatus />
+        <CliCommand quiet />
+      </footer>
     </div>
   );
 }
@@ -194,23 +189,28 @@ function NodeNotice(props: {
           </p>
         </Notice>
       );
-    case "start_failed":
+    case "start_failed": {
+      const said = startFailedText(node.code, node.message);
       return (
         <Notice
           state="start_failed"
-          title={START_FAILED_TITLE[node.code] ?? "The Kodel node could not be started"}
+          title={said.title}
           onRetry={onStart ?? onRetry}
           picker={picker}
         >
-          <p id="node-start-detail">
-            <code>{node.code}</code>: {node.message}
-          </p>
-          <p class="muted">
-            You can also start it yourself: <code>kodel daemon run</code>. The app finds it by
-            itself.
-          </p>
+          <p>{said.text}</p>
+          <details class="node-notice-details">
+            <summary>Details</summary>
+            <p id="node-start-detail">
+              <code>{node.code}</code>: {node.message}
+            </p>
+            <p class="muted">
+              The app runs <code>kodel daemon run</code>; started by hand, it is found as well.
+            </p>
+          </details>
         </Notice>
       );
+    }
     case "unreachable":
       return remote ? (
         <Notice

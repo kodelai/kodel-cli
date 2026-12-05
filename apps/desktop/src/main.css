@@ -1,15 +1,56 @@
 /* The desktop's own pieces; the shared screens bring app.css. */
 
+/* A notice about the node (not ready, starting, failed): a compact card in the middle of the window. */
+.pair.node-notice {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100vh;
+  max-width: 400px;
+  padding: 32px 20px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.pair.node-notice h1 {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.node-notice p {
+  margin: 0 0 8px;
+}
 .node-notice code {
   overflow-wrap: anywhere;
+  font-size: 12px;
 }
-
-.node-notice .hint {
-  margin-top: 24px;
+.node-notice > .btn {
+  align-self: flex-start;
+  min-height: 0;
+  margin-top: 8px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 13px;
 }
-
-.node-notice .hint.cli-command {
-  margin-top: 4px;
+.node-notice-details {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.node-notice-details summary {
+  cursor: pointer;
+  width: max-content;
+}
+.node-notice-details[open] summary {
+  margin-bottom: 6px;
+}
+.node-notice-foot {
+  margin-top: 20px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.node-notice-foot .hint {
+  margin: 0;
 }
 
 /* Where the window's buttons lie over the page (macOS), the strip at its top moves the window. */
@@ -87,8 +128,8 @@
   font-size: 12px;
 }
 .node-notice-picker {
-  margin-top: 24px;
-  padding-top: 12px;
+  margin-top: 20px;
+  padding-top: 10px;
   border-top: 1px solid var(--line, rgba(127, 127, 127, 0.25));
 }
 .node-pair label {
