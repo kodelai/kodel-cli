@@ -137,6 +137,7 @@ import {
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
+import { registerPluginCommands } from "./plugin-commands";
 import { stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -3539,6 +3540,18 @@ Examples:
     ...(env.agent === undefined
       ? {}
       : (({ launcher: _launcher, engines: _engines, ...seams }) => seams)(env.agent)),
+  });
+
+  registerPluginCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+    requireHuman,
+    mustConfirm,
+    ...(env.readStdin ? { readStdin: env.readStdin } : {}),
   });
 
   const task = withPlural(program.command("task")).description(

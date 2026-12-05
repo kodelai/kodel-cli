@@ -1,0 +1,415 @@
+/**
+ * `kodel plugin …` (TASK-PC62, docs/plans/plugin_design.md, "Commands"). `ls` and `doctor` only read
+ * and run only trusted code; everything that changes what runs or what a plugin may do is the
+ * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`, `trust-from-devices`.
+ */
+
+import {
+  addPluginSource,
+  defaultPluginHost,
+  hashTree,
+  type PluginPlace,
+  type PluginStatus,
+  pluginPlace,
+  pluginStatuses,
+  pluginTracker,
+  readProjectSettings,
+  removePluginSource,
+  setPluginSecret,
+  trustPluginSource,
+  untrustPluginSource,
+  updateRegistry,
+} from "@kodel-ai/local";
+import { KodelError } from "@kodel-ai/pipeline-core";
+import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
+import type { Command } from "commander";
+
+export interface PluginContext {
+  out(text: string): void;
+  environment: Record<string, string | undefined>;
+  root(): Promise<string>;
+  fail(message: string): never;
+  requireHuman(): void;
+  mustConfirm(question: string): Promise<void>;
+  readStdin?(): Promise<string>;
+  now?(): Date;
+}
+
+const collect = (value: string, previous: string[] = []) => [...previous, value];
+
+function optionsOf(
+  pairs: string[] | undefined,
+  fail: (m: string) => never,
+): Record<string, unknown> | undefined {
+  if (!pairs || pairs.length === 0) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const pair of pairs) {
+    const at = pair.indexOf("=");
+    if (at < 1) fail(`--option takes name=value, not "${pair}"`);
+    const name = pair.slice(0, at);
+    const raw = pair.slice(at + 1);
+    // JSON for lists, numbers and flags; anything else is text.
+    let value: unknown = raw;
+    if (/^(\[|\{|true$|false$|-?\d)/.test(raw)) {
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        value = raw;
+      }
+    }
+    out[name] = value;
+  }
+  return out;
+}
+
+const policy = (v: unknown, fail: (m: string) => never) => {
+  if (v === undefined) return undefined;
+  if (v === "off" || v === "person" || v === "agent") return v;
+  return fail(`a policy is off, person or agent, not "${String(v)}"`);
+};
+
+/** What a person reads before trusting: the same lines the window shows. */
+export function summaryText(s: TrustSummary): string {
+  const lines = [
+    `${s.plugin} ${s.version}  from ${s.from}`,
+    `  provides   ${s.surfaces.join(", ")}${s.capabilities?.length ? ` (${s.capabilities.join(", ")})` : ""}`,
+    `  reads      ${s.reads.join(", ") || "no variable"}`,
+    `  talks to   ${s.talks_to.join(", ") || "no host declared"}`,
+    `  receives   ${s.receives.join("; ") || "-"}`,
+    `  source     ${Object.entries(s.source)
+      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") || "-" : String(v)}`)
+      .join(" ")}`,
+    `  options    ${
+      Object.entries(s.options)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+        .join(" ") || "-"
+    }`,
+    `  code       sha256 ${s.hashes.tree.slice(0, 4)}…${s.hashes.tree.slice(-4)} (${s.files} files, ${Math.ceil(s.bytes / 1024)} KB)`,
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+function statusLine(s: PluginStatus): string {
+  const state =
+    s.state === "changed"
+      ? `changed (${(s.changed ?? []).join(", ")})`
+      : s.state === "broken"
+        ? `broken: ${s.problem?.message}`
+        : s.state;
+  const missing = Object.entries(s.secrets ?? {})
+    .filter(([, set]) => !set)
+    .map(([n]) => n);
+  return `${s.id}  ${s.summary?.version ?? "?"}  ${state}${missing.length ? `  secrets not set: ${missing.join(", ")}` : ""}\n  from ${s.from}\n`;
+}
+
+/** The files added, removed and changed since the copy the person trusted last. */
+async function codeDiff(place: PluginPlace, s: PluginStatus): Promise<string[]> {
+  if (!s.record || !s.summary || s.record.hashes.tree === s.summary.hashes.tree) return [];
+  try {
+    const old = await hashTree(place.store.verifiedDir(s.record.hashes.tree));
+    const dir = place.store.sourceDir(s.id, parseFrom(s.from));
+    const now = await hashTree(dir);
+    const before = new Map(old.files.map((f) => [f.path, f.sha256]));
+    const after = new Map(now.files.map((f) => [f.path, f.sha256]));
+    const out: string[] = [];
+    for (const [p, h] of after) {
+      if (!before.has(p)) out.push(`+ ${p}`);
+      else if (before.get(p) !== h) out.push(`~ ${p}`);
+    }
+    for (const p of before.keys()) if (!after.has(p)) out.push(`- ${p}`);
+    return out.sort((a, b) => a.slice(2).localeCompare(b.slice(2)));
+  } catch {
+    return ["(the copy trusted last is gone; the whole plugin is new to this trust)"];
+  }
+}
+
+export function registerPluginCommands(program: Command, ctx: PluginContext): void {
+  const place = async () => pluginPlace(await ctx.root(), ctx.environment);
+  const find = async (p: PluginPlace, id: string): Promise<PluginStatus> => {
+    const s = (await pluginStatuses(p)).find((x) => x.id === id);
+    if (!s) ctx.fail(`no task source of this project is the plugin "${id}" (kodel plugin ls)`);
+    return s;
+  };
+
+  const plugin = program
+    .command("plugin")
+    .description(
+      "The plugins of this project: a tracker plugin as a task source (docs/plans/plugin_design.md)",
+    );
+
+  plugin
+    .command("ls")
+    .description(
+      "The plugin sources of this project: trusted or not, what changed, which secrets are set",
+    )
+    .option("--json", "the statuses as JSON")
+    .action(async (opts: { json?: boolean }) => {
+      const statuses = await pluginStatuses(await place());
+      if (opts.json) {
+        ctx.out(`${JSON.stringify(statuses, null, 2)}\n`);
+        return;
+      }
+      if (statuses.length === 0) {
+        ctx.out(
+          "no plugin source in this project (a person adds one: kodel plugin add, or the project's settings in the window)\n",
+        );
+        return;
+      }
+      for (const s of statuses) ctx.out(statusLine(s));
+    });
+
+  plugin
+    .command("doctor [id]")
+    .description(
+      "Start each trusted plugin source and ask its tracker whether it is set up (verify)",
+    )
+    .action(async (id: string | undefined) => {
+      const p = await place();
+      const statuses = (await pluginStatuses(p)).filter((s) => id === undefined || s.id === id);
+      if (id !== undefined && statuses.length === 0)
+        ctx.fail(`no task source of this project is the plugin "${id}"`);
+      let bad = false;
+      for (const s of statuses) {
+        ctx.out(statusLine(s));
+        if (s.state !== "trusted") {
+          bad = true;
+          if (s.state !== "broken")
+            ctx.out(`  the person turns it on: kodel plugin trust ${s.id}\n`);
+          continue;
+        }
+        const settings = await readProjectSettings(p.home);
+        const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${s.id}`);
+        const adapter = (await pluginTracker({
+          id: s.id,
+          project: p.project,
+          entry: { ...(entry as object), from: s.from } as never,
+          store: p.store,
+          secrets: p.secrets,
+          hostScript: defaultPluginHost(ctx.environment),
+          env: ctx.environment as NodeJS.ProcessEnv,
+        })) as {
+          verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;
+          close?: () => Promise<void>;
+        };
+        try {
+          const problems = (await adapter.verify?.({ signal: AbortSignal.timeout(30_000) })) ?? [];
+          if (problems.length === 0) ctx.out("  verify: ok\n");
+          for (const pr of problems) {
+            bad = true;
+            ctx.out(`  verify: ${pr.message}\n`);
+          }
+        } catch (e) {
+          bad = true;
+          ctx.out(`  verify failed: ${e instanceof Error ? e.message : String(e)}\n`);
+        } finally {
+          await adapter.close?.();
+        }
+      }
+      if (bad) process.exitCode = 1;
+    });
+
+  plugin
+    .command("add <source>")
+    .description(
+      "Add a tracker plugin as a task source: a git url (with --ref) or a folder on this machine; never trusts it",
+    )
+    .requiredOption(
+      "--prefix <PREFIX>",
+      "the part of the tracker's keys before the dash (ABC of ABC-12)",
+    )
+    .option(
+      "--ref <ref>",
+      "for a git url: the branch, tag or commit (the remote's default branch without it)",
+      "HEAD",
+    )
+    .option("--path <folder>", "for a git url: the plugin's folder inside the repository")
+    .option("--name <name>", "the name of the source (its plugin id without it)")
+    .option("--option <name=value>", "an option of the plugin; repeat for more", collect)
+    .option(
+      "--create <policy>",
+      "who may create tasks there: off, person or agent (off without it)",
+    )
+    .option(
+      "--transition <policy>",
+      "who may move their status: off, person or agent (off without it)",
+    )
+    .option(
+      "--pass-env <NAME>",
+      "a variable of the plugin the project's agents may see too; repeat for more",
+      collect,
+    )
+    .action(async (source: string, opts: Record<string, string | string[] | undefined>) => {
+      ctx.requireHuman();
+      const fail = ctx.fail;
+      const isFolder = source.startsWith("/") || source.startsWith("~/");
+      const status = await addPluginSource(await place(), {
+        ...(isFolder
+          ? { folder: source }
+          : {
+              git: {
+                url: source,
+                ref: String(opts.ref ?? "HEAD"),
+                ...(typeof opts.path === "string" ? { subdir: opts.path } : {}),
+              },
+            }),
+        prefix: String(opts.prefix),
+        ...(typeof opts.name === "string" ? { name: opts.name } : {}),
+        ...(() => {
+          const o = optionsOf(opts.option as string[] | undefined, fail);
+          return o ? { options: o } : {};
+        })(),
+        ...(() => {
+          const c = policy(opts.create, fail);
+          return c ? { create: c } : {};
+        })(),
+        ...(() => {
+          const t = policy(opts.transition, fail);
+          return t ? { transition: t } : {};
+        })(),
+        ...(Array.isArray(opts.passEnv) ? { pass_env: opts.passEnv } : {}),
+      });
+      if (status.summary) ctx.out(summaryText(status.summary));
+      const missing = Object.entries(status.secrets ?? {})
+        .filter(([, set]) => !set)
+        .map(([n]) => n);
+      ctx.out(
+        `added as a task source; nothing of it runs until you trust it: kodel plugin trust ${status.id}\n`,
+      );
+      if (missing.length > 0)
+        ctx.out(`set its secrets first: kodel plugin secret set ${status.id} ${missing[0]}\n`);
+    });
+
+  plugin
+    .command("update <id>")
+    .description(
+      "Fetch another commit of a git plugin source (the same ref's latest without --ref); never trusts it",
+    )
+    .option("--ref <ref>", "the branch, tag or commit", "HEAD")
+    .action(async (id: string, opts: { ref: string }) => {
+      ctx.requireHuman();
+      const p = await place();
+      const s = await find(p, id);
+      const from = parseFrom(s.from);
+      if (from.kind !== "git")
+        ctx.fail(`plugin "${id}" comes from a folder; change the folder, then trust it again`);
+      const settings = await readProjectSettings(p.home);
+      const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${id}`);
+      const status = await addPluginSource(p, {
+        git: { url: from.url, ref: opts.ref, ...(from.subdir ? { subdir: from.subdir } : {}) },
+        prefix: entry?.prefix ?? ctx.fail(`the source of "${id}" has no prefix`),
+      });
+      ctx.out(
+        status.state === "trusted"
+          ? `${id} is at the same commit; nothing to trust\n`
+          : `${id} now at ${status.from}; trust it again: kodel plugin trust ${id}\n`,
+      );
+    });
+
+  plugin
+    .command("rm <id>")
+    .description("Remove a plugin source with its trust and its secrets")
+    .action(async (id: string) => {
+      ctx.requireHuman();
+      await ctx.mustConfirm(`Remove the task source of plugin "${id}", its trust and its secrets?`);
+      await removePluginSource(await place(), id);
+      ctx.out(`removed ${id}\n`);
+    });
+
+  const secret = plugin
+    .command("secret")
+    .description("The node's secret store of a plugin (values are never shown)");
+  secret
+    .command("set <id> <NAME>")
+    .description(
+      "Set a variable the plugin reads; the value is read from stdin (type it, then Ctrl-D), never from an argument",
+    )
+    .action(async (id: string, name: string) => {
+      ctx.requireHuman();
+      if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
+      const value = (await ctx.readStdin()).replace(/\r?\n$/, "");
+      if (value === "") ctx.fail("no value was given");
+      const status = await setPluginSecret(await place(), id, name, value);
+      ctx.out(
+        `${name} is set for ${id}${Object.values(status).every(Boolean) ? "" : " (others are still not set)"}\n`,
+      );
+    });
+  secret
+    .command("clear <id> <NAME>")
+    .description("Remove a variable from the node's secret store")
+    .action(async (id: string, name: string) => {
+      ctx.requireHuman();
+      await setPluginSecret(await place(), id, name, undefined);
+      ctx.out(`${name} is cleared for ${id}\n`);
+    });
+
+  plugin
+    .command("trust <id>")
+    .description(
+      "Turn a plugin source on: shows what it reads, where it talks and what changed, then asks",
+    )
+    .action(async (id: string) => {
+      ctx.requireHuman();
+      const p = await place();
+      const s = await find(p, id);
+      if (s.state === "broken") ctx.fail(`plugin "${id}" cannot be used: ${s.problem?.message}`);
+      if (s.state === "trusted") {
+        ctx.out(`${id} is trusted as it is\n`);
+        return;
+      }
+      if (!s.summary) ctx.fail(`plugin "${id}" cannot be read`);
+      ctx.out(summaryText(s.summary));
+      if (s.state === "changed") {
+        ctx.out(`  changed since the last trust: ${(s.changed ?? []).join(", ")}\n`);
+        for (const line of await codeDiff(p, s)) ctx.out(`    ${line}\n`);
+      }
+      await ctx.mustConfirm(`Run this plugin for this project?`);
+      try {
+        await trustPluginSource(
+          p,
+          id,
+          { kind: "terminal" },
+          ctx.now?.() ?? new Date(),
+          s.summary.hashes,
+        );
+      } catch (e) {
+        if (e instanceof KodelError) ctx.fail(e.message);
+        throw e;
+      }
+      ctx.out(
+        "trusted. The node picks it up now; reconnect the agent's MCP server (Claude Code: /mcp) to use it there.\n",
+      );
+    });
+
+  plugin
+    .command("untrust <id>")
+    .description("Turn a plugin source off: removes its trust record")
+    .action(async (id: string) => {
+      ctx.requireHuman();
+      await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
+      const removed = await untrustPluginSource(await place(), id);
+      ctx.out(removed ? `${id} is no longer trusted\n` : `${id} was not trusted\n`);
+    });
+
+  plugin
+    .command("trust-from-devices <on|off>")
+    .description(
+      "Whether a paired device may trust a plugin from the window (the node's registry; off by default)",
+    )
+    .action(async (value: string) => {
+      ctx.requireHuman();
+      if (value !== "on" && value !== "off") ctx.fail("say on or off");
+      const p = await place();
+      if (value === "on") {
+        await ctx.mustConfirm(
+          "Let every paired device trust plugins on this node? A stolen device token could then run code here; revoking the device ends it.",
+        );
+      }
+      await updateRegistry(p.base, (r) => {
+        const next = { ...r };
+        if (value === "on") next.plugins = { trust_from_devices: true };
+        else delete next.plugins;
+        return next;
+      });
+      ctx.out(`trust from devices is ${value} on this node\n`);
+    });
+}
