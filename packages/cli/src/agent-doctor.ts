@@ -23,6 +23,7 @@ import {
   workerProgramOf,
 } from "./agent-profiles";
 import { probeProgram } from "./engine-probe";
+import { firstProblem } from "./manual-start";
 import { plain } from "./plain";
 import { probePty } from "./pty-loader";
 import type { PreflightResult } from "./worker-launcher";
@@ -291,12 +292,14 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     if (!config.ok) return { ok: false, reason: config.reason };
     try {
       const launcher = await project.launcher();
-      const pipelines = (await (await project.host()).list()).pipelines.length;
+      const found = await (await project.host()).list();
+      const problem = firstProblem(found.problems);
       return await launcher.preflight({
         dialog: config.value.dialog,
         taskLink: false,
         noTask: true,
-        pipelines,
+        pipelines: found.pipelines.length,
+        ...(problem === undefined ? {} : { pipelineProblem: problem }),
         worktreesDir: config.value.worktreesDir,
         ...(unattended ? { unattended: true } : {}),
       });
