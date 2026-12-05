@@ -37,6 +37,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
+import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { ManagerError, type ManagerService } from "../manager-service";
@@ -69,6 +70,7 @@ import {
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
 import type { AddPluginBody, NodePlugins } from "./plugins";
+import type { RunFeedStream } from "./run-feed";
 import {
   isMcpRoute,
   LOCAL_ONLY_ROUTES,
@@ -179,6 +181,12 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * One run's feed (`@kodel-ai/run-feed`): its rail and the events of every agent session of it, and its stream
+   * (served by `server.ts`). Absent where the server reads no run (the demo).
+   */
+  runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  runFeedEvents?(runId: string, from: string | undefined): Promise<RunFeedStream | undefined>;
   /**
    * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
    * the demo, on Windows and where the server starts nothing.
@@ -1063,6 +1071,12 @@ function projectRoutes(
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/feed": {
+        const feed = api.runFeed ? await api.runFeed(runId) : undefined;
+        return feed
+          ? json(200, redactAll(feed, redact))
+          : fail(404, "not_found", "This run has nothing to show.");
       }
       case "GET /v1/projects/{id}/runs/{run}/agent": {
         const agent = api.agentSession ? await api.agentSession(runId) : undefined;
