@@ -17,6 +17,7 @@ import { isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
+import { TaskFeedScreen } from "./task-feed";
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
@@ -330,9 +331,11 @@ function Left(props: {
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
-      : route.kind === "worker"
-        ? `${route.project}/${route.wid}`
-        : undefined;
+      : route.kind === "work"
+        ? route.run
+        : route.kind === "worker"
+          ? `${route.project}/${route.wid}`
+          : undefined;
   const platform = usePlatform();
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
@@ -438,7 +441,13 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
   const { me, runs, project, choose } = data;
   const platform = usePlatform();
   const runId = route.kind === "run" || route.kind === "step" ? route.id : undefined;
-  const runProject = runId === undefined ? undefined : projectOfRun(runs, runId);
+  // The task screen names its project; a run's address does not, and its project is looked up.
+  const runProject =
+    route.kind === "work"
+      ? route.project
+      : runId === undefined
+        ? undefined
+        : projectOfRun(runs, runId);
   // A run is read from its own project: the client's calls go there first.
   useEffect(() => {
     if (runProject !== undefined && runProject !== project) choose(runProject);
@@ -475,6 +484,17 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
         </div>
       );
     }
+    case "work":
+      if (route.project !== project) return <p class="ws-faint ws-pad">Opening…</p>;
+      return (
+        <TaskFeedScreen
+          key={`${route.project}:${route.run}`}
+          project={route.project}
+          runId={route.run}
+          only={route.only}
+          data={data}
+        />
+      );
     case "manager":
       return <ManagerScreen key={route.id} id={route.id} data={data} />;
     case "worker":

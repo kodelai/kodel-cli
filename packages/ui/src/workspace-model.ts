@@ -8,6 +8,8 @@ import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 export type WsRoute =
   | { kind: "home" }
   | { kind: "run"; id: string }
+  /** The task screen of a run: its feed, and its panel beside it, or the panel alone (`only`). */
+  | { kind: "work"; project: string; run: string; only: boolean }
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
@@ -24,6 +26,10 @@ export type WsTarget = { route: WsRoute } | { task: string; project?: string };
 /** The address of a session started by hand. */
 export const workerHash = (project: string, wid: string): string =>
   `#/worker/${encodeURIComponent(project)}/${encodeURIComponent(wid)}`;
+
+/** The address of the task screen of a run of `project`; with `only`, its run panel alone. */
+export const workHash = (project: string, run: string, only = false): string =>
+  `#/work/${encodeURIComponent(project)}/${encodeURIComponent(run)}${only ? "/run" : ""}`;
 
 /** The address of a task's window; with its project, so a board of every project opens the right one. */
 export const taskHash = (key: string, project?: string): string =>
@@ -55,6 +61,14 @@ export function targetOf(hash: string): WsTarget {
     const project = task[2] === undefined ? undefined : decode(task[2]);
     if (key !== undefined && (task[2] === undefined || project !== undefined)) {
       return project === undefined ? { task: key } : { task: key, project };
+    }
+  }
+  const work = /^#\/work\/([^/]+)\/([^/]+)(\/run)?$/.exec(hash);
+  if (work?.[1] && work[2]) {
+    const project = decode(work[1]);
+    const run = decode(work[2]);
+    if (project !== undefined && run !== undefined) {
+      return { route: { kind: "work", project, run, only: work[3] !== undefined } };
     }
   }
   const worker = /^#\/worker\/([^/]+)\/([^/]+)$/.exec(hash);
@@ -100,6 +114,8 @@ export function hashOf(route: WsRoute): string {
       return `#/run/${encodeURIComponent(route.id)}/${
         route.index === "journal" ? "journal" : `step/${route.index}`
       }`;
+    case "work":
+      return workHash(route.project, route.run, route.only);
     case "manager":
       return `#/manager/${encodeURIComponent(route.id)}`;
     case "worker":

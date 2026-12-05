@@ -171,6 +171,37 @@ describe("the address of the node", () => {
     ]);
   });
 
+  test("run_feed_the_feed_of_a_run_and_its_stream_go_to_the_run_of_the_named_project", async () => {
+    const { seen, fetch } = recorder();
+    const urls: string[] = [];
+    const Source = class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    };
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+      EventSource: Source as unknown as EventSourceLike,
+    });
+    client.setProject("open one");
+    await client.runFeed("r 1");
+    await client.runFeed("r 1", "other/p");
+    client.runFeedEvents("r 1", "", { events: {} }, "other/p");
+    client.runFeedEvents("r 1", "kw-r1:12&x", { events: {} });
+    expect(seen.map((s) => `${s.init?.method} ${s.url}`)).toEqual([
+      "GET http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed",
+      "GET http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed",
+    ]);
+    expect(urls).toEqual([
+      "http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed/events",
+      "http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed/events?from=kw-r1%3A12%26x",
+    ]);
+  });
+
   test("every trailing slash of the address is dropped, however many", () => {
     const many = `https://node.test${"/".repeat(100_000)}`;
     const client = createNodeClient({ baseUrl: many, auth: { kind: "cookie" } });

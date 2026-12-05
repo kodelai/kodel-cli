@@ -12,6 +12,9 @@
  *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
  *   one fixed line; and per project the sessions started by hand (`workers`, the Worker mode), the same way. A
  *   session on task `T-1` asks first: its engine's settings are not the committed ones.
+ * - the feed of a run (`runs/{run}/feed` and its stream, `fake-feed.ts`) for `r-feed`, which implements a second
+ *   time, and `r-gate`, whose final approval waits; with the run's detail, its agent (a message to it is answered
+ *   with one fixed line) and the decisions of its gate (`decisions/check`, then `decisions`).
  *
  * With `remote`, it also listens on a loopback TCP port as a node on another machine does (`address`): there
  * `POST /v1/pair` takes the given code from the node's own origin and sets the device's credential as its cookie,
@@ -32,6 +35,13 @@ import {
 } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  decideFakeGate,
+  type FakeFeed,
+  fakeAgentTurn,
+  fakeRunDetail,
+  fakeRunFeed,
+} from "./fake-feed.ts";
 
 export type FakeMode = "ok" | "down" | "no-header" | "other-version" | "not-local";
 
@@ -130,6 +140,8 @@ export interface FakeChange {
   revoked?: boolean;
   projects?: FakeProject[];
   sessions?: Record<string, FakeSession[]>;
+  /** The feeds of the runs as they started (a gate decided is waiting again); `sessions` puts the runs back too. */
+  feeds?: "reset";
 }
 
 export interface FakeNode {
@@ -184,6 +196,7 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
           taskKey: "T-1",
         },
         run("r-work", "Fix the login timeout", "running", "implement"),
+        run("r-feed", "Discount code SAVE10", "running", "implement"),
       ],
     ],
     ["notes", []],
@@ -218,7 +231,7 @@ function me(project: string) {
     device: { id: "local", name: "This computer" },
     project,
     source: "project",
-    canDecide: false,
+    canDecide: true,
     canComment: false,
     canAsk: false,
     canCommentTask: false,
@@ -226,7 +239,7 @@ function me(project: string) {
     canCancel: false,
     canStartTask: false,
     canStopAgent: false,
-    canChat: false,
+    canChat: true,
   };
 }
 
@@ -266,6 +279,14 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
+    /** The feeds of the runs that have one, and their open streams, by run id. */
+    feeds: new Map<string, FakeFeed>([
+      ["r-feed", fakeRunFeed("r-feed", "running")],
+      ["r-gate", fakeRunFeed("r-gate", "gate", Date.now(), "T-1")],
+    ]),
+    feedStreams: new Map<string, Set<ServerResponse>>(),
+    /** The decisions checked and not made yet, by their flow. */
+    flows: new Map<number, { run: string; decision: "approve" | "reject"; reason?: string }>(),
     address: undefined as string | undefined,
     paired: [] as string[],
     revoked: false,
@@ -393,6 +414,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      if (body?.feeds === "reset") {
+        state.feeds.set("r-feed", fakeRunFeed("r-feed", "running"));
+        state.feeds.set("r-gate", fakeRunFeed("r-gate", "gate", Date.now(), "T-1"));
+        state.flows.clear();
+      }
       if (body?.sessions) {
         for (const [project, sessions] of Object.entries(body.sessions)) {
           state.sessions.set(project, sessions);
@@ -840,6 +866,112 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           return json(200, { ok: true, key });
         }
       }
+      const fr = /^runs\/([^/]+)(?:\/(.+))?$/.exec(project[2]);
+      const feed = fr?.[1] === undefined ? undefined : state.feeds.get(decodeURIComponent(fr[1]));
+      if (fr?.[1] && feed) {
+        const runId = decodeURIComponent(fr[1]);
+        const what = fr[2];
+        const frame = (event: string, data: unknown, id?: string) => {
+          for (const s of state.feedStreams.get(runId) ?? []) {
+            s.write(
+              `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+            );
+          }
+        };
+        if (what === undefined && req.method === "GET") {
+          return json(200, { ok: true, detail: fakeRunDetail(feed) });
+        }
+        if (what === "feed" && req.method === "GET") return json(200, feed.answer);
+        if (what === "feed/events" && req.method === "GET") {
+          res.writeHead(200, {
+            ...headers,
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+          });
+          res.write(": following\n\n");
+          const set = state.feedStreams.get(runId) ?? new Set();
+          set.add(res);
+          state.feedStreams.set(runId, set);
+          req.on("close", () => set.delete(res));
+          return;
+        }
+        const live = feed.answer.run.status === "running";
+        const agent = {
+          id: `a_kw-${runId}`,
+          name: `kw-${runId}`,
+          mode: "sdk",
+          engine: "claude",
+          state: live ? "running" : "exited",
+          capabilities: { interrupt: true, steer: false, usageLimits: false },
+        };
+        if (what === "agent" && req.method === "GET") {
+          return json(200, { ok: true, agentSession: agent });
+        }
+        if (what === "agent/send" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as { text?: string };
+          if (!body.text?.trim()) return fail(400, "bad_request", "An empty message.");
+          if (!live) return fail(409, "not_running", "The run's agent is not running.");
+          const added = fakeAgentTurn(feed, body.text.trim(), fakeWorkerAnswer(body.text.trim()));
+          frame("turns", { turns: feed.answer.turns });
+          frame("events", { events: added.events }, feed.answer.cursor);
+          return json(200, { ok: true });
+        }
+        if (what === "decisions/check" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as {
+            decision?: "approve" | "reject";
+            reason?: string;
+          };
+          const decision = body.decision === "reject" ? "reject" : "approve";
+          if (decision === "reject" && !body.reason?.trim()) {
+            return json(200, {
+              ok: true,
+              flow: 0,
+              result: { ok: false, needsReason: true, message: "Say why it goes back." },
+            });
+          }
+          const flow = state.flows.size + 100;
+          state.flows.set(flow, {
+            run: runId,
+            decision,
+            ...(body.reason?.trim() ? { reason: body.reason.trim() } : {}),
+          });
+          return json(200, { ok: true, flow, result: { ok: true, questions: [] } });
+        }
+        if (what === "decisions" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as { flow?: number };
+          const asked = body.flow === undefined ? undefined : state.flows.get(body.flow);
+          if (body.flow === undefined || asked === undefined || asked.run !== runId) {
+            return fail(409, "flow_unknown", "Check the decision again.");
+          }
+          state.flows.delete(body.flow);
+          const added = decideFakeGate(feed, asked.decision, asked.reason);
+          const row = (state.sessions.get(id) ?? []).find((s) => s.id === runId);
+          if (row) {
+            delete row.need;
+            row.status = asked.decision === "approve" ? "done" : "running";
+            row.step = asked.decision === "approve" ? "completed" : "implement";
+            row.since = Date.now();
+          }
+          for (const s of streams) send(s, "runs", runsOf(id));
+          frame("run", feed.answer.run);
+          frame("events", { events: added }, feed.answer.cursor);
+          if (feed.answer.run.status !== "running") {
+            frame("end", { status: feed.answer.run.status });
+            for (const s of state.feedStreams.get(runId) ?? []) s.end();
+            state.feedStreams.delete(runId);
+          }
+          return json(200, {
+            ok: true,
+            outcome: {
+              ok: true,
+              message: asked.decision === "approve" ? "Approved: the run completes." : "Sent back.",
+            },
+          });
+        }
+      }
+      if (fr?.[1] && !feed && fr[2] === "agent" && req.method === "GET") {
+        return fail(404, "no_agent", "This run has no agent of `worker: sdk`.");
+      }
       if (req.method === "GET" && project[2] === "runs") {
         const { sessions, proposals } = runsOf(id);
         return json(200, { ok: true, sessions, proposals });
@@ -865,6 +997,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     close() {
       for (const s of streams) s.end();
       streams.clear();
+      for (const set of state.feedStreams.values()) for (const s of set) s.end();
+      state.feedStreams.clear();
       if (tcpServer) {
         tcpServer.closeAllConnections();
         tcpServer.close();

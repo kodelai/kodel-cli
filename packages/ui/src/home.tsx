@@ -28,7 +28,7 @@ import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
-import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
+import { type ProjectFilter, taskHash, workerHash, workHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -119,6 +119,18 @@ function CardView(props: {
         />
       </span>
     ) : null;
+  // A run opens on its task screen: its feed in the centre, or, from its status, its panel alone.
+  const open =
+    card.kind === "run" ? (
+      <a
+        class="ws-btn"
+        href={workHash(card.project, card.run.id)}
+        data-open={card.run.id}
+        title="Follow the run: its feed and its steps"
+      >
+        Open
+      </a>
+    ) : null;
   if (props.row) {
     return (
       <div class="ws-lrow" data-card={id} data-project={card.project}>
@@ -129,7 +141,7 @@ function CardView(props: {
           <span class="ws-faint">{card.project}</span>
         </a>
         <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
-        {start ?? <span />}
+        {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
   }
@@ -145,10 +157,25 @@ function CardView(props: {
           <span class="ws-faint">{card.project}</span>
         </span>
         <span class="ws-ct">{title}</span>
-        <span class="ws-foot">
-          <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
-        </span>
+        {card.kind === "task" ? (
+          <span class="ws-foot">
+            <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
+          </span>
+        ) : null}
       </a>
+      {card.kind === "run" ? (
+        <div class="ws-cfoot">
+          <a
+            class={`ws-pill ws-cstat p-${card.column}`}
+            href={workHash(card.project, card.run.id, true)}
+            data-status-of={card.run.id}
+            title="The run's panel: its steps, changes and time"
+          >
+            {cardNote(card)}
+          </a>
+          {open}
+        </div>
+      ) : null}
       {start}
       {pick !== undefined && task !== undefined ? (
         <button

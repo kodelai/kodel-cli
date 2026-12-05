@@ -1,0 +1,276 @@
+// The glue of the task screen (packages/ui/src/task-feed-model.ts) over the fake node's run (fake-feed.ts): the order of
+// the feed, the cards' logs and rows, the rail, the changes, the time, the pinned card, the frames of the stream, and the
+// fake node serving that run to the client.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createNodeClient } from "@kodel-ai/node-client";
+import {
+  buildFeedView,
+  EMPTY_FEED,
+  type FeedView,
+  feedActionsOfAnswer,
+  feedReducer,
+  pendingGate,
+  type RunFeedAnswer,
+  type RunStep,
+} from "@kodel-ai/run-feed";
+import {
+  cardLog,
+  cardMeta,
+  changesOf,
+  type FeedItem,
+  feedItems,
+  frameOf,
+  holderLabel,
+  railOf,
+  spanText,
+  stoppedAgentStep,
+  tail,
+  timeOf,
+} from "@kodel-ai/ui/task-feed-model";
+import { hashOf, targetOf, workHash } from "@kodel-ai/ui/workspace-model";
+import { decideFakeGate, fakeRunFeed } from "./fake-feed.ts";
+import { type FakeNode, setFakeNode, startFakeNode } from "./fake-node.ts";
+
+const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
+
+function viewOf(answer: RunFeedAnswer): FeedView {
+  const state = feedActionsOfAnswer(answer).reduce(feedReducer, EMPTY_FEED);
+  return buildFeedView(state, answer.turns);
+}
+
+const stepOf = (answer: RunFeedAnswer, slug: string, attempt = 1): RunStep => {
+  const s = answer.run.steps.find((x) => x.slug === slug && x.attempt === attempt);
+  if (!s) throw new Error(`no ${slug}:${attempt}`);
+  return s;
+};
+
+/** The feed as a list of words: `card plan:1`, `system run started …`, `prompt`, `response`. */
+const outline = (items: FeedItem[]) =>
+  items.map((i) =>
+    i.kind === "card"
+      ? `card ${i.card.step.slug}:${i.card.step.attempt}`
+      : i.kind === "system"
+        ? `system ${i.line.text}`
+        : i.entry.kind,
+  );
+
+describe("the task screen's feed", () => {
+  test("run_feed_the_feed_reads_as_the_story_with_one_card_per_attempt", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    expect(outline(feedItems(answer.run, answer.start, viewOf(answer)))).toEqual([
+      "prompt",
+      "system run started · pipeline feature",
+      "card plan:1",
+      "card plan-approval:1",
+      "system resumed after your decision",
+      "card implement:1",
+      "card tests:1",
+      "card implement:2",
+    ]);
+  });
+
+  test("run_feed_a_card_holds_the_agents_lines_of_its_own_attempt", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    const view = viewOf(answer);
+    const texts = (step: RunStep) =>
+      cardLog(answer.run, view, step).map((e) => e.file_path ?? e.preview ?? e.text);
+    expect(texts(stepOf(answer, "plan"))).toContain("docs/plans/discount-code.md");
+    expect(texts(stepOf(answer, "implement", 1))).toContain("test/cart.test.js");
+    expect(texts(stepOf(answer, "implement", 1))).not.toContain(
+      "The test expects 9.9 and I return 9.900000000000002: the total needs rounding to cents.",
+    );
+    expect(texts(stepOf(answer, "implement", 2))[0]).toContain("The test expects 9.9");
+    // A command and a gate have no agent's log.
+    expect(cardLog(answer.run, view, stepOf(answer, "tests"))).toEqual([]);
+    expect(cardLog(answer.run, view, stepOf(answer, "plan-approval"))).toEqual([]);
+  });
+
+  test("run_feed_a_waiting_gate_ends_the_feed_and_is_the_pinned_one", () => {
+    const { answer } = fakeRunFeed("r-gate", "gate", NOW, "T-1");
+    const items = outline(feedItems(answer.run, answer.start, viewOf(answer)));
+    expect(items.slice(-3)).toEqual(["card implement:2", "card tests:2", "card review:1"]);
+    expect(pendingGate(answer.run)?.slug).toBe("review");
+    expect(holderLabel(stepOf(answer, "review"))).toBe("you");
+    expect(holderLabel(stepOf(answer, "tests", 2))).toBe("command");
+    expect(holderLabel(stepOf(answer, "implement", 2))).toBe("agent");
+  });
+
+  test("run_feed_a_decision_is_followed_by_a_line_that_says_where_the_run_went", () => {
+    const feed = fakeRunFeed("r-gate", "gate", NOW, "T-1");
+    decideFakeGate(feed, "reject", "Round in one place, not in each test.", NOW + 60_000);
+    const { answer } = feed;
+    const items = outline(feedItems(answer.run, answer.start, viewOf(answer)));
+    expect(items.slice(-3)).toEqual([
+      "card review:1",
+      "system sent back to Implement after your decision",
+      "card implement:3",
+    ]);
+    expect(stepOf(answer, "review").summary).toBe("Round in one place, not in each test.");
+    expect(pendingGate(answer.run)).toBeNull();
+  });
+});
+
+describe("a card's row and the run's panel", () => {
+  test("run_feed_the_collapsed_row_says_time_tokens_cost_lines_and_what_was_left", () => {
+    const { answer, t0 } = fakeRunFeed("r-feed", "running", NOW);
+    const now = t0 + 13 * 60_000;
+    const words = (step: RunStep) =>
+      cardMeta(step, now).map((p) => (p.art ? `[${p.text}]` : p.text));
+    expect(words(stepOf(answer, "plan"))).toEqual(["2m 40s", "38k tok", "$0.11", "[plan.md]"]);
+    expect(words(stepOf(answer, "implement", 1))).toEqual(["4m 05s", "61k tok", "$0.19", "+34 −2"]);
+    expect(words(stepOf(answer, "tests"))).toEqual(["1 of 4 failed", "3s"]);
+    expect(words(stepOf(answer, "implement", 2))).toEqual(["running 3m 38s", "22k tok"]);
+    expect(words(stepOf(answer, "plan-approval"))[0]).toMatch(/^approved \d\d:\d\d$/);
+    const gate = fakeRunFeed("r-gate", "gate", NOW).answer;
+    expect(words(stepOf(gate, "review"))).toEqual(["waiting for you"]);
+  });
+
+  test("run_feed_the_rail_marks_the_attempt_that_runs_and_the_steps_to_come", () => {
+    const { answer, t0 } = fakeRunFeed("r-feed", "running", NOW);
+    const rail = railOf(answer.run, t0 + 13 * 60_000);
+    expect(rail.map((r) => [r.label, r.attempt ?? null, r.meta, r.current, r.todo])).toEqual([
+      ["Plan", null, "2:40 · 38k", false, false],
+      ["Plan approval", null, "approved", false, false],
+      ["Implement", 1, "4:05 · 61k", false, false],
+      ["Tests", null, "failed", false, false],
+      ["Implement", 2, "running · 22k", true, false],
+      ["Final approval", null, "", false, true],
+    ]);
+  });
+
+  test("run_feed_the_changes_sum_every_edit_of_the_feed_by_file", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    expect(changesOf(viewOf(answer))).toEqual([
+      { path: "docs/plans/discount-code.md", added: 28, removed: 0 },
+      { path: "src/cart.js", added: 25, removed: 2 },
+      { path: "test/cart.test.js", added: 12, removed: 1 },
+    ]);
+  });
+
+  test("run_feed_the_time_is_split_by_step_with_the_wait_for_the_person_last", () => {
+    const { answer, t0 } = fakeRunFeed("r-feed", "running", NOW);
+    const time = timeOf(answer.run, t0 + 13 * 60_000);
+    expect(time.parts.map((p) => [p.key, spanText(p.ms)])).toEqual([
+      ["plan", "2m 40s"],
+      ["implement", "7m 43s"],
+      ["tests", "3s"],
+      ["wait", "2m 09s"],
+    ]);
+    expect(time.tokens).toBe(38_200 + 61_400 + 22_300);
+    expect(time.costUsd).toBeCloseTo(0.3, 5);
+  });
+
+  test("run_feed_an_agent_gone_in_the_middle_of_a_step_is_pinned_but_not_at_a_gate", () => {
+    const running = fakeRunFeed("r-feed", "running", NOW).answer.run;
+    expect(stoppedAgentStep(running, { state: "exited" })?.attempt).toBe(2);
+    expect(stoppedAgentStep(running, { state: "lost" })?.slug).toBe("implement");
+    expect(stoppedAgentStep(running, { state: "running" })).toBeNull();
+    expect(stoppedAgentStep(running, undefined)).toBeNull();
+    const gate = fakeRunFeed("r-gate", "gate", NOW).answer.run;
+    expect(stoppedAgentStep(gate, { state: "exited" })).toBeNull();
+  });
+
+  test("run_feed_a_long_output_keeps_its_tail", () => {
+    const text = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
+    const out = tail(text, 3).split("\n");
+    expect(out).toEqual(["…", "line 47", "line 48", "line 49"]);
+    expect(tail("a\nb\n\n")).toBe("a\nb");
+  });
+});
+
+describe("the stream and the address", () => {
+  test("run_feed_a_frame_of_the_stream_is_read_by_its_name_and_shape", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    expect(frameOf("run", JSON.stringify(answer.run))?.event).toBe("run");
+    expect(frameOf("events", JSON.stringify({ events: [] }))).toEqual({
+      event: "events",
+      id: "",
+      data: { events: [] },
+    });
+    expect(frameOf("delta", JSON.stringify({ messageId: "m3", text: "Hand" }))).toEqual({
+      event: "delta",
+      data: { messageId: "m3", text: "Hand" },
+    });
+    expect(frameOf("end", JSON.stringify({ status: "completed" }))?.event).toBe("end");
+    expect(frameOf("reset", "{}")?.event).toBe("reset");
+    // Anything else is no frame: an unknown name, text that is not JSON, data of another shape.
+    expect(frameOf("message", "{}")).toBeNull();
+    expect(frameOf("events", "not json")).toBeNull();
+    expect(frameOf("events", JSON.stringify({ events: "x" }))).toBeNull();
+    expect(frameOf("run", JSON.stringify({ runId: 1 }))).toBeNull();
+    expect(frameOf("delta", JSON.stringify({ messageId: "m" }))).toBeNull();
+  });
+
+  test("run_feed_the_task_screen_has_an_address_of_its_own_and_one_for_the_panel_alone", () => {
+    expect(workHash("my app", "r/1")).toBe("#/work/my%20app/r%2F1");
+    expect(targetOf("#/work/my%20app/r%2F1")).toEqual({
+      route: { kind: "work", project: "my app", run: "r/1", only: false },
+    });
+    expect(targetOf("#/work/etude/r-feed/run")).toEqual({
+      route: { kind: "work", project: "etude", run: "r-feed", only: true },
+    });
+    const only = { kind: "work", project: "etude", run: "r-feed", only: true } as const;
+    expect(targetOf(hashOf(only))).toEqual({ route: only });
+    // A malformed one is the home, as every other address that leads nowhere.
+    expect(targetOf("#/work/%zz/r")).toEqual({ route: { kind: "home" } });
+  });
+});
+
+describe("the fake node's feed, through the client", () => {
+  let node: FakeNode;
+  beforeAll(async () => {
+    node = await startFakeNode();
+  });
+  afterAll(() => node.close());
+
+  const client = () => {
+    const c = createNodeClient({
+      baseUrl: "http://localhost",
+      auth: { kind: "transport" },
+      fetch: (input, init) => fetch(input, { ...init, unix: node.socket }),
+    });
+    c.setProject("etude");
+    return c;
+  };
+
+  test("run_feed_the_fake_node_serves_a_feed_streams_a_decision_and_answers_a_message", async () => {
+    const api = client();
+    const answer = await api.runFeed("r-gate");
+    expect(pendingGate(answer.run)?.slug).toBe("review");
+    expect(answer.cursor).toBe(`kw-r-gate:${answer.events.length}`);
+    const frames: string[] = [];
+    const stream = api.runFeedEvents("r-gate", answer.cursor, {
+      events: Object.fromEntries(
+        ["run", "events", "end"].map((name) => [
+          name,
+          (data: string) => {
+            const frame = frameOf(name, data);
+            if (frame) frames.push(frame.event);
+          },
+        ]),
+      ),
+    });
+    // The stream is open before the decision: its first comment came.
+    await Bun.sleep(50);
+    const { flow, result } = await api.check(
+      "r-gate",
+      { kind: "gate", node: "review", attempt: 1, prompt: "", command: "" },
+      "approve",
+    );
+    expect(result).toEqual({ ok: true, questions: [] });
+    expect((await api.decide("r-gate", flow)).ok).toBe(true);
+    for (let i = 0; i < 40 && !frames.includes("end"); i++) await Bun.sleep(25);
+    stream.close();
+    expect(frames).toEqual(["run", "events", "end"]);
+    expect((await api.runFeed("r-gate")).run.status).toBe("completed");
+    // A message to the agent of the run that goes on is answered in its feed.
+    await api.agentSend("r-feed", "Keep the codes sorted.");
+    const after = await api.runFeed("r-feed");
+    const items = feedItems(after.run, after.start, viewOf(after));
+    expect(items.at(-2)).toMatchObject({ kind: "entry", entry: { kind: "prompt" } });
+    expect(items.at(-1)).toMatchObject({ kind: "entry", entry: { kind: "response" } });
+    // The test handle puts the feeds back as they started.
+    await setFakeNode(node.socket, { feeds: "reset" });
+    expect(pendingGate((await api.runFeed("r-gate")).run)?.slug).toBe("review");
+  });
+});
