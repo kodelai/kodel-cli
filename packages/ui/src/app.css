@@ -3253,3 +3253,9 @@ body:has(.ws) {
   gap: 6px;
   white-space: nowrap;
 }
+
+/* A link of the workspace is clicked, never dragged: WebKit would drag it as a link (a "+" cursor, its text as a ghost). */
+.ws a,
+.ws img {
+  -webkit-user-drag: none;
+}
