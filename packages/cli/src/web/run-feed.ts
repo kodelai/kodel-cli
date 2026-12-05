@@ -841,6 +841,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     pipelineName: spec.name,
     projectKey: input.project,
     ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey, taskRef: state.taskKey }),
+    task: state.task,
   };
   const run = markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []);
   const live = records.filter((r) => r.record.live).map((r) => r.record.id);

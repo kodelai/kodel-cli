@@ -392,6 +392,7 @@ describe("run_feed the answer of one run", () => {
       startedBy: "person",
       stepCount: 4,
       taskKey: "KOD-7",
+      task: "Add a flag",
     });
 
     // The turns: the person's message carries its words; a host's turn has none.
