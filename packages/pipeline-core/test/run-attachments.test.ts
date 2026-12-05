@@ -414,11 +414,13 @@ describe("t45 the tools of a host with attachments", () => {
     }
     // the tools and the rule about them are there only on a host that keeps attachments
     expect(names(toolsFor())).toEqual(names(TOOLS));
-    expect(names(toolsFor({ taskLink: true }))).toEqual(names(TOOLS));
+    // TASK-FGVA: a server whose runs can be tied to tasks adds the tool that links one afterwards.
+    expect(names(toolsFor({ taskLink: true }))).toEqual([...names(TOOLS), "task_link_run"]);
     for (const taskLink of [false, true]) {
       expect(names(toolsFor({ taskLink, attachments: true }))).toEqual([
         ...names(TOOLS),
         ...names(ATTACHMENT_TOOLS),
+        ...(taskLink ? ["task_link_run"] : []),
       ]);
     }
     // a write again in another visit is a new version, so a client must not repeat it on its own

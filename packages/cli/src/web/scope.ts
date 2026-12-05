@@ -72,6 +72,9 @@ export const SCOPE = [
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },
+  // A run made without a task tied to one afterwards (TS5), and the task drafted from its history.
+  { method: "GET", path: `${R}/task/draft`, auth: "device" },
+  { method: "POST", path: `${R}/task`, auth: "device" },
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
@@ -85,6 +88,8 @@ export const SCOPE = [
   { method: "POST", path: `${W}/interrupt`, auth: "device" },
   { method: "POST", path: `${W}/model`, auth: "device" },
   { method: "POST", path: `${W}/stop`, auth: "device" },
+  { method: "GET", path: `${W}/task/draft`, auth: "device" },
+  { method: "POST", path: `${W}/task`, auth: "device" },
   { method: "GET", path: `${P}/engines`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },

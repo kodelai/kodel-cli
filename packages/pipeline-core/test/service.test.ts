@@ -750,7 +750,7 @@ describe("the tool surface", () => {
     // from 5 for the attachment tools (T-45); from 6 for the roles of a server (5M9D): the manager tools,
     // and pipeline_next_step marked a write; from 8 for manager_watch and manager_inbox on the shared
     // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY).
-    expect(CONTRACT_VERSION).toBe(10);
+    expect(CONTRACT_VERSION).toBe(11);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",

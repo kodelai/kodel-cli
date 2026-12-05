@@ -194,6 +194,39 @@ between the two, the run is finished and the task is left as it was; move it you
 
 If two runs are tied to one task, the task is closed when the first of them completes.
 
+## A run or a session linked to a task afterwards
+
+A run started without a task stays as it is: nothing asks for one. When you see later that its work belongs to a task,
+tie it to one, and from then on its history, its report and the analysis of the history go by that task:
+
+- **`kodel run link <run> <key>`** (your command: it refuses without a terminal and inside an agent's session, and asks
+  you first). The key is looked up in the tracker and kept as the tracker resolves it (any source: the key routes it).
+- **Link to task** on the screen of a run (web UI and desktop) does the same; **Create task from this** first drafts a
+  task from the run's history (its goal, the files it changed, how it ended, the agent's last word), you edit the title
+  and the text, and the task is made in the source of `default_create` and the run is tied to it.
+- On the screen of a **session you started by hand** (the Worker mode), the same two buttons tie the session: the draft
+  holds what you asked in it and its branch. The session's record keeps the key and who linked it; a session that is
+  continued keeps it. A session is not a run, so the task gets a comment that names the session, not a run.
+
+What a link does to a run:
+
+1. The journal gets one record, `task_linked` (the key, `by`: `person` or `agent`, and its time; `decided_via: local`
+   when it came over the node's socket). The earlier records are not rewritten: `run_started` still says the run began
+   without a task. The run's state carries the key from then on (`taskKey`), so `kodel status`, `kodel report`
+   (`tracker_task`), the `history_*` and `manager_*` tools and the board read it as for a run started for the task.
+2. The task gets the run (`add_run`, where the adapter keeps runs) and a comment ("run ... was linked to this task").
+   A run that has ended moves nothing. A run that still goes moves the task to `progress` and, under
+   `tasks.on_run.mode: auto`, closes it when it completes, as if it had been started for it.
+3. A run belongs to one task: a link to another key is refused, the same key again changes nothing, and nothing
+   undoes a link. A key the tracker does not know links nothing. A finished run whose files were changed after it
+   ended is refused until you `kodel seal` it, since the link seals it again.
+4. If the tracker does not take the update, the link stays: the answer has a warning and the journal a `task_link`
+   line that says what was not done.
+
+The agent may link **only its own run** (one its server started or worked in this process) and only when you ask it
+or agree when it offers: the tool `task_link_run`, served where runs can be tied to tasks. Any other run is linked by
+you. The record says `by: agent`.
+
 ## What you do: `kodel task`
 
 The same service the tools use, so you and the agent get the same rules. Tasks carry no trust decision,

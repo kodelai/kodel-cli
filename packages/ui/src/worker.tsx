@@ -4,10 +4,11 @@
  * of the workspace (`conversation.tsx`). It works in a worktree of its own, or in the one of its task's open run.
  */
 import type { WorkerView } from "@kodel-ai/node-client";
-import { useMemo } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
+import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { taskHash } from "./workspace-model";
 
 export function WorkerScreen(props: { project: string; wid: string; data: NodeData }) {
@@ -27,27 +28,72 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
     }),
     [api, project, wid],
   );
+  const [linking, setLinking] = useState<"link" | "create" | undefined>();
+  const linkOps = useMemo<TaskLinkOps>(
+    () => ({
+      draft: () => api.workerTaskDraft(wid, project),
+      link: (input) => api.linkWorkerTask(wid, input, project),
+    }),
+    [api, project, wid],
+  );
   return (
-    <Conversation
-      kind="worker"
-      id={`${project}/${wid}`}
-      listed={data.workers.get(project)?.find((w) => w.wid === wid)}
-      ops={ops}
-      data={data}
-      fallback="Session"
-      whom="the agent"
-      extra={(view) => (
-        <span class="ws-faint" id="ws-worker-where">
-          {project}
-          {view?.task ? (
-            <>
-              {" · "}
-              <a href={taskHash(view.task, project)}>{view.task}</a>
-            </>
-          ) : null}
-          {view ? ` · ${view.branch}` : ""}
-        </span>
+    <>
+      {linking === undefined ? null : (
+        <TaskLinkDialog
+          what={`session ${wid}`}
+          mode={linking}
+          ops={linkOps}
+          onClose={() => setLinking(undefined)}
+          onDone={(notice) => {
+            setLinking(undefined);
+            data.notify(notice.text, notice.ok);
+            data.refreshWorkers(project);
+          }}
+        />
       )}
-    />
+      <Conversation
+        kind="worker"
+        id={`${project}/${wid}`}
+        listed={data.workers.get(project)?.find((w) => w.wid === wid)}
+        ops={ops}
+        data={data}
+        fallback="Session"
+        whom="the agent"
+        extra={(view) => (
+          <span class="ws-faint" id="ws-worker-where">
+            {project}
+            {view?.task ? (
+              <>
+                {" · "}
+                <a href={taskHash(view.task, project)}>{view.task}</a>
+              </>
+            ) : null}
+            {view ? ` · ${view.branch}` : ""}
+            {view && !view.task ? (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  class="link"
+                  id="ws-worker-link-task"
+                  onClick={() => setLinking("link")}
+                >
+                  Link to task
+                </button>
+                {" · "}
+                <button
+                  type="button"
+                  class="link"
+                  id="ws-worker-create-task"
+                  onClick={() => setLinking("create")}
+                >
+                  Create task from this
+                </button>
+              </>
+            ) : null}
+          </span>
+        )}
+      />
+    </>
   );
 }

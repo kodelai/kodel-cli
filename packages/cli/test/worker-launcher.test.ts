@@ -500,6 +500,7 @@ describe("task_9pns the claude profile", () => {
         "resume",
         "migrate",
         "run cancel",
+        "run link",
         "pipeline changes apply",
         "pipeline changes discard",
         "pipeline changes restore",

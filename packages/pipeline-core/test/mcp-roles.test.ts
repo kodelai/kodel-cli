@@ -182,6 +182,7 @@ describe("5m9d the role tables", () => {
         "task_list",
         "task_schema",
         "task_create",
+        "task_link_run",
       ]),
     );
     expect(sorted(ROLE_TOOLS.manager)).toEqual(
@@ -274,7 +275,7 @@ describe("5m9d the role tables", () => {
   });
 
   test("5m9d_no_role_serves_the_union", () => {
-    const all = surface({ decisions: true, keys: true, tasks: FULL });
+    const all = surface({ decisions: true, keys: true, tasks: FULL, taskLink: "auto" });
     // The union of both roles, but for the cancel: a server with no role may work the run itself.
     expect(sorted(all.served)).toEqual(sorted(withoutCancel(KNOWN_TOOL_NAMES)));
     expect(sorted(all.served)).toEqual(
@@ -423,6 +424,7 @@ describe("5m9d the marks", () => {
         "manager_exec",
         "task_create",
         "task_update",
+        "task_link_run",
       ]),
     );
   });
@@ -448,7 +450,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(10);
+    expect(CONTRACT_VERSION).toBe(11);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))
@@ -789,6 +791,8 @@ describe("5m9d the texts", () => {
       },
     ];
     const ADDED = [/^9e\. To look after the runs for the person: manager_inbox lists /];
+    // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
+    const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];
     const cases: [string, string][] = [
       ["instructions-no-role.txt", surface({}).instructions],
       // A host that keeps no attachments has no rule 9d; the added rule keeps its number.
@@ -810,8 +814,9 @@ describe("5m9d the texts", () => {
     ];
     for (const [file, now] of cases) {
       const lines = now.split("\n");
-      const added = lines.filter((line) => ADDED.some((pattern) => pattern.test(line)));
-      expect(added, file).toHaveLength(ADDED.length);
+      const patterns = file.includes("tasks") ? [...ADDED, ...ADDED_WITH_TASKS] : ADDED;
+      const added = lines.filter((line) => patterns.some((pattern) => pattern.test(line)));
+      expect(added, file).toHaveLength(patterns.length);
       const kept = lines.filter((line) => !added.includes(line));
       const before = golden(file).split("\n");
       expect(kept.length, file).toBe(before.length);

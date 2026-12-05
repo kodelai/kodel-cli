@@ -534,6 +534,8 @@ export interface Me {
   canStopAgent: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
+  /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
+  canLinkTask?: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
   canChat: boolean;
   /** Sessions started by hand with no run: off in the demo, on Windows and where the server writes nothing. */
@@ -563,6 +565,19 @@ export type StartResultView =
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
   | { status: "refused"; code: string; reason: string };
+/** What a link of a run or a session to a task did (TS5: `kodel run link`, the page's "Link to task"). */
+export type RunLinkView =
+  | { status: "linked" | "already"; key: string; warning?: string }
+  | { status: "refused"; code: string; reason: string };
+/** What a link asks for: an existing task by its key, or a task made first from the draft the person edited. */
+export type TaskLinkInput =
+  | { key: string }
+  | { create: { title: string; body?: string; priority?: "high" | "normal" | "low" } };
+/** A task drafted from the history of a run or a session, for the person to edit before it is made. */
+export interface TaskDraftView {
+  title: string;
+  body: string;
+}
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };
