@@ -541,7 +541,9 @@ describe("onboard the projects of the node's machine", () => {
         settings: {
           tasks: {
             store: "home",
-            sources: [{ kind: "local", name: "local", options: {} }],
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
             default_create: "local",
           },
         },
@@ -553,7 +555,9 @@ describe("onboard the projects of the node's machine", () => {
         settings: {
           tasks: {
             store: "project",
-            sources: [{ kind: "local", name: "local", options: {} }],
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
             default_create: "local",
           },
           agents: { max_runs: 1, max_parallel: 8 },
@@ -585,7 +589,9 @@ describe("onboard the projects of the node's machine", () => {
       settings: {
         tasks: {
           store: "project",
-          sources: [{ kind: "local", name: "local", options: {} }],
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
           default_create: "local",
         },
         agents: { max_runs: 1, max_parallel: 8 },

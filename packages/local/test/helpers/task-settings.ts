@@ -9,7 +9,14 @@ export async function writeTaskSettings(
   root: string,
   tasks: {
     store?: "home" | "project";
-    sources?: { kind: string; name?: string; prefix?: string; options?: Record<string, unknown> }[];
+    sources?: {
+      kind: string;
+      name?: string;
+      prefix?: string;
+      options?: Record<string, unknown>;
+      create?: "off" | "person" | "agent";
+      transition?: "off" | "person" | "agent";
+    }[];
     default_create?: string;
   } = {},
   env: Record<string, string | undefined> = process.env,

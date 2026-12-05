@@ -215,7 +215,9 @@ describe("onboard the desktop's first steps against a real node", () => {
         {
           tasks: {
             store: "home",
-            sources: [{ kind: "local", name: "local", options: {} }],
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
             default_create: "local",
           },
           agents: { max_runs: 1, max_parallel: 8 },

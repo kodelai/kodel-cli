@@ -120,6 +120,7 @@ import {
   standingOf,
   summarizeRun,
   type TakeOutcome,
+  type TaskSourcePolicy,
   TELL_ATTACHMENTS,
   TELL_CHANGES_NOTE,
   unheldCheckFeature,
@@ -3363,13 +3364,22 @@ export class LocalRun {
           ? "The changes of the run are still being recorded: do not remove the run's worktree or branch yet. This note goes away by itself once they are written; there is nothing to poll for."
           : doneHint(this.host.options.root, where.path, where.branch);
       }
-      if (state.taskKey !== undefined && (await this.host.taskLink())?.mode === "ask") {
-        const served = this.host.options.servedTools;
-        const closes = served === undefined || served.includes("task_update");
-        const ask = closes
-          ? `The run was started for task ${state.taskKey} and the engine does not close it by itself (tasks.on_run.mode is ask): ask the person whether to close it, and if they agree call task_update with the done status from task_schema.`
-          : `The run was started for task ${state.taskKey} and the engine does not close it by itself (tasks.on_run.mode is ask): tell the person the task is still open; they close it (\`kodel task set\`, or through a manager).`;
-        step.tell_the_person = step.tell_the_person ? `${step.tell_the_person}\n\n${ask}` : ask;
+      const link = state.taskKey === undefined ? undefined : await this.host.taskLink();
+      if (state.taskKey !== undefined && link !== undefined) {
+        // The source's `transition` says who moves the status: the engine and the agent only with `agent`.
+        const transition =
+          link.manualSources?.length && link.transitionOf
+            ? await link.transitionOf(state.taskKey)
+            : "agent";
+        const ask = openTaskHint(
+          state.taskKey,
+          link.mode,
+          transition,
+          this.host.options.servedTools,
+        );
+        if (ask !== undefined) {
+          step.tell_the_person = step.tell_the_person ? `${step.tell_the_person}\n\n${ask}` : ask;
+        }
       }
     }
     if ("waiting" in step && step.waiting.reason === "gate") {
@@ -4838,4 +4848,27 @@ function builtinCheckRunners(host: LocalHost): Record<string, CheckRunner> {
         : { passed: false, reason: valid.message };
     },
   };
+}
+
+/**
+ * What the agent tells the person of the task of a completed run the engine did not close: `tasks.on_run.mode: ask`,
+ * or a source whose status only the person moves (`transition: person`) or nobody through kodel (`off`).
+ */
+export function openTaskHint(
+  key: string,
+  mode: string,
+  transition: TaskSourcePolicy,
+  served: readonly string[] | undefined,
+): string | undefined {
+  if (mode === "disabled") return undefined;
+  if (transition === "agent") {
+    if (mode !== "ask") return undefined;
+    const closes = served === undefined || served.includes("task_update");
+    return closes
+      ? `The run was started for task ${key} and the engine does not close it by itself (tasks.on_run.mode is ask): ask the person whether to close it, and if they agree call task_update with the done status from task_schema.`
+      : `The run was started for task ${key} and the engine does not close it by itself (tasks.on_run.mode is ask): tell the person the task is still open; they close it (\`kodel task set\`, or through a manager).`;
+  }
+  return transition === "person"
+    ? `The run was started for task ${key}, and its task source lets only the person move its status (transition: person): tell the person the task is still open; they close it (\`kodel task set\`, or in the tracker).`
+    : `The run was started for task ${key}, and its task source lets nobody move its status through kodel (transition: off): tell the person the task is still open in the tracker; they close it there.`;
 }
