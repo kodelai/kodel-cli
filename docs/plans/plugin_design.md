@@ -1,7 +1,8 @@
 # Kodel plugins: trackers, MCP tools and notifications
 
-Status: **design, for discussion**, revision 3. Nothing here is implemented. Proposed decision ids: T-47 (what a
-plugin is and how it runs), T-48 (who trusts a plugin, and what that holds against). The scheduler design proposes
+Status: revision 3; **stage 1 is implemented** (TASK-PC62: the tracker as a task source, installed from the window;
+`docs/plugins.md`), the later stages are design. Proposed decision ids: T-47 (what a plugin is and how it runs), T-48
+(who trusts a plugin, and what that holds against); the tests of stage 1 carry the task's key (`pc62_…`). The scheduler design proposes
 T-45 and T-46; renumber if the log moves on.
 
 Revision 3 (2026-12-05) brings the design in line with what landed after revision 2: the task settings are the
@@ -327,17 +328,19 @@ project of the node names that commit.
 
 ### The node's API
 
-New calls, under the rules of `docs/web.md` (a paired device or the local socket; every one in the audit):
+New calls, per project (a plugin's trust and its source entry are a project's), under the rules of `docs/web.md`
+(a paired device or the local socket; every one in the audit, a secret's value never):
 
 | Call | What it does |
 | --- | --- |
-| `GET /v1/plugins` | the plugins of the node: id, source, commit, surfaces, which projects use them, trusted or not, last failure |
-| `POST /v1/plugins` | add from a git url and ref, or a folder on the node: fetch, read the manifest, answer it (step 1) |
-| `POST /v1/plugins/{id}/update` | fetch another commit of the same url and answer its manifest and the diff of the code |
-| `DELETE /v1/plugins/{id}` | remove a plugin no project uses |
-| `PUT /v1/plugins/{id}/secrets/{name}` | set or clear one secret (a name the manifest declares); answers `set` only |
-| `POST /v1/projects/{id}/settings` | the existing call, now with `tasks.sources` entries of plugins |
-| `POST /v1/plugins/{id}/trust` | records trust of the exact hashes the window showed (sent back with the call, so a change in between is refused); a local call, or a paired device on a node that allows it, else `PLUGIN_TRUST_NOT_ALLOWED` with the command |
+| `GET /v1/projects/{id}/plugins` | its plugin sources: id, from, state (trusted, changed, untrusted, broken), the trust summary, which secrets are set, the options and their schema; and whether this node lets devices trust |
+| `POST /v1/projects/{id}/plugins` | add from a git url and ref (and a folder inside it), or a folder on the node: fetch, read the manifest, write the source entry (step 1) |
+| `POST /v1/projects/{id}/plugins/{plugin}/update` | fetch another commit of the same url (the latest of a ref) |
+| `POST /v1/projects/{id}/plugins/{plugin}/options` | set its options, checked against the manifest's schema |
+| `POST /v1/projects/{id}/plugins/{plugin}/secrets` | set or clear one secret (a name the manifest declares); answers which are set |
+| `POST /v1/projects/{id}/plugins/{plugin}/trust` | records trust of the exact hashes the window showed (sent back with the call, so a change in between is refused); a local call, or a paired device on a node that allows it, else `PLUGIN_TRUST_NOT_ALLOWED` with the command |
+| `POST /v1/projects/{id}/plugins/{plugin}/untrust` | removes the trust record |
+| `DELETE /v1/projects/{id}/plugins/{plugin}` | removes the source, its trust and its secrets |
 
 - Fetching code onto the node, setting options and setting secrets run no plugin code: what reaches the node over
   the network is data until trust. So the calls are open to paired devices, unlike the eight calls of a project's
