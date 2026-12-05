@@ -202,7 +202,7 @@ async function until(what: string, done: () => boolean): Promise<void> {
 }
 
 /** This project in the registry of the state base, with its serve switch on. */
-const register = () => addProject(stateDir, { root: dir, id: "one", serve: true });
+const register = () => addProject(stateDir, { root: dir, id: "one" });
 
 /**
  * `runNode` as `kodel daemon run` calls it, with a web server that binds no port (the sandbox of the
@@ -349,8 +349,8 @@ describe("t44 kodel serve refuses what a restart does not fix", () => {
           uuid: expect.any(String),
           path: dir,
           state: "idle",
-          serve: true,
           reason: "no agents run on Windows",
+          autostart: { on: false, setting: true, why: "no agents run on Windows" },
         }),
       ]);
       expect(built).toEqual(["one"]);
@@ -507,15 +507,15 @@ describe("t44 kodel serve stops cleanly", () => {
     const opened: string[] = [];
     const controller = new AbortController();
     const node = startNode({ signal: controller.signal, open: realRuntime(opened) });
-    await until("the project is idle", () => node.projects()[0]?.state === "idle");
+    // Every registered project has its cycle: the node's autostart is on by default (TASK-ZDXQ).
+    await until("the project is active", () => node.projects()[0]?.state === "active");
     expect(existsSync(nodeFile())).toBe(true);
     expect(existsSync(recordFile())).toBe(true);
-    expect(node.projects()[0]?.reason).toBe("serve.enabled is not true in the config");
     // The config outside the serve block changes: the project is built again, and the node goes on.
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}`);
     await until("the project is built again", () => opened.length === 2);
     expect(node.out()).toContain("one: the config changed; the project is built again");
-    await until("the project is idle again", () => node.projects()[0]?.state === "idle");
+    await until("the project is active again", () => node.projects()[0]?.state === "active");
     controller.abort();
     expect(await node.exit).toBe(0);
     expect(node.out()).toContain(`state base: ${stateDir}`);
@@ -657,13 +657,13 @@ describe("t44 kodel serve --status", () => {
       },
     });
     expect(off).toContain(
-      "serve: off (kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off))",
+      "serve: off (kodel daemon does not serve this project (no node runs, or the project is not registered))",
     );
   }, 30_000);
 });
 
-describe("t44 kodel serve --status when serve is off", () => {
-  test("t44_serve_status_disabled_says_what_it_would_do", async () => {
+describe("t44 kodel serve --status with serve.enabled, which is no longer read", () => {
+  test("t44_zdxq_serve_status_says_serve_enabled_is_not_read", async () => {
     writeFileSync(
       join(storeRoot(), "config.yaml"),
       `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  start:\n    - pipeline: one\n    - pipeline: one\n      match:\n        priority: [high]\n        approval: any\n`,
@@ -681,9 +681,10 @@ describe("t44 kodel serve --status when serve is off", () => {
         out += t;
       },
     });
-    expect(out).toContain("config:      serve.enabled is not true; a daemon would be idle");
-    expect(out).toContain(`if enabled:  start of ${key}`);
-    expect(out).not.toContain("waits:");
+    expect(out).toContain(
+      "config:      serve.enabled in .kodel/config.yaml is no longer read: the node starts tasks by its own autostart setting",
+    );
+    expect(out).toContain(`start queue: 1. ${key}`);
     expect(out).toContain(
       "rule 1:      pipeline one, approval required\nrule 2:      pipeline one, priority high, approval any\n",
     );
@@ -820,7 +821,7 @@ describe("t46 kodel serve --status shows the queues", () => {
       `blocked:     ${other} conflicts with ${normal} (run ${going.run.runId})\n`,
     );
     // The same as the plan says, and never a title.
-    expect(out).toContain(`if enabled:  start of ${low}\n`);
+    expect(out).toContain(`start queue: 1. ${low}: priority high`);
     expect(out).not.toContain(secret);
     expect(out).not.toContain("ghp_");
     expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);

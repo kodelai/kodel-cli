@@ -90,7 +90,7 @@ const LIMIT = /^ {2}(max_workers|max_runs): (\d+)$/;
  * block's defaults were.
  */
 function configText(setup: Setup): string {
-  const serve = setup.serve ?? ["serve:", "  enabled: true", "  start:", "    - pipeline: gated"];
+  const serve = setup.serve ?? ["serve:", "  start:", "    - pipeline: gated"];
   return `${[...serve.filter((line) => !LIMIT.test(line)), ...(setup.config ?? [])].join("\n")}\n`;
 }
 
@@ -289,7 +289,7 @@ describe("kodel serve on the local host (T-44)", () => {
     await project();
     const w = await world();
     const key = await w.make("Task A");
-    expect(await w.daemon.cycle()).toEqual({ kind: "active" });
+    expect(await w.daemon.cycle()).toEqual({ kind: "active", queue: { tasks: [key] } });
     const runId = await w.runOf(key);
     expect(starts(w.launcher)).toHaveLength(1);
     expect(await atGate(w, runId)).toBe(true);
@@ -1110,27 +1110,57 @@ describe("kodel serve on the local host (T-44)", () => {
     );
   });
 
-  test("t44_idle_until_enabled", async () => {
+  test("t44_zdxq_the_node_s_hold_starts_nothing_and_says_why", async () => {
+    // `serve.enabled: false` is no longer read: the node's setting and its pauses decide (TASK-ZDXQ).
     await project({ serve: ["serve:", "  enabled: false", "  start:", "    - pipeline: gated"] });
     const w = await world();
-    await w.make("Task A");
+    const key = await w.make("Task A");
+    const hold = "the project's queue is paused by laptop";
+    expect(await w.daemon.cycle(undefined, { hold })).toEqual({
+      kind: "active",
+      queue: { tasks: [key], why: hold },
+    });
+    tick();
+    await w.daemon.cycle(undefined, { hold });
+    expect(starts(w.launcher)).toHaveLength(0);
+    expect(w.lines.filter((l) => l.includes(`no task is started: ${hold}`))).toHaveLength(1);
+    // A block that does not load: idle, said once.
+    await writeConfig({ serve: ["serve:", "  stalled_after_s: -1"] });
+    tick();
     expect((await w.daemon.cycle()).kind).toBe("idle");
     tick();
     await w.daemon.cycle();
     expect(w.lines.filter((l) => l.startsWith("idle:"))).toHaveLength(1);
-    // A block that does not load: idle, said once more.
-    await writeConfig({ serve: ["serve:", "  enabled: true", "  stalled_after_s: -1"] });
-    tick();
-    expect((await w.daemon.cycle()).kind).toBe("idle");
-    tick();
-    await w.daemon.cycle();
-    expect(w.lines.filter((l) => l.startsWith("idle:"))).toHaveLength(2);
     expect(starts(w.launcher)).toHaveLength(0);
-    // Fixed: active, without a restart.
+    // Fixed and resumed: active, without a restart.
     await writeConfig({});
     tick();
     expect((await w.daemon.cycle()).kind).toBe("active");
     expect(starts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_zdxq_no_rule_starts_with_the_one_pipeline_and_names_why_with_several", async () => {
+    // No `serve` block at all: the project's one pipeline starts its ready tasks.
+    await project({ serve: [] });
+    const w = await world();
+    const key = await w.make("Task A");
+    expect(await w.daemon.cycle()).toMatchObject({ kind: "active", queue: { tasks: [key] } });
+    expect(starts(w.launcher)).toHaveLength(1);
+  });
+
+  test("t44_zdxq_several_pipelines_and_no_rule_start_nothing_and_say_so", async () => {
+    await project({ serve: [] });
+    await writeFile(join(storeRoot(), "pipelines", "other.yaml"), GATED.replace(/gated/g, "other"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "a second pipeline");
+    const w = await world();
+    await w.make("Task A");
+    const result = await w.daemon.cycle();
+    expect(result.kind).toBe("active");
+    expect(result.kind === "active" ? result.queue?.why : undefined).toContain(
+      "2 pipelines and no serve.start rule",
+    );
+    expect(starts(w.launcher)).toHaveLength(0);
   });
 
   test("t44_changed_config_or_build_ends_the_daemon", async () => {

@@ -63,7 +63,8 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "daemon stop*",
   "project add*",
   "project rm*",
-  "project serve*",
+  "project pause*",
+  "project resume*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),

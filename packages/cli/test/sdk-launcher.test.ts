@@ -535,7 +535,6 @@ const gateDecided = [
 const serveInput = (runs: ServeRunView[]): ServeInput => ({
   now: NOW,
   rules: {
-    enabled: true,
     max_workers: 1,
     max_runs: 2,
     stalled_after_s: 1800,
