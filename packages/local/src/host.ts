@@ -174,6 +174,7 @@ import { ensureProjectIdentity, newUuid } from "./project-identity";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
+import { withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
@@ -410,8 +411,9 @@ export function engineEnv(
   base: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
+  const drop = withheldIn(step.workdir);
   for (const [key, value] of Object.entries(base)) {
-    if (!key.startsWith("KODEL_")) env[key] = value;
+    if (!key.startsWith("KODEL_") && !drop.has(key)) env[key] = value;
   }
   env.KODEL_ENGINE = "1";
   env.KODEL_RUN_ID = step.runId;

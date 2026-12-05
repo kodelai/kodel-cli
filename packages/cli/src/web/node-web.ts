@@ -28,6 +28,7 @@ import {
 } from "./command";
 import { DeviceStore } from "./devices";
 import { type Assets, createHandler, sameSite, type WebApi } from "./handler";
+import type { NodePlugins } from "./plugins";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
 
@@ -132,6 +133,8 @@ export interface NodeWebOptions {
    * to a call from this machine only. Absent for `--demo`: those routes are then not found.
    */
   admin?: NodeAdmin;
+  /** The plugins of the projects (TASK-PC62). Absent for `--demo`: those routes are then not found. */
+  plugins?: NodePlugins;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
 }
@@ -251,6 +254,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     secureCookie: publicUrl?.protocol === "https:",
     audit,
     ...(options.admin === undefined ? {} : { admin: options.admin }),
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     remoteUrl: options.url !== undefined,
   });

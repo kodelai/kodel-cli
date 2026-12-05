@@ -55,7 +55,7 @@ import type {
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
 import { LOOPBACK } from "./address";
-import type { AdminFailure, NodeAdmin } from "./admin";
+import type { AdminFailure, AdminResult, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -68,10 +68,12 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
+import type { AddPluginBody, NodePlugins } from "./plugins";
 import {
   isMcpRoute,
   LOCAL_ONLY_ROUTES,
   matchRoute,
+  PLUGIN_ROUTES,
   type RouteKey,
   routeKey,
   SCOPE,
@@ -210,6 +212,8 @@ export interface HandlerOptions {
   clock?: () => number;
   /** The person's commands about the projects of this machine; absent (the demo) those routes are not found. */
   admin?: NodeAdmin;
+  /** The plugins of the projects (TASK-PC62); without it the plugin routes answer 404. */
+  plugins?: NodePlugins;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
@@ -353,6 +357,45 @@ const addBody = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
   .strict();
 const serveBody = z.object({ on: z.boolean() }).strict();
+const policy = z.enum(["off", "person", "agent"]);
+const addPluginBody = z
+  .object({
+    git: z
+      .object({
+        url: z.string().min(1).max(2_000),
+        ref: z.string().min(1).max(200).optional(),
+        path: z.string().min(1).max(500).optional(),
+      })
+      .strict()
+      .optional(),
+    folder: z.string().min(1).max(2_000).optional(),
+    prefix: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/),
+    name: z
+      .string()
+      .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+      .optional(),
+    options: z.record(z.unknown()).optional(),
+    create: policy.optional(),
+    transition: policy.optional(),
+    pass_env: z
+      .array(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/))
+      .max(20)
+      .optional(),
+  })
+  .strict();
+const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
+const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
+const secretBody = z
+  .object({
+    name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
+    value: z.string().min(1).max(16_384).nullable(),
+  })
+  .strict();
+const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
+const trustBody = z
+  .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
+  .strict();
+const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({ tasks: z.record(z.unknown()).optional() })
@@ -1685,6 +1728,95 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /**
+   * The plugins of a project (TASK-PC62). Every step but trust changes data only; trust is checked by the port
+   * against the node's switch, with whether the call came from this machine. A secret's value is never echoed
+   * and never in the audit.
+   */
+  const pluginRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const plugins = options.plugins;
+    if (!plugins) return fail(404, "not_found", "This node does not manage plugins.");
+    const id = params.id ?? "";
+    const plugin = params.plugin ?? "";
+    if (!PROJECT_ID_PATTERN.test(id)) return fail(404, "unknown_project", NO_PROJECT);
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "plugin_not_found", "No such plugin.");
+    }
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(`${who} was refused: ${r.code} (plugin ${plugin || "?"} of ${auditId(id)})`);
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, id);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/projects/{id}/plugins":
+        return answer(await plugins.list(id));
+      case "POST /v1/projects/{id}/plugins": {
+        const body = parseStrict(addPluginBody, request.body);
+        if (!body || (body.git === undefined) === (body.folder === undefined)) return bad();
+        const r = await plugins.add(id, body as AddPluginBody);
+        return answer(
+          r,
+          r.ok
+            ? `added plugin ${r.plugin.id} (${r.plugin.from}) as a task source; not trusted`
+            : undefined,
+        );
+      }
+      case "DELETE /v1/projects/{id}/plugins/{plugin}":
+        return answer(await plugins.remove(id, plugin), `removed plugin ${plugin}`);
+      case "POST /v1/projects/{id}/plugins/{plugin}/update": {
+        const body = parseStrict(updatePluginBody, request.body ?? "{}");
+        if (!body) return bad();
+        const r = await plugins.update(id, plugin, body.ref);
+        return answer(r, r.ok ? `updated plugin ${plugin} to ${r.plugin.from}` : undefined);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/options": {
+        const body = parseStrict(optionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.options(id, plugin, body.options),
+          `changed the options of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/secrets": {
+        const body = parseStrict(secretBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.secret(id, plugin, body.name, body.value),
+          `${body.value === null ? "cleared" : "set"} the secret ${body.name} of plugin ${plugin}`,
+        );
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/trust": {
+        const body = parseStrict(trustBody, request.body);
+        if (!body) return bad();
+        const r = await plugins.trust(id, plugin, body.hashes, {
+          local: isLocalCall(request),
+          device: isLocal(device) ? "local" : device.id,
+        });
+        return answer(r, `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})`);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
+        return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   const handle = async (request: WebRequest): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
@@ -1714,6 +1846,7 @@ export function createHandler(options: HandlerOptions): Handler {
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;
       if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
+      if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);

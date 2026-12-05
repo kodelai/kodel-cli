@@ -530,7 +530,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       ...(spec.command !== undefined ? { command: spec.command } : {}),
       ...(spec.argv !== undefined ? { argv: spec.argv } : {}),
       cwd: spec.cwd,
-      env: sessionEnv(spec.env, spec.inheritEnv ?? true, this.opts.baseEnv),
+      env: sessionEnv(spec.env, spec.inheritEnv ?? true, this.opts.baseEnv, spec.cwd),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.input ? { input: true } : {}),
       ...(spec.mode === "pty" || spec.mode === "sdk"

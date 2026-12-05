@@ -22,6 +22,7 @@ export * from "./manager-watch";
 export * from "./node";
 export * from "./node-socket";
 export * from "./pipeline-host";
+export * from "./plugins";
 export * from "./process-group";
 export * from "./process-table";
 export * from "./project-archive";

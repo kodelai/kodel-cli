@@ -72,10 +72,19 @@ export interface ExecutorSettings {
   max_agents: number;
 }
 
+const pluginsSchema = z.object({ trust_from_devices: z.boolean().optional() }).strict();
+
+/** What the person set for the plugins of the node (TASK-PC62). */
+export interface NodePluginSettings {
+  /** Whether a paired device may confirm trust of a plugin from the window; off unless `true`. */
+  trust_from_devices: boolean;
+}
+
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
     executor: executorSchema.optional(),
+    plugins: pluginsSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
     manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
@@ -101,6 +110,8 @@ export interface Registry {
   projects: RegistryEntry[];
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
   executor?: ExecutorSettings;
+  /** The `plugins:` block; absent: trust from a terminal or the node's own machine only. */
+  plugins?: NodePluginSettings;
   /** The `manager:` block, when it is there and right. */
   manager?: ManagerConfig;
   /** Why the block is not used (the text names the key); the projects work all the same. */
@@ -208,6 +219,9 @@ export function parseRegistry(raw: unknown): Registry {
     ...(parsed.data.executor?.max_agents === undefined
       ? {}
       : { executor: { max_agents: parsed.data.executor.max_agents } }),
+    ...(parsed.data.plugins?.trust_from_devices === true
+      ? { plugins: { trust_from_devices: true } }
+      : {}),
   };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
@@ -237,15 +251,18 @@ export function defaultProjectId(folderName: string): string | undefined {
 export function registryText(registry: Registry): string {
   const executor =
     registry.executor === undefined ? undefined : { max_agents: registry.executor.max_agents };
+  const plugins = registry.plugins?.trust_from_devices ? { trust_from_devices: true } : undefined;
   const checked = parseRegistry({
     version: registry.version,
     ...(executor === undefined ? {} : { executor }),
+    ...(plugins === undefined ? {} : { plugins }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: registry.projects.map((entry) => ({ ...entry })),
   });
   return stringify({
     version: checked.version,
     ...(executor === undefined ? {} : { executor }),
+    ...(plugins === undefined ? {} : { plugins }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
     projects: checked.projects.map((entry) =>
       entry.serve

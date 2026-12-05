@@ -964,6 +964,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
         const kinds = createTaskRegistry(taskStoreRoot(home, next));
         for (const source of next.tasks.sources) {
+          // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
+          if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
           try {
             await kinds.create(source.kind, {
               options: source.options,

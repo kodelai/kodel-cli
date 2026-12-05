@@ -41,12 +41,14 @@ tasks:
   sources:               # the sources of the tasks; the local one is always there
     - kind: local
       prefix: KDL        # 2-10 capital letters or digits; default TASK
-    - kind: plugin:tracker   # another tracker beside it (an adapter this host knows)
+    - kind: plugin:tracker   # another tracker beside it: a plugin (docs/plugins.md) or an adapter this host knows
       name: tracker      # how it is named; its kind without plugin: by default
       prefix: MDA        # the part of its keys before the dash; required for every source but local
       options: { ... }   # its adapter's block, checked by that adapter
       create: person     # who may create tasks here: off | person | agent; agent for local, person otherwise
       transition: off    # who may move their status: off | person | agent; the same defaults
+      from: git:<url>#<commit>   # a plugin's code: a git commit or a folder on the node (docs/plugins.md)
+      pass_env: []       # a plugin's variables the project's agents may see too; none by default
   default_create: local  # where task_create and kodel task add put a task that names no source; default local
 ```
 
@@ -74,7 +76,7 @@ tasks:
 
 ## Several task sources
 
-The local tracker is always a source; another tracker (an adapter this host knows; a plugin, later) is added
+The local tracker is always a source; another tracker (a plugin, `docs/plugins.md`, or an adapter this host knows) is added
 beside it as one more entry of `tasks.sources`, not in its place.
 
 - **A key says whose it is.** Every source has a prefix, the part of its keys before the dash (`KDL-7K3Q` is the
@@ -615,7 +617,8 @@ exclusive create.
 The interface is in `packages/pipeline-core/src/tasks.ts`: `TaskAdapter` with `resolveKey`, `schema`,
 `create`, `get`, `list`, `update` and an optional `verify`, a `contract` number (`1`), and `capabilities`
 (`subtasks`, `runs`, `comment`, `fields`, `priority`, `types`). A host registers a factory by `kind` in a
-`TaskAdapterRegistry`; there is no plugin loader yet, only the interface.
+`TaskAdapterRegistry`; a tracker outside Kodel is a plugin that implements the same interface in its own process
+(`docs/plugins.md`).
 
 What an adapter must keep to:
 

@@ -18,6 +18,7 @@ import {
 import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
 import { runCli } from "../src/cli";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
+import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
@@ -45,6 +46,13 @@ const ARGS: Record<string, string[]> = {
   "project add": ["project", "add", "--serve"],
   "project rm": ["project", "rm", "none"],
   "project serve": ["project", "serve", "on", "none"],
+  "plugin add": ["plugin", "add", "/nowhere", "--prefix", "ACM"],
+  "plugin update": ["plugin", "update", "none"],
+  "plugin rm": ["plugin", "rm", "none"],
+  "plugin secret": ["plugin", "secret", "set", "none", "TOKEN"],
+  "plugin trust": ["plugin", "trust", "none"],
+  "plugin untrust": ["plugin", "untrust", "none"],
+  "plugin trust-from-devices": ["plugin", "trust-from-devices", "on"],
   "agent stop": ["agent", "stop", SESSION],
   "agent rm": ["agent", "rm", SESSION],
   // A name that is not valid: outside a session the command stops there, before it starts anything.
@@ -120,7 +128,11 @@ describe("t47 a person's commands inside an agent session", () => {
     // The registry is what the CLI guards: one call of the guard per command, and the screen (`tui`).
     const source = (file: string) => readFileSync(join(import.meta.dir, "../src", file), "utf8");
     expect(source("cli.ts").match(/^\s+requireHuman\(\);$/gm)?.length).toBe(
-      HUMAN_ONLY_COMMANDS.length - AGENT_HUMAN_COMMANDS.length + 1,
+      HUMAN_ONLY_COMMANDS.length - AGENT_HUMAN_COMMANDS.length - PLUGIN_HUMAN_COMMANDS.length + 1,
+    );
+    // One call per command of `kodel plugin`, and two for `secret` (set and clear).
+    expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      PLUGIN_HUMAN_COMMANDS.length + 1,
     );
     expect(source("agent-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,
