@@ -52,6 +52,8 @@ export interface FakeSession {
   /** What a waiting run waits for: `approve` a gate, `paused` a pause. */
   need?: "approve" | "paused" | "hand_edit" | "pipeline_edit";
   step: string;
+  /** Why a failed run failed. */
+  reason?: string;
   since: number;
   steps: never[];
   log: string[];

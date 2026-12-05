@@ -218,13 +218,29 @@ export function installCliCommand(replace = false): Promise<CliCommandStatus> {
 export const NOTIFY_TITLE_MAX = 120;
 export const NOTIFY_BODY_MAX = 1000;
 
+/** What a notification is about: a run of a node (`LOCAL_NODE`, or the id of a remote node of `nodesList`). */
+export interface NoteTarget {
+  node: string;
+  run: string;
+}
+
 /**
- * A system notification. Rejects with `NOTIFY_INVALID` for an empty or too long title, a too long body, or a
- * control character (a line break is allowed in the body). Resolves once the system was handed it: whether it is
- * shown is the system's (a person may have turned notifications off).
+ * A system notification. Rejects with `NOTIFY_INVALID` for an empty or too long title, a too long body, a control
+ * character (a line break is allowed in the body), or a target whose node or run is empty, longer than 256
+ * characters or has a control character. Resolves once the system was handed it: whether it is shown is the
+ * system's (a person may have turned notifications off). A click on it brings the window back and, with a
+ * `target`, hands that to the channel of `notifyListen`.
  */
-export function notify(title: string, body: string): Promise<void> {
-  return call<void>("notify", { title, body });
+export function notify(title: string, body: string, target?: NoteTarget): Promise<void> {
+  return call<void>("notify", { title, body, ...(target === undefined ? {} : { target }) });
+}
+
+/**
+ * The channel the runs of clicked notifications come on (`src-tauri/src/commands/notify.rs`); the page that called
+ * it last is told. A run clicked while no page listened (one that was loading) comes as soon as one does.
+ */
+export function notifyListen(channel: Channel<NoteTarget>): Promise<void> {
+  return call<void>("notify_listen", { channel });
 }
 
 /**

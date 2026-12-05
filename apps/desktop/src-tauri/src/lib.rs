@@ -116,6 +116,8 @@ pub fn run() {
         if let Err(e) = tray::create(app.handle()) {
             eprintln!("kodel-desktop: no tray icon: {e}");
         }
+        // Before the first notification: one shown earlier would report no click.
+        commands::notify::listen_clicks(app.handle());
         // The remote nodes the person paired; a smoke check reads none (it runs with the builder's data folder).
         if !smoke {
             open_remotes(app.handle());

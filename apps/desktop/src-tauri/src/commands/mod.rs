@@ -33,6 +33,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         cli_command::cli_command_status,
         cli_command::install_cli_command,
         notify::notify,
+        notify::notify_listen,
         pick_folder::pick_folder,
         tray_set_waiting::tray_set_waiting,
     ]

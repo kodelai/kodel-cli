@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kodel_desktop::commands::notify::Notifications;
+use kodel_desktop::commands::notify::{Notifications, Target, Told};
 use kodel_desktop::kodel::Kodel;
 use kodel_desktop::tray::Waiting;
 use serde_json::{Value, json};
@@ -154,10 +154,108 @@ fn notify_hands_the_title_and_body_on() {
         ),
         Ok(Value::Null)
     );
+    let taken = app.state::<Notifications>().taken();
+    assert_eq!(taken.len(), 1);
     assert_eq!(
-        app.state::<Notifications>().taken(),
-        vec![("Gate: review".to_owned(), "Run r1 waits for you".to_owned())]
+        (
+            taken[0].title.as_str(),
+            taken[0].body.as_str(),
+            &taken[0].target
+        ),
+        ("Gate: review", "Run r1 waits for you", &None)
     );
+}
+
+fn target(node: &str, run: &str) -> Target {
+    Target {
+        node: node.into(),
+        run: run.into(),
+    }
+}
+
+#[test]
+fn notify_keeps_the_run_a_notification_is_about() {
+    let app = quiet_app();
+    let args = json!({
+        "title": "Failed: ship it",
+        "body": "etude · build",
+        "target": { "node": "n-remote", "run": "r-7" },
+    });
+    assert_eq!(invoke_with(&app, "main", "notify", args), Ok(Value::Null));
+    let taken: Vec<Told> = app.state::<Notifications>().taken();
+    assert_eq!(taken[0].target, Some(target("n-remote", "r-7")));
+    assert_eq!(
+        app.state::<Notifications>().target(taken[0].id),
+        Some(target("n-remote", "r-7"))
+    );
+}
+
+#[test]
+fn notify_refuses_a_target_that_is_not_a_node_and_a_run() {
+    let app = quiet_app();
+    for t in [
+        json!({ "node": "", "run": "r" }),
+        json!({ "node": "local", "run": "r\u{1b}" }),
+        json!({ "node": "local", "run": "r".repeat(257) }),
+    ] {
+        let args = json!({ "title": "t", "body": "", "target": t });
+        assert_eq!(
+            code(invoke_with(&app, "main", "notify", args)),
+            "NOTIFY_INVALID"
+        );
+    }
+    let args = json!({ "title": "t", "body": "", "target": { "run": "r" } });
+    assert!(invoke_with(&app, "main", "notify", args).is_err());
+    assert!(app.state::<Notifications>().taken().is_empty());
+}
+
+/// A channel of the window's that keeps the runs it is handed.
+fn opened_channel() -> (
+    tauri::ipc::Channel<Target>,
+    std::sync::Arc<std::sync::Mutex<Vec<Target>>>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = std::sync::Arc::clone(&seen);
+    let channel = tauri::ipc::Channel::new(move |body| {
+        keep.lock()
+            .unwrap()
+            .push(body.deserialize::<Target>().expect("a target"));
+        Ok(())
+    });
+    (channel, seen)
+}
+
+#[test]
+fn a_click_on_a_notification_hands_its_run_to_the_window() {
+    let app = quiet_app();
+    let args = json!({ "title": "Gate", "body": "", "target": { "node": "local", "run": "r-1" } });
+    invoke_with(&app, "main", "notify", args).expect("sent");
+    let plain = json!({ "title": "No run", "body": "" });
+    invoke_with(&app, "main", "notify", plain).expect("sent");
+    let taken = app.state::<Notifications>().taken();
+    let (channel, seen) = opened_channel();
+    app.state::<Notifications>().listen(channel);
+    kodel_desktop::commands::notify::clicked(app.handle(), Some(taken[0].id));
+    // A notification that named no run, or one the system did not say, only brings the window back.
+    kodel_desktop::commands::notify::clicked(app.handle(), Some(taken[1].id));
+    kodel_desktop::commands::notify::clicked(app.handle(), None);
+    assert_eq!(*seen.lock().unwrap(), vec![target("local", "r-1")]);
+}
+
+#[test]
+fn a_click_before_the_window_listens_is_handed_on_once_it_does() {
+    let app = quiet_app();
+    let args = json!({ "title": "Gate", "body": "", "target": { "node": "local", "run": "r-2" } });
+    invoke_with(&app, "main", "notify", args).expect("sent");
+    let id = app.state::<Notifications>().taken()[0].id;
+    kodel_desktop::commands::notify::clicked(app.handle(), Some(id));
+    let (channel, seen) = opened_channel();
+    app.state::<Notifications>().listen(channel);
+    assert_eq!(*seen.lock().unwrap(), vec![target("local", "r-2")]);
+    // Handed once: a page that listens again later is not sent it a second time.
+    let (again, seen_again) = opened_channel();
+    app.state::<Notifications>().listen(again);
+    assert!(seen_again.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -217,6 +315,7 @@ fn a_window_without_a_capability_cannot_notify_or_set_the_tray() {
     for (cmd, args) in [
         ("notify", json!({ "title": "t", "body": "b" })),
         ("tray_set_waiting", json!({ "count": 1 })),
+        ("notify_listen", json!({ "channel": "__CHANNEL__:9" })),
     ] {
         let err = invoke_with(&app, "other", cmd, args).expect_err("refused");
         assert!(
