@@ -4,4 +4,5 @@ export * from "./git-source";
 export * from "./process";
 export * from "./secrets";
 export * from "./store";
+export * from "./tracker";
 export * from "./tree";
