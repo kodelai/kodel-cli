@@ -33,11 +33,11 @@ export function parseFrom(value: string): PluginFrom {
     const bad = () =>
       new KodelError(
         "CONFIG_INVALID",
-        `a git source is git:<url>[//<folder>]#<commit> with a full or short commit hash: ${value}`,
+        `a git source is git:<url>[//<folder>]#<commit> with the full commit hash: ${value}`,
       );
     const hashAt = value.lastIndexOf("#");
     const commit = hashAt < 0 ? "" : value.slice(hashAt + 1);
-    if (!/^[0-9a-f]{7,64}$/.test(commit)) throw bad();
+    if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw bad();
     let url = value.slice("git:".length, hashAt);
     // The folder inside the repository follows a `//` after the url's own `scheme://`.
     const schemeEnd = url.indexOf("://");

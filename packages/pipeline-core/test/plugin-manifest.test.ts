@@ -151,23 +151,37 @@ describe("options schema subset", () => {
 
 describe("plugin sources", () => {
   test("pc62_git_source_pins_commit", () => {
-    expect(parseFrom("git:https://git.example.com/t/p.git#4f2c9e1")).toEqual({
+    expect(
+      parseFrom("git:https://git.example.com/t/p.git#4f2c9e1000000000000000000000000000000000"),
+    ).toEqual({
       kind: "git",
       url: "https://git.example.com/t/p.git",
-      commit: "4f2c9e1",
+      commit: "4f2c9e1000000000000000000000000000000000",
     });
-    expect(parseFrom("git:git@git.example.com:t/p.git//plugins/tracker#4f2c9e1aa")).toMatchObject({
+    expect(
+      parseFrom(
+        "git:git@git.example.com:t/p.git//plugins/tracker#4f2c9e1aa0000000000000000000000000000000",
+      ),
+    ).toMatchObject({
       subdir: "plugins/tracker",
     });
     expect(codeOf(() => parseFrom("git:https://git.example.com/t/p.git#main"))).toBe(
       "CONFIG_INVALID",
     );
-    expect(codeOf(() => parseFrom("git:https://me:tok@git.example.com/p.git#4f2c9e1"))).toBe(
-      "CONFIG_INVALID",
-    );
-    expect(codeOf(() => parseFrom("git:https://git.example.com/p.git//../x#4f2c9e1"))).toBe(
-      "CONFIG_INVALID",
-    );
+    expect(
+      codeOf(() =>
+        parseFrom(
+          "git:https://me:tok@git.example.com/p.git#4f2c9e1000000000000000000000000000000000",
+        ),
+      ),
+    ).toBe("CONFIG_INVALID");
+    expect(
+      codeOf(() =>
+        parseFrom(
+          "git:https://git.example.com/p.git//../x#4f2c9e1000000000000000000000000000000000",
+        ),
+      ),
+    ).toBe("CONFIG_INVALID");
     expect(codeOf(() => parseFrom("relative/folder"))).toBe("CONFIG_INVALID");
     expect(parseFrom("~/.kodel/plugins/local/x")).toEqual({
       kind: "folder",
