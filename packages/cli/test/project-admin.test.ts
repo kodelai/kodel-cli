@@ -814,7 +814,9 @@ describe("settings", () => {
       settings: {
         tasks: {
           store: "home",
-          sources: [{ kind: "local", name: "local", options: {} }],
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
           default_create: "local",
         },
       },
@@ -855,7 +857,16 @@ describe("settings", () => {
       settings: {
         tasks: {
           store: "project",
-          sources: [{ kind: "local", name: "local", prefix: "APP", options: {} }],
+          sources: [
+            {
+              kind: "local",
+              name: "local",
+              prefix: "APP",
+              options: {},
+              create: "agent",
+              transition: "agent",
+            },
+          ],
           default_create: "local",
         },
       },

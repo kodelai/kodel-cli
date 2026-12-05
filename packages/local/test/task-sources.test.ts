@@ -72,15 +72,24 @@ describe("task_8hwk_settings_have_task_sources", () => {
   test("task_8hwk_the_local_source_is_always_there_and_the_default_for_create", () => {
     expect(parse(undefined).tasks).toEqual({
       store: "home",
-      sources: [{ kind: "local", name: "local", options: {} }],
+      sources: [
+        { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+      ],
       default_create: "local",
     });
     const given = parse({
       sources: [{ kind: "plugin:tracker", prefix: "MDA", options: { a: 1 } }],
     });
     expect(given.tasks.sources).toEqual([
-      { kind: "local", name: "local", options: {} },
-      { kind: "plugin:tracker", name: "tracker", prefix: "MDA", options: { a: 1 } },
+      { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+      {
+        kind: "plugin:tracker",
+        name: "tracker",
+        prefix: "MDA",
+        options: { a: 1 },
+        create: "person",
+        transition: "person",
+      },
     ]);
     // Written back explicitly, and read back the same.
     const text = projectSettingsText(given);

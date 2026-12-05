@@ -3766,7 +3766,13 @@ Examples:
       env.out(`adapter: ${plain(String(answer.adapter))}\n`);
       for (const source of opened.service.sourceInfo()) {
         if (opened.service.sources.length < 2) break;
-        const marks = [source.kind, source.prefix, source.default_create ? "default" : undefined];
+        const marks = [
+          source.kind,
+          source.prefix,
+          source.default_create ? "default" : undefined,
+          `create: ${source.create}`,
+          `transition: ${source.transition}`,
+        ];
         env.out(
           `source: ${plain(source.name)} (${plain(marks.filter((m) => m !== undefined).join(", "))})\n`,
         );

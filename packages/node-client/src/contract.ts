@@ -654,13 +654,27 @@ export interface TaskSourceSettings {
   prefix?: string;
   /** The block of its adapter. */
   options: Record<string, unknown>;
+  /** Who may create tasks in it: nobody through kodel, only the person, or the agent too. */
+  create: TaskSourcePolicy;
+  /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
+  transition: TaskSourcePolicy;
 }
+
+/** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
+export type TaskSourcePolicy = "off" | "person" | "agent";
 
 /** A change of the settings: only the keys given change; `sources` given replaces the whole list. */
 export interface ProjectSettingsPatch {
   tasks?: {
     store?: TaskStore;
-    sources?: { kind: string; name?: string; prefix?: string; options?: Record<string, unknown> }[];
+    sources?: {
+      kind: string;
+      name?: string;
+      prefix?: string;
+      options?: Record<string, unknown>;
+      create?: TaskSourcePolicy;
+      transition?: TaskSourcePolicy;
+    }[];
     default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */

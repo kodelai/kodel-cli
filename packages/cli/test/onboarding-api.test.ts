@@ -173,7 +173,15 @@ const SETTINGS_VIEW = {
   settings: {
     tasks: {
       store: "home" as const,
-      sources: [{ kind: "local", name: "local", options: {} }],
+      sources: [
+        {
+          kind: "local",
+          name: "local",
+          options: {},
+          create: "agent" as const,
+          transition: "agent" as const,
+        },
+      ],
       default_create: "local",
     },
     agents: { max_runs: 1, max_parallel: 8 },

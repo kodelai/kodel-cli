@@ -508,7 +508,9 @@ describe("opening the service from the settings (TASK-SCVH)", () => {
     const opened = await openTaskService({ storeRoot: store });
     expect(opened.settings).toEqual({
       store: "home",
-      sources: [{ kind: "local", name: "local", options: {} }],
+      sources: [
+        { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+      ],
       default_create: "local",
     });
     const made = await opened.service.create({ title: "t" });

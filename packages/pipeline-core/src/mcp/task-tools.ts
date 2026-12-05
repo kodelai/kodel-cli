@@ -184,6 +184,9 @@ export function buildTaskTools(
         "Do not use it for steps of the pipeline run you are in. " +
         (runs && starts ? "Pass `run` when you are in a pipeline run. " : "") +
         "Tell the person the key and the title in your answer. " +
+        (several
+          ? "Each source says who may create tasks in it (`create` in task_schema's `sources`): create only where it is `agent`, and ask the person to create a task anywhere else. Leave out what a source sets itself (its `forced` list). "
+          : "") +
         "A task you create is not started by `kodel daemon` until the person approves it with `kodel task approve <key>` (unless a rule of their `serve` block takes tasks without approval): tell them so; never run that command yourself. " +
         `This call is not retried automatically: if it fails with a timeout, ${lists ? "call task_list" : "ask the person to look"} before trying again, because the task may have been created.`,
       shape: {
@@ -322,6 +325,9 @@ export function buildTaskTools(
         (links ? ", links" : "") +
         ". `status` is the status you want the task to have; the tracker finds the move. " +
         "Change a status only when the person asks. " +
+        (several
+          ? "A source whose `transition` (task_schema's `sources`) is not `agent` refuses your change of a status: tell the person which status the task should have. "
+          : "") +
         (comments
           ? "When you decline or finish a task on the person's word, write the reason in `comment`; a comment is always added as a new note. "
           : "") +
