@@ -3238,3 +3238,18 @@ body:has(.ws) {
 .ws-tn .ws-ap-acts {
   align-items: center;
 }
+
+/* An empty column of the board: a strip with its name written down the side. */
+.ws-col.empty {
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  padding: 8px 0;
+  justify-items: center;
+}
+.ws-col.empty h4 {
+  writing-mode: vertical-rl;
+  padding: 0;
+  gap: 6px;
+  white-space: nowrap;
+}

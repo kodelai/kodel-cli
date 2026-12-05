@@ -232,9 +232,24 @@ function Board(props: {
     );
   }
   return (
-    <div class="ws-board" id="ws-board" data-view="kanban">
+    <div
+      class="ws-board"
+      id="ws-board"
+      data-view="kanban"
+      // An empty column shrinks to a strip: the columns with cards get the room.
+      style={{
+        gridTemplateColumns: COLUMNS.map((c) =>
+          board[c.id].length === 0 ? "36px" : "minmax(150px, 260px)",
+        ).join(" "),
+      }}
+    >
       {COLUMNS.map((c) => (
-        <section key={c.id} class="ws-col" data-column={c.id}>
+        <section
+          key={c.id}
+          class={`ws-col${board[c.id].length === 0 ? " empty" : ""}`}
+          data-column={c.id}
+          title={board[c.id].length === 0 ? `${c.title}: nothing here` : undefined}
+        >
           <h4>
             <span>{c.title}</span>
             <span class="ws-faint">{board[c.id].length}</span>
