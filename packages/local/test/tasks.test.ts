@@ -479,6 +479,7 @@ describe("the list", () => {
       types: false,
       provenance: true,
       links: true,
+      moves: true,
     });
   });
 

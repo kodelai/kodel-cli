@@ -3735,6 +3735,35 @@ Examples:
     });
 
   task
+    .command("publish <key>")
+    .description(
+      "Publish a task to another task source: make it there, move its runs and close this one (a person's command)",
+    )
+    .requiredOption("--to <source>", "the task source to publish it to (see: task doctor)")
+    .action(async (key: string, opts: { to: string }) => {
+      requireHuman();
+      const service = await tasksService();
+      const read = answered(await service.get({ key }));
+      const shown = read.task as Task;
+      env.out(formatTask(shown, read.subtasks as SubtaskRef[], plain));
+      await mustConfirm(
+        `Publish ${plain(shown.key)} to ${plain(opts.to)}, move its runs there and close ${plain(shown.key)}?`,
+      );
+      const answer = answered(await service.publish({ key: shown.key, to: opts.to }));
+      const made = answer.task as Task;
+      const runs = answer.runs as string[];
+      env.out(`published ${plain(shown.key)} as ${plain(made.key)}`);
+      env.out(made.url === undefined ? "\n" : ` (${plain(made.url)})\n`);
+      if (runs.length > 0) env.out(`runs moved: ${plain(runs.join(", "))}\n`);
+      for (const left of (answer.left as string[] | undefined) ?? []) {
+        env.out(`not carried: ${plain(left)}\n`);
+      }
+      for (const problem of (answer.problems as string[] | undefined) ?? []) {
+        env.out(`problem: ${plain(problem)}\n`);
+      }
+    });
+
+  task
     .command("schema [key]")
     .description("Show the statuses, priorities, types and fields of the tracker")
     .option("--type <name>", "the fields for creating this type")

@@ -10,6 +10,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import { PLAIN_TEXT } from "./prompt";
+import { PublishButton } from "./publish";
 import { nameOf } from "./run";
 import { SessionButton, StartButton, sessionText } from "./start";
 import { dotOf, taskHash, workerHash } from "./workspace-model";
@@ -121,7 +122,27 @@ export function TaskPanel(props: {
             onDone={() => setAsked((n) => n + 1)}
           />
         ) : null}
+        {card.publishTo !== undefined ? (
+          <PublishButton
+            taskKey={card.key}
+            project={project}
+            targets={card.publishTo}
+            notify={props.notify}
+            onDone={(p) => {
+              location.hash = taskHash(p.key, project);
+            }}
+          />
+        ) : null}
       </div>
+      {card.movedTo !== undefined ? (
+        <p class="ws-tp-wait">
+          Published to{" "}
+          <a class="ws-mono ws-link" href={taskHash(card.movedTo, project)}>
+            {card.movedTo}
+          </a>
+          : it goes on there.
+        </p>
+      ) : null}
       {waits.map((w) => (
         <p key={w} class="ws-tp-wait">
           {w}

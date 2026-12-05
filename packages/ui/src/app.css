@@ -2613,6 +2613,21 @@ body:has(.ws) {
   opacity: 0.45;
   cursor: default;
 }
+/* "Publish to…" on a task (publish.tsx): the source to publish to, then the two buttons. */
+.publish {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.publish select {
+  font: inherit;
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 1px 4px;
+  border: 1px solid var(--ws-line-2, currentColor);
+  background: transparent;
+  color: inherit;
+}
 .ws-cacts {
   display: flex;
   justify-content: flex-end;

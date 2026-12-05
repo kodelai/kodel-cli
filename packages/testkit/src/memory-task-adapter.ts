@@ -92,6 +92,7 @@ interface Row {
   depends_on: string[];
   /** The conflicts written on this task; the other side reads them too. */
   conflicts_with: string[];
+  moved_to?: string;
 }
 
 const DECLINED = "Won't Do";
@@ -117,6 +118,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       types: false,
       provenance: true,
       links: true,
+      moves: true,
       ...options.capabilities,
     };
     if (options.forcedFields !== undefined) {
@@ -243,6 +245,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       if (row.approved_at !== undefined) task.approved_at = row.approved_at;
     }
     if (this.capabilities.links === true) this.addLinks(task, row);
+    if (row.moved_to !== undefined) task.moved_to = row.moved_to;
     return task;
   }
 
@@ -540,6 +543,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     if (patch.priority !== undefined) row.priority = patch.priority;
     if (patch.title !== undefined) row.title = patch.title;
     if (patch.body !== undefined) row.body = patch.body;
+    if (patch.moved_to !== undefined) row.moved_to = patch.moved_to;
     if (patch.comment !== undefined) row.comments.push({ text: patch.comment, at: this.now() });
     if (patch.add_run !== undefined && !row.runs.includes(patch.add_run))
       row.runs.push(patch.add_run);

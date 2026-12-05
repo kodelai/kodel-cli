@@ -23,9 +23,11 @@ import {
   taskStoreRoot,
 } from "../project-settings";
 import { DEFAULT_PREFIX, localTaskAdapter } from "./local-adapter";
+import { fileTaskMoveStore, movesFolder } from "./move-store";
 import { fileTaskProvenanceStore, provenanceFolder } from "./provenance-store";
 
 export * from "./local-adapter";
+export * from "./move-store";
 export * from "./provenance-store";
 
 /** The adapters this host knows. A later one (a tracker) is registered here too. */
@@ -105,6 +107,8 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     defaultCreate: settings.default_create,
     // Under the state base whatever tasks.store says: the record decides whether a task waits for an approval.
     provenance: fileTaskProvenanceStore(provenanceFolder(home.folder), clock),
+    // Beside it, for the same reason: the history reads a run's task key through these records.
+    moves: fileTaskMoveStore(movesFolder(home.folder), clock),
   });
   const linkable = tasks.on_run.mode !== "disabled" && service.capabilities.runs !== "none";
   return {

@@ -37,6 +37,7 @@ import {
   CURRENT_RECORD_VERSION,
   capabilitiesOf,
   decodeJournalRecord,
+  followMoves,
   isAttachmentRef,
   isChangesRef,
   isRunId,
@@ -53,6 +54,7 @@ import {
   readRunState,
   redactDeep,
   redactText,
+  type TaskMoveStore,
 } from "@kodel-ai/pipeline-core";
 import { sha256 } from "./integrity";
 import { MAX_PATCH_KB, preparePatch } from "./patch-text";
@@ -119,6 +121,11 @@ export interface StoreOptions {
   identity?: () => ProcessIdentity | undefined;
   /** How long a start waits for `worker-start.lock`; 15 s by default. */
   workerStartWaitMs?: number;
+  /**
+   * Where the tasks published to another source are noted (`kodel task publish`): a run's task key is read through
+   * them, so the history, the reports and the manager name the task where it lives now.
+   */
+  taskMoves?: Pick<TaskMoveStore, "read">;
 }
 
 /** How long a start waits for another start to let `worker-start.lock` go. */
@@ -939,7 +946,20 @@ export class FileStore {
     // written by its own codec; one this kodel cannot read says so, and is never called "modified".
     const state = readRunState(text, runId);
     if (state.v < CURRENT_RECORD_VERSION) await this.assertJournalAgrees(runId, state);
-    return { state, hash: sha256(text) };
+    return { state: await this.movedTask(state), hash: sha256(text) };
+  }
+
+  /**
+   * The state with its task key where the task lives now, when the task was published to another source. A record
+   * that cannot be read leaves the key as the run has it: the history is never lost to a move.
+   */
+  private async movedTask(state: RunState): Promise<RunState> {
+    const moves = this.options.taskMoves;
+    if (moves === undefined || state.taskKey === undefined) return state;
+    const now = await followMoves(state.taskKey, (key) =>
+      moves.read(key).catch(() => undefined),
+    ).catch(() => state.taskKey as string);
+    return now === state.taskKey ? state : { ...state, taskKey: now };
   }
 
   /**
