@@ -110,6 +110,11 @@ export interface SessionTaskHint {
   suggest: boolean;
   /** The source a task_create with no `source` goes to; named only when the project has several. */
   defaultSource?: string;
+  /**
+   * A session of the Worker mode (`--manual-session`): the person ties it to a task in its view ("Link to task"); no
+   * tool of the agent ties a session.
+   */
+  worker?: boolean;
 }
 
 /**
@@ -131,8 +136,8 @@ export function sessionTaskRule(hint: SessionTaskHint, served?: readonly string[
       ? ""
       : ` (in ${hint.defaultSource} unless they name another source)`;
   const check = has("task_get") ? "; check that it exists with task_get" : "";
-  const tie = has("task_link_run")
-    ? " When they agree to a task, created or named, tie this session to it with task_link_run."
+  const tie = hint.worker
+    ? " When they agree to a task, created or named, tell them to tie this session to it with Link to task in the session's view (you cannot tie it yourself), and mention its key in what you report and in your commits."
     : " When they agree to a task, created or named, mention its key in what you report and in your commits.";
   return [
     `Tasks in this conversation. Work without a task is allowed: never refuse, hold back or delay a change because there is no task. When the person asks you to change the code and this conversation has no task (no task key was given to you and you are not working a pipeline run), ask them once, in the same answer in which you take up the work, whether to create a task for it with task_create${where} or to tie it to a task that exists (its key${check}). Ask only once in this conversation: if they decline or go on without answering, work without a task and do not ask again.${tie}`,

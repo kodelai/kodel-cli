@@ -85,6 +85,9 @@ describe("task_6fbt the offer of a task in a session worked by hand", () => {
     expect(manual.instructions).toContain("never refuse, hold back or delay a change");
     // One source: no source is named.
     expect(manual.instructions).not.toContain("unless they name another source");
+    expect(manual.instructions).toContain("Link to task in the session's view");
+    // An interactive agent has no session view: it names the key.
+    expect((await serverOf(dir, [])).instructions).not.toContain("Link to task");
   });
 
   test("task_6fbt_an_interactive_agent_is_offered_a_task_and_a_manager_is_not", async () => {

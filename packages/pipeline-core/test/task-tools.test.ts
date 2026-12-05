@@ -304,18 +304,21 @@ describe("task_6fbt the task of a session worked by hand", () => {
     expect(rule).toContain("ask them once");
     expect(rule).toContain("do not ask again");
     expect(rule).toContain("task_get");
-    // Without the link tool the agent is told to name the key, not to call a tool it does not have.
+    // No tool of the agent ties a conversation to a task: it names the key.
     expect(rule).not.toContain("task_link_run");
+    expect(rule).not.toContain("Link to task");
     expect(rule).toContain("mention its key");
   });
 
-  test("task_6fbt_the_offer_names_the_default_source_and_the_link_tool_when_there_are", () => {
-    const [rule] = sessionTaskRule({ suggest: true, defaultSource: "local" }, [
+  test("task_6fbt_the_offer_names_the_default_source_and_a_worker_session_the_link_button", () => {
+    const [rule] = sessionTaskRule({ suggest: true, defaultSource: "local", worker: true }, [
       ...ALL,
       "task_link_run",
     ]);
     expect(rule).toContain("task_create (in local unless they name another source)");
-    expect(rule).toContain("tie this session to it with task_link_run");
+    // task_link_run ties a run, never a session: the person ties the session in its view.
+    expect(rule).toContain("tie this session to it with Link to task in the session's view");
+    expect(rule).not.toContain("task_link_run");
   });
 
   test("task_6fbt_no_offer_when_it_is_off_or_tasks_cannot_be_created", () => {

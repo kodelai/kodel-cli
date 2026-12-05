@@ -1093,6 +1093,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const sessionTask: ServerOptions["sessionTask"] = byHand
       ? {
           suggest: hints.suggest_task,
+          ...(input.manualSession === true ? { worker: true } : {}),
           ...(input.sessionTask === undefined ? {} : { task: input.sessionTask }),
         }
       : undefined;

@@ -149,7 +149,8 @@ works on no task (none was given to it and it works no pipeline run), it asks yo
 which it takes the work up, whether to create a task for it (`task_create`, in the source `default_create` names
 unless you say another) or to tie the work to a task that exists (its key). If you decline, or go on without
 answering, it works without a task and does not ask again in that conversation. It never waits for your answer
-before it starts.
+before it starts. When you agree to a task, a Worker session asks you to tie the session to it with **Link to
+task** in its view (no tool of the agent ties a session), and any agent names the key in its report and its commits.
 
 - A Worker session started on a task is told the task's key instead (`kodel mcp --manual-session --session-task
   <key>`), and is offered nothing.
