@@ -4370,6 +4370,11 @@ export class LocalRun {
     return { attachment, content, path: file.path };
   }
 
+  /** What a command of the run printed, by the `output.ref` of its journal record; stored redacted. */
+  async keptOutput(ref: string): Promise<string | undefined> {
+    return this.host.store.readArtifact(this.runId, ref);
+  }
+
   /**
    * A text version as the diff from the version before it (the whole text for a first version, or when
    * the one before does not verify). `undefined` for an image, a version that is not there, and one

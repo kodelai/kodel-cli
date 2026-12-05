@@ -435,6 +435,8 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
       "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/feed device",
+      "GET /v1/projects/{id}/runs/{run}/feed/events device",
       "GET /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/comments device",

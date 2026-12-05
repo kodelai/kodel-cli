@@ -185,6 +185,29 @@ Every string of the stream is redacted again with the project's rules before it 
 ("Engine: as the project says" uses the engine of the matching `serve` rule, else claude); an engine that was not
 offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/engines.md`).
 
+## The feed of a run
+
+A client that follows a run as one story (the desktop app's run screen) reads its **feed**: the rail of the run, one
+element per attempt of a step, and what every agent session of the run did, in one time order. The shapes are
+`packages/run-feed` (`contract.ts`; its README has the mapping from the sessions' events). The node builds it at each
+read from what it already keeps: the run's journal and state (the steps, their attempts, the gates and their
+decisions), its report (the time, tokens and cost of each attempt), its attachments, the output its commands kept
+(`history.output`), and the session records of the run (`kw-<run>`, each resume `kw-<run>-d<seq>`, a restart under the
+same name) with the events their holders kept. It writes nothing and decides nothing.
+
+| Route | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/runs/<id>/feed` | `{"ok":true, run, start, events, turns, cursor, truncated?}`: `run` the rail (`RunView`), `start` the "pipeline started" block, `events` the feed of every session of the run and the journal's steps, ascending by a `seq` the node assigns (unique across the sessions), `turns` the messages of those sessions; `404 not_found` for a run that is not there |
+| `GET /v1/projects/<project>/runs/<id>/feed/events[?from=<cursor>]` | `text/event-stream` of `RunFeedStreamEvent` frames, the event name the frame's `event`: `run` (the whole rail, when it changed) and `turns` first, `events` with `id: <cursor>`, `delta` (a piece of an answer being written, never kept), `reset` (the cursor is not one of this feed: read the answer again; the stream goes on from now) and `end` (the run is over and no session of it runs). `Last-Event-ID` wins over `from`; without either it starts at the beginning. `404 not_found` |
+
+What each step carries: an agent's attempt its status, the session that worked it (`this_session` for the run's
+latest session, else the record's name), its summary from `pipeline_complete_step`, its duration, tokens and cost from
+the report, and the attachments it wrote (an image marked `not scanned for secrets`); a command step its command, exit
+code, the tail of its kept output and its duration, an attempt closed by a later one marked `retried`; a gate its
+prompt (as the engine rendered it while it waits), the decision and its words, and whether a person or the agent
+decided. The lines a step changed are not filled yet (the per-attempt patch is not measured). Both routes only read, so
+every paired device may call them, and every string goes through the project's redaction, like every other answer.
+
 ## A session of your own: the Worker mode (`worker: sdk`)
 
 A person can start a coding agent by hand, with no run, no pipeline and no gate: the page's **Worker** mode. It asks for a
@@ -343,7 +366,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/healthz` | GET | anyone |
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |

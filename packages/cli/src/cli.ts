@@ -756,6 +756,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       return { start, limits };
     };
     return {
+      /** The project's id on the node; absent outside a node. */
+      nodeId: node,
       project,
       resolvePlace,
       storagePlace,
@@ -1380,7 +1382,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
+      const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
       const environment = env.environment ?? process.env;
+      const adapter = pipesAdapter({
+        root,
+        environment,
+        launcher: env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [process.argv[1] ?? "kodel"],
+        },
+      });
+      // The run's feed: its journal, report and attachments, and every agent session of it (`@kodel-ai/run-feed`).
+      const feedDeps = {
+        open: (runId: string) => h.open(runId),
+        sessions: adapterSessions(adapter),
+        project: scope.nodeId ?? api.project,
+      };
       api = {
         ...api,
         ...webAgent({
@@ -1388,16 +1405,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             launcher ??= scope.openWorkerLauncher();
             return (await launcher).statuses(ids);
           },
-          adapter: pipesAdapter({
-            root,
-            environment,
-            launcher: env.sessionLauncher ?? {
-              exec: process.execPath,
-              args: [process.argv[1] ?? "kodel"],
-            },
-          }),
+          adapter,
           redact: (text) => h.historyRedact(text),
         }),
+        runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };
     }
     // The sessions a person starts by hand, with no run (the Worker mode).
