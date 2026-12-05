@@ -17,8 +17,8 @@ import {
 } from "@kodel-ai/local";
 import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
 import { runCli } from "../src/cli";
-import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
+import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
