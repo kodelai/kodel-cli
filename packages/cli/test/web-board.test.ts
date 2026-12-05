@@ -4,6 +4,7 @@ import {
   boardOf,
   type Card,
   cardNote,
+  cardTone,
   DONE_SHOWN,
   queueHead,
   taskOfCard,
@@ -91,7 +92,14 @@ describe("board the columns of the home", () => {
       {
         id: "p",
         autostart: ON,
-        sessions: [{ ...run("r", "waiting", 1, "T-1"), need: "approve", step: "review" }],
+        sessions: [
+          {
+            ...run("r", "waiting", 1, "T-1"),
+            need: "approve",
+            step: "approve",
+            decisions: [{ kind: "gate", node: "review", prompt: "", command: "" }],
+          },
+        ],
         tasks: [task("T-2", "todo", { waitsForApproval: true }), task("T-3", "todo")],
       },
     ]);
@@ -100,9 +108,61 @@ describe("board the columns of the home", () => {
     const [queued] = board.queue;
     if (!gate || !approval || !queued) throw new Error("missing cards");
     expect(taskOfCard(gate)).toBe("T-1");
-    expect(cardNote(gate)).toBe("approve · review");
+    expect(cardNote(gate)).toBe("waiting for you · review");
     expect(cardNote(approval)).toBe("waits for task approve");
     expect(cardNote(queued)).toBe("queued");
+  });
+
+  test("run_feed_a_waiting_run_says_it_waits_for_you_at_its_step_not_the_need_twice", () => {
+    const card = (over: Partial<Session>): Card => ({
+      kind: "run",
+      project: "p",
+      run: { ...run("r", "waiting", 1), ...over },
+      column: "waiting",
+    });
+    // The engine's word for a gate is the session's `step`; the gate's slug comes from what waits.
+    const gate = card({
+      need: "approve",
+      step: "approve",
+      headline: "Step «plan-approval» waits for your decision",
+    });
+    expect(cardNote(gate)).toBe("waiting for you · plan-approval");
+    expect(cardNote(card({ need: "approve", step: "approve" }))).toBe("waiting for you");
+    expect(
+      cardNote(
+        card({
+          need: "paused",
+          step: "paused",
+          decisions: [{ kind: "pause", node: "impl", prompt: "", command: "" }],
+        }),
+      ),
+    ).toBe("paused · impl");
+    expect(cardNote(card({ need: "pipeline_edit", step: "pipeline edit" }))).toBe(
+      "pipeline change",
+    );
+  });
+
+  test("run_feed_green_is_only_for_a_run_that_passed", () => {
+    const board = boardOf([
+      {
+        id: "p",
+        sessions: [
+          run("r-done", "done", 3),
+          { ...run("r-cancel", "canceled", 2), step: "canceled" },
+          run("r-fail", "failed", 1),
+        ],
+      },
+    ]);
+    const tone = (id: string) => {
+      const c = [...board.done, ...board.waiting].find((x) => x.kind === "run" && x.run.id === id);
+      if (!c) throw new Error(id);
+      return cardTone(c);
+    };
+    expect([tone("r-done"), tone("r-cancel"), tone("r-fail")]).toEqual([
+      "done",
+      "canceled",
+      "failed",
+    ]);
   });
 });
 

@@ -7,6 +7,7 @@
  * but the node's own is about that one.
  */
 
+import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
   AddPluginInput,
@@ -123,7 +124,8 @@ export function createNodeClient(options: NodeClientOptions) {
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
   const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
-  const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
+  const run = (id: string, project?: string) =>
+    `${projectApi(project)}/runs/${encodeURIComponent(id)}`;
   const workersApi = (project?: string) => `${projectApi(project)}/workers`;
   const worker = (wid: string, project?: string) =>
     `${workersApi(project)}/${encodeURIComponent(wid)}`;
@@ -420,6 +422,21 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     agentEvents: (id: string, handlers: EventHandlers, native = false) =>
       events(`${run(id)}/agent/events${native ? "?native=1" : ""}`, handlers),
+    /**
+     * A run as a person follows it (`@kodel-ai/run-feed`): the rail of its steps, the feed of every session of the
+     * run so far, and the cursor its stream goes on from. Of the open project, or of `project`.
+     */
+    runFeed: (id: string, project?: string) =>
+      call<RunFeedAnswer>("GET", `${run(id, project)}/feed`),
+    /**
+     * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
+     * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.
+     */
+    runFeedEvents: (id: string, from: RunFeedCursor, handlers: EventHandlers, project?: string) =>
+      events(
+        `${run(id, project)}/feed/events${from === "" ? "" : `?from=${encodeURIComponent(from)}`}`,
+        handlers,
+      ),
     agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),

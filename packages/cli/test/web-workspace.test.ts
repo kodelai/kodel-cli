@@ -2,18 +2,24 @@ import { describe, expect, test } from "bun:test";
 import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
 import { readinessSummary } from "@kodel-ai/ui/readiness-model";
 import {
+  CENTER_ROOM,
   closeWindow,
   dotOf,
+  flipWindow,
   hashOf,
   leftColumnOf,
   OPEN_WINDOWS,
   openWindow,
   projectOfRun,
+  roomForWindow,
+  systemCommentOf,
   targetOf,
   taskHash,
+  taskRunsOf,
   toggleWindow,
   type Win,
   type WsRoute,
+  windowState,
 } from "@kodel-ai/ui/workspace-model";
 
 const run = (id: string, since: number, status: Session["status"] = "running"): Session => ({
@@ -36,6 +42,7 @@ describe("ws the places of the workspace", () => {
       { kind: "step", id: "r1", index: 3 },
       { kind: "step", id: "r1", index: "journal" },
       { kind: "manager", id: "m1" },
+      { kind: "work", project: "demo shop", run: "r/1" },
       { kind: "tasks" },
       { kind: "readiness" },
       { kind: "onboarding" },
@@ -66,7 +73,7 @@ describe("ws the sessions of the left column", () => {
     ["notes", { sessions: [run("c", 20, "done")] }],
   ]);
 
-  test("ws_left_column_has_managers_and_the_sessions_by_hand_by_project_not_runs", () => {
+  test("ws_left_column_has_managers_and_the_sessions_by_hand_by_project", () => {
     const manager = (id: string, last_at: number) => ({
       id,
       name: id,
@@ -94,9 +101,83 @@ describe("ws the sessions of the left column", () => {
     const one = leftColumnOf([manager("km-1", 5)], workers, { all: false, project: "notes" });
     expect(one).toEqual({
       managers: [],
-      sessions: [{ project: "notes", workers: [worker("w3", 30)] }],
+      work: [],
+      sessions: [{ project: "notes", workers: [worker("w3", 30)], folded: {} }],
     });
-    expect(leftColumnOf(null, new Map(), { all: true })).toEqual({ managers: [], sessions: [] });
+    expect(leftColumnOf(null, new Map(), { all: true })).toEqual({
+      managers: [],
+      work: [],
+      sessions: [],
+    });
+  });
+
+  test("run_feed_left_column_has_one_entry_a_task_its_latest_run", () => {
+    const of = (id: string, status: Session["status"], taskKey?: string): Session => ({
+      ...run(id, 0, status),
+      ...(taskKey === undefined ? {} : { taskKey }),
+    });
+    const byProject = new Map([
+      [
+        "etude",
+        {
+          sessions: [
+            of("r_000000001_aaaa", "canceled", "T-1"),
+            of("r_000000003_aaaa", "waiting", "T-1"),
+            of("r_000000002_aaaa", "failed", "T-1"),
+            of("r_000000004_aaaa", "done", "T-2"),
+            of("r_000000005_aaaa", "running"),
+            // A task's run that still works is its current one, though an ended one came later.
+            of("r_000000009_aaaa", "canceled", "T-3"),
+            of("r_000000007_aaaa", "running", "T-3"),
+          ],
+        },
+      ],
+      ["notes", { sessions: [of("r_000000006_aaaa", "done", "N-1")] }],
+    ]);
+    const work = (filter: Parameters<typeof leftColumnOf>[2]) =>
+      leftColumnOf(null, new Map(), filter, byProject).work.map((w) => `${w.project}:${w.run.id}`);
+    // What runs or waits first, then the ended ones, the newest first; a task's earlier runs are in its feed.
+    expect(work({ all: true })).toEqual([
+      "etude:r_000000007_aaaa",
+      "etude:r_000000005_aaaa",
+      "etude:r_000000003_aaaa",
+      "notes:r_000000006_aaaa",
+      "etude:r_000000004_aaaa",
+    ]);
+    expect(work({ all: false, project: "notes" })).toEqual(["notes:r_000000006_aaaa"]);
+  });
+
+  test("run_feed_left_column_folds_the_sessions_of_one_task_into_its_newest", () => {
+    const worker = (wid: string, last_at: number, task?: string) =>
+      ({
+        id: `kx-${wid}`,
+        name: `kx-${wid}`,
+        mode: "sdk",
+        state: "exited",
+        capabilities: {},
+        wid,
+        title: `Work on task ${task ?? "-"}`,
+        branch: "b",
+        shared: false,
+        started_at: 1,
+        last_at,
+        ...(task === undefined ? {} : { task }),
+      }) as never;
+    const workers = new Map([
+      [
+        "etude",
+        [
+          worker("w1", 10, "T-1"),
+          worker("w2", 60, "T-1"),
+          worker("w3", 30, "T-1"),
+          worker("w4", 20),
+          worker("w5", 50, "T-2"),
+        ],
+      ],
+    ]);
+    const [group] = leftColumnOf(null, workers, { all: true }).sessions;
+    expect(group?.workers.map((w) => w.wid)).toEqual(["w2", "w5", "w4"]);
+    expect(group?.folded).toEqual({ w2: 2 });
   });
 
   test("ws_a_run_is_found_in_its_project", () => {
@@ -108,7 +189,8 @@ describe("ws the sessions of the left column", () => {
     const dots = (["waiting", "failed", "unreadable", "running", "done", "canceled"] as const).map(
       (s) => dotOf(run("x", 0, s)),
     );
-    expect(dots).toEqual(["wait", "fail", "fail", "run", "done", "done"]);
+    // A canceled run is neutral: green is for a run that passed.
+    expect(dots).toEqual(["wait", "fail", "fail", "run", "done", "off"]);
   });
 });
 
@@ -148,6 +230,64 @@ describe("ws the windows of the right column", () => {
     wins = closeWindow(wins, task("A"));
     expect(ids(wins)).toEqual(["B"]);
     expect(ids(toggleWindow(wins, task("nope")))).toEqual(["B"]);
+  });
+
+  const runWin = (id: string, project = "etude") => ({ kind: "run" as const, id, project });
+
+  test("run_feed_a_run_and_a_task_are_windows_of_one_column_and_a_run_opens_once", () => {
+    let wins = openWindow([], task("T-1"));
+    wins = openWindow(wins, runWin("r1"));
+    expect(wins.map((w) => `${w.kind}:${w.id}`)).toEqual(["run:r1", "task:T-1"]);
+    wins = openWindow(wins, runWin("r1"));
+    expect(wins.filter((w) => w.kind === "run")).toHaveLength(1);
+    // A task and a run of the same id are two windows.
+    wins = openWindow(wins, { kind: "task", id: "r1", project: "etude" });
+    expect(wins).toHaveLength(3);
+  });
+
+  test("run_feed_the_run_button_opens_folds_and_closes_the_last_window", () => {
+    let wins = flipWindow([], runWin("r1"));
+    expect(windowState(wins, runWin("r1"))).toBe("open");
+    // The only window closes, so the feed takes the width back.
+    wins = flipWindow(wins, runWin("r1"));
+    expect(wins).toEqual([]);
+    // Beside another window it folds to its bar, and opens again.
+    wins = flipWindow(openWindow([], task("T-1")), runWin("r1"));
+    wins = flipWindow(wins, runWin("r1"));
+    expect(windowState(wins, runWin("r1"))).toBe("folded");
+    wins = flipWindow(wins, runWin("r1"));
+    expect(windowState(wins, runWin("r1"))).toBe("open");
+    expect(windowState(wins, runWin("r1", "other"))).toBe("closed");
+  });
+
+  test("run_feed_the_feed_opens_its_run_window_only_where_the_centre_keeps_room", () => {
+    const widths = { left: 256, right: 380 };
+    expect(roomForWindow([], 256 + 380 + CENTER_ROOM, widths)).toBe(true);
+    expect(roomForWindow([], 256 + 380 + CENTER_ROOM - 1, widths)).toBe(false);
+    // The column is there already: the window stacks with the others.
+    expect(roomForWindow(openWindow([], task("T-1")), 800, widths)).toBe(true);
+  });
+});
+
+describe("the task window", () => {
+  test("run_feed_the_task_window_opens_the_latest_run_and_folds_the_earlier_ones", () => {
+    const sessions = [run("r1", 1, "canceled"), run("r2", 2, "failed"), run("r3", 3, "canceled")];
+    const got = taskRunsOf(["r1", "r2", "r3", "r4"], sessions);
+    expect(got.latest).toBe("r4");
+    expect(got.earlier).toEqual(["r3", "r2", "r1"]);
+    expect(got.ended).toBe("canceled, failed");
+    expect(taskRunsOf([], sessions)).toEqual({ latest: undefined, earlier: [], ended: "" });
+    expect(taskRunsOf(["r1", "r9"], [run("r1", 1, "done")]).ended).toBe("completed");
+  });
+
+  test("run_feed_comments_kodel_wrote_for_a_run_are_system_lines_not_someone", () => {
+    expect(systemCommentOf({ text: "started by run r_0mx" })).toBe("Run started");
+    expect(systemCommentOf({ text: "restarted by run r_0mx" })).toBe("Run restarted");
+    expect(systemCommentOf({ text: "run r_0mx canceled" })).toBe("Run canceled");
+    expect(systemCommentOf({ text: "done: run r_0mx completed" })).toBe("Run completed, task done");
+    // A person's words, even the same ones, stay theirs.
+    expect(systemCommentOf({ text: "run r_0mx canceled", by: "anna" })).toBeUndefined();
+    expect(systemCommentOf({ text: "Looks good, ship it" })).toBeUndefined();
   });
 });
 

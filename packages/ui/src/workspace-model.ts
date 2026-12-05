@@ -4,10 +4,12 @@
  */
 import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 
-/** What the centre of the workspace shows. A task is not a place: it opens a window on the right. */
+/** What the centre of the workspace shows. A task or a run's panel is not a place: it opens a window on the right. */
 export type WsRoute =
   | { kind: "home" }
   | { kind: "run"; id: string }
+  /** The task screen of a run: its feed. Its panel is a window of the right column. */
+  | { kind: "work"; project: string; run: string }
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
@@ -18,12 +20,23 @@ export type WsRoute =
   | { kind: "task-new"; project?: string }
   | { kind: "onboarding" };
 
-/** Where an address leads: a place in the centre, or a task to open on the right. */
-export type WsTarget = { route: WsRoute } | { task: string; project?: string };
+/** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
+export type WsTarget =
+  | { route: WsRoute }
+  | { task: string; project?: string }
+  | { run: string; project: string };
 
 /** The address of a session started by hand. */
 export const workerHash = (project: string, wid: string): string =>
   `#/worker/${encodeURIComponent(project)}/${encodeURIComponent(wid)}`;
+
+/** The address of the task screen of a run of `project`. */
+export const workHash = (project: string, run: string): string =>
+  `#/work/${encodeURIComponent(project)}/${encodeURIComponent(run)}`;
+
+/** The address that opens the window of a run's panel beside the place, which stays (a board card's status). */
+export const runWindowHash = (project: string, run: string): string =>
+  `${workHash(project, run)}/run`;
 
 /** The address of a task's window; with its project, so a board of every project opens the right one. */
 export const taskHash = (key: string, project?: string): string =>
@@ -55,6 +68,14 @@ export function targetOf(hash: string): WsTarget {
     const project = task[2] === undefined ? undefined : decode(task[2]);
     if (key !== undefined && (task[2] === undefined || project !== undefined)) {
       return project === undefined ? { task: key } : { task: key, project };
+    }
+  }
+  const work = /^#\/work\/([^/]+)\/([^/]+)(\/run)?$/.exec(hash);
+  if (work?.[1] && work[2]) {
+    const project = decode(work[1]);
+    const run = decode(work[2]);
+    if (project !== undefined && run !== undefined) {
+      return work[3] === undefined ? { route: { kind: "work", project, run } } : { run, project };
     }
   }
   const worker = /^#\/worker\/([^/]+)\/([^/]+)$/.exec(hash);
@@ -100,6 +121,8 @@ export function hashOf(route: WsRoute): string {
       return `#/run/${encodeURIComponent(route.id)}/${
         route.index === "journal" ? "journal" : `step/${route.index}`
       }`;
+    case "work":
+      return workHash(route.project, route.run);
     case "manager":
       return `#/manager/${encodeURIComponent(route.id)}`;
     case "worker":
@@ -127,24 +150,90 @@ export type ProjectFilter = { all: true } | { all: false; project: string };
 /** The sessions a person opened by hand in one project, the most recent first. */
 export interface ProjectSessions {
   project: string;
+  /** One a task: the newest session on it stands for the others (`folded`); a session on no task stands alone. */
   workers: WorkerView[];
+  /** How many older sessions on the same task each listed one stands for, by `wid`; absent: none. */
+  folded: Record<string, number>;
+}
+
+/** The work of the left column: one entry a task, its latest run, and one a run of no task. */
+export interface WorkEntry {
+  project: string;
+  run: Session;
+}
+
+/** How many ended runs the left column keeps beside the ones that run or wait. */
+export const ENDED_WORK_LISTED = 8;
+
+const ended = (s: Session) => s.status === "done" || s.status === "canceled";
+
+/**
+ * The newest first: a run's id sorts by its start time (`r_<time in base 36>_…`); a run that waits or works stays
+ * above the ended ones.
+ */
+const byWork = (a: WorkEntry, b: WorkEntry) =>
+  Number(ended(a.run)) - Number(ended(b.run)) ||
+  (a.run.id < b.run.id ? 1 : a.run.id > b.run.id ? -1 : 0);
+
+/**
+ * The work of the projects, as one feed a task: the latest run of each task, and each run of no task. The agents a
+ * run started are not listed one by one: the run's entry leads to its feed, where all of them are.
+ */
+export function workOf(
+  runs: ReadonlyMap<string, { sessions: readonly Session[] }>,
+  filter: ProjectFilter,
+): WorkEntry[] {
+  const out: WorkEntry[] = [];
+  for (const [project, got] of runs) {
+    if (!filter.all && filter.project !== project) continue;
+    const latest = new Map<string, Session>();
+    for (const run of got.sessions) {
+      if (run.taskKey === undefined) {
+        out.push({ project, run });
+        continue;
+      }
+      // The run that still works or waits is the task's current one, whatever an ended run's id says.
+      const known = latest.get(run.taskKey);
+      if (known === undefined || byWork({ project, run }, { project, run: known }) < 0) {
+        latest.set(run.taskKey, run);
+      }
+    }
+    for (const run of latest.values()) out.push({ project, run });
+  }
+  out.sort(byWork);
+  const live = out.filter((w) => !ended(w.run));
+  return [...live, ...out.filter((w) => ended(w.run)).slice(0, ENDED_WORK_LISTED)];
 }
 
 /**
- * The left column: the manager sessions of the node, and the sessions a person opened by hand, by project, the project
- * with the most recent session first. The agents of runs work in the background and are not listed: a run is reached
- * from its card or its task. A manager belongs to no project, so a project picked on the left leaves them out.
+ * The left column: the manager sessions of the node, the work (one entry a task's latest run, `workOf`), and the
+ * sessions a person opened by hand, by project, the project with the most recent session first. A manager belongs to
+ * no project, so a project picked on the left leaves them out.
  */
 export function leftColumnOf(
   managers: readonly ManagerView[] | null | undefined,
   workers: ReadonlyMap<string, readonly WorkerView[]>,
   filter: ProjectFilter,
-): { managers: ManagerView[]; sessions: ProjectSessions[] } {
+  runs: ReadonlyMap<string, { sessions: readonly Session[] }> = new Map(),
+): { managers: ManagerView[]; work: WorkEntry[]; sessions: ProjectSessions[] } {
   const sessions: ProjectSessions[] = [];
   for (const [project, list] of workers) {
     if (!filter.all && filter.project !== project) continue;
     if (list.length === 0) continue;
-    sessions.push({ project, workers: [...list].sort((a, b) => b.last_at - a.last_at) });
+    const newest = [...list].sort((a, b) => b.last_at - a.last_at);
+    const kept: WorkerView[] = [];
+    const folded: Record<string, number> = {};
+    const byTask = new Map<string, WorkerView>();
+    for (const w of newest) {
+      const head = w.task === undefined ? undefined : byTask.get(w.task);
+      if (head !== undefined) {
+        folded[head.wid] = (folded[head.wid] ?? 0) + 1;
+        continue;
+      }
+      if (w.task !== undefined) byTask.set(w.task, w);
+      kept.push(w);
+    }
+    sessions.push({ project, workers: kept, folded });
   }
   sessions.sort(
     (a, b) =>
@@ -153,6 +242,7 @@ export function leftColumnOf(
   );
   return {
     managers: filter.all ? [...(managers ?? [])].sort((a, b) => b.last_at - a.last_at) : [],
+    work: workOf(runs, filter),
     sessions,
   };
 }
@@ -168,8 +258,11 @@ export function projectOfRun(
   return undefined;
 }
 
-/** The colour of a session's dot: what it asks of the person first. */
-export type Dot = "wait" | "fail" | "run" | "done";
+/**
+ * The colour of a session's dot: what it asks of the person first. Green is only for a run that passed: a canceled
+ * one is neutral (`off`), a failed one red.
+ */
+export type Dot = "wait" | "fail" | "run" | "done" | "off";
 
 export function dotOf(s: Session): Dot {
   switch (s.status) {
@@ -181,16 +274,67 @@ export function dotOf(s: Session): Dot {
     case "running":
       return "run";
     case "done":
+      return "done";
     case "canceled":
+      return "off";
+  }
+}
+
+/** The words the engine puts in a waiting run's `step` instead of a step's slug. */
+const NEED_WORDS = new Set(["approve", "paused", "pipeline edit", "hand edit"]);
+
+/**
+ * The step a run is at, by its slug. A waiting run's `step` is the engine's word for what waits (`approve`, `paused`),
+ * not a step: the gate or the pause the person decides names it.
+ */
+export function runStepOf(s: Session): string | undefined {
+  if (s.status !== "waiting") return s.step || undefined;
+  return (
+    s.decisions?.[0]?.node ??
+    /«([^»]+)»/.exec(s.headline ?? "")?.[1] ??
+    (NEED_WORDS.has(s.step) ? undefined : s.step || undefined)
+  );
+}
+
+/** Where a run stands, in the words a person reads on its card and in its task's window: `waiting for you · plan`. */
+export function runStateText(s: Session): string {
+  const at = (word: string) => {
+    const step = runStepOf(s);
+    return step ? `${word} · ${step}` : word;
+  };
+  switch (s.status) {
+    case "waiting":
+      switch (s.need) {
+        case "paused":
+          return at("paused");
+        case "pipeline_edit":
+          return "pipeline change";
+        case "hand_edit":
+          return "edited by hand";
+        default:
+          return at("waiting for you");
+      }
+    case "failed":
+      return at("failed");
+    case "unreadable":
+      return "can't be read";
+    case "running":
+      return s.step;
+    case "canceled":
+      return "canceled";
+    case "done":
       return "done";
   }
 }
 
-/** A window of the right column. Only tasks open one for now. */
+/**
+ * A window of the right column: a task (its card, runs, sessions and comments), or a run's panel (its steps, changes,
+ * time and actions), whose id is the run's.
+ */
 export interface Win {
-  kind: "task";
+  kind: "task" | "run";
   id: string;
-  /** The project of the task; absent for a link that named none (it is the open project's). */
+  /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;
   folded: boolean;
 }
@@ -240,6 +384,88 @@ export function toggleWindow(wins: readonly Win[], win: WinRef): Win[] {
   if (at === undefined) return [...wins];
   if (!at.folded) return wins.map((w) => (same(w, win) ? { ...w, folded: true } : w));
   return openWindow(wins, win);
+}
+
+/** The window an address opens beside the place, or none for an address of a place. */
+export function windowOf(target: WsTarget): WinRef | undefined {
+  if ("task" in target) {
+    return {
+      kind: "task",
+      id: target.task,
+      ...(target.project === undefined ? {} : { project: target.project }),
+    };
+  }
+  if ("run" in target) return { kind: "run", id: target.run, project: target.project };
+  return undefined;
+}
+
+/** Whether a window is in the column, and folded to its bar or open. */
+export function windowState(wins: readonly Win[], win: WinRef): "closed" | "folded" | "open" {
+  const at = wins.find((w) => same(w, win));
+  return at === undefined ? "closed" : at.folded ? "folded" : "open";
+}
+
+/**
+ * The toggle of a window from the place it belongs to (the Run button of the task screen): a closed or folded window
+ * opens; an open one folds, or closes when it is the only one, so the column goes and the place takes its width.
+ */
+export function flipWindow(wins: readonly Win[], win: WinRef): Win[] {
+  switch (windowState(wins, win)) {
+    case "closed":
+    case "folded":
+      return openWindow(wins, win);
+    case "open":
+      return wins.length === 1 ? closeWindow(wins, win) : toggleWindow(wins, win);
+  }
+}
+
+/** The width the centre keeps at least when a window opens on its own beside it (the task screen's run). */
+export const CENTER_ROOM = 560;
+
+/**
+ * Whether opening a place adds its window by itself: always when the column is there already (the window stacks with
+ * the others), otherwise only when the centre keeps `CENTER_ROOM` beside a new column.
+ */
+export function roomForWindow(
+  wins: readonly Win[],
+  screen: number,
+  widths: { left: number; right: number },
+): boolean {
+  return wins.length > 0 || screen - widths.left - widths.right >= CENTER_ROOM;
+}
+
+/**
+ * The runs of a task as its window shows them: the latest, which its Open leads to, and the earlier ones, folded into
+ * one line that says how they ended. A task keeps its runs oldest first.
+ */
+export function taskRunsOf(
+  runs: readonly string[],
+  sessions: readonly Session[] | undefined,
+): { latest: string | undefined; earlier: string[]; ended: string } {
+  const latest = runs.at(-1);
+  const earlier = runs.slice(0, -1).reverse();
+  const words: string[] = [];
+  for (const id of earlier) {
+    const status = sessions?.find((s) => s.id === id)?.status;
+    const word = status === "done" ? "completed" : status;
+    if (word !== undefined && !words.includes(word)) words.push(word);
+  }
+  return { latest, earlier, ended: words.join(", ") };
+}
+
+/**
+ * A comment kodel wrote on a task for a run (`started by run …`, `run … canceled`), as a grey line of the window
+ * ("Run started"); undefined for a person's comment, which is shown as it is. A comment with an author is a person's.
+ */
+export function systemCommentOf(c: { text: string; by?: string }): string | undefined {
+  if (c.by !== undefined && c.by !== "") return undefined;
+  const text = c.text.trim();
+  const started = /^(started|restarted) by run \S+$/.exec(text);
+  if (started) return `Run ${started[1]}`;
+  if (/^done: run \S+ completed$/.test(text)) return "Run completed, task done";
+  const ended = /^run \S+ (\w+)$/.exec(text);
+  if (ended) return `Run ${ended[1]}`;
+  return undefined;
 }
 
 /** The address of the settings of a project. */

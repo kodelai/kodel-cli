@@ -1,0 +1,558 @@
+/**
+ * The task screen of the workspace (`task-feed.tsx`): one feed of a run, its steps as cards, the gate or the stopped
+ * agent pinned above the composer, and the run's panel. The model is `@kodel-ai/run-feed`; this file only glues it to
+ * the screen: which card goes where, what its collapsed row says, the rail, the changes and the time. Pure, so a test
+ * reads it without a browser.
+ */
+import {
+  baseEntry,
+  currentStep,
+  type FeedEntry,
+  type FeedView,
+  mergeRunCards,
+  parseTs,
+  RUN_FEED_STREAM_EVENTS,
+  type RunFeedStreamEvent,
+  type RunStartInfo,
+  type RunStep,
+  type RunView,
+  showAttempt,
+  stepLabel,
+} from "@kodel-ai/run-feed";
+
+/** The id of a step's card in the feed, as `runCards` of `@kodel-ai/run-feed` names it. */
+export const cardIdOf = (runId: string, step: Pick<RunStep, "slug" | "attempt">): string =>
+  `run:${runId}:${step.slug}:${step.attempt}`;
+
+/** A card of the feed: one attempt of one step. */
+export interface StepCard {
+  entry: FeedEntry;
+  runId: string;
+  step: RunStep;
+}
+
+/** A grey line between the cards: the run started, went on after a decision, a step's state the node reported. */
+export interface SystemLine {
+  id: string;
+  text: string;
+  at: string;
+}
+
+/** What the person asked the run to do: the first message of the feed. */
+export interface TaskAsk {
+  /** The run's task, when it was started for one. */
+  key?: string;
+  title: string;
+  body?: string;
+}
+
+export type FeedItem =
+  | { kind: "ask"; ask: TaskAsk }
+  | { kind: "entry"; entry: FeedEntry }
+  | { kind: "card"; card: StepCard; log: FeedEntry[] }
+  | { kind: "system"; line: SystemLine };
+
+const ACTIVE = new Set(["running", "waiting"]);
+const isActive = (s: RunStep) => ACTIVE.has(s.status);
+
+/** Who works the step, as the card's label says it: an agent, a command, or the person. */
+export type HolderLabel = "agent" | "command" | "you" | "kodel";
+
+export function holderLabel(step: RunStep): HolderLabel {
+  if (step.holder?.kind === "human") return "you";
+  if (step.check) return "command";
+  if (step.statusChange || step.holder?.kind === "platform") return "kodel";
+  return "agent";
+}
+
+/** A step an agent works (this session, an earlier one of the run, or a delegate): its log is in the feed. */
+export const isAgentStep = (step: RunStep): boolean => holderLabel(step) === "agent";
+
+/**
+ * The cards of a run, one per attempt, placed as `runCards` of `@kodel-ai/run-feed` places them: a step at its start,
+ * a decided gate at its decision. The node serves the run as a `RunView`, not as its detail, so the cards are made
+ * from the view. A gate that waits gets a card too (at its start, else at the end): the feed ends where the run is.
+ */
+export function stepCards(run: RunView): StepCard[] {
+  const cards: StepCard[] = [];
+  for (const step of run.steps) {
+    if (step.status === "pending" || step.status === "skipped") continue;
+    const human = step.holder?.kind === "human";
+    const at =
+      human && !isActive(step)
+        ? (step.endedAt ?? step.startedAt)
+        : (step.startedAt ?? step.endedAt ?? (human ? "" : undefined));
+    if (at === undefined) continue;
+    const entry = baseEntry(cardIdOf(run.runId, step), "pipeline_step", at);
+    entry.title = step.slug;
+    entry.between_turns = true;
+    cards.push({ entry, runId: run.runId, step });
+  }
+  return cards;
+}
+
+const later = (at: string, ms: number): string => {
+  const t = parseTs(at);
+  return Number.isFinite(t) ? new Date(t + ms).toISOString() : at;
+};
+
+/** The grey lines of a run: its start, and the run going on after each decision of the person. */
+export function systemLines(run: RunView, start: RunStartInfo | null): SystemLine[] {
+  const lines: SystemLine[] = [];
+  if (start) {
+    lines.push({
+      id: `sys:start:${run.runId}`,
+      text: `run started · pipeline ${start.pipelineName}`,
+      at: start.startedAt,
+    });
+  }
+  const started = run.steps.filter((s) => s.startedAt !== undefined);
+  for (const gate of run.steps) {
+    if (gate.holder?.kind !== "human" || !gate.endedAt) continue;
+    if (gate.status !== "approved" && gate.status !== "rejected") continue;
+    const decided = parseTs(gate.endedAt);
+    const next = started
+      .filter((s) => s !== gate && parseTs(s.startedAt) >= decided)
+      .sort((a, b) => parseTs(a.startedAt) - parseTs(b.startedAt))[0];
+    if (!next) continue;
+    lines.push({
+      id: `sys:decided:${run.runId}:${gate.slug}:${gate.attempt}`,
+      text:
+        gate.status === "approved"
+          ? "resumed after your decision"
+          : `sent back to ${stepLabel(next)} after your decision`,
+      // Just after the gate's card, which stands at the same moment.
+      at: later(gate.endedAt, 1),
+    });
+  }
+  return lines;
+}
+
+/** What a `pipeline.step` line the node sent and no card took says: a restart, a resume. */
+function stepEventText(entry: FeedEntry): string {
+  const word = entry.decision === "restarted" ? "agent restarted" : entry.decision || "changed";
+  return `${entry.title} · ${word}`;
+}
+
+/**
+ * The log of a step's card: the agent's lines of that attempt. `stepLogs` keeps one list per attempt of the run's
+ * sessions; they are matched to the agent's attempts of the step from the end, as `pairStepSubagents` does, since an
+ * early attempt may have left no lines.
+ */
+export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[] {
+  if (!isAgentStep(step)) return [];
+  const chunks = view.stepLogs[`${run.runId}:${step.slug}`] ?? [];
+  const attempts = run.steps
+    .filter((s) => s.slug === step.slug && isAgentStep(s))
+    .sort((a, b) => a.attempt - b.attempt);
+  const at = attempts.findIndex((s) => s.attempt === step.attempt);
+  const idx = chunks.length - attempts.length + at;
+  return idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
+}
+
+/**
+ * What the person asked, from the run's task text (a task's title, a blank line, its body): the first line is the
+ * title. Nothing when the node sent no text.
+ */
+export function taskAskOf(run: RunView, start: RunStartInfo | null): TaskAsk | null {
+  const text = start?.task?.trim();
+  if (!text) return null;
+  const [first = "", ...rest] = text.split("\n");
+  const body = rest.join("\n").trim();
+  const key = run.taskKey ?? start?.taskKey;
+  return {
+    ...(key ? { key } : {}),
+    title: first.trim(),
+    ...(body ? { body } : {}),
+  };
+}
+
+/**
+ * The feed in order: what the person asked, the run's start, then the person's and the agent's lines outside steps,
+ * the cards and the grey lines, by time. The start goes first whatever its time says: a step entered in the same
+ * moment (or a clock that put it a little earlier) must not stand above it.
+ */
+export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedView): FeedItem[] {
+  const cards = stepCards(run);
+  const all = systemLines(run, start);
+  const startId = `sys:start:${run.runId}`;
+  const head = all.find((l) => l.id === startId);
+  const lines = all.filter((l) => l !== head);
+  const byId = new Map(cards.map((c) => [c.entry.id, c]));
+  const lineById = new Map(lines.map((l) => [l.id, l]));
+  const merged = mergeRunCards(
+    view.entries,
+    [
+      ...cards,
+      ...lines.map((l) => ({
+        entry: { ...baseEntry(l.id, "pipeline_step", l.at), between_turns: true },
+        runId: run.runId,
+      })),
+    ],
+    view.steps,
+  );
+  const ask = taskAskOf(run, start);
+  const asked = start?.task?.trim();
+  // The person's messages the run opened with (a session that kept the first message as a turn) go before the
+  // start, as what was asked; one that says what the ask already says is not shown twice.
+  const startAt = parseTs(head?.at);
+  const opening: FeedEntry[] = [];
+  let i = 0;
+  for (let e = merged[i]; e?.kind === "prompt" && parseTs(e.at) <= startAt; e = merged[++i]) {
+    if (!asked || e.text?.trim() !== asked) opening.push(e);
+  }
+  const top: FeedItem[] = [
+    ...(ask ? [{ kind: "ask", ask } as const] : []),
+    ...opening.map((entry) => ({ kind: "entry", entry }) as const),
+    ...(head ? [{ kind: "system", line: head } as const] : []),
+  ];
+  const rest = merged.slice(i).map((entry): FeedItem => {
+    const card = byId.get(entry.id);
+    if (card) return { kind: "card", card, log: cardLog(run, view, card.step) };
+    const line = lineById.get(entry.id);
+    if (line) return { kind: "system", line };
+    if (entry.kind === "pipeline_step" && view.steps[entry.id]) {
+      return { kind: "system", line: { id: entry.id, text: stepEventText(entry), at: entry.at } };
+    }
+    return { kind: "entry", entry };
+  });
+  return [...top, ...rest];
+}
+
+// Words and numbers.
+
+/** Tools of the engines whose names say nothing to a person, by their raw name. */
+const TOOL_WORDS: Record<string, string> = {
+  ToolSearch: "load tools",
+};
+
+/**
+ * A tool's name as a person reads it: a tool of an MCP server is `<server> · <tool words>` (`kodel · next step` for
+ * `mcp__kodel__pipeline_next_step`: kodel's `pipeline_` says nothing), an engine's own tool keeps its name with a capital
+ * (`Read`, `Bash`). The raw name stays for a tooltip and the technical details.
+ */
+export function toolLabel(raw: string): string {
+  const name = raw.trim();
+  if (!name) return "tool";
+  const known = TOOL_WORDS[name];
+  if (known) return known;
+  const mcp = /^mcp__(.+?)__(.+)$/i.exec(name);
+  if (mcp) {
+    const server = mcp[1] ?? "";
+    const tool = server === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : (mcp[2] ?? "");
+    const words = tool.replace(/[_-]+/g, " ").trim();
+    return words ? `${server} · ${words}` : server;
+  }
+  return name[0]?.toUpperCase() + name.slice(1);
+}
+
+/** `2m 40s`, `3s`, `1h 05m`. */
+export function spanText(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** `2:40` on the rail. */
+export function clockSpan(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  const s = Math.round(ms / 1000);
+  const m = Math.floor(s / 60);
+  if (m >= 60) return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}h`;
+  return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** `38k`, `1.2M`, `950`. */
+export function tokensText(n: number | undefined): string {
+  if (n === undefined || !Number.isFinite(n)) return "";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
+export const costText = (usd: number | undefined): string =>
+  usd === undefined || !Number.isFinite(usd) ? "" : `$${usd.toFixed(2)}`;
+
+/** How long an attempt took, or has taken so far. */
+export function stepSpan(step: RunStep, now: number): number | undefined {
+  if (step.metrics?.durationMs !== undefined && !isActive(step)) return step.metrics.durationMs;
+  const from = parseTs(step.startedAt);
+  if (!Number.isFinite(from)) return step.metrics?.durationMs;
+  const to = isActive(step) ? now : parseTs(step.endedAt);
+  return Number.isFinite(to) && to >= from ? to - from : step.metrics?.durationMs;
+}
+
+/** `21:36`, in the time of this device. */
+export function clockOf(at: string | undefined): string {
+  const t = parseTs(at);
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The symbol in a status circle. */
+export function statusMark(step: Pick<RunStep, "status">): string {
+  switch (step.status) {
+    case "passed":
+    case "approved":
+      return "✓";
+    case "failed":
+    case "rejected":
+      return "✕";
+    case "running":
+      return "●";
+    case "waiting":
+      return "!";
+    case "skipped":
+      return "–";
+    default:
+      return "";
+  }
+}
+
+/** One piece of a card's collapsed row; `art` is the name of what the step left. */
+export interface MetaPart {
+  text: string;
+  art?: boolean;
+}
+
+const lines = (step: RunStep) =>
+  step.metrics?.linesAdded !== undefined || step.metrics?.linesRemoved !== undefined
+    ? `+${step.metrics?.linesAdded ?? 0} −${step.metrics?.linesRemoved ?? 0}`
+    : "";
+
+/** What a card says on its collapsed row: time, tokens, cost, lines, what it left, or how a gate was decided. */
+export function cardMeta(step: RunStep, now: number): MetaPart[] {
+  const parts: string[] = [];
+  const label = holderLabel(step);
+  if (label === "you") {
+    if (step.status === "waiting") return [{ text: "waiting for you" }];
+    const word = step.status === "approved" ? "approved" : "sent back";
+    return [{ text: `${word} ${clockOf(step.endedAt)}`.trim() }];
+  }
+  const span = spanText(stepSpan(step, now));
+  if (label === "command") {
+    const c = step.metrics?.checks;
+    if (c) {
+      const total = c.passed + c.failed;
+      parts.push(c.failed > 0 ? `${c.failed} of ${total} failed` : `${c.passed} of ${total}`);
+    } else if (step.status === "failed" && step.check?.exitCode !== undefined) {
+      parts.push(`exit ${step.check.exitCode}`);
+    }
+    if (step.status === "running") parts.push(`running ${span}`.trim());
+    else parts.push(span);
+    return parts.filter(Boolean).map((text) => ({ text }));
+  }
+  if (step.status === "running") parts.push(`running ${span}`.trim());
+  else if (step.status === "failed" && step.stopped) parts.push("stopped");
+  else parts.push(span);
+  const tok = tokensText(step.metrics?.tokens);
+  if (tok) parts.push(`${tok} tok`);
+  if (step.status !== "running") {
+    parts.push(costText(step.metrics?.costUsd));
+    parts.push(lines(step));
+  }
+  const out: MetaPart[] = parts.filter(Boolean).map((text) => ({ text }));
+  const art = step.artifacts?.[0];
+  if (art && step.status !== "running") out.push({ text: art.name, art: true });
+  return out;
+}
+
+/** One element of the run panel's rail: an attempt, the card it scrolls the feed to. */
+export interface RailItem {
+  key: string;
+  step: RunStep;
+  label: string;
+  /** The attempt, when the step has more than one. */
+  attempt?: number;
+  meta: string;
+  /** The step the run is at. */
+  current: boolean;
+  /** Not started yet: nothing to scroll to. */
+  todo: boolean;
+}
+
+export function railOf(run: RunView, now: number): RailItem[] {
+  const cur = currentStep(run);
+  const live = run.status === "running";
+  return run.steps.map((step) => {
+    const label = holderLabel(step);
+    let meta = "";
+    if (step.status === "waiting") meta = "waiting";
+    else if (label === "you" && step.status === "approved") meta = "approved";
+    else if (label === "you" && step.status === "rejected") meta = "sent back";
+    else if (step.status === "failed") meta = "failed";
+    else if (step.status === "running") {
+      meta = ["running", tokensText(step.metrics?.tokens)].filter(Boolean).join(" · ");
+    } else if (step.status === "passed") {
+      const c = step.metrics?.checks;
+      meta = [
+        label === "command" && c ? `${c.passed}/${c.passed + c.failed}` : "",
+        label === "command" ? spanText(stepSpan(step, now)) : clockSpan(stepSpan(step, now)),
+        tokensText(step.metrics?.tokens),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else if (step.status === "skipped") meta = "skipped";
+    return {
+      key: `${step.slug}:${step.attempt}`,
+      step,
+      label: stepLabel(step),
+      ...(showAttempt(step) ? { attempt: step.attempt } : {}),
+      meta,
+      current: live && step === cur && isActive(step),
+      todo: step.status === "pending",
+    };
+  });
+}
+
+/** A file the run changed, from the agent's edits in the feed. */
+export interface ChangedFile {
+  path: string;
+  added: number;
+  removed: number;
+  deleted?: boolean;
+}
+
+/** Every edit of the feed, the main one, the steps' logs and the subagents', summed by file in the order they came. */
+export function changesOf(view: FeedView): ChangedFile[] {
+  const files = new Map<string, ChangedFile>();
+  const take = (e: FeedEntry) => {
+    if (e.kind !== "tool_call" || !e.file_path || (!e.edit && !e.change_kind)) return;
+    if (e.status === "error") return;
+    const f = files.get(e.file_path) ?? { path: e.file_path, added: 0, removed: 0 };
+    f.added += e.lines_added ?? 0;
+    f.removed += e.lines_removed ?? 0;
+    if (e.change_kind === "delete") f.deleted = true;
+    else if (e.change_kind) delete f.deleted;
+    files.set(e.file_path, f);
+  };
+  view.entries.forEach(take);
+  for (const chunks of Object.values(view.stepLogs)) for (const c of chunks) c?.forEach(take);
+  for (const s of Object.values(view.subagents)) s.log.forEach(take);
+  return [...files.values()];
+}
+
+/** What the steps of the run left, each name once. */
+export function artifactsOf(run: RunView): string[] {
+  const seen = new Set<string>();
+  for (const s of run.steps) for (const a of s.artifacts ?? []) seen.add(a.name);
+  return [...seen];
+}
+
+/** A part of the run's time: a step's work (all its attempts), or the time it waited for the person. */
+export interface TimePart {
+  key: string;
+  label: string;
+  ms: number;
+  wait: boolean;
+}
+
+export interface RunTime {
+  parts: TimePart[];
+  totalMs: number;
+  tokens: number;
+  costUsd: number;
+}
+
+/** Where the run's time went, step by step in the order they first ran, and what it spent. */
+export function timeOf(run: RunView, now: number): RunTime {
+  const parts = new Map<string, TimePart>();
+  let tokens = 0;
+  let costUsd = 0;
+  for (const s of run.steps) {
+    tokens += s.metrics?.tokens ?? 0;
+    costUsd += s.metrics?.costUsd ?? 0;
+    const ms = stepSpan(s, now);
+    if (ms === undefined || ms <= 0) continue;
+    const wait = s.holder?.kind === "human";
+    const key = wait ? "wait" : s.slug;
+    const p = parts.get(key) ?? {
+      key,
+      label: wait ? "waited for you" : stepLabel(s).toLowerCase(),
+      ms: 0,
+      wait,
+    };
+    p.ms += ms;
+    parts.set(key, p);
+  }
+  // The wait goes last, as the legend reads it.
+  const list = [...parts.values()].sort((a, b) => Number(a.wait) - Number(b.wait));
+  return { parts: list, totalMs: list.reduce((n, p) => n + p.ms, 0), tokens, costUsd };
+}
+
+/** The states of an agent that is gone: its holder ended, was killed or lost. */
+const GONE = new Set(["exited", "killed", "lost"]);
+
+/**
+ * The step whose agent is gone while the run still goes: the card the pinned "the agent stopped" refers to. Nothing
+ * when a gate waits (the person decides there), when the run ended, or when no agent works the current step.
+ */
+export function stoppedAgentStep(
+  run: RunView,
+  agent: { state: string } | undefined,
+): RunStep | null {
+  if (run.status !== "running" || agent === undefined || !GONE.has(agent.state)) return null;
+  const cur = currentStep(run);
+  if (cur?.status !== "running" || !isAgentStep(cur)) return null;
+  return cur;
+}
+
+/** Whether a card opens by itself: the step that runs, and an agent's step that stopped. */
+export function openByDefault(step: RunStep, stopped: RunStep | null): boolean {
+  return step.status === "running" || step === stopped;
+}
+
+/** The first and last lines of a long output: a card shows the tail. */
+export function tail(text: string | undefined, max = 30): string {
+  if (!text) return "";
+  const all = text.replace(/\s+$/, "").split("\n");
+  return all.length <= max ? all.join("\n") : ["…", ...all.slice(-max)].join("\n");
+}
+
+const record = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+/**
+ * One frame of the run's stream, from its SSE event name and data; null for a name that is not one of the frames or
+ * data that is not of its shape (a client must not fail on a foreign line). The cursor of an `events` frame is kept by
+ * the stream itself (`Last-Event-ID`), so the frame's `id` is left empty.
+ */
+export function frameOf(name: string, data: string): RunFeedStreamEvent | null {
+  if (!(RUN_FEED_STREAM_EVENTS as readonly string[]).includes(name)) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const r = record(v);
+  if (!r) return null;
+  switch (name) {
+    case "run":
+      return typeof r.runId === "string" && Array.isArray(r.steps)
+        ? { event: "run", data: r as unknown as RunView }
+        : null;
+    case "events":
+      return Array.isArray(r.events)
+        ? { event: "events", id: "", data: { events: r.events as never } }
+        : null;
+    case "turns":
+      return Array.isArray(r.turns) ? { event: "turns", data: { turns: r.turns as never } } : null;
+    case "delta":
+      return typeof r.messageId === "string" && typeof r.text === "string"
+        ? { event: "delta", data: { messageId: r.messageId, text: r.text } }
+        : null;
+    case "reset":
+      return { event: "reset", data: {} };
+    case "end":
+      return typeof r.status === "string"
+        ? { event: "end", data: { status: r.status as RunView["status"] } }
+        : null;
+    default:
+      return null;
+  }
+}

@@ -55,10 +55,10 @@ describe("the home", () => {
     await expect($(".ws")).toHaveAttribute("data-route", "home");
     await expect($("#ws-board")).toBeDisplayed();
     await win.$(".ws-wx").click();
-    // A run that works on a task opens that task, with the run listed in it.
+    // A run that works on a task opens that task, whose Open leads to the run.
     await column("waiting").$('[data-card="r-gate"] .ws-cmain').click();
     const t1 = $('[data-window="task:T-1"]');
-    await expect(t1.$('.ws-tp-run[data-run="r-gate"]')).toBeDisplayed();
+    await expect(t1.$('#ws-tp-open[data-open-run="r-gate"]')).toBeDisplayed();
     await expect($(".ws")).toHaveAttribute("data-route", "home");
     await t1.$(".ws-wx").click();
   });

@@ -1972,8 +1972,12 @@ button.ws-sproj:hover {
 .ws-dot.d-done {
   background: var(--ws-done);
 }
-.ws-sess .ws-dot.d-done {
+.ws-dot.d-off,
+.ws-dot.d-canceled {
   background: var(--ws-faint);
+}
+.ws-dot.d-failed {
+  background: var(--ws-fail);
 }
 .ws-nodes {
   border-top: 1px solid var(--ws-line);
@@ -2316,6 +2320,12 @@ body:has(.ws) {
 .ws-pill.p-done {
   color: var(--ws-done);
 }
+.ws-pill.p-failed {
+  color: var(--ws-fail);
+}
+.ws-pill.p-canceled {
+  color: var(--ws-faint);
+}
 
 .ws-composer {
   flex: none;
@@ -2510,6 +2520,52 @@ body:has(.ws) {
   display: grid;
   gap: 2px;
 }
+/* What kodel wrote on the task for a run: a grey line, not a person's comment. */
+.ws-tp-sys {
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+/* The latest run, under the Open that leads to it; the earlier ones fold into one quiet line. */
+.ws-tp-latest {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  min-width: 0;
+  margin-top: -6px;
+}
+.ws-tp-latest .ws-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-tp-earlier {
+  display: grid;
+  gap: 2px;
+  margin-top: -6px;
+}
+.ws-tp-fold {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-faint);
+  cursor: pointer;
+}
+.ws-tp-fold:hover {
+  color: var(--ws-muted);
+}
+.ws-tp-earlier .ws-tp-run {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .ws-bad {
   color: var(--ws-fail);
 }
@@ -2630,6 +2686,8 @@ body:has(.ws) {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  /* A pill keeps its words on one line: a narrow row wraps the buttons, not their words. */
+  white-space: nowrap;
 }
 .ws-btn:hover {
   border-color: var(--ws-faint);
@@ -3274,4 +3332,699 @@ body:has(.ws) {
 }
 .ws-tn .ws-ap-acts {
   align-items: center;
+}
+
+/* The task screen of a run (task-feed.tsx): one feed of cards in the centre; the run's panel is a window. */
+.tf {
+  --tf-done-soft: #e5f3ea;
+  --tf-fail-soft: #fbe9e4;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+@media (prefers-color-scheme: dark) {
+  .tf {
+    --tf-done-soft: #1a2e22;
+    --tf-fail-soft: #3a211c;
+  }
+}
+.tf-head {
+  flex: none;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.tf-head h1 {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tf-key {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.tf-small {
+  font-size: 12px;
+}
+.tf-head .tf-sub {
+  flex: 0 3 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The header's toggles: an icon (the technical details) and the Run window's button; never broken over lines. */
+.tf-hbtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 4px 8px;
+  line-height: 1;
+}
+.tf-empty {
+  padding: 24px 20px;
+}
+.tf-mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.tf-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 0 12px;
+}
+.tf-col {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 0 22px;
+  display: grid;
+  gap: 8px;
+}
+.tf-dock {
+  padding-top: 10px;
+}
+.tf-dock .ws-comp {
+  max-width: 736px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The lines of the feed. */
+.tf-msg {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.tf-msg .md code,
+.tf-sum .md code {
+  font-size: 12.5px;
+  background: var(--ws-sunk);
+}
+.tf-msg .md pre {
+  font-size: 12px;
+  background: var(--ws-sunk);
+}
+.tf-msg.you {
+  justify-self: end;
+  max-width: 80%;
+  background: var(--ws-sunk);
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  white-space: pre-wrap;
+}
+.tf-msg.you.queued {
+  opacity: 0.6;
+}
+/* What the person asked, the first message of a run's feed: the title, then the body. */
+.tf-msg.tf-ask {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+.tf-ask .tf-key {
+  justify-self: start;
+}
+.tf-msg.live {
+  color: var(--ws-muted);
+}
+.tf-tool {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.tf-tool .t {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ws-ink);
+}
+.tf-tool .o {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-tool .x {
+  flex: none;
+  color: var(--ws-faint);
+}
+.tf-tool.faint {
+  color: var(--ws-faint);
+}
+.tf-tool.bad,
+.tf-tool.bad .x,
+.tf-bad {
+  color: var(--ws-fail);
+}
+.tf-sys {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ws-faint);
+  padding: 2px 0;
+}
+.tf-sys::before,
+.tf-sys::after {
+  content: "";
+  height: 1px;
+  background: var(--ws-line);
+  flex: 1;
+}
+.tf-tech {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ws-faint);
+}
+.tf-typing {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+.tf-typing i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ws-run);
+  opacity: 0.4;
+  animation: tf-blink 1s infinite;
+}
+.tf-typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.tf-typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes tf-blink {
+  50% {
+    opacity: 1;
+  }
+}
+
+/* A card: one attempt of one step, whoever holds it; its border says how it stands. */
+.tf-card {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  background: var(--ws-bg);
+  overflow: hidden;
+  scroll-margin-top: 12px;
+}
+.tf-card.running {
+  border-color: color-mix(in srgb, var(--ws-run) 55%, var(--ws-line-2));
+}
+.tf-card.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 60%, var(--ws-line-2));
+}
+.tf-card.failed {
+  border-color: color-mix(in srgb, var(--ws-fail) 55%, var(--ws-line-2));
+}
+.tf-ch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 9px 12px;
+  text-align: left;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.tf-ch:hover {
+  background: var(--ws-hover);
+}
+.tf-chev {
+  color: var(--ws-faint);
+  font-size: 10px;
+  width: 10px;
+  transition: transform 0.15s;
+}
+.tf-card.open .tf-chev {
+  transform: rotate(90deg);
+}
+.tf-st {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  line-height: 1;
+  flex: none;
+  background: var(--ws-sunk);
+  color: var(--ws-faint);
+}
+.tf-st.passed,
+.tf-st.approved {
+  background: var(--tf-done-soft);
+  color: var(--ws-done);
+}
+.tf-st.running {
+  background: var(--ws-run-soft);
+  color: var(--ws-run);
+}
+.tf-st.failed,
+.tf-st.rejected {
+  background: var(--tf-fail-soft);
+  color: var(--ws-fail);
+}
+.tf-st.waiting {
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+}
+.tf-name {
+  font-weight: 500;
+  font-size: 13.5px;
+}
+.tf-holder {
+  font-size: 11px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.tf-att {
+  color: var(--ws-faint);
+  font-size: 12px;
+}
+.tf-meta {
+  margin-left: auto;
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-meta .art {
+  color: var(--ws-accent);
+}
+.tf-cb {
+  display: grid;
+  gap: 10px;
+  padding: 10px 14px 12px 40px;
+  border-top: 1px solid var(--ws-line);
+  min-width: 0;
+}
+.tf-cb.chat {
+  gap: 8px;
+}
+.tf-sum {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tf-decision {
+  font-size: 13px;
+}
+.tf-decision q {
+  color: var(--ws-muted);
+  font-style: italic;
+}
+.tf-metrics {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-metrics:empty {
+  display: none;
+}
+.tf-metrics b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.tf-arts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tf-art {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  padding: 1px 7px;
+  color: var(--ws-accent);
+}
+.tf-logh {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  margin-bottom: -4px;
+}
+.tf-log {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--ws-side);
+}
+.tf-out {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+  color: var(--ws-muted);
+  background: var(--ws-side);
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.tf-deep {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.tf-deep:empty {
+  display: none;
+}
+.ws .tf-deep a {
+  color: var(--ws-muted);
+  border-bottom: 1px dotted var(--ws-line-2);
+}
+.ws .tf-deep a:hover {
+  color: var(--ws-ink);
+}
+.tf-flash {
+  animation: tf-flash 1.2s ease;
+}
+@keyframes tf-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--ws-run);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* What waits for the person, pinned above the composer: a gate, or an agent that stopped. */
+.tf-pin {
+  border: 1px solid var(--ws-wait);
+  background: var(--ws-wait-soft);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.tf-pin.err {
+  border-color: var(--ws-fail);
+  background: var(--tf-fail-soft);
+}
+.tf-pin-top {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  min-width: 0;
+}
+.tf-pin-top b {
+  font-weight: 600;
+}
+.tf-pin-why {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-pin-q {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+.tf-pin-acts {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+}
+/* Pills on one line each: a narrow column wraps the row of buttons, never the words of a button. */
+.tf-pin-acts .ws-btn,
+.tf-racts .ws-btn {
+  flex: none;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+.tf-pin {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.tf-note {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-pin-text,
+.tf-cancel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  resize: vertical;
+}
+.ws-btn.danger {
+  color: var(--ws-fail);
+}
+.ws-btn:disabled:hover {
+  border-color: var(--ws-line-2);
+}
+.tf-cbox textarea:disabled {
+  cursor: default;
+}
+
+/* The run's panel. */
+/* The run's panel, the body of a Run window of the right column (`.ws-win`); the column scrolls it. */
+.tf-panel {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+  font-size: 13px;
+}
+.tf-phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.tf-pad {
+  margin: 0;
+}
+.tf-pstate {
+  color: var(--ws-muted);
+}
+.tf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+}
+.tf-dot.run {
+  background: var(--ws-run);
+}
+.tf-dot.wait {
+  background: var(--ws-wait);
+}
+.tf-dot.fail {
+  background: var(--ws-fail);
+}
+.tf-dot.done {
+  background: var(--ws-done);
+}
+.tf-sec h3 {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.tf-rail {
+  display: grid;
+  position: relative;
+}
+.tf-rail::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--ws-line-2);
+}
+.tf-ri {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 4px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-align: left;
+  position: relative;
+  cursor: pointer;
+}
+.tf-ri:hover:not(:disabled) {
+  background: var(--ws-hover);
+}
+.tf-ri .tf-st {
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--ws-bg);
+}
+.tf-ri .n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-ri .n small {
+  color: var(--ws-faint);
+  font-size: 11.5px;
+}
+.tf-ri .m {
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.tf-ri.cur {
+  background: var(--ws-run-soft);
+}
+.tf-ri.todo {
+  color: var(--ws-faint);
+  cursor: default;
+}
+.tf-files {
+  display: grid;
+  gap: 3px;
+  font-size: 12.5px;
+}
+.tf-files div {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.tf-files .p {
+  font-family: var(--mono);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-files .a {
+  color: var(--ws-done);
+  font-size: 11.5px;
+}
+.tf-files .d {
+  color: var(--ws-fail);
+  font-size: 11.5px;
+}
+.tf-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ws-sunk);
+  display: flex;
+  overflow: hidden;
+}
+.tf-bar i {
+  display: block;
+  min-width: 2px;
+}
+.tf-legend {
+  display: flex;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.tf-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  background: var(--c);
+}
+.tf-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  font-size: 12.5px;
+  margin-top: 8px;
+}
+.tf-kv > span:nth-child(odd) {
+  color: var(--ws-faint);
+}
+.tf-kv > span {
+  overflow-wrap: anywhere;
+}
+.tf-racts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tf-cancel {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.tf-cancel p {
+  margin: 0;
+  color: var(--ws-muted);
+}
+
+/* A run's card on the board: its status opens the run's panel, Open its feed. */
+.ws-cfoot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 9px 12px;
+  margin-top: -4px;
+}
+.ws .ws-cstat:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
