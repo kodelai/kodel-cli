@@ -1,7 +1,7 @@
 /** TASK-PC62: the plugins section of a project's settings works out its form without drawing (`packages/ui`). */
 import { describe, expect, test } from "bun:test";
 import type { PluginOptionsSchema, ProjectSettings } from "@kodel-ai/node-client";
-import { optionsFromInputs, optionText, summaryLines } from "../../ui/src/plugins";
+import { optionsFromInputs, optionText, summaryLines } from "../../ui/src/plugins-model";
 import { draftOf, patchOf } from "../../ui/src/settings-model";
 
 const schema: PluginOptionsSchema = {

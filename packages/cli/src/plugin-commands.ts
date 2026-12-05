@@ -24,6 +24,17 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 
+/** The person's commands of `kodel plugin` (`human-only.ts`); `ls` and `doctor` are the agent's. */
+export const PLUGIN_HUMAN_COMMANDS = [
+  "plugin add",
+  "plugin update",
+  "plugin rm",
+  "plugin secret",
+  "plugin trust",
+  "plugin untrust",
+  "plugin trust-from-devices",
+] as const;
+
 export interface PluginContext {
   out(text: string): void;
   environment: Record<string, string | undefined>;
