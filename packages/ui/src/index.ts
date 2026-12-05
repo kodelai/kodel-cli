@@ -6,3 +6,4 @@ export { App } from "./app";
 export { ClientContext, PlatformContext, useClient, usePlatform } from "./context";
 export { Icon, type IconName } from "./icons";
 export { type Platform, WEB_PLATFORM } from "./platform";
+export { keptLeftWidth } from "./workspace";

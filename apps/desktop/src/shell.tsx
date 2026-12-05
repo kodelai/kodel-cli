@@ -11,7 +11,7 @@
  */
 
 import { createNodeClient, type Session } from "@kodel-ai/node-client";
-import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
+import { App, ClientContext, keptLeftWidth, type Platform, PlatformContext } from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -122,12 +122,9 @@ function Notice(props: {
   children: ComponentChildren;
   onRetry?: () => void;
   onStart?: () => void;
-  /** The nodes the person can open instead. */
-  picker?: ComponentChildren;
 }) {
   return (
     <div class="pair node-notice" id="node-state" data-state={props.state}>
-      {MAC ? <div class="desktop-drag" data-tauri-drag-region /> : null}
       <h1>{props.title}</h1>
       {props.children}
       {props.onStart ? (
@@ -140,11 +137,29 @@ function Notice(props: {
           Try again
         </button>
       ) : null}
-      {props.picker ? <div class="node-notice-picker">{props.picker}</div> : null}
-      <footer class="node-notice-foot">
-        <KodelStatus />
-        <CliCommand quiet />
-      </footer>
+    </div>
+  );
+}
+
+/**
+ * The window while the open node is not ready, or while a node is paired: the left column of the workspace with the
+ * nodes (so another one is a click away) and the foot, and the notice in the middle.
+ */
+function NodeFrame(props: { picker: ComponentChildren; children: ComponentChildren }) {
+  return (
+    <div class="ws no-right node-frame" style={{ "--ws-left-w": `${keptLeftWidth()}px` }}>
+      <aside class="ws-left" aria-label="Nodes">
+        {MAC ? <div class="ws-drag" data-tauri-drag-region style={{ height: "42px" }} /> : null}
+        <span class="ws-sp" />
+        <div class="ws-nodes">{props.picker}</div>
+        <div class="ws-footer">
+          <KodelStatus />
+          <CliCommand quiet />
+        </div>
+      </aside>
+      <main class="ws-center node-frame-center" data-tauri-drag-region>
+        {props.children}
+      </main>
     </div>
   );
 }
@@ -168,21 +183,20 @@ function NodeNotice(props: {
   onRetry: () => void;
   /** Starts the node; absent where the app does not start one (a socket it was pointed at, a remote node). */
   onStart?: () => void;
-  picker: ComponentChildren;
 }) {
-  const { node, remote, onRetry, onStart, picker } = props;
+  const { node, remote, onRetry, onStart } = props;
   const where = <code>{node.where}</code>;
   const at = remote ? <>at {where}</> : <>on {where}</>;
   switch (node.kind) {
     case "connecting":
       return (
-        <Notice state="connecting" title="Connecting…" picker={picker}>
+        <Notice state="connecting" title="Connecting…">
           <p class="muted">Looking for the Kodel node {at}.</p>
         </Notice>
       );
     case "starting":
       return (
-        <Notice state="starting" title="Starting the Kodel node…" picker={picker}>
+        <Notice state="starting" title="Starting the Kodel node…">
           <p class="muted">
             Nothing answered on {where}, so the app starts the node of this computer (
             <code>kodel daemon run</code>). It keeps running when the app is closed.
@@ -192,12 +206,7 @@ function NodeNotice(props: {
     case "start_failed": {
       const said = startFailedText(node.code, node.message);
       return (
-        <Notice
-          state="start_failed"
-          title={said.title}
-          onRetry={onStart ?? onRetry}
-          picker={picker}
-        >
+        <Notice state="start_failed" title={said.title} onRetry={onStart ?? onRetry}>
           <p>{said.text}</p>
           <details class="node-notice-details">
             <summary>Details</summary>
@@ -213,12 +222,7 @@ function NodeNotice(props: {
     }
     case "unreachable":
       return remote ? (
-        <Notice
-          state="unreachable"
-          title="The remote node does not answer"
-          onRetry={onRetry}
-          picker={picker}
-        >
+        <Notice state="unreachable" title="The remote node does not answer" onRetry={onRetry}>
           <p>
             Nothing answers {at} ({node.detail}). Is <code>kodel daemon run</code> running there,
             and can this computer reach that address?
@@ -231,7 +235,6 @@ function NodeNotice(props: {
           title="Kodel is not running"
           onStart={onStart}
           onRetry={onRetry}
-          picker={picker}
         >
           <p>
             Nothing answers on {where} ({node.detail}).{" "}
@@ -243,12 +246,7 @@ function NodeNotice(props: {
       );
     case "api_mismatch":
       return (
-        <Notice
-          state="api_mismatch"
-          title="This node speaks another API version"
-          onRetry={onRetry}
-          picker={picker}
-        >
+        <Notice state="api_mismatch" title="This node speaks another API version" onRetry={onRetry}>
           <p>The node {at} answers, but not in a way this app understands.</p>
           <p id="node-api-detail">{mismatchText(node.got)}</p>
         </Notice>
@@ -263,7 +261,6 @@ function NodeNotice(props: {
               : "The node answered with an error"
           }
           onRetry={onRetry}
-          picker={picker}
         >
           <p id="node-error-detail">
             <code>{node.code}</code>: {node.message}
@@ -571,22 +568,31 @@ export function Shell() {
 
   if (adding) {
     return (
-      <PairScreen pair={nodePair} onPaired={paired} onCancel={() => setAdding(false)} drag={MAC} />
+      <NodeFrame picker={picker(false)}>
+        <PairScreen
+          pair={nodePair}
+          onPaired={paired}
+          onCancel={() => setAdding(false)}
+          drag={false}
+          embedded
+        />
+      </NodeFrame>
     );
   }
   if (node.kind !== "ready" || shownFor !== currentId || client === undefined) {
     return (
-      <NodeNotice
-        node={
-          node.kind === "ready" || shownFor !== currentId
-            ? { kind: "connecting", where: where ?? "…" }
-            : node
-        }
-        remote={remote}
-        onRetry={() => void check()}
-        {...(canStart && !remote ? { onStart: () => void start() } : {})}
-        picker={picker(false)}
-      />
+      <NodeFrame picker={picker(false)}>
+        <NodeNotice
+          node={
+            node.kind === "ready" || shownFor !== currentId
+              ? { kind: "connecting", where: where ?? "…" }
+              : node
+          }
+          remote={remote}
+          onRetry={() => void check()}
+          {...(canStart && !remote ? { onStart: () => void start() } : {})}
+        />
+      </NodeFrame>
     );
   }
   return (

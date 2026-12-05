@@ -43,6 +43,16 @@ const RIGHT = { initial: 380, min: 260, max: 760 };
 const clampTo = (limits: { min: number; max: number }, value: number) =>
   Math.round(Math.min(limits.max, Math.max(limits.min, value)));
 
+/** The width of the left column the person set, for a frame that stands in for the workspace (the desktop's notices). */
+export function keptLeftWidth(): number {
+  try {
+    const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as { left?: unknown };
+    return typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial;
+  } catch {
+    return LEFT.initial;
+  }
+}
+
 function usePanelWidths(): [
   { left: number; right: number },
   (side: "left" | "right", width: number, keep: boolean) => void,

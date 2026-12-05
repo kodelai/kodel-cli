@@ -2026,7 +2026,8 @@ button.ws-sproj:hover {
     opacity: 1;
   }
 }
-.ws {
+/* The middle fades in when it first shows; the left column, the same before and after a switch, does not. */
+.ws-center {
   animation: ws-late 0.15s ease both;
 }
 
