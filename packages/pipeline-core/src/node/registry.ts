@@ -1,7 +1,7 @@
 /**
  * The registry of the node (`kodel daemon`): `<state base>/projects.yaml`, the projects one node
  * serves (TASK-JEGN). A user-written file with a `version`: a person may edit it, so it is read
- * strictly and every refusal names the key. `kodel project add|rm|serve` rewrite it; comments are not
+ * strictly and every refusal names the key. `kodel project add|rm|pause|resume` and the node (a pause from a client) rewrite it; comments are not
  * kept. Version 3 gave every project its `uuid` (the one of its settings, `project.ts`); a file of an older
  * version is not read.
  */
@@ -37,6 +37,22 @@ const PROJECT_ID_MAX = 40;
 const isAbsolutePath = (path: string): boolean =>
   path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 
+/** Who paused a queue: the name of the paired device, or `terminal` for the command. */
+export const PAUSED_BY_MAX = 80;
+
+const pauseSchema = z
+  .object({
+    by: z.string().min(1).max(PAUSED_BY_MAX),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
+
+/** A pause of the autostart: who stopped the queue and when (milliseconds). */
+export interface AutostartPause {
+  by: string;
+  at: number;
+}
+
 const entrySchema = z
   .object({
     id: z
@@ -48,13 +64,13 @@ const entrySchema = z
     /** The project's global id, the same as in its settings; never derived from the path or the id. */
     uuid: z.string().regex(UUID_PATTERN, "must be a lowercase uuid"),
     path: z.string().min(1).refine(isAbsolutePath, "must be an absolute path"),
-    serve: z.boolean().optional(),
-    /**
-     * When the person last turned `serve` on (milliseconds), written by the commands: a new value tells
-     * the node it was turned off and on again even when both happened between two of its looks, so it
-     * lifts the pause of the project's starts (TASK-JEGN AC-22).
-     */
-    serve_on_at: z.number().int().nonnegative().optional(),
+    /** A pause of the project's autostart, written by the node when a person stops its queue. */
+    paused: pauseSchema.optional(),
+    /** When a person last resumed the project's queue: a new value also lifts the node's pause after dead workers. */
+    resumed_at: z.number().int().nonnegative().optional(),
+    // Written by builds before the node's `autostart` setting; passed over and dropped at the next write.
+    serve: z.unknown().optional(),
+    serve_on_at: z.unknown().optional(),
   })
   .strict();
 
@@ -83,6 +99,10 @@ export interface NodePluginSettings {
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
+    /** Whether the node starts the ready tasks of its projects on its own; default true. */
+    autostart: z.boolean().optional(),
+    /** A pause of the autostart of every project, written by the node when a person stops the node's queue. */
+    paused: pauseSchema.optional(),
     executor: executorSchema.optional(),
     plugins: pluginsSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
@@ -98,16 +118,20 @@ export interface RegistryEntry {
   uuid: string;
   /** The canonical path of the checkout (`canonicalRoot`). */
   path: string;
-  /** Whether the node starts its tasks on its own; `false` when absent. */
-  serve: boolean;
-  /** When the person last turned `serve` on. */
-  serve_on_at?: number;
+  /** Its queue is paused: the node starts none of its tasks on its own until a person resumes it. */
+  paused?: AutostartPause;
+  /** When a person last resumed its queue (milliseconds). */
+  resumed_at?: number;
 }
 
 export interface Registry {
   /** The version as the file said it. */
   version: number;
   projects: RegistryEntry[];
+  /** `autostart:` as the file says it; absent: on (`autostartOf`). */
+  autostart?: boolean;
+  /** The pause of the node's queue, every project's. */
+  paused?: AutostartPause;
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
   executor?: ExecutorSettings;
   /** The `plugins:` block; absent: trust from a terminal or the node's own machine only. */
@@ -125,6 +149,10 @@ export const emptyRegistry = (): Registry => ({ version: REGISTRY_VERSION, proje
 /** The agents the node's executor runs at work at once: the registry's `executor.max_agents`, else the default. */
 export const maxAgentsOf = (registry: Pick<Registry, "executor">): number =>
   registry.executor?.max_agents ?? DEFAULT_MAX_AGENTS;
+
+/** Whether the node starts the ready tasks of its projects on its own: the registry's `autostart`, on by default. */
+export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
+  registry.autostart ?? true;
 
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
@@ -185,8 +213,8 @@ export function parseRegistry(raw: unknown): Registry {
       id: entry.id,
       uuid: entry.uuid,
       path: entry.path,
-      serve: entry.serve ?? false,
-      ...(entry.serve_on_at === undefined ? {} : { serve_on_at: entry.serve_on_at }),
+      ...(entry.paused === undefined ? {} : { paused: { ...entry.paused } }),
+      ...(entry.resumed_at === undefined ? {} : { resumed_at: entry.resumed_at }),
     }),
   );
   const ids = new Map<string, number>();
@@ -216,6 +244,8 @@ export function parseRegistry(raw: unknown): Registry {
   const registry: Registry = {
     version,
     projects,
+    ...(parsed.data.autostart === undefined ? {} : { autostart: parsed.data.autostart }),
+    ...(parsed.data.paused === undefined ? {} : { paused: { ...parsed.data.paused } }),
     ...(parsed.data.executor?.max_agents === undefined
       ? {}
       : { executor: { max_agents: parsed.data.executor.max_agents } }),
@@ -247,33 +277,26 @@ export function defaultProjectId(folderName: string): string | undefined {
   return id === "" ? undefined : id;
 }
 
-/** The text of the registry as the node writes it; `serve` is written only when on. */
+/** The text of the registry as the node writes it; a pause is written only while it holds. */
 export function registryText(registry: Registry): string {
   const executor =
     registry.executor === undefined ? undefined : { max_agents: registry.executor.max_agents };
   const plugins = registry.plugins?.trust_from_devices ? { trust_from_devices: true } : undefined;
-  const checked = parseRegistry({
+  const head = {
     version: registry.version,
+    ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),
+    ...(registry.paused === undefined ? {} : { paused: { ...registry.paused } }),
     ...(executor === undefined ? {} : { executor }),
     ...(plugins === undefined ? {} : { plugins }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
-    projects: registry.projects.map((entry) => ({ ...entry })),
-  });
-  return stringify({
-    version: checked.version,
-    ...(executor === undefined ? {} : { executor }),
-    ...(plugins === undefined ? {} : { plugins }),
-    ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
-    projects: checked.projects.map((entry) =>
-      entry.serve
-        ? {
-            id: entry.id,
-            uuid: entry.uuid,
-            path: entry.path,
-            serve: true,
-            ...(entry.serve_on_at === undefined ? {} : { serve_on_at: entry.serve_on_at }),
-          }
-        : { id: entry.id, uuid: entry.uuid, path: entry.path },
-    ),
-  });
+  };
+  const entries = registry.projects.map((entry) => ({
+    id: entry.id,
+    uuid: entry.uuid,
+    path: entry.path,
+    ...(entry.paused === undefined ? {} : { paused: { ...entry.paused } }),
+    ...(entry.resumed_at === undefined ? {} : { resumed_at: entry.resumed_at }),
+  }));
+  const checked = parseRegistry({ ...head, projects: entries });
+  return stringify({ ...head, version: checked.version, projects: entries });
 }

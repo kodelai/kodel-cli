@@ -3,9 +3,9 @@
 `kodel daemon` is one process per user and state base (TASK-JEGN). It serves every project in its registry
 from one address:
 
-- the **serve work** of each project whose serve is on (`docs/serve.md`): it starts matching tasks in background
-  agents, resumes them after your decisions, notes the ones that are gone and finishes the sessions of runs
-  that are over;
+- the **serve work** of each project (`docs/serve.md`): it starts the project's ready tasks in background agents
+  (unless its `autostart` is off or a person paused the queue, below), resumes them after your decisions, notes the
+  ones that are gone and finishes the sessions of runs that are over;
 - the **web UI** (`docs/web.md`): one page with a project switcher and one list of what waits for you across
   projects;
 - the **API** `/v1` the page uses (the shape a future Kodel Server keeps);
@@ -22,24 +22,26 @@ a file of yours with a strict schema; the commands below rewrite it whole (comme
 
 ```yaml
 version: 3
+autostart: true                # optional, default true: the node starts the ready tasks of its projects on its own
+paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
     uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b  # the project's global id, the same as in its settings
     path: /home/me/code/etude  # the real path of the main checkout; one entry per checkout
-    serve: false               # optional; written by kodel project serve on|off and project add --serve
-    serve_on_at: 1796112001000 # written with serve: true; a new value is a turn-off and on again
+    paused: { by: terminal, at: 1796112001000 }  # written by the node or kodel project pause: this queue is paused
+    resumed_at: 1796112001000  # written by a resume; a new value lifts the pause after dead workers
 ```
 
 | Command | What it does |
 | --- | --- |
-| `kodel project add [--id <id>] [--serve]` | registers the project of this folder; says how many paired devices and tokens can now reach it, and whether a node runs for this state base |
-| `kodel project serve on\|off [<id>]` | lets the node start and resume agents in a project (this one by default), or stops it; on asks first |
+| `kodel project add [--id <id>]` | registers the project of this folder; says how many paired devices and tokens can now reach it, and whether a node runs for this state base |
+| `kodel project pause\|resume [<id>] [--node]` | pauses or resumes the queue of a project (this one by default), or with `--node` of every project; below |
 | `kodel project rm [<id>]` | takes a project out: the node does nothing more there; its agents go on |
-| `kodel project ls` | lists the projects |
+| `kodel project ls` | lists the projects, with their queues |
 
-`add`, `rm` and `serve` are a person's commands: they refuse under `KODEL_ENGINE`, inside a kodel agent session
+`add`, `rm`, `pause` and `resume` are a person's commands: they refuse under `KODEL_ENGINE`, inside a kodel agent session
 and without a terminal. One checkout cannot be added twice (also through a symlink or another case spelling),
 and two clones that keep their history in one place (`storage: home` with one `project_id`) cannot both be
 added.
@@ -54,6 +56,12 @@ project is in `error` until you remove it and add it again. A registry of an old
 not read: remove the file and add the projects again. A running node picks a change up at its next cycle (5 seconds). A file it refuses (an unknown
 `version` or key, a bad value) leaves a running node on the last one it read, and a node started with it
 refuses with 78; the message names the key.
+
+`autostart` is yours (no command writes it, and no client changes it): a node of a team on a server may want every
+start made by hand. `paused` (of the node and of a project) and `resumed_at` are written by the node and the commands
+when a person pauses or resumes a queue (below); a hand edit is read the same way. A registry written before
+`autostart`, with `serve` and `serve_on_at` in its entries, opens: those keys are passed over and gone at the next
+write.
 
 The `executor:` block is yours too: `max_agents` is how many agents the machine runs at work at once, over every
 project and every kind of start (below, "Host and executor"). The commands keep it as it is; a running node reads it
@@ -152,33 +160,48 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   (`docs/engines.md`). `kodel daemon stop` leaves the conversations running and says how many. After a continuation the
   wake-up announces the state of the agents once more, instead of starting from the last turn of the earlier session.
 
-## Two switches
+## Autostart and the pause
 
-The node starts and resumes agents in a project only when **both** are on:
+Every registered project has its serve cycle (`docs/serve.md`): it resumes agents after your decisions, notes the gone
+ones and finishes the sessions of runs that are over, whatever below says. Whether it also **starts** the project's
+ready tasks on its own is the node's (TASK-ZDXQ):
 
-1. `serve` of the project in the registry: yours, off for a new project; `kodel project serve on` turns it on;
-2. `serve.enabled` in the project's config (`docs/serve.md`): the project's rules, off by default.
+1. **`autostart`** in the registry, on by default: the node's setting. Off, no project's task starts on its own.
+2. **The pause of the node's queue**: every project's starts stop until a person resumes it.
+3. **The pause of a project's queue**: that project's starts stop.
 
-| registry `serve` | `serve.enabled` | the node in this project |
-| --- | --- | --- |
-| off | any | `off`: no cycle and no serve record; the TUI works as with no daemon |
-| on | not `true` | `idle`: the record says so; nothing is started or resumed |
-| on | `true` | `active`: starts and resumes by the rules of the `serve` block |
+Which tasks start, and with which pipeline, are the rules of the project's `serve.start` (`docs/serve.md`); with no
+rule written, a project with one pipeline starts its ready tasks with it, and one with several starts nothing until you
+write the rules. `serve.enabled` of an older config is no longer read (the node says so once).
 
-Turning either off on a running node stops its actions from the next cycle; the agents go on. Decisions and
-starts by hand from the page work in every registered project, whatever the switches say.
-
-Every time the node starts acting in a project (a registry entry appears or is switched on, by a command or by
-an edit of the file, or `serve.enabled` becomes `true`) it says so: a line in its log and in the audit
-(`<state base>/web/audit.log`), an event to the page, and `serving since <time>` in `kodel daemon status`:
+A person pauses and resumes a queue from any paired device, the desktop app and the web page included, here or on a
+remote node (the Start/Stop at the head of the Queue column: the project's on its board, the node's on the board of
+every project; `POST /v1/node/autostart` and `POST /v1/projects/<project>/autostart`, `docs/web.md`), or at the machine
+with `kodel project pause|resume [<id>] [--node]`. An MCP token cannot, and no tool or key of `decisions.agent` lets
+an agent. The pause records who (the device's name, `local` for the node's socket, `terminal` for the command) and
+when; the node says it in its log and its audit:
 
 ```
-etude: the node now starts and resumes agents here (registry serve on, serve.enabled true)
+etude: the queue is paused by laptop since 2026-12-05T10:02:00.000Z; nothing new starts here, the runs go on
 ```
 
-`kodel project serve off`, then `on`, also lifts a pause of one project's starts (three dead workers in a
-row) and the give-ups it keeps in memory, without stopping the node; `on` writes `serve_on_at`, so the node
-sees it even when both commands ran between two of its looks.
+A pause stops only **new starts**. Runs at work go on; a run at a gate resumes after your decision (its agent is
+driven by the host, or resumed by the cycle); decisions and starts by hand from the page and the TUI work as always.
+A resume of a project also lifts the node's own pause there after three dead workers in a row and what it gave up on
+(`resumed_at`, so a pause and a resume between two looks still count).
+
+Why a queue does not start what it holds is in `/v1/projects` (`autostart.why`, `docs/web.md`) and at the head of the
+Queue column of the board: a pause with who and when, `autostart is off in the node's settings`, `no pipeline loads:
+<file>: <reason>`, several pipelines and no rule, an environment that cannot start an agent, `limit reached: n of m
+agents at work`. A task an agent wrote waits for `kodel task approve` in the Backlog.
+
+Every time the node starts acting in a project on its own again (a project registered, a pause lifted, the setting
+turned on) it says so: a line in its log and in the audit (`<state base>/web/audit.log`), an event to the page, and
+`serving since <time>` in `kodel daemon status`:
+
+```
+etude: the node now starts tasks here on its own (autostart on, the queue not paused)
+```
 
 ## `kodel daemon run`
 
@@ -268,7 +291,7 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Projects from the window
 
 The desktop app adds a project without a terminal: it opens a folder (the system's folder chooser, or a path typed
-in) or clones a repository into one, checks it and adds it. Eight calls of the API (`docs/web.md`, "Projects of this machine")
+in) or clones a repository into one, checks it and adds it. Seven calls of the API (`docs/web.md`, "Projects of this machine")
 do it, and they are open only to a **local call**: the socket above, or the page opened at `127.0.0.1` on this
 machine. A phone or a browser that reaches the node over the network gets `403 local_only`; there the person
 adds a project with `kodel project add`, at the machine.
@@ -303,9 +326,6 @@ adds a project with `kodel project add`, at the machine.
 - **Remove** (`DELETE /v1/projects/<project>`) takes the project out of the registry as `kodel project rm` does, with no
   confirmation (the window asks you; the API answers one request). Files, `.git`, `.kodel` and the history stay;
   the agents that work go on.
-- **Serve** (`POST /v1/projects/<project>/serve`) turns the registry's `serve` of a project on or off as
-  `kodel project serve on|off` does. It only records your wish: until the project's config has
-  `serve.enabled: true`, a block that is yours alone, the node starts nothing (`docs/serve.md`).
 - **The node sees it within 5 seconds.** The calls write the registry (or the settings) and do not make the node look;
   the project's pages answer `404 unknown_project` until the node has opened it. The node announces the entry with
   `event: node` when it lists it, before the project is open, and sends nothing when it is: a client asks again.
@@ -324,7 +344,7 @@ starts and resumes, `manager_start_task`, the Start of the page and of the deskt
 launcher, says what it did to whoever watches it, and counts a start by hand in the host's queue at once.
 
 The host shares the executor's places out by its queue (`docs/serve.md`, "The limits"): every served project reports at
-its cycle what it has at work and what it wants; a project that no cycle reports for (its serve off, or idle) reports
+its cycle what it has at work and what it wants; a project that no cycle reports for (an idle one) reports
 what it has at work all the same, since its agents started by hand hold places. A start by hand takes a place and never
 waits; `force` goes past a full executor. The node writes the load in its record at every look, so a start made apart
 from the node (the TUI) counts what the node's projects have at work. A start from the TUI with no node running counts
@@ -353,7 +373,7 @@ no node.
   started), and nothing is resumed for an agent that is alive. A run stopped after its step keeps its agent, idle;
   after `kodel resume` the node gives it the next step.
 - When the run is over the node ends the agent's session, as the serve cycle does for one it started.
-- The node does this in every registered project at every look, whether its serve is on or not. The session record
+- The node does this in every registered project at every look, whether its queue is paused or not. The session record
   says which agent the host drives (`driver: "host"` in `agent.json`, `docs/session-formats.md`), so a node started
   again picks the drive up where it was; it counts the turns it gave afresh.
 
@@ -483,7 +503,7 @@ project says `no agents run on Windows`.
 ## On a server
 
 A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each
-project whose serve is on, the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
+project (its `autostart` is on by default), the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
 shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one
 user for the node, its agents and their sign-ins):
 
@@ -491,8 +511,9 @@ user for the node, its agents and their sign-ins):
    `opencode`). Sign each one in on the server (`claude auth login`, ...): the node never signs in for you.
 2. **Give git access** to the repositories: a deploy key or an SSH key in `~/.ssh` with its host in `known_hosts`, or
    a credential helper. The node asks for no password and accepts no host key: a prompt would wait forever.
-3. **Add the projects**: clone each repository and `kodel project add --serve` in it (or `kodel project serve on`
-   later). The window cannot add a project on another machine; it says so.
+3. **Add the projects**: clone each repository and `kodel project add` in it; its ready tasks start on their own
+   (`kodel project pause` first if they should wait, or `autostart: false` in `projects.yaml` for a node whose starts
+   are all by hand). The window cannot add a project on another machine; it says so.
 4. **Check**: `kodel daemon check` says, a line each, whether the node can work on its own here, and what to do
    about each thing that stops it (below). It only reads; it exits 1 while something is marked `✗`.
 5. **Run it as a service**: `kodel daemon unit` prints a systemd unit for this machine, with the absolute path of
@@ -542,8 +563,8 @@ address is shown without its user and password. The node runs one check at a tim
 There is no compatibility layer (decision D-10): a unit that runs `kodel serve` or `kodel web` stops working
 on the day of the upgrade, with 78 and the line that names the replacement. To move:
 
-1. In each project the old unit served: `kodel project add`, then `kodel project serve on` where `kodel serve`
-   ran (and the config has `serve.enabled: true`).
+1. In each project the old unit served: `kodel project add` (the node starts its tasks on its own; `kodel project
+   pause` where it should not).
 2. Replace the per-project units with one unit that runs `kodel daemon run` (above), with the flags your
    `kodel web` unit had (`--ask`, `--mcp`, `--port`, `--url`).
 3. Paired devices and tokens stay valid; they now reach every registered project. Bookmarks of the page keep
@@ -551,12 +572,12 @@ on the day of the upgrade, with 78 and the line that names the replacement. To m
 
 | Before | Now |
 | --- | --- |
-| `kodel serve` | `kodel project add` + `kodel project serve on`, then `kodel daemon run` |
+| `kodel serve` | `kodel project add`, then `kodel daemon run` |
 | `kodel serve --status` | `kodel daemon status --project <id>` |
 | `kodel web [--ask] [--mcp] [--port N]` | `kodel daemon run [--ask] [--mcp] [--port N]` |
 | `kodel web --demo` | `kodel daemon run --demo` |
 | `/mcp` of `kodel web --mcp` | `/v1/projects/<id>/mcp` (`/mcp` while one project is registered) |
-| restart `kodel serve` to lift a pause | `kodel project serve off`, then `on` |
+| restart `kodel serve` to lift a pause | `kodel project resume` (or Start on the board) |
 
 What else changed: a change of a project's config no longer stops the process (only that project is built
 again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the commands and the tools say
@@ -588,21 +609,23 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
   the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
   the network.
-- **Anything that can write the registry or a config can turn the node's work on** (Q-11, accepted as A). The
-  registry and the config are plain files. The deny rule of background workers keeps them from editing the
-  state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent
-  with a shell can add an entry with `serve: true`, or set `serve.enabled: true` (even uncommitted), and a running
-  node acts there within seconds; before, it also had to start `kodel serve`. The node cannot tell who wrote
-  the file. What stands against it: both switches are off for a new project, the commands are a person's, the
-  instructions of the MCP server and `AGENTS.md` forbid it, and every turn-on is announced where you see it (log,
-  audit, page, `kodel daemon status`) — you learn of it at once, but after the fact.
+- **Anything that can write the registry can turn the node's work on** (Q-11, accepted as A; wider since
+  TASK-ZDXQ). The registry and the config are plain files. The deny rule of background workers keeps them from editing
+  the state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent
+  with a shell can add an entry, take a pause out or write `autostart: true`, and since `autostart` is on by default a
+  running node starts the ready tasks of a registered project within seconds, by the `serve.start` rules of its config
+  (which the agent can also write, uncommitted). The node cannot tell who wrote the file. What stands against it: a
+  task an agent made or changed waits for `kodel task approve` unless a rule says `approval: any`, the commands are a
+  person's, the instructions of the MCP server and `AGENTS.md` forbid it, the limits of the host hold the count, and
+  every turn-on and every pause or resume is announced where you see it (log, audit, page, `kodel daemon status`) —
+  you learn of it at once, but after the fact. `autostart: false` keeps every start a person's.
 - **The socket now also writes in your folders and your config.** Beyond the decisions above, any process of your
   OS user that opens `node.sock`, **an agent in a sandbox that can reach the socket included**, can have the node
-  (which runs outside any sandbox) create a `.git` and a `.kodel/config.yaml` in any folder, register that folder,
-  turn serve on for a registered project, and change where the tasks of a registered project are kept and the
+  (which runs outside any sandbox) create a `.git` and a `.kodel/config.yaml` in any folder, register that folder
+  (whose ready tasks then start on their own), pause or resume a queue, and change where the tasks of a registered project are kept and the
   adapter that keeps them (above). That is wider than the first risk, and it is accepted for the same reason: the
   desktop app has no pairing to wait for. What stands against it: the same as above (the socket is yours alone, the instructions and `AGENTS.md`
   forbid it, the deny lists refuse a command that names the socket), the audit line of every call (the path is
-  not in it), `serve.enabled` that stays in a block no call writes, and that the settings hold nothing but where the tasks are
-  kept and their sources. Closing `serve` or the settings on the socket is a separate decision of yours.
+  not in it), the approval an agent's task waits for, and that the settings hold nothing but where the tasks are
+  kept and their sources. Closing the settings on the socket is a separate decision of yours.
 - The other risks of the serve work are the ones of `docs/serve.md`.

@@ -23,6 +23,7 @@ import {
   type ServeTaskView,
   type ServeWorkerView,
   servePlaces,
+  withDefaultRules,
 } from "../src/serve";
 
 const NOW = 10_000_000;
@@ -52,7 +53,6 @@ const gateWaiting = build([
 ]);
 
 const rules = (over: Partial<ServeRules> = {}): ServeRules => ({
-  enabled: true,
   max_workers: 1,
   max_runs: 1,
   stalled_after_s: 1800,
@@ -989,10 +989,9 @@ describe("t44 the plan is pure", () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
     // the input is not changed
     expect(JSON.stringify(given)).toBe(frozen);
-    // off: nothing to do, the memory as it was; `--status` still sees what would start
-    const off = planServe({ ...given, rules: { ...given.rules, enabled: false } });
-    expect(off.actions).toEqual([]);
-    expect(off.memory).toEqual(given.memory);
+    // held by the node: no start; `--status` and the board still see what would start
+    const off = planServe({ ...given, hold: "autostart is off in the node's settings" });
+    expect(off.actions.filter((a) => a.kind === "start")).toEqual([]);
     expect(off.waiting.starts.length).toBeGreaterThan(0);
 
     // the subpath imports no `node:` module, directly or through what it imports
@@ -1575,15 +1574,15 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
       // Until it has stopped it is alive and holds its worker place.
       expect(plan.counts, status).toMatchObject({ workers: 1, alive: 1, runs: [] });
     }
-    // A daemon that is off acts on nothing.
+    // A queue the node holds still finishes what is over: only new starts stop.
     expect(
       planServe(
         input({
-          rules: rules({ enabled: false }),
+          hold: "the node's queue is paused by laptop",
           runs: [run("r_f", { status: "completed", worker: terminal("r_f") })],
         }),
       ).actions,
-    ).toEqual([]);
+    ).toEqual([{ kind: "finish", runId: "r_f", worker: "kw-r_f", id: "a_r_f" }]);
   });
 
   test("t44_one_finish_a_cycle", () => {
@@ -1778,5 +1777,52 @@ describe("t44 a worker that stays alive at a wait (T-47)", () => {
     // It called: no line. A call before this session started (a resumed one) is not its call.
     expect(at(1_000 + NOT_MOVING_MS, { lastAgentAt: 1_500 }).actions).toEqual([]);
     expect(logsOf(at(1_000 + NOT_MOVING_MS, { lastAgentAt: 900 }).actions)).toHaveLength(1);
+  });
+});
+
+describe("the node's autostart (TASK-ZDXQ)", () => {
+  test("t44_zdxq_a_hold_starts_nothing_and_keeps_the_queue_for_the_board", () => {
+    const ready = tasks([task("T-A"), task("T-B")]);
+    const plan = planServe(
+      input({
+        rules: rules({ max_workers: 9, max_runs: 9 }),
+        tasks: ready,
+        hold: "the project's queue is paused by laptop",
+      }),
+    );
+    expect(startsOf(plan.actions)).toEqual([]);
+    expect(plan.queues.starts.map((s) => s.key)).toEqual(["T-A", "T-B"]);
+    expect(plan.blocked).toBe("the project's queue is paused by laptop");
+    // Without the hold the same queue starts.
+    const free = planServe(input({ rules: rules({ max_workers: 9, max_runs: 9 }), tasks: ready }));
+    expect(startsOf(free.actions)).toEqual(["T-A", "T-B"]);
+    expect(free.blocked).toBeUndefined();
+  });
+
+  test("t44_zdxq_the_person_s_hold_is_said_before_dead_workers_and_the_environment", () => {
+    const plan = planServe(
+      input({
+        tasks: tasks([task("T-A")]),
+        environment: { ok: false, reason: "claude is not signed in" },
+        memory: memory({ dead_in_a_row: 3 }),
+        hold: "autostart is off in the node's settings",
+      }),
+    );
+    expect(plan.blocked).toBe("autostart is off in the node's settings");
+  });
+
+  test("t44_zdxq_no_rule_one_pipeline_starts_its_ready_tasks_several_need_a_rule", () => {
+    const unset = { stalled_after_s: 1800, start: [], no_rule: "no serve.start rule" };
+    expect(withDefaultRules(unset, ["dev"])).toEqual({
+      stalled_after_s: 1800,
+      start: [{ pipeline: "dev", match: { approval: "required" } }],
+    });
+    const several = withDefaultRules(unset, ["dev", "triage"]);
+    expect(several.start).toEqual([]);
+    expect(several.no_rule).toContain("2 pipelines and no serve.start rule");
+    expect(withDefaultRules(unset, []).no_rule).toContain("no pipeline loads");
+    // A written `start: []` is the person's choice: nothing is made for it.
+    const none = { stalled_after_s: 1800, start: [] };
+    expect(withDefaultRules(none, ["dev"])).toBe(none);
   });
 });

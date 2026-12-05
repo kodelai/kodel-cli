@@ -163,6 +163,9 @@ the profile says, and the allow and deny lists of a print agent: the deny list r
 the holder watches. No prompt is in the argv: the holder gives it on the engine's input, and `initialize` is
 the first request it sends. Before a start the argv is read back as for the other mechanisms. The holder starts
 the engine in a process group of its own with `KODEL_ENGINE=1`, and ends the group on every way out.
+`--permission-prompts` came in claude 2.1.332: an older claude is refused before the start (`claude 2.1.259 is older
+than 2.1.332, which a background agent (worker: sdk) needs: run \`claude update\` on the node`), and the node's
+readiness marks it as a problem; above that version the version judges nothing.
 
 An older kodel refuses a config with these keys (`unknown key: …`, or an unknown value of `worker`), see
 `docs/run-formats.md` and `docs/changes.md`.

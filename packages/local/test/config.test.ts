@@ -67,7 +67,11 @@ describe("the project config", () => {
       agents: { subagents: "auto", max_parallel: 8, claim_ttl_s: 900 },
       storage: "project",
       engines: {},
-      serve: { enabled: false, stalled_after_s: 1800, start: [] },
+      serve: {
+        stalled_after_s: 1800,
+        start: [],
+        no_rule: "no serve.start rule in .kodel/config.yaml",
+      },
       mcp: { roles: {} },
       commands: {},
     });

@@ -110,7 +110,7 @@ describe("5m9d the manager's reads of the CLI", () => {
       serve: {
         state: "off",
         reason:
-          "kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off)",
+          "kodel daemon does not serve this project (no node runs, or the project is not registered)",
       },
     });
     const agents = await call(here, "manager_agents");

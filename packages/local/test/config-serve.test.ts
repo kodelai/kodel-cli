@@ -35,17 +35,18 @@ const refusal = async (text: string): Promise<KodelError> => {
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const _shapeIsTheCoreType: Same<ReturnType<typeof serveRulesOf>, ServeConfig> = true;
 // The keys that moved to the host are accepted and not read.
+// So is `enabled`, which the node's autostart replaced; `no_rule` is made, not written.
 const _inputKeys: Same<
-  Exclude<keyof z.infer<typeof serveSchema>, "max_workers" | "max_runs">,
-  keyof ServeConfig
+  Exclude<keyof z.infer<typeof serveSchema>, "enabled" | "max_workers" | "max_runs">,
+  Exclude<keyof ServeConfig, "no_rule">
 > = true;
 
 describe("the serve block of the config (T-44)", () => {
   test("t44_serve_block_defaults_and_strict_keys", async () => {
     expect((await loadConfig(dir)).serve).toEqual({
-      enabled: false,
       stalled_after_s: 1800,
       start: [],
+      no_rule: "no serve.start rule in .kodel/config.yaml",
     });
     expect(DEFAULT_SERVE).toEqual((await loadConfig(dir)).serve);
     await write("version: 1\n");
@@ -54,7 +55,6 @@ describe("the serve block of the config (T-44)", () => {
     await write(
       [
         "serve:",
-        "  enabled: true",
         "  stalled_after_s: 0",
         "  start:",
         "    - pipeline: dev",
@@ -69,7 +69,6 @@ describe("the serve block of the config (T-44)", () => {
       ].join("\n"),
     );
     expect((await loadConfig(dir)).serve).toEqual({
-      enabled: true,
       stalled_after_s: 0,
       start: [
         {
@@ -89,9 +88,9 @@ describe("the serve block of the config (T-44)", () => {
     expect((await loadConfig(dir)).serve.start).toEqual([
       { pipeline: "dev", match: { approval: "required" } },
     ]);
-    // An empty list starts nothing, as no list does.
+    // An empty list starts nothing, and is the person's choice: no rule is made for it (TASK-ZDXQ).
     await write("serve:\n  start: []\n");
-    expect((await loadConfig(dir)).serve.start).toEqual([]);
+    expect((await loadConfig(dir)).serve).toEqual({ stalled_after_s: 1800, start: [] });
 
     // Strict at every level, and the refusal names the key.
     for (const [text, key] of [
@@ -107,7 +106,6 @@ describe("the serve block of the config (T-44)", () => {
     for (const text of [
       "serve:\n  stalled_after_s: -1\n",
       "serve:\n  stalled_after_s: 86401\n",
-      "serve:\n  enabled: yes please\n",
       "serve:\n  start:\n    - match: {}\n",
       // The old shape, one rule and not a list.
       "serve:\n  start:\n    pipeline: dev\n",
@@ -126,13 +124,20 @@ describe("the serve block of the config (T-44)", () => {
       "serve:\n  enabled: true\n  max_workers: 2\n  max_runs: 3\nagents:\n  max_parallel: 4\n",
     );
     const config = await loadConfig(dir);
-    expect(config.serve).toEqual({ ...DEFAULT_SERVE, enabled: true });
+    expect(config.serve).toEqual(DEFAULT_SERVE);
     expect(config.agents.max_parallel).toBe(DEFAULT_AGENTS.max_parallel);
-    expect(config.moved).toEqual(["serve.max_workers", "serve.max_runs", "agents.max_parallel"]);
+    expect(config.moved).toEqual([
+      "serve.enabled",
+      "serve.max_workers",
+      "serve.max_runs",
+      "agents.max_parallel",
+    ]);
     expect(movedWords(config.moved ?? [])).toContain(
       "executor.max_agents in the node's projects.yaml",
     );
-    await write("serve:\n  enabled: true\n");
+    // TASK-ZDXQ: whether the node starts tasks is its own setting now, said where it went.
+    expect(movedWords(["serve.enabled"])).toContain("autostart setting (projects.yaml)");
+    await write("serve:\n  stalled_after_s: 60\n");
     expect((await loadConfig(dir)).moved).toBeUndefined();
   });
 

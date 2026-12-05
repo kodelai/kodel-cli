@@ -1,7 +1,8 @@
 # The serve work: start and resume background workers
 
 The serve work of a project is done by `kodel daemon`, the one node of your user (`docs/daemon.md`), in each
-registered project whose serve is on in the registry and whose config has `serve.enabled: true`. It used to be
+registered project: it resumes, notes and finishes everywhere, and starts tasks unless the node's `autostart` is off or
+a person paused the queue (`docs/daemon.md`, "Autostart and the pause"). It used to be
 a daemon of its own for one checkout, `kodel serve`; that command now only names its replacement (decision
 D-10 of TASK-JEGN), and "the daemon" on this page is the node's work in one project. Every 5 seconds it looks
 at the tasks, the runs and the background workers (the agents `s` starts in `kodel tui`) of the project and
@@ -15,10 +16,10 @@ does four things, by rules you write in the project config:
 It decides nothing about a run: it never approves a gate, resumes a pause, accepts a change or acks a state.
 Those stay your commands. The design decision is **T-44** (see the end of this page).
 
-Only the person turns serve on: `kodel project serve on`, `kodel project add --serve`, or the desktop app's call
-(`docs/daemon.md`, "Projects from the window"), which only records it in the registry. Without `serve.enabled: true`
-in the project config, a block that no call of the window writes, the node starts nothing. Turning the task tracker on
-from the window (`docs/tasks.md`) can wake a `serve.start` rule with `approval: any` where serve is on.
+Whether the node starts tasks on its own is the node's, not the repository's (TASK-ZDXQ): `autostart` in its
+`projects.yaml` (on by default) and the pauses a person makes from the board or with `kodel project pause|resume`.
+Which tasks start, and with which pipeline, is this block's. A pause stops only new starts: what is at work goes on,
+and a run at a gate resumes after your decision.
 
 The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
 service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the
@@ -102,14 +103,13 @@ message a person sends to the session is a turn of theirs and does not count for
 
 ## The `serve` block
 
-Only you edit this block. It is off by default, strict at every level (a misspelled key is an error that
-names it, so a typo cannot widen what starts) and read again every cycle.
+Only you edit this block. It is strict at every level (a misspelled key is an error that names it, so a typo
+cannot widen what starts) and read again every cycle.
 
 ```yaml
 serve:
-  enabled: true            # default false: the daemon runs idle and says so
   stalled_after_s: 1800    # 0..86400, default 1800; 0: never
-  start:                   # absent or []: starts nothing, only resumes and watches
+  start:                   # []: starts nothing on its own, only resumes and watches; absent: see below
     - pipeline: dev        # the first rule whose match fits a task wins
       match:               # every key optional; an empty match is every `todo` task you approved
         source: [local]            # the task sources (tasks.sources names) it takes; every source without it
@@ -157,8 +157,14 @@ and `kodel agent start --pipeline <name> --engine <name>` names it. A run keeps 
 agent is there (a resume takes the engine the record names, whatever the config says then); with no record a new
 start chooses again.
 
-With `enabled` not `true`, or a config that does not load, the daemon is idle: it does nothing, says why
-once and looks again every cycle. A kodel older than this block refuses the whole config (`unknown key:
+**No `start` at all** (no block, or a block without the key): a project with one pipeline starts its ready tasks
+with it, as the rule `- pipeline: <it>` would (`todo` tasks you approved). A project with several pipelines starts
+nothing until you write which one starts a task, and the board says so (`2 pipelines and no serve.start rule`); one
+whose pipelines do not load says the first file and why (`no pipeline loads: <file>: <reason>`). A written `start: []`
+is your choice: the project starts nothing on its own (as this repository does).
+
+`serve.enabled` of an older config is passed over: the config opens, and the node says once that the key is no longer
+read. A config that does not load makes the daemon idle: it does nothing, says why once and looks again every cycle. A kodel older than this block refuses the whole config (`unknown key:
 serve`), see `docs/run-formats.md`.
 
 ## A cycle
@@ -229,7 +235,8 @@ on with the others.)
 
 When three workers in a row that the daemon started end outside a wait (they died, were killed, exited
 before the run reached a gate or its end, or their launch failed), the daemon starts nothing more and says so. A worker that reaches
-a wait or the end resets the count, and so does a restart of the daemon. This keeps a fault the checks cannot
+a wait or the end resets the count, and so do a restart of the daemon and a person's resume of the project's queue
+(Start on the board, `kodel project resume`). This keeps a fault the checks cannot
 see (a usage limit, a missing SSH key in the service's environment, a full disk) from walking through your
 whole backlog one dead run at a time.
 
@@ -331,8 +338,8 @@ offers `s resumes` for each, and that resume ignores both limits.
 
 You do not need the daemon to start a task. `s` on a task in the TUI, Start in the web UI (`docs/web.md`) and, when
 `decisions.agent.start_task` is on, a manager's `manager_start_task` (`docs/mcp-roles.md`) start the task's run and
-one agent for it, with the same rule of admission as the daemon, and they work with `serve.enabled: false` and
-with `start: []`, a project that starts nothing on its own and only resumes (as this repository does).
+one agent for it, with the same rule of admission as the daemon, and they work while the queue is paused, with
+`autostart` off, and with `start: []`, a project that starts nothing on its own and only resumes (as this repository does).
 
 - **The limits are the same** (`agents.max_runs`, `agents.max` and the executor's `max_agents`, above). A start by
   hand never waits in the queue: it takes a place at once, so the starts the node makes on its own have fewer left.
@@ -572,8 +579,7 @@ why starts are blocked, what waits for a place, and open runs with a task and no
 in their order with the reason of each place (`worker queue: 1. r_...: decided at 1763806500000`, the time of the decision in milliseconds, `start queue: 1. TASK-A:
 priority high (raised by TASK-C), unblocks 2`) and the tasks their links hold back (`blocked:     TASK-Y waits
 for TASK-X (open)`, `... (done, waits for approval)`, `TASK-Z conflicts with TASK-W (run r_...)`). These lines
-hold keys, run ids, priority names and fixed words only, never a title. With `serve.enabled`
-not true the tasks and runs a daemon would take up once enabled are listed as `if enabled:`. It does not show
+hold keys, run ids, priority names and fixed words only, never a title. It does not show
 what the next cycle would do; a separate command will (TASK-H9QP).
 
 ## Exit codes
@@ -586,8 +592,8 @@ build) marks the project `error`; nothing is done in it until the record is free
 ## The daemon's record
 
 `<state base>/serve/<uid>/<checkout key>.json`, where the state base is `KODEL_STATE_DIR`, else `~/.kodel`. The
-node writes one for each project whose serve is on in the registry (not on Windows), removes it when it stops,
-when the serve is turned off and when the project is removed; the TUI, `manager_serve_status` and `kodel
+node writes one for each registered project (not on Windows), removes it when it stops and when the project is
+removed; the TUI, `manager_serve_status` and `kodel
 monitor` read it. Its `pid` is the node's. It is machine-local state, not history, and is written after every cycle (a temporary file, then a rename):
 
 ```json
@@ -652,7 +658,7 @@ per-project units of `kodel serve` stop working with 78; `docs/daemon.md` says h
 - **One user, one machine, one state base.** A node under another state base is not seen by the TUI or by
   the node of this one; each then resumes and counts only its own workers, and only the start
   lock (kept beside the run history's own locks) is shared. A second clone may be registered too, but clones that share tasks through git
-  can start one task twice: turn serve on in one clone per tracker.
+  can start one task twice: keep the queue of all clones but one paused (`kodel project pause`).
 - **It reads the working tree.** A checkout of another branch brings that branch's config and task files, and
   a `git stash -u` or `git clean` that removes run folders and task changes makes a started task look new. Run
   it in a checkout that stays on one branch and ignores `.kodel/runs`.
@@ -670,8 +676,8 @@ per-project units of `kodel serve` stop working with 78; `docs/daemon.md` says h
 
 - **Anything that can edit the config or the registry can turn the work on** (`docs/daemon.md`, Accepted
   risks). The block is in a tracked file and is read every cycle. An agent with a shell can add or widen it and
-  write the registry; a `git pull`, merge or checkout can turn it on or change its rules within 5 seconds in a
-  registered project whose serve is on. Every turn-on is announced (`docs/daemon.md`). What stands against it: the MCP server's
+  write the registry; a `git pull`, merge or checkout can change its rules within 5 seconds in a registered project
+  whose queue is not paused. Every turn-on is announced (`docs/daemon.md`). What stands against it: the MCP server's
   instructions (and, in this repository, `AGENTS.md`), the refusal of `kodel daemon run` under `KODEL_ENGINE` (a worker cannot start
   it), the task mark, the two limits and the gates of your pipeline. For your own interactive agent, that text
   is the only guard.

@@ -54,7 +54,6 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
     id,
     state: "off",
     reason: "the node has not looked at it yet",
-    serve: registry.get(id) ?? false,
   });
   const admin: NodeAdmin = {
     engines: async () => ({
@@ -82,7 +81,7 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
         return { ok: false, status: 409, code: "id_taken", message: `${id} is taken.` };
       }
       writes.push(`add ${id}`);
-      registry.set(id, input.serve === true);
+      registry.set(id, false);
       return { ok: true, project: view(id), init: { git: true, kodel: true } };
     },
     clone: async (input) => {
@@ -93,11 +92,6 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       writes.push(`remove ${id}`);
       registry.delete(id);
       return { ok: true };
-    },
-    serve: async (id, on) => {
-      writes.push(`serve ${id} ${on}`);
-      registry.set(id, on);
-      return { ok: true, project: view(id) };
     },
     settings: async () => ({ ok: true, ...SETTINGS_VIEW }),
     setSettings: async (id, patch) => {
@@ -120,6 +114,7 @@ async function node(
   const audit: string[] = [];
   const fake = fakeAdmin();
   const admin = options.admin ?? fake.admin;
+  const pauses: { project?: string; paused: boolean; by: string }[] = [];
   const handler = createHandler({
     source: sourceOf([{ id: "a", api: await demoApi(Date.now()) }], options.views),
     devices,
@@ -128,11 +123,15 @@ async function node(
     audit: (line) => audit.push(line),
     admin,
     ...(options.remoteUrl === undefined ? {} : { remoteUrl: options.remoteUrl }),
+    autostart: async ({ project, paused, by, at }) => {
+      pauses.push({ ...(project === undefined ? {} : { project }), paused, by });
+      return paused ? { by, at } : undefined;
+    },
   });
   const paired = await devices.redeemPairing((await devices.createPairing()).code, "phone");
   const cookie = paired?.credential ?? "";
   const deviceId = paired?.device.id ?? "";
-  return { handler, cookie, deviceId, audit, ...fake };
+  return { handler, cookie, deviceId, audit, pauses, ...fake };
 }
 
 interface Call {
@@ -199,9 +198,8 @@ const SIX = [
     path: "/v1/projects/clone",
     body: { url: "https://github.com/me/new-app.git", path: "/Users/me" },
   },
-  { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app", serve: true } },
+  { method: "POST", path: "/v1/projects", body: { path: "/Users/me/new-app" } },
   { method: "DELETE", path: "/v1/projects/a", body: undefined },
-  { method: "POST", path: "/v1/projects/a/serve", body: { on: true } },
   { method: "GET", path: "/v1/projects/a/settings", body: undefined },
   { method: "POST", path: "/v1/projects/a/settings", body: { tasks: { store: "project" } } },
 ] as const;
@@ -214,7 +212,6 @@ describe("onboard the routes", () => {
       "POST /v1/projects/clone",
       "POST /v1/projects",
       "DELETE /v1/projects/{id}",
-      "POST /v1/projects/{id}/serve",
       "GET /v1/projects/{id}/settings",
       "POST /v1/projects/{id}/settings",
     ];
@@ -243,7 +240,6 @@ describe("onboard the routes", () => {
       "POST /v1/projects": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
       // No body: Origin is asked as of any write, JSON is not.
       "DELETE /v1/projects/a": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 200 },
-      "POST /v1/projects/a/serve": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
       "GET /v1/projects/a/settings": {
         bearer: 401,
         noCookie: 401,
@@ -428,7 +424,6 @@ describe("onboard who reaches the six", () => {
               "POST /v1/projects/clone": "clone a repository",
               "POST /v1/projects": "add a project",
               "DELETE /v1/projects/a": "remove project a",
-              "POST /v1/projects/a/serve": "turn serve for a",
               "GET /v1/projects/a/settings": "read the settings of a",
               "POST /v1/projects/a/settings": "change the settings of a",
             }[name]
@@ -440,13 +435,9 @@ describe("onboard who reaches the six", () => {
 
   test("onboard_only_a_local_call_reaches_the_six_routes: refused before the project and after the device", async () => {
     const n = await node();
-    for (const path of [
-      "/v1/projects/nope",
-      "/v1/projects/nope/serve",
-      "/v1/projects/nope/settings",
-    ]) {
+    for (const path of ["/v1/projects/nope", "/v1/projects/nope/settings"]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
-      const body = path.endsWith("/serve") ? { on: true } : { tasks: { store: "home" } };
+      const body = { tasks: { store: "home" } };
       // A remote device with an unknown id learns nothing of the registry: 403, not 404.
       const remote = await n.handler.handle(
         req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),
@@ -484,14 +475,7 @@ describe("onboard what the calls answer and audit", () => {
         ),
       );
       answers.push(
-        await n.handler.handle(
-          req("POST", "/v1/projects", { body: { path: marker, serve: true }, ...options }),
-        ),
-      );
-      answers.push(
-        await n.handler.handle(
-          req("POST", "/v1/projects/new-app/serve", { body: { on: false }, ...options }),
-        ),
+        await n.handler.handle(req("POST", "/v1/projects", { body: { path: marker }, ...options })),
       );
       answers.push(
         await n.handler.handle(
@@ -517,8 +501,7 @@ describe("onboard what the calls answer and audit", () => {
     expect(n.audit.splice(0)).toEqual([
       "local listed engines",
       "local checked a folder",
-      "local added project new-app with serve on (prepared: git, config)",
-      "local turned serve off for new-app",
+      "local added project new-app (prepared: git, config)",
       "local changed the settings of new-app",
       "local changed the settings of new-app",
       "local removed project new-app",
@@ -531,19 +514,18 @@ describe("onboard what the calls answer and audit", () => {
         id: "new-app",
         state: "off",
         reason: "the node has not looked at it yet",
-        serve: true,
       },
       init: { git: true, kodel: true },
     });
-    expect(bodyOf(socket[4] as WebResponse)).toEqual({ ok: true, ...SETTINGS_VIEW });
-    expect(bodyOf(socket[6] as WebResponse)).toEqual({ ok: true });
+    expect(bodyOf(socket[3] as WebResponse)).toEqual({ ok: true, ...SETTINGS_VIEW });
+    expect(bodyOf(socket[5] as WebResponse)).toEqual({ ok: true });
     await run({ cookie: n.cookie });
     const tcp = n.audit.splice(0);
-    expect(tcp).toHaveLength(7);
+    expect(tcp).toHaveLength(6);
     for (const line of tcp)
       expect(line.startsWith(`device ${n.deviceId} (this machine) `)).toBe(true);
     expect(tcp).toContain(
-      `device ${n.deviceId} (this machine) added project new-app with serve on (prepared: git, config)`,
+      `device ${n.deviceId} (this machine) added project new-app (prepared: git, config)`,
     );
     // Refusals: the code, and an id only when it is one.
     const refusedOnes: [WebRequest, string][] = [
@@ -982,5 +964,55 @@ describe("onboard over real sockets", () => {
     } finally {
       await node.close();
     }
+  });
+});
+
+describe("zdxq the queue's Start and Stop", () => {
+  test("zdxq_any_paired_device_pauses_a_queue_from_afar_and_a_token_cannot", async () => {
+    const n = await node();
+    const remote = { cookie: n.cookie, peer: "192.168.1.9" };
+    const stop = await n.handler.handle(
+      req("POST", "/v1/projects/a/autostart", { body: { paused: true }, ...remote }),
+    );
+    expect(stop.status).toBe(200);
+    expect(bodyOf(stop)).toEqual({ ok: true, paused: { by: "phone", at: expect.any(Number) } });
+    const start = await n.handler.handle(
+      req("POST", "/v1/node/autostart", { body: { paused: false }, ...remote }),
+    );
+    expect(bodyOf(start)).toEqual({ ok: true });
+    expect(n.pauses).toEqual([
+      { project: "a", paused: true, by: "phone" },
+      { paused: false, by: "phone" },
+    ]);
+    expect(n.audit).toEqual([
+      `device ${n.deviceId} "phone" paused the queue of a`,
+      `device ${n.deviceId} "phone" resumed the node's queue`,
+    ]);
+    // The local socket is the device `local`.
+    await n.handler.handle(
+      req("POST", "/v1/node/autostart", { body: { paused: true }, local: true }),
+    );
+    expect(n.pauses.at(-1)).toEqual({ paused: true, by: "local" });
+    // An MCP token is no device; an unpaired caller neither.
+    const asked: Record<string, string>[] = [
+      { authorization: "Bearer kodel_abcdefabcdefabcdefabcdef" },
+      {},
+    ];
+    for (const headers of asked) {
+      const answer = await n.handler.handle(
+        req("POST", "/v1/node/autostart", { body: { paused: true }, headers, peer: "192.168.1.9" }),
+      );
+      expect(answer.status).toBe(401);
+    }
+    // A project the node does not serve, and a body it does not read.
+    const unknown = await n.handler.handle(
+      req("POST", "/v1/projects/nope/autostart", { body: { paused: true }, ...remote }),
+    );
+    expect(unknown.status).toBe(404);
+    const bad = await n.handler.handle(
+      req("POST", "/v1/node/autostart", { body: { paused: "yes" }, ...remote }),
+    );
+    expect(bad.status).toBe(400);
+    expect(n.pauses).toHaveLength(3);
   });
 });

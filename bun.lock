@@ -79,6 +79,10 @@
         "zod": "^3.24.0",
       },
     },
+    "packages/run-feed": {
+      "name": "@kodel-ai/run-feed",
+      "version": "0.0.0",
+    },
     "packages/testkit": {
       "name": "@kodel-ai/testkit",
       "version": "0.0.0",
@@ -129,6 +133,8 @@
     "@kodel-ai/node-client": ["@kodel-ai/node-client@workspace:packages/node-client"],
 
     "@kodel-ai/pipeline-core": ["@kodel-ai/pipeline-core@workspace:packages/pipeline-core"],
+
+    "@kodel-ai/run-feed": ["@kodel-ai/run-feed@workspace:packages/run-feed"],
 
     "@kodel-ai/testkit": ["@kodel-ai/testkit@workspace:packages/testkit"],
 

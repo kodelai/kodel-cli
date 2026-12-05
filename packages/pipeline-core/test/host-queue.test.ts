@@ -179,7 +179,6 @@ describe("ph1exec the admission point", () => {
     const input: ServeInput = {
       now: 1_000_000,
       rules: {
-        enabled: true,
         max_workers: 4,
         max_runs: 4,
         stalled_after_s: 1800,

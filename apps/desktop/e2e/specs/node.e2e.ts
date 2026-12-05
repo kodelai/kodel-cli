@@ -43,7 +43,7 @@ describe("the node over its socket", () => {
 
   it("keeps the screens current from the node's stream", async () => {
     await setNode({
-      projects: [...FAKE_PROJECTS, { id: "added", state: "idle", serve: false }],
+      projects: [...FAKE_PROJECTS, { id: "added", state: "idle" }],
     });
     await expect($("#ws-project")).toHaveText(expect.stringContaining("4 projects"));
     await setNode({ projects: FAKE_PROJECTS });
