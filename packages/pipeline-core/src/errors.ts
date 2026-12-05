@@ -51,6 +51,7 @@ export const ERROR_CODES = [
   "FILE_NOT_FOUND",
   "SECRET_IN_RECORD",
   "STALE_EPOCH",
+  "ARCHIVE_INVALID",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

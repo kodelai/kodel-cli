@@ -13,7 +13,8 @@ Format 3 is format 2 (forks, claims, every event below) with what a project need
 
 - **Every journal record has a globally unique `id`**, a uuid (version 7, time first, made by the host). An
   archive of a project can then be added to by the ids of its records. A host that has no project of its own
-  (a test, the engine in memory) gives each record an id derived from the run and its `seq`.
+  (a test, the engine in memory) gives each record an id derived from the run and its `seq`. The archive of a project
+  is `docs/archive.md`.
 - **Every journal record has the `epoch` of the host that wrote it**, and `state.json` has the epoch of the host
   that last wrote the run (`epoch`). The node keeps the epoch per project (`project.epoch` in the project's
   settings, `docs/tasks.md`; 1 until a project moves). A host whose epoch is older than the run's is refused
