@@ -94,6 +94,11 @@ export interface AgentProfile {
   /** The commands a person runs to see whether it is signed in, and to sign in. */
   readonly auth: { readonly status: string; readonly login: string };
   /**
+   * The oldest version a worker of `worker: sdk` runs on (a flag of its argv came later), and how to update it.
+   * A start of an older one is refused before it fails on an unknown option.
+   */
+  readonly sdkMinVersion?: { readonly version: string; readonly update: string };
+  /**
    * An engine that cannot say whether it is signed in: `kodel agent doctor` shows its sign-in row as unknown with these
    * words, and runs no probe.
    */
@@ -213,4 +218,22 @@ export function workerProgramOf(
 ): string {
   const given = mechanism === "terminal" ? settings?.terminal?.command?.[0] : undefined;
   return given ?? profile.program;
+}
+
+/** Whether `version` (as `--version` printed it) is older than `min`; `undefined` when it cannot be read. */
+export function versionOlder(version: string, min: string): boolean | undefined {
+  const parse = (v: string) =>
+    /^(\d+)\.(\d+)(?:\.(\d+))?/
+      .exec(v.trim())
+      ?.slice(1)
+      .map((n) => Number(n ?? 0));
+  const a = parse(version);
+  const b = parse(min);
+  if (a === undefined || b === undefined) return undefined;
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x < y;
+  }
+  return false;
 }
