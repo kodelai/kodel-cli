@@ -2494,7 +2494,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(opts.mcp === true ? { mcp: true } : {}),
             ...(opts.ask === true ? { ask: true } : {}),
             ...(stateDir === undefined || stateDir === "" ? {} : { stateDir: resolve(stateDir) }),
-            programs: [...(git === undefined ? [] : [git]), ...engines],
+            // The engines first: git's folder (often /usr/bin) may hold an older engine that would hide the one found.
+            programs: [...engines, ...(git === undefined ? [] : [git])],
           }),
         );
       },
