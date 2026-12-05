@@ -56,7 +56,12 @@ Decided by the person (2026-12-05, the shape of plugins):
    places drawn by Kodel, or the plugin's own code in an isolated frame) is decided when it is built.
 3. **Stage 1 is the tracker and its installation from the window** (the desktop app and the page): the person adds
    a plugin from a git repository or a folder on the node, fills its options and secrets, and turns it on, without
-   a shell on the node for any step but the one open question 2 leaves to the terminal for now.
+   a shell on the node.
+4. **Trust from the window is the node's choice.** By default a plugin is turned on (trusted) in a terminal on the
+   node's machine, or by a call from that machine itself (the desktop app beside its local node). A person who sets
+   `plugins.trust_from_devices: on` on the node, once, in a terminal there, lets every paired device confirm trust
+   from the window too; each such trust names the device in the audit and in the record. A second confirmation
+   (a code shown elsewhere, another device) is a later hardening.
 
 ## TL;DR
 
@@ -67,7 +72,8 @@ Decided by the person (2026-12-05, the shape of plugins):
 - Kodel runs each plugin in **its own Node process** (`kodel-plugin-host`, a small bundle like `kodel-hook`),
   talking NDJSON JSON-RPC over stdio. A plugin cannot corrupt the MCP stream, crash `kodel mcp`, see objects
   that decide gates, or outlive its deadline: the process is killed.
-- **Trust**: a plugin runs only after a person ran `kodel plugin trust` in a terminal on the node's machine. The
+- **Trust**: a plugin runs only after a person trusted it: `kodel plugin trust` in a terminal on the node's machine,
+  or the window (from the node's machine; from any paired device where the node allows it). The
   record pins the **code, the manifest and the plugin's config** (for a tracker, its whole source entry: `from`,
   `options`, `prefix`, `create`, `transition`, `pass_env`) by hash, and lives in `<base>/trust/`, apart from the
   history base `<base>/projects/`. Any change of any of them stops the plugin until trusted again. What this holds
@@ -242,7 +248,7 @@ $ kodel plugin trust tg-notify --all-projects
 - Trust is still required, and `--all-projects` is allowed only here: the person, not a repository, chose it.
   The record pins the code, the manifest and the user config's block.
 - Whether a node's notifications belong to the user config or to the node's registry is for the stage that builds
-  them (open question 3).
+  them (open question 2).
 
 ### How they combine
 
@@ -296,8 +302,9 @@ trust. The commands stay for a shell and for scripts (`kodel plugin add|update|r
    is set.
 4. **Trust.** The window shows what `kodel plugin trust` shows (surfaces, variables, hosts, what the plugin
    receives, the options, the source entry, the commit and the code hash, and on an update the diff against the
-   copy trusted last). Who may confirm it from the window is open question 2; until it is decided the window gives
-   the command to run in a terminal on the node's machine.
+   copy trusted last). The person confirms it there when the call comes from the node's machine, or from any
+   paired device on a node with `plugins.trust_from_devices: on` (decided 2026-12-05, "the shape of plugins", 4); otherwise the window gives the
+   command to run in a terminal on the node's machine and says how to allow trust from devices.
 5. **On.** The node starts the plugin with the project and shows its `verify` (the tracker answers, the token is
    accepted). The readiness of the project (`kodel daemon check`, the page) says whether each plugin source is
    trusted and answers.
@@ -330,7 +337,7 @@ New calls, under the rules of `docs/web.md` (a paired device or the local socket
 | `DELETE /v1/plugins/{id}` | remove a plugin no project uses |
 | `PUT /v1/plugins/{id}/secrets/{name}` | set or clear one secret (a name the manifest declares); answers `set` only |
 | `POST /v1/projects/{id}/settings` | the existing call, now with `tasks.sources` entries of plugins |
-| `POST /v1/plugins/{id}/trust` | only if open question 2 allows it |
+| `POST /v1/plugins/{id}/trust` | records trust of the exact hashes the window showed (sent back with the call, so a change in between is refused); a local call, or a paired device on a node that allows it, else `PLUGIN_TRUST_NOT_ALLOWED` with the command |
 
 - Fetching code onto the node, setting options and setting secrets run no plugin code: what reaches the node over
   the network is data until trust. So the calls are open to paired devices, unlike the eight calls of a project's
@@ -372,7 +379,7 @@ store, errors) is the same for every surface; only where the code runs differs:
   so that the trust summary and the threat model already have a row for it.
 - **The UI surface runs in the client, not on the node**, because what it draws lives there. A page is signed in
   as the person and may decide gates and approve tasks, so a UI extension never runs as code of the page. The two
-  ways open, decided when the surface is built (open question 4): places Kodel draws itself from data the
+  ways open, decided when the surface is built (open question 3): places Kodel draws itself from data the
   plugin's node part returns (no plugin code in the client), or the plugin's own code in an isolated frame of
   another origin, without the page's cookie, speaking a narrow message API whose actions the person confirms.
 - **One plugin, one trust, across its surfaces.** A tracker that later adds a panel to the task card is still one
@@ -529,9 +536,10 @@ So a built-in `jira` adapter and a plugin `jira` never collide, and Kodel can ad
 | A package swapped on the registry, a squatted name | **yes**, for a pinned version | exact version, registry integrity, hash in the record |
 | A tool definition changed after trust ("rug pull") | **yes** | definitions come from the manifest, which is in the hash; the process cannot add or change tools |
 | An agent with a same-user shell outside any sandbox | **no** | it can write the record, or run `trust` under a pseudo-terminal: `requireHuman` is "a guard against mistakes, not a security boundary" (`packages/cli/src/cli.ts`) |
-| A paired device, or a stolen device token, adding a plugin, its options or its secrets | **yes**, for running code | what it adds is data on the node until trust; who confirms trust from the window is open question 2 |
+| A paired device, or a stolen device token, adding a plugin, its options or its secrets | **yes**, for running code, while the node does not allow trust from devices | what it adds is data on the node until trust, and trust then needs the node's machine |
+| A stolen device token on a node with `plugins.trust_from_devices: on` | **no** | it can add and trust a plugin, which is code run on the node; the person chose this risk on the node, the audit names the device, and revoking the device (`kodel web revoke`) ends it |
 | An agent reading a plugin's secret | **yes** | the node's secret store is outside the history base and write-only over the API; workers do not inherit the variables |
-| A UI extension acting as the person in the page | **yes**, by design (not built) | a UI extension never runs as code of the page (open question 4) |
+| A UI extension acting as the person in the page | **yes**, by design (not built) | a UI extension never runs as code of the page (open question 3) |
 | A trusted plugin that is malicious | **partly** | it gets only its declared variables and files; it can still send what it receives to any host |
 
 The docs say this table as it is. T-48's refutation criterion is written against the first two rows, not the
@@ -557,10 +565,13 @@ fifth.
   runs); they are set only by the person. Any change → the plugin is not started (`PLUGIN_UNTRUSTED`).
 - **Format**: `v` on the record, one codec, a fixture, a newer `v` refused with "upgrade kodel" (the rules of the
   session and serve records).
-- **Written only by `kodel plugin trust`**, which refuses without a terminal and under `KODEL_ENGINE`. No MCP
-  tool, no `decisions.agent` switch, no `serve` rule and no call of the node's API writes it. The desktop app and
-  the page show an untrusted source with the command for the person (task 18); confirming trust from the window
-  is open question 2.
+- **Written only by the person**: `kodel plugin trust`, which refuses without a terminal and under `KODEL_ENGINE`,
+  or the node's trust call from the window ("the shape of plugins", 4): from the node's machine, or from a paired device where
+  the node has `plugins.trust_from_devices: on`. The record says which (`via: terminal | local | device <id>`). No
+  MCP tool, no `decisions.agent` switch, no `serve` rule writes it, and no agent has a tool for the trust call.
+- **The switch** `plugins.trust_from_devices` lives in the node's registry (`projects.yaml`, the person's, like the
+  rest of it), off by default, and is changed only by `kodel plugin trust-from-devices on|off`, a person's command
+  on the node's machine (no API call changes it).
 
 ### Loading, step by step
 
@@ -867,6 +878,7 @@ New codes (additions to `ERROR_CODES`):
 | `PLUGIN_API_UNSUPPORTED` | `api` outside the host's range | `plugin`, `api`, `supported` |
 | `PLUGIN_INVALID` | bad manifest, unknown key, id differs, an import leaves the folder, a handler missing or undeclared, a package with dependencies | `plugin`, `issues` |
 | `PLUGIN_FAILED` | a call threw, passed its deadline, or the process died; no Node | `plugin`, `plugin_code?` |
+| `PLUGIN_TRUST_NOT_ALLOWED` | a trust call from a paired device on a node that does not allow it | `plugin`, `command` |
 
 A tracker keeps the `TASK_*` codes with `details.plugin`. An answer with `PLUGIN_UNTRUSTED` or `PLUGIN_NOT_FOUND`
 tells the agent that only the person can fix it and gives the command.
@@ -921,7 +933,9 @@ stage 1: `t48_declared_untrusted_plugin_not_started`, `t48_changed_code_not_star
 `t48_trust_refuses_without_terminal`, `t48_trust_refuses_under_kodel_engine`,
 `t48_trust_store_beside_not_inside_history_base`, `t48_node_worker_does_not_inherit_plugin_env`,
 `t48_pass_env_reaches_worker_only_when_trusted`, `t48_project_config_cannot_choose_a_task_source`,
-`t48_no_tool_api_or_config_switch_writes_trust`, `t48_plugin_added_from_window_not_started_before_trust`,
+`t48_no_tool_or_config_switch_writes_trust`, `t48_device_trust_refused_unless_node_allows`,
+`t48_device_trust_records_the_device`, `t48_trust_call_refused_when_hashes_changed_since_shown`,
+`t48_trust_from_devices_switch_changed_only_on_node`, `t48_plugin_added_from_window_not_started_before_trust`,
 `t48_git_source_pins_commit`, `t48_secret_store_write_only_and_outside_history_base`,
 `t48_secret_reaches_plugin_process_only`. Tests of the later stages: `t48_changed_tool_description_not_started`,
 `t48_install_checks_registry_integrity`, `t48_plugin_test_runs_as_child_of_caller_and_reads_no_trust`,
@@ -958,8 +972,8 @@ tracker of the project. None of the stages changes the run format.
 | 18 | The window: a Plugins screen of the node (add from a git url or a folder, update, remove, the options form drawn from the manifest, secrets, the trust summary and diff, trusted or not with the command for the person); a plugin source in the project's settings; the readiness says whether each plugin source is trusted and answers `verify` | 1 | 7, 19, 20, 21 | L |
 | 19 | Git source: fetch at a commit (no hooks, no submodules, the node's credentials), `//path`, refs resolved to commits, update beside the running one, removal of unused commits; `kodel plugin add|update|rm` | 1 | 4 | M |
 | 20 | The node's secret store: record and codec, mode 0600 outside the history base, write-only, values to the plugin process only, dropped from workers with task 15, redaction of the values; `kodel plugin secret set|clear` | 1 | 3 | M |
-| 21 | The node's API for plugins (`/v1/plugins…`) and its contract in `node-client`; the audit of each call; the settings call takes plugin sources | 1 | 19, 20 | M |
-| 22 | The UI surface: decide how it runs (open question 4), then the client side, the manifest's `ui` key and its trust rows | later | 21 | L |
+| 21 | The node's API for plugins (`/v1/plugins…`, the trust call included) and its contract in `node-client`; the audit of each call; the settings call takes plugin sources; `plugins.trust_from_devices` in the registry and `kodel plugin trust-from-devices on\|off` | 1 | 4, 19, 20 | M |
+| 22 | The UI surface: decide how it runs (open question 3), then the client side, the manifest's `ui` key and its trust rows | later | 21 | L |
 
 Order of stage 1: 1, then 3 and 4 in parallel (2 beside 4, once the several-sources shape has landed), then 7 with the
 part of 6 its tests need, 19 and 20 beside it, then 21, 15 and 17, and last 18, with 12 written along the way. Stages 2 (tools, Windows) and
@@ -976,15 +990,10 @@ as a plugin; node kinds. Storage backends are not a plugin surface.
 1. **Windows in stage 1?** Decision 5 says Windows is supported; revision 3 moves its work (task 16) to stage 2, so
    that the first tracker, which runs on a Linux or macOS node, is not held up. Until then a plugin source on a
    Windows node is refused with a plain message. Confirm, or keep task 16 in stage 1.
-2. **Who confirms trust from the window.** Adding, options and secrets come from the window in stage 1; trust is
-   the one step that lets code run on the node. Choices: only a call from the node's own machine (the desktop app
-   beside a local node, over its socket); any paired device, behind a switch in the node's registry that the person
-   sets; or any paired device with a second confirmation. Until decided, the window shows the summary and the
-   terminal command, and for a server that means one SSH step.
-3. **Where the later surfaces are declared on a node.** Tools in the project config and notifications in the user
+2. **Where the later surfaces are declared on a node.** Tools in the project config and notifications in the user
    config were decided before nodes; a node may want notifications in its registry or per project in the person's
    settings. Decide when stage 2 or 3 starts.
-4. **How a UI extension runs.** Places Kodel draws itself from data the plugin's node part returns, or the
+3. **How a UI extension runs.** Places Kodel draws itself from data the plugin's node part returns, or the
    plugin's own code in an isolated frame of another origin with a narrow message API. Decide when the UI surface
    is built; until then only the key `ui` is reserved.
 
@@ -1018,7 +1027,7 @@ led to these changes:
 | `allow_create` / `allow_transition` thought of as plugin options | the source keys `create`, `transition` | policy checked by the proxy before the call; forced fields (space, component) stay plugin options, enforced in `list`, `get`, `update`, `resolveKey` |
 | trust pins `from`, `options`, `projects` | the settings sit in the history folder an agent's sandbox may open | trust pins the whole source entry, so an edit of it stops the plugin |
 | `kodel serve` restarts plugins, drops secrets, `serve.pass_env` | `kodel serve` is now the serve work of the node, `kodel daemon`; the `serve` block is committed config, the repository's | the node does it; `pass_env` moves into the source entry (pinned); secrets come from the node's environment (systemd `EnvironmentFile`, launchd) |
-| trust in `~/.kodel/trust/` | the state base may be `KODEL_STATE_DIR`; a node may be remote | `<base>/trust/` of the node's base; trust in a terminal on the node's machine |
+| trust in `~/.kodel/trust/`, only from a terminal | the state base may be `KODEL_STATE_DIR`; a node may be remote and driven from the desktop app | `<base>/trust/` of the node's base; trust in a terminal on the node's machine, from that machine's window, or from any paired device where the node allows it ("the shape of plugins", 4) |
 | v1 = all three surfaces, Windows included | the first real plugin is a tracker on a Linux node | stage 1 = the tracker and its installation from the window (tasks 1, 3, 4, 7, 15 with 2, 6 in part, 12, 17 and the new 18-21); tools, events, packages and Windows later |
 | a plugin came from a folder, the project or npm; set up from a shell | the person adds plugins from the desktop app, also to a remote node | a git source at a commit, the node's secret store, `/v1/plugins…` and a Plugins screen; trust stays the one step that runs code |
 | three surfaces, each described on its own | plugins will extend the UI and more | one mechanism with surfaces as manifest keys; `ui` reserved, its code runs in the client, never as code of the page |
