@@ -1,29 +1,49 @@
 # Kodel plugins: trackers, MCP tools and notifications
 
-Status: **design, for discussion**. Nothing here is implemented. Proposed decision ids: T-47 (what a plugin is
-and how it runs), T-48 (who trusts a plugin, and what that holds against). The scheduler design proposes T-45
-and T-46; renumber if the log moves on.
+Status: **design, for discussion**, revision 3. Nothing here is implemented. Proposed decision ids: T-47 (what a
+plugin is and how it runs), T-48 (who trusts a plugin, and what that holds against). The scheduler design proposes
+T-45 and T-46; renumber if the log moves on.
+
+Revision 3 (2026-12-05) brings the design in line with what landed after revision 2: the task settings are the
+person's settings of the project kept by the node, not the project config (tasks always on, PR #88); a project has
+**several task sources** at once (decided 2026-12-05); `kodel serve` is now the serve work of the node,
+`kodel daemon`. It also narrows the first stage to the tracker. What changed and why is at the end ("Revision 3").
 
 Decided by the person (2026-11-22):
 
 - A plugin comes from one of three places: **a published package**, **code in the project**, or **code in the
   Kodel home** (`~/.kodel`).
-- **v1 has three surfaces**: a task tracker, MCP tools for the agent, and notifications on engine events.
+- **Three surfaces**: a task tracker, MCP tools for the agent, and notifications on engine events. Revision 3
+  builds the tracker first (stage 1) and leaves the tools and the notifications for later stages, unchanged in
+  design.
 - **Plugins run in a child process from v1**, described by a **static manifest**, after an independent review of
   the first draft (in-process loading) found it could not keep its own promises. What the review found and what
   changed is at the end ("Revision 2").
 
-Decided by the person (2026-11-22, the open questions of revision 2):
+Decided by the person (2026-11-22, the open questions of revision 2; decision 1 replaced on 2026-12-05):
 
-1. **Only the project chooses its tracker.** The user config adds plugins; it never sets `tasks`.
-2. **Trust lives in `~/.kodel`, in folders of its own** (`~/.kodel/trust/`, `~/.kodel/verified/`), apart from the
-   history base `~/.kodel/projects/`. A sandbox is opened for `~/.kodel/projects/<project_id>/`, never for
-   `~/.kodel` as a whole; the docs and `kodel init` say so.
-3. **`kodel serve` keeps plugin secrets from workers**: a variable named in the `env` of a trusted plugin is not
-   passed to a worker's agent, unless `serve.pass_env` lists it.
-4. **Notifications are delivered by `kodel mcp` and `kodel serve` only.** With neither running, events wait.
-   No extra delivery command, no background process after a decision command.
-5. **Windows is supported in v1.**
+1. ~~Only the project chooses its tracker.~~ **Replaced** by the decision of 2026-12-05 below: the person's
+   settings of the project choose its task sources, and the repository never does.
+2. **Trust lives in the state base, in folders of its own** (`<base>/trust/`, `<base>/verified/`; the base is
+   `~/.kodel` or `KODEL_STATE_DIR`), apart from the history base `<base>/projects/`. A sandbox is opened for
+   `<base>/projects/<project_id>/`, never for the base as a whole; the docs and `kodel init` say so.
+3. **The node keeps plugin secrets from workers**: a variable named in the `env` of a trusted plugin is not
+   passed to the agent of a worker the node starts, unless the plugin's source entry lists it in `pass_env`.
+4. **Notifications are delivered by `kodel mcp` and the node (`kodel daemon`) only.** With neither running,
+   events wait. No extra delivery command, no background process after a decision command. (A later stage.)
+5. **Windows is supported** (decision kept; revision 3 moves the Windows work of the plugin process to the stage
+   after the tracker, open question 1).
+
+Decided by the person (2026-12-05, several task sources):
+
+1. **The local tracker is always on; an external tracker comes beside it, not instead of it.** The one
+   `tasks.adapter` of the settings becomes a list `tasks.sources`, routed by key (each source owns its key
+   prefixes, overlaps are refused). A tracker plugin is one entry of that list, `kind: plugin:<id>`.
+2. **Creating tasks in an external tracker is allowed, and set per source**: `create: off | person | agent`, and
+   the same for moving a status, `transition: off | person | agent`. Fields a tracker must force (a space, a
+   component) are the plugin's options; the agent cannot change them.
+3. **A run without a task stays.** A manual worker session offers once to create or link a task, and a run or a
+   session can be linked to a task afterwards. (Not a plugin matter; named here because the plugin follows it.)
 
 ## TL;DR
 
@@ -33,53 +53,110 @@ Decided by the person (2026-11-22, the open questions of revision 2):
 - Kodel runs each plugin in **its own Node process** (`kodel-plugin-host`, a small bundle like `kodel-hook`),
   talking NDJSON JSON-RPC over stdio. A plugin cannot corrupt the MCP stream, crash `kodel mcp`, see objects
   that decide gates, or outlive its deadline: the process is killed.
-- **Trust**: a plugin runs only after a person ran `kodel plugin trust` in a terminal. The record pins the
-  **code, the manifest and the plugin's config** (`from`, `options`) by hash, and lives in `~/.kodel/trust/`,
-  apart from the history base `~/.kodel/projects/`. Any change of any of them stops the plugin until trusted again. What this holds against is stated
-  plainly: an agent confined to the repository, not a same-user shell.
-- **Tracker**: the plugin implements the existing `TaskAdapter` contract behind a proxy in `packages/local`.
-- **MCP tools**: declared in the manifest, so the list is fixed at server start, workers can be allowed them, and
-  a changed definition (a "rug pull") needs a new trust. A tool may ask for the run it is called in.
-- **Notifications**: a cursor per plugin over the append-only journals; delivered at least once by the
-  long-lived Kodel processes (`kodel mcp`, `kodel serve`). No event lost, decision commands load no plugin code.
+- **Trust**: a plugin runs only after a person ran `kodel plugin trust` in a terminal on the node's machine. The
+  record pins the **code, the manifest and the plugin's config** (for a tracker, its whole source entry: `from`,
+  `options`, `prefix`, `create`, `transition`, `pass_env`) by hash, and lives in `<base>/trust/`, apart from the
+  history base `<base>/projects/`. Any change of any of them stops the plugin until trusted again. What this holds
+  against is stated plainly: an agent confined to the repository and its history folder, not a same-user shell.
+- **Tracker** (stage 1): a task source `kind: plugin:<id>` in the person's settings of the project, beside the
+  local tracker. The plugin implements the existing `TaskAdapter` contract behind a proxy in `packages/local`.
+  Its token reaches the plugin's process only, from the node's environment (a systemd `EnvironmentFile`), never a
+  worker's agent.
+- **MCP tools** (a later stage): declared in the manifest, so the list is fixed at server start, workers can be
+  allowed them, and a changed definition (a "rug pull") needs a new trust. A tool may ask for the run it is called in.
+- **Notifications** (a later stage): a cursor per plugin over the append-only journals; delivered at least once by
+  the long-lived Kodel processes (`kodel mcp`, the node). No event lost, decision commands load no plugin code.
 - **The agent can write a plugin for its person**: `kodel plugin new` and `kodel plugin test` are the agent's
   (`test` runs the plugin under the agent's own sandbox); only `trust`, one command at the end, is the person's.
-- **v1 changes no stored run format.** New machine-local records only (trust, delivery cursors), each with `v`
+- **No stage changes the stored run format.** New machine-local records only (trust, delivery cursors), each with `v`
   and a codec.
 
-## The three sources by example
+## Where a plugin is declared
 
-### A. A published package: the team's Linear tracker
+A tracker is a task source of the project, and the task sources are **the person's settings of the project**, kept
+by the node under its state base (`docs/tasks.md`, "Where tasks are kept"). The tools and the notifications of the
+later stages keep the places of revision 2 (the project config's `plugins:` block, the user config), to be looked at
+again when those stages start.
+
+### The tracker: a task source in the person's settings (stage 1)
 
 ```yaml
-# .kodel/config.yaml (committed; the plugins block is the person's, like decisions)
-version: 1
-plugins:
-  linear:
-    from: npm:@acme/kodel-linear@1.4.2       # an exact version; a range is CONFIG_INVALID
-    options:
-      team: ENG
-      token_env: LINEAR_API_KEY              # the name of a variable, never the token
+# <base>/projects/<project_id>/settings.yaml   (or <base>/checkouts/<key>/settings.yaml): the person's, never committed
+version: 3
 tasks:
-  enabled: true
-  adapter: plugin:linear
+  store: home
+  sources:
+    - kind: local                        # always present
+      prefix: KDL
+    - kind: plugin:acme-tracker          # plugin:<id>, the id of the plugin's manifest
+      from: ~/.kodel/plugins/local/acme-tracker   # a folder; a package (npm:…) in a later stage
+      prefix: [ENG, OPS]                 # the key prefixes this source owns; an overlap with another source is CONFIG_INVALID
+      options:                           # checked against the manifest's `options` schema
+        base_url: https://tracker.example.com/api/v1
+        token_env: ACME_TRACKER_TOKEN    # the name of a variable, never the token
+        space: ENG                       # fields the plugin forces on what it reads and writes
+        components: [Backend]
+      create: person                     # off | person | agent; default off
+      transition: off                    # off | person | agent; default off
+      pass_env: []                       # plugin variables a worker's agent may still see; default none
+  default_create: local                  # where task_create goes when it names no source
+```
+
+- **The shape of `tasks.sources` belongs to the work on several task sources**, and `create` and `transition` to
+  the per-source policy that follows it; this design only adds what a plugin source needs: `from`, `options` and
+  `pass_env`. The names may move with those
+  tasks; the rule does not: everything that decides what a plugin runs, reaches or may do is in one source entry,
+  and that entry is pinned by trust.
+- **The repository never chooses a tracker.** `.kodel/config.yaml` has no `tasks.sources`, `tasks.adapter` or
+  `tasks.adapters` (refused, as today). A teammate who clones the repository gets the local tracker until they, or
+  the node they use, set a source up. On a shared node (a server) the settings are that node's for the project, so
+  everyone who works through that node sees the same sources. This replaces decision 1 of 2026-11-22, whose reason
+  ("everyone sees the same tasks") the node now gives instead of the repository.
+- **Nothing about a particular tracker is in Kodel or in the project.** The plugin lives in its own repository and
+  reaches the node as a folder the person puts there; its name appears only in that person's settings. Kodel ships
+  the mechanism and a neutral fixture plugin.
+- **Who writes the entry.** The person: the desktop app and the page (`POST /v1/projects/{id}/settings`, a call
+  from the node's machine only), or by hand. The settings file sits in the project's history folder, which an
+  agent's sandbox may open; that is why trust pins the entry (below): an agent that edits `from`, `options`,
+  `prefix`, `create`, `transition` or `pass_env` stops the plugin, it does not re-target or widen it.
+- **`create` and `transition`** are applied by the proxy adapter in Kodel before the plugin is called, so a plugin
+  need not know them: `off` refuses, `person` lets only the person's commands and the UI through (the agent's
+  `task_create` goes to `default_create`), `agent` lets the agent name the source. A plugin whose tracker cannot
+  create says so in its capabilities, and `create` other than `off` is then `CONFIG_INVALID`. An earlier
+  draft of a tracker plugin had `allow_create` / `allow_transition` among its options; the source keys replace them.
+- **Provenance.** A task the agent creates in a source without `capabilities.provenance` gets a local record in
+  Kodel (made by an agent, in run X), so the node's serve work does not start it before `kodel task approve`, as
+  for a local task the agent made.
+- **`tasks.timeout_s`** stays in the project config, for every source.
+
+### A. A published package: the team's Linear tracker (a later stage)
+
+```yaml
+# a source entry in the person's settings, as above
+- kind: plugin:linear
+  from: npm:@acme/kodel-linear@1.4.2       # an exact version; a range is CONFIG_INVALID
+  prefix: ENG
+  options:
+    team: ENG
+    token_env: LINEAR_API_KEY
 ```
 
 ```console
-$ kodel plugin install
+$ kodel plugin install linear
 linear  @acme/kodel-linear@1.4.2  from https://registry.npmjs.org/
         integrity sha512-Qm9…  verified  → ~/.kodel/plugins/npm/@acme+kodel-linear@1.4.2
 
 $ kodel plugin trust linear
 linear 1.4.2  from npm:@acme/kodel-linear@1.4.2 (registry.npmjs.org, sha512-Qm9…)
-  provides   tasks (subtasks, runs, comments, fields, priority), tools: linear__link_pr
+  provides   tasks (subtasks, runs, comments, fields, priority)
   reads      LINEAR_API_KEY
   talks to   api.linear.app
   receives   task titles, bodies and comments the agent writes; run ids
+  source     prefix=ENG create=off transition=off pass_env=-
   options    team=ENG token_env=LINEAR_API_KEY
   code       sha256 9c1e…41af (3 files, 180 KB)
 Run this plugin for project etude? [y/N] y
-trusted. Restart the agent's MCP server (Claude Code: /mcp) and kodel serve to use it.
+trusted. The node picks it up now; reconnect the agent's MCP server (Claude Code: /mcp) to use it there.
 ```
 
 - `kodel plugin install` downloads the tarball (`npm pack <pkg>@<version>`: no install scripts run for a
@@ -88,10 +165,11 @@ trusted. Restart the agent's MCP server (Claude Code: /mcp) and kodel serve to u
   project's `.npmrc` may change it), and `trust` shows it.
 - **A package must be self-contained**: an empty `dependencies` (bundle what you use) and a `kodel-plugin.json`
   at its root. Anything else is `PLUGIN_INVALID` at install. No `node_modules` is ever installed for a plugin.
-- An upgrade is a config change (`@1.5.0`), then `install` and `trust`; `trust` shows the manifest diff (new
+- An upgrade is a settings change (`@1.5.0`), then `install` and `trust`; `trust` shows the manifest diff (new
   variables, hosts, tools, surfaces).
+- Stage 1 takes a folder only (`from: <path>`); the package source is task 5.
 
-### B. Code in the project: tools the repository needs
+### B. Code in the project: tools the repository needs (a later stage)
 
 ```
 .kodel/plugins/preview/
@@ -101,6 +179,7 @@ trusted. Restart the agent's MCP server (Claude Code: /mcp) and kodel serve to u
 ```
 
 ```yaml
+# .kodel/config.yaml: the plugins block is the person's, like decisions
 plugins:
   preview:
     from: ./.kodel/plugins/preview           # inside the project root
@@ -116,8 +195,10 @@ plugins:
 - Every change of a file, of `kodel-plugin.json` or of `plugins.preview` in the config changes the hash, and the
   plugin stops until a person trusts it again. `trust` shows the diff against the copy it trusted last.
 - This is the case the trust step exists for: the agent can write into the project.
+- A tracker's code may also sit in the repository (a source entry's `from` may point inside the project); it is
+  still the person's settings that choose it, and the same trust applies.
 
-### C. Code in the Kodel home: my notifications in every project
+### C. Code in the Kodel home: my notifications in every project (a later stage)
 
 ```
 ~/.kodel/plugins/local/tg-notify/
@@ -126,7 +207,7 @@ plugins:
 ```
 
 ```yaml
-# ~/.kodel/config.yaml (new: the user's config; only `plugins` in v1)
+# ~/.kodel/config.yaml (new: the user's config; only `plugins`)
 plugins:
   tg-notify:
     from: ~/.kodel/plugins/local/tg-notify
@@ -141,21 +222,23 @@ $ kodel plugin trust tg-notify --all-projects
 - Declared in the user's config, never in a repository; teammates do not see it.
 - Trust is still required, and `--all-projects` is allowed only here: the person, not a repository, chose it.
   The record pins the code, the manifest and the user config's block.
+- Whether a node's notifications belong to the user config or to the node's registry is for the stage that builds
+  them (open question 3).
 
-### How the three combine
+### How they combine
 
-| | A. package | B. project | C. home |
-| --- | --- | --- | --- |
-| declared in | `.kodel/config.yaml` | `.kodel/config.yaml` | `~/.kodel/config.yaml` |
-| code lives in | `~/.kodel/plugins/npm/<pkg>@<ver>/` | the repository | `~/.kodel/plugins/local/<id>/` |
-| who gets it | everyone on the repository, each after their own trust | the same | this person |
-| put there by | `kodel plugin install` | git | the person |
-| trusted per | project | project | project, or `--all-projects` |
+| | tracker (stage 1) | A. package | B. project | C. home |
+| --- | --- | --- | --- | --- |
+| declared in | the person's settings of the project (`tasks.sources`) | the settings (tracker) or `.kodel/config.yaml` | `.kodel/config.yaml` | `~/.kodel/config.yaml` |
+| code lives in | a folder the person names (`~/.kodel/plugins/local/<id>/` usually) | `~/.kodel/plugins/npm/<pkg>@<ver>/` | the repository | `~/.kodel/plugins/local/<id>/` |
+| who gets it | whoever uses these settings: this person, or everyone on a shared node | as declared | everyone on the repository, each after their own trust | this person |
+| put there by | the person | `kodel plugin install` | git | the person |
+| trusted per | project | project | project | project, or `--all-projects` |
 
-- An id declared in both configs is `CONFIG_INVALID` naming both places.
-- A home plugin may provide a tracker, but only the project config chooses `tasks.adapter` (decision 1): the user
-  config has no `tasks` key, so everyone on a repository sees the same tasks. A home tracker plugin is for
-  projects whose config names it (`tasks.adapter: plugin:<id>`) while each person keeps the code at home.
+- One plugin id is one source of a project; the same id twice in `tasks.sources`, or declared both in the settings
+  and in a config's `plugins:` block, is `CONFIG_INVALID` naming both places.
+- No config chooses a task source: `tasks` stays out of the user config and out of the project config's `plugins:`
+  block. A plugin with the `tasks` surface is used as a tracker only through a source entry.
 
 ## What a plugin is
 
@@ -191,13 +274,15 @@ $ kodel plugin trust tg-notify --all-projects
 }
 ```
 
-- `id` (`[a-z][a-z0-9-]{1,30}`, equals the config key), `version`, `api`, `entry`.
+- `id` (`[a-z][a-z0-9-]{1,30}`, equals the config key, or the `<id>` of a source's `kind: plugin:<id>`), `version`,
+  `api`, `entry`.
 - What it provides: `tasks` (an object with `capabilities`), `tools` (a list), `events` (a list of event types).
   Each present key is a surface; the process may serve only those.
 - What it touches, shown at trust and enforced where the runner can: `env` (the only variables the process gets),
   `network` (hosts it talks to: shown, not enforced; Node has no network permission), `fs` (`run:read` lets it
   read the workdir of the run a tool is called for; nothing else is readable but its own folder and its storage).
-- `options`: a JSON Schema the host checks the config block against before trust and before every start.
+- `options`: a JSON Schema the host checks the config block (for a tracker, the source entry's `options`) against
+  before trust and before every start.
 - Input schemas are **JSON Schema, a declared subset** (object of string, number, integer, boolean, enum, and
   arrays of those, with `maxLength`, `minimum`, `maximum`, `maxItems`, `required`). The host converts it to its own
   zod for the MCP SDK. No zod crosses the plugin API, so a zod major is never a plugin-API major.
@@ -234,7 +319,7 @@ export default {
 ### The plugin process
 
 ```
-kodel mcp / kodel serve / kodel task …
+kodel mcp / kodel daemon / kodel task …
    │  spawn: node --permission --allow-fs-read=<verified copy>,<storage>[,<workdir>] --allow-fs-write=<storage>
    │         <kodel-plugin-host.js> <verified copy>/<entry>        env: PATH HOME LANG LC_ALL TMPDIR + manifest.env
    ▼
@@ -248,8 +333,10 @@ kodel-plugin-host ── NDJSON JSON-RPC 2.0 over stdin/stdout ── stderr →
   is `PLUGIN_FAILED`.
 - **stdout is the protocol**: the host shim points `console.*` to stderr before importing the entry; a line on
   stdout that is not a protocol message kills the process.
-- **Lifetime**: started on the first call, kept for the life of a long-lived process (`kodel mcp`, `kodel serve`),
-  one per plugin; a one-shot command (`kodel task ls`) starts and stops it. Three crashes in a row disable the
+- **Lifetime**: started on the first call, kept for the life of a long-lived process (`kodel mcp`, the node),
+  one per plugin and project; a one-shot command (`kodel task ls`) starts and stops it. The node stops a project's
+  plugin processes when it lets the project go and starts them again when it opens the project anew (it already
+  does so when the settings file changes). Three crashes in a row disable the
   plugin for the life of that Kodel process; `kodel plugin doctor` shows why.
 - **Cost**: about 50-100 ms of start for a one-shot command that needs a tracker; nothing per call after that.
 - **`--permission`** (stable in Node 22) limits files, child processes and workers. It is a second fence, not a
@@ -257,7 +344,7 @@ kodel-plugin-host ── NDJSON JSON-RPC 2.0 over stdin/stdout ── stderr →
 - **Node only.** The process is started with a `node` of at least 22.19 (`KODEL_NODE` or the first on `PATH`); a
   missing or old Node is `PLUGIN_FAILED` naming the version. Kodel under Bun (this repository's `.mcp.json`) still
   starts plugins on Node.
-- **Windows in v1** (decision 5). The deadline kills the process tree with the code the command runner already
+- **Windows** (decision 5; the stage after the tracker, open question 1). The deadline kills the process tree with the code the command runner already
   has (`packages/local/src/command.ts`: a Job Object or `taskkill /T /F`), since a `node.exe` found through a
   version manager's shim (volta, fnm, nvm-windows) may be a parent of the real one. `--permission` paths are
   given in Windows form and tested there. The Node lookup takes `node.exe` and the shims. CI gets a Windows job
@@ -285,7 +372,7 @@ A name without a prefix is Kodel's; a plugin's names carry its id.
 
 | Where | Form | Example |
 | --- | --- | --- |
-| task adapter (`tasks.adapter`) | `plugin:<id>` | `plugin:linear` |
+| task source (`tasks.sources[].kind`) | `plugin:<id>` | `plugin:linear` |
 | MCP tool | `<id>__<name>` | `preview__deploy` |
 
 So a built-in `jira` adapter and a plugin `jira` never collide, and Kodel can add built-ins freely.
@@ -297,8 +384,11 @@ So a built-in `jira` adapter and a plugin `jira` never collide, and Kodel can ad
 | Who | Holds? | Why |
 | --- | --- | --- |
 | A cloned repository, a pulled branch, a teammate's change | **yes** | nothing in the repository runs until this person trusts its exact content |
-| An agent that can write only in the repository and the history base | **yes** | the trust records and the verified copies are outside both (`~/.kodel/trust/`, `~/.kodel/verified/`, beside `~/.kodel/projects/`) |
-| An agent whose sandbox was opened for `~/.kodel` as a whole | **no** | it can write the records; the docs and `kodel init` tell the person to open `~/.kodel/projects/<project_id>/` only |
+| An agent that can write only in the repository and the history base | **yes** | the trust records and the verified copies are outside both (`<base>/trust/`, `<base>/verified/`, beside `<base>/projects/`) |
+| The same agent editing the person's settings of the project (they sit in the history folder) | **yes** | the source entry is pinned: a changed `from`, `options`, `prefix`, `create`, `transition` or `pass_env` stops the plugin, it does not re-target it or widen what the agent may do |
+| An agent whose sandbox was opened for the state base as a whole | **no** | it can write the records; the docs and `kodel init` tell the person to open `<base>/projects/<project_id>/` only |
+| A worker's agent of the node reading the tracker's token | **yes** | the node drops the plugin's variables from a worker's environment (task 15); only the plugin's process gets them |
+| An interactive agent whose own environment holds the token (the person exported it in the shell the agent runs in) | **no** | Kodel does not start that agent; keep the token in the node's environment, not in the shell |
 | A package swapped on the registry, a squatted name | **yes**, for a pinned version | exact version, registry integrity, hash in the record |
 | A tool definition changed after trust ("rug pull") | **yes** | definitions come from the manifest, which is in the hash; the process cannot add or change tools |
 | An agent with a same-user shell outside any sandbox | **no** | it can write the record, or run `trust` under a pseudo-terminal: `requireHuman` is "a guard against mistakes, not a security boundary" (`packages/cli/src/cli.ts`) |
@@ -309,56 +399,62 @@ fifth.
 
 ### The record
 
-- **Where** (decision 2): `~/.kodel/trust/` for the records and `~/.kodel/verified/<sha256>/` for the verified
-  copies (`%USERPROFILE%\.kodel\…` on Windows). They sit beside the history base `~/.kodel/projects/`, not in it.
-  An agent's sandbox that keeps history at home (`storage: home`, the default of `kodel init`) needs write access
-  to `~/.kodel/projects/<project_id>/` only; opening all of `~/.kodel` gives the agent the trust records too.
+- **Where** (decision 2): `<base>/trust/` for the records and `<base>/verified/<sha256>/` for the verified
+  copies, in the node's state base (`~/.kodel`, `KODEL_STATE_DIR`; `%USERPROFILE%\.kodel\…` on Windows). They sit
+  beside the history base `<base>/projects/`, not in it. An agent's sandbox that keeps history at home
+  (`storage: home`, the default of `kodel init`) needs write access to `<base>/projects/<project_id>/` only;
+  opening the whole base gives the agent the trust records too. A remote node has its own base: the person trusts
+  there, in a terminal on that machine (over SSH).
   `kodel init` prints the exact folder to open, `docs/plugins.md` says why, and `kodel plugin doctor` reminds the
   person once a plugin is trusted. Kodel cannot see a sandbox's settings, so this stays the person's setting.
   A signature of the records with a key from the OS keychain is a later hardening; the record's `v` leaves room
   for it.
 - **What it pins**: per (project, plugin id): the sha256 of the code tree (every file of the folder or the
-  unpacked package), of the manifest, and of the canonical config block (`from`, `options`, `projects`); for a
-  package also the registry and its integrity. Any change → the plugin is not started (`PLUGIN_UNTRUSTED`).
+  unpacked package), of the manifest, and of the canonical config block: for a tracker the whole source entry
+  (`kind`, `from`, `prefix`, `options`, `create`, `transition`, `pass_env`), for the later surfaces the
+  `plugins.<id>` block (`from`, `options`, `projects`); for a package also the registry and its integrity. Any change → the plugin is not started (`PLUGIN_UNTRUSTED`).
 - **Format**: `v` on the record, one codec, a fixture, a newer `v` refused with "upgrade kodel" (the rules of the
   session and serve records).
 - **Written only by `kodel plugin trust`**, which refuses without a terminal and under `KODEL_ENGINE`. No MCP
-  tool, no `decisions.agent` switch, no `serve` rule writes it.
+  tool, no `decisions.agent` switch, no `serve` rule and no call of the node's API writes it. The desktop app and
+  the page show an untrusted source with the command for the person (task 18); trusting from a paired device is
+  open question 2.
 
 ### Loading, step by step
 
-1. Read the config block and `kodel-plugin.json` (data, no code).
+1. Read the source entry (or the config block) and `kodel-plugin.json` (data, no code).
 2. Hash the tree, the manifest and the block; find a record that matches; else `PLUGIN_UNTRUSTED`.
 3. Use the verified copy for that hash (`verified/<sha256>/`, written by `trust`, read-only); re-hash it before
    each start (small: no `node_modules`). A missing or changed copy is rewritten from the source only if the
    source still has the trusted hash.
 4. Start the process on the verified copy. The bytes that run are the bytes that were hashed, and nothing in the
-   repository or `~/.kodel` can change them in between.
+   repository or the state base can change them in between.
 
 `trust` reads only data (the manifest, the config, the files to hash and diff): no plugin code runs before the
 person says yes.
 
 ### After trust
 
-The MCP server reads the plugins when it starts, and its tool list is fixed for its life (clients handle
-`list_changed` unevenly). So `trust` ends with: restart the agent's MCP server (Claude Code: `/mcp`) and `kodel
-serve`. `kodel serve` re-reads the plugin set every cycle and restarts a plugin process whose trust changed.
+The MCP server reads the task settings and the plugins when it starts, and its tool list is fixed for its life
+(clients handle `list_changed` unevenly). So `trust` ends with: reconnect the agent's MCP server (Claude Code:
+`/mcp`). The node needs no restart: it re-reads the trust records with the project's settings, starts a plugin
+whose record appeared and stops one whose record went away or no longer matches.
 
 ### Commands
 
 | Command | What it does | Agent |
 | --- | --- | --- |
-| `kodel plugin ls` | declared plugins, source, hashes, trusted or not, what each provides, last failures | yes (data only) |
+| `kodel plugin ls` | declared plugins (task sources and config blocks), source, hashes, trusted or not, what each provides, last failures | yes (data only) |
 | `kodel plugin doctor [id]` | starts trusted plugins, calls the tracker's `verify`, shows delivery state | yes (runs only trusted code) |
 | `kodel plugin new <id> [--tracker] [--tools] [--events] [--home]` | writes a plugin folder and its config block; never trusts | yes |
 | `kodel plugin test <id\|path> [--contract\|--tool …\|--event …]` | runs the plugin as a child of the caller, untrusted (see "Writing a plugin with the agent") | yes |
-| `kodel plugin install [id]` | downloads, verifies and unpacks the packages the config names | **no** (network) |
+| `kodel plugin install [id]` | downloads, verifies and unpacks the packages the settings and the config name | **no** (network) |
 | `kodel plugin trust <id> [--all-projects]` | shows everything above and the diff since the last trust; asks; records | **no**: terminal only |
 | `kodel plugin untrust <id>` | removes the record | **no** |
 
 ## The three surfaces by example
 
-### 1. A task tracker
+### 1. A task tracker (stage 1)
 
 ```json
 { "id": "linear", "version": "1.4.2", "api": 1, "entry": "dist/plugin.mjs",
@@ -390,29 +486,51 @@ export default {
 - **Kodel side**: a proxy `TaskAdapter` in `packages/local` (`contract: 1`, `kind: "plugin:linear"`,
   `capabilities` from the manifest, so `TaskService` and the worker launcher know them without starting the
   process). Each method is one call over the protocol with the service's signal and `tasks.timeout_s`, which
-  `TaskService` already applies (`task-service.ts`). `createTaskRegistry` registers one proxy per trusted plugin
-  with `tasks`.
-- **Options**: a plugin's options live in `plugins.<id>.options`; `tasks.adapters.<kind>` stays for built-in
-  adapters only.
-- **The agent** sees the same `task_*` tools; `task_schema` lists Linear's states. **The person**: `kodel task`,
-  the TUI's Backlog and `kodel serve` work on Linear issues; `kodel task doctor` calls `verify`.
+  `TaskService` already applies (`task-service.ts`). `openTaskService` builds one adapter per source of the
+  settings; for a `plugin:<id>` source it builds the proxy when the source is trusted, and otherwise a
+  stand-in that answers every call with `PLUGIN_UNTRUSTED` (or `PLUGIN_NOT_FOUND`), so **the local tracker and the
+  other sources keep working** while one plugin is untrusted, missing or failing.
+- **Routing**: `TaskService` routes by key to the source that owns its prefix. The proxy also asks the
+  plugin's `resolveKey`, and a key the plugin does not claim is `undefined`, as for any adapter.
+- **Options**: a plugin's options are the `options` of its source entry; there is no `tasks.adapters` block any
+  more and no `plugins.<id>` block for a tracker.
+- **The policy of the source** (`create`, `transition`) is checked by the proxy before it calls the plugin: a
+  refused call is `INVALID_TASK` that names the key and the setting, and never reaches the tracker. `tasks.on_run`
+  moves a status only where `transition` allows it.
+- **A plugin that serves only part of a tracker** (one space, some components) enforces it itself, in three places:
+  `list` asks the tracker with that filter; `get`, `update` and `resolveKey` answer `undefined` for a task outside it
+  (as if it did not exist), so a key typed by the agent cannot reach another team's task; and the fields that
+  define the part (space, component, assignee) are not offered as writable fields. A token that the tracker itself
+  limits to that part is the second fence; the docs recommend one.
+- **The agent** sees the same `task_*` tools; items carry `source`, and `task_schema` takes one.
+  **The person**: `kodel task`, the board of the desktop app and the page, and the node's serve work see the
+  plugin's tasks beside the local ones; `kodel task doctor` and `kodel plugin doctor` call `verify`.
 - **Errors**: a throw in the plugin carries a `code` from the task codes (`TASK_AUTH_FAILED`,
   `TASK_RATE_LIMITED`, …) or becomes `TASK_ADAPTER_FAILED`; all gain `details.plugin`. Not trusted:
   `PLUGIN_UNTRUSTED` with the command for the person, and the agent is told it cannot run it.
 - **Redaction**: what the service sends to and receives from the plugin goes through the project's rules too,
   not only the built-in ones (today `TaskService` uses the built-in rules; this is new work for all trackers).
-- **Approval of agent-made tasks** needs `provenance`; without it `kodel serve` does not auto-start tasks the
-  agent created there (the scheduler's `ready()` counts "cannot tell" as "not approved").
-- **Under `kodel serve`**: a tracker plugin that is not trusted or keeps failing means no task is started; the
-  daemon says so in `--status` and keeps resuming runs that do not need the tracker.
-- **Secrets under `kodel serve`** (decision 3): the daemon needs the tracker's token in its own environment, and a
-  worker's agent today inherits every non-`KODEL_` variable of the daemon (`packages/local/src/session-env.ts`).
-  So the daemon drops from a worker's environment every variable named in the `env` of a trusted plugin; only the
-  plugin's process gets it. A variable the agent needs as well (`GITHUB_TOKEN` for `gh` and for a GitHub Issues
-  plugin) is listed in `serve.pass_env`, part of the `serve` block that only the person changes. `docs/serve.md`
-  shows how to give the daemon its secrets under launchd, systemd and the Windows task scheduler.
+  A tracker's bodies and comments often hold credentials of test environments, internal addresses and e-mail;
+  they reach the run's history once an agent reads them, so the docs ask for project rules before a tracker is
+  turned on.
+- **Approval of agent-made tasks** needs `provenance`; a source without it gets Kodel's local provenance record
+  for tasks the agent creates there, so the node does not auto-start them before `kodel task approve`. The
+  tracker's own tasks are the people's: a serve rule that matches every open task of a tracker would start them
+  all, so serve rules take `match.source` and the docs show a rule for one status with a small `max_runs`.
+- **Under the node**: a tracker plugin that is not trusted or keeps failing means no task of that source is
+  started; `kodel daemon status` and the project's serve status say so, and the node keeps serving the other
+  sources and resuming runs that do not need the tracker.
+- **Secrets** (decision 3, task 15): the tracker's token is in the node's environment, nowhere else. On a server
+  that is the systemd unit's `EnvironmentFile=` (a file of mode 0600 outside the state base and every repository;
+  `kodel daemon unit` can name one); under launchd, the plist's `EnvironmentVariables`. A worker's agent today
+  inherits every non-`KODEL_` variable of the node (`packages/local/src/session-env.ts`; codex and opencode
+  already get an allow-list). So the node drops from a worker's environment every variable named in the `env` of
+  a trusted plugin of that project; only the plugin's process gets it. A variable the agent needs as well
+  (`GITHUB_TOKEN` for `gh` and for a GitHub Issues plugin) is listed in that source's `pass_env`, which trust pins.
+  `docs/daemon.md` shows the recipes. The desktop app's secret store is not a source of the node's environment in
+  stage 1.
 
-### 2. MCP tools
+### 2. MCP tools (a later stage)
 
 The `preview` plugin above. The agent sees:
 
@@ -451,11 +569,11 @@ The `preview` plugin above. The agent sees:
   is in the surface fingerprint.
 - **Why through Kodel at all**, when a plain MCP server in `.mcp.json` also works: workers run with
   `--strict-mcp-config` and an allow-list (`packages/cli/src/claude-worker.ts`), so a person's own MCP servers do
-  not reach `kodel serve` workers; plugin tools do. And `needs: "run"` checks the run for the tool.
+  not reach the node's workers; plugin tools do. And `needs: "run"` checks the run for the tool.
 - **Later**, with a run-format change: limiting a tool to the steps that list it (`tools:` on a node, a stored
   field under the format rules), and plugin provenance on the tool-call rows.
 
-### 3. Notifications
+### 3. Notifications (a later stage)
 
 ```json
 { "id": "tg-notify", "version": "0.1.0", "api": 1, "entry": "plugin.ts",
@@ -488,7 +606,7 @@ The event for a waiting gate:
   "prompt": "Approve the change for merge", "decide_command": "kodel gate r_0mwq8k2x1_a7fd" }
 ```
 
-Events of v1, a pure projection of journal records (`projectEvents(records)` in `pipeline-core`, reading the
+Events of the first events stage, a pure projection of journal records (`projectEvents(records)` in `pipeline-core`, reading the
 records as the store wrote them, so already redacted):
 
 | Event | Fields besides `v`, `id`, `type`, `ts`, `project`, `run_id`, `title`, `pipeline`, `task_key?` |
@@ -506,13 +624,13 @@ records as the store wrote them, so already redacted):
   sends the matching events in order (`events.deliver`, 10 s each), and moves the cursor after each success. One
   pass at a time per project (a lock); a pass never blocks the run or a tool answer.
 - **Who runs it**: the long-lived processes only. `kodel mcp` after each of its own journal writes and every few
-  seconds while it lives; `kodel serve` every cycle. Decision commands (`kodel gate`, `resume`, `ack`, the TUI, the
+  seconds while it lives; the node every serve cycle. Decision commands (`kodel gate`, `resume`, `ack`, the TUI, the
   dialog) load no plugin code; what they write is delivered by the next pass. A `gate_waiting` written by a
-  `claude -p` worker is delivered by the daemon that started it, even though the worker's server is shutting down.
+  `claude -p` worker is delivered by the node that started it, even though the worker's server is shutting down.
   With neither process running, events wait and go out when one starts (decision 4). Before it exits, `kodel mcp`
   runs one last pass, bounded like `stopAndWait`, so a `gate_waiting` it wrote just before the agent was closed
   usually goes out; a retry that falls due after that waits for the next start. A person who wants every
-  notification on time keeps `kodel serve` running.
+  notification on time keeps the node running.
 - **At least once**: a failure is retried with backoff (1 min, 5 min, 30 min, then every hour, for 24 hours), then
   the event is skipped and logged. `id` (`<run_id>:<seq>`) is stable, so a handler can drop a repeat.
 - **From now on**: a newly trusted plugin's cursor starts at the end of every journal; history is not replayed.
@@ -554,7 +672,7 @@ then reconnect the MCP server (/mcp). It reads TG_BOT_TOKEN and talks only to ap
 
 - **`kodel plugin test` is the agent's.** It starts the plugin process **as a child of the command that runs
   it**, so the agent's own sandbox and permission prompts apply to the plugin's code, as they would to `node
-  plugin.ts`. Nothing reaches `kodel mcp`, `kodel serve` or a worker, which run outside that sandbox; no trust
+  plugin.ts`. Nothing reaches `kodel mcp`, the node or a worker, which run outside that sandbox; no trust
   record is read or written. That is why it needs no trust and gives the agent nothing it did not have.
 - What `test` does: the checks of `manifestCheck`; a start with the handshake; then one of: `--contract` (the
   `taskAdapterContract` suite against the tracker, or against a recorded tracker with `--fixture`), `--tool <name>
@@ -562,8 +680,10 @@ then reconnect the MCP server (/mcp). It reads TG_BOT_TOKEN and talks only to ap
   of that type, or `--from-run <id>` to replay the projection of a real run without moving any cursor). The
   plugin gets the variables named in its manifest from the caller's environment, and `--env-file` for test values.
 - **`kodel plugin new`** writes the folder (manifest, an entry with empty handlers, a `README.md` that says what the
-  plugin may read and send) and the config block. It never trusts. `--project` is the default; `--home` writes into
-  the Kodel home and the user config.
+  plugin may read and send) and, for tools and events, the config block. It never trusts. `--project` is the
+  default; `--home` writes into the Kodel home and the user config. With `--tracker` it writes the folder only
+  (into `~/.kodel/plugins/local/<id>/` by default) and prints the source entry: the person's settings are never
+  the agent's to write, so the person adds it from the desktop app, the page or by hand.
 - **Iterating** needs no person: write, `test`, fix, `test`. The person trusts once at the end. Every later change
   stops the plugin until the next trust, and `trust` then shows only the diff. That cost is the point: otherwise an
   agent that edits a plugin runs its own code outside its sandbox.
@@ -573,18 +693,23 @@ then reconnect the MCP server (/mcp). It reads TG_BOT_TOKEN and talks only to ap
   is done without a run.
 - **A skill**, `kodel-plugin` (as `kodel-design` is for pipelines), tells the agent the order (`new` → code →
   `test` → hand the person the trust command) and the rules: a self-contained folder with relative imports only,
-  secrets as `*_env` names, nothing printed to stdout, the smallest `env`, `network` and `fs` that work, and never
-  edit `.kodel/config.yaml` beyond the `plugins` block it was asked for.
+  secrets as `*_env` names, nothing printed to stdout, the smallest `env`, `network` and `fs` that work, never
+  edit `.kodel/config.yaml` beyond the `plugins` block it was asked for, and never write the person's settings.
 - What the agent is told when it tries to use a plugin that is not trusted (`PLUGIN_UNTRUSTED`): that only the
   person can turn it on, with the command, so it tells the person instead of looking for a way around.
 
 ## Stored data
 
-- **No run-format change in v1.** No new journal event, no new field on a node or on a tool-call row, no new
+- **No run-format change in any stage.** No new journal event, no new field on a node or on a tool-call row, no new
   state of a run: a tool's run check reads the state, a tracker writes to the tracker, notifications read the
   journal.
-- **New machine-local records**, each with `v`, one codec, a fixture taken from a real one, unknown optional
-  fields of a known `v` ignored and a newer `v` refused with "upgrade kodel": the trust record, the delivery state.
+- **New machine-local records**, each with `v` and one codec, a newer `v` refused with "upgrade kodel": the trust
+  record, the delivery state. Before the first release they change in place, like every other format (AGENTS.md,
+  "Direction and compatibility"): no readers of an old shape, no golden fixtures of one.
+- **The person's settings** gain the plugin keys of a source entry (`from`, `options`, `pass_env`) in the same
+  version bump as `tasks.sources`; an old file is refused plainly, as today.
+- **Kodel's local provenance record** for tasks an agent creates in a source without provenance belongs to the
+  per-source policy work, not to this design.
 - **A plugin's own data** is in its `storageDir`; it versions it.
 
 ## Errors
@@ -612,76 +737,100 @@ tells the agent that only the person can fix it and gives the command.
 - `manifestCheck(path)`: what `trust` and `doctor` check (schema, subset of JSON Schema, self-contained folder,
   handlers match the manifest).
 
-Kodel's own tests: a fixture plugin per source under `fixtures/plugins/` (a packed package, a project folder in
-`.ts`, a home folder), the plugin process against the built artifact on plain Node, the trust refusals, delivery
-across a killed process, and the decision tests below.
+Kodel's own tests: a fixture plugin per source under `fixtures/plugins/` (a neutral tracker folder in `.ts` in
+stage 1; a packed package and a home folder with the later stages), the plugin process against the built artifact
+on plain Node, `taskAdapterContract` through the process and through `TaskService` beside the local tracker, the
+trust refusals, delivery across a killed process, and the decision tests below. Stage 1 needs only
+`startPluginForTest` and the contract over it (task 6 in part); the rest of the testkit comes with `kodel plugin
+test`.
 
 ## Kodel Server
 
 The server runs the same plugin folders through the same protocol, in its own runner (a container or a worker
-pool), with trust granted by an administrator. Since v1 already runs plugins out of process over a versioned
+pool), with trust granted by an administrator. Since Kodel already runs plugins out of process over a versioned
 protocol, the server reuses the plugin, the protocol and the proxy adapter, and only replaces how the process is
 started and where secrets come from.
 
 ## Decisions for the log
 
 **T-47 — A plugin is a folder or package with a static manifest, run in its own Node process over a versioned
-protocol, from a package, the project or the Kodel home.** Tests: `t47_package_plugin_runs_from_artifact_on_node`,
-`t47_project_ts_plugin_runs_without_build`, `t47_import_outside_folder_refused`,
-`t47_home_plugin_applies_to_listed_projects`, `t47_same_id_in_project_and_user_config_refused`,
-`t47_api_outside_range_refused_with_both_versions`, `t47_handler_without_declaration_refused`,
-`t47_stdout_noise_kills_plugin_not_server`, `t47_deadline_kills_plugin_process`,
-`t47_crashing_plugin_leaves_server_serving`, `t47_tools_list_fixed_from_manifest`,
+protocol, from a package, the project or the Kodel home.** Tests of stage 1: `t47_project_ts_plugin_runs_without_build`,
+`t47_import_outside_folder_refused`, `t47_api_outside_range_refused_with_both_versions`,
+`t47_handler_without_declaration_refused`, `t47_stdout_noise_kills_plugin_not_server`,
+`t47_deadline_kills_plugin_process`, `t47_crashing_plugin_leaves_server_serving`,
+`t47_plugin_source_beside_local_tracker` (a `plugin:<id>` source and the local tracker in one `TaskService`, routed
+by key), `t47_untrusted_source_leaves_other_sources_working`, `t47_source_policy_checked_before_plugin_call`
+(`create`/`transition` refused without a call to the plugin). Tests of the later stages:
+`t47_package_plugin_runs_from_artifact_on_node`, `t47_home_plugin_applies_to_listed_projects`,
+`t47_same_id_in_settings_and_config_refused`, `t47_tools_list_fixed_from_manifest`,
 `t47_worker_allowed_plugin_tools`, `t47_event_delivered_after_writer_was_killed`,
-`t47_decision_commands_load_no_plugin`. Refuted if a real plugin (the Linear tracker, the preview tools, the
-Telegram notifier) cannot be written without importing Kodel at run time, if a plugin can make `kodel mcp` fail,
-or if a supported plugin stops loading after a minor Kodel update.
+`t47_decision_commands_load_no_plugin`. Refuted if a real plugin (a tracker of the person's company, the preview
+tools, the Telegram notifier) cannot be written without importing Kodel at run time, if a plugin can make `kodel mcp`
+or the node fail, if a failing tracker plugin takes the local tracker down with it, or if a supported plugin stops
+loading after a minor Kodel update.
 
-**T-48 — Declaring a plugin never runs it; a person's trust of its exact code, manifest and config does.** Tests:
-`t48_declared_untrusted_plugin_not_started`, `t48_changed_code_not_started`, `t48_changed_options_not_started`,
-`t48_changed_tool_description_not_started`, `t48_verified_copy_is_what_runs`,
-`t48_trust_runs_no_plugin_code`, `t48_install_checks_registry_integrity`, `t48_trust_refuses_without_terminal`,
-`t48_trust_refuses_under_kodel_engine`, `t48_trust_store_beside_not_inside_history_base`,
-`t48_serve_worker_does_not_inherit_plugin_env`, `t48_user_config_cannot_set_tasks`,
-`t48_no_tool_or_config_switch_writes_trust`, `t48_plugin_test_runs_as_child_of_caller_and_reads_no_trust`,
-`t48_plugin_new_declares_but_never_trusts`. Refuted if code from a repository or a package runs in a Kodel
-process without a matching record, **for an agent that can write only the repository and the history base**. An
-agent with an unsandboxed same-user shell is outside this decision, and the docs say so.
+**T-48 — Declaring a plugin never runs it; a person's trust of its exact code, manifest and config does.** Tests of
+stage 1: `t48_declared_untrusted_plugin_not_started`, `t48_changed_code_not_started`,
+`t48_changed_options_not_started`, `t48_changed_source_policy_not_started` (a changed `create`, `transition`,
+`prefix` or `pass_env`), `t48_verified_copy_is_what_runs`, `t48_trust_runs_no_plugin_code`,
+`t48_trust_refuses_without_terminal`, `t48_trust_refuses_under_kodel_engine`,
+`t48_trust_store_beside_not_inside_history_base`, `t48_node_worker_does_not_inherit_plugin_env`,
+`t48_pass_env_reaches_worker_only_when_trusted`, `t48_project_config_cannot_choose_a_task_source`,
+`t48_no_tool_api_or_config_switch_writes_trust`. Tests of the later stages: `t48_changed_tool_description_not_started`,
+`t48_install_checks_registry_integrity`, `t48_plugin_test_runs_as_child_of_caller_and_reads_no_trust`,
+`t48_plugin_new_declares_but_never_trusts`. Refuted if code from a repository or a package runs in a Kodel process
+without a matching record, or a plugin runs with a source entry other than the one trusted, **for an agent that can
+write only the repository and the history base** (the person's settings included). An agent with an unsandboxed
+same-user shell is outside this decision, and the docs say so.
 
 ## Stages and tasks
 
-v1 = P0-P3. None of it changes the run format.
+Stage 1 is **a tracker plugin as a task source**, and nothing else: no package source, no tools, no events, no
+Windows work. It needs the several-task-sources work first: without it, a tracker plugin would replace the local
+tracker of the project. None of the stages changes the run format.
 
 | # | Task | Stage | Depends on | Size |
 | --- | --- | --- | --- | --- |
-| 1 | `@kodel-ai/plugin-api` types; manifest schema (zod, in `pipeline-core`), JSON-Schema subset and its conversion; `PLUGIN_API_SUPPORTED`; error codes | P0 | — | M |
-| 2 | Config: `plugins:` in the project config (person-owned: `AGENTS.md`, deny rules) and `~/.kodel/config.yaml` | P0 | — | S |
-| 3 | Plugin process: `kodel-plugin-host` bundle, protocol, handshake, cancel, kill on deadline, stdout guard, `--permission` flags, Node lookup | P0 | 1 | L |
-| 4 | Trust: store outside the history base, record codec and fixture, tree/manifest/config hashes, verified copies, `kodel plugin trust|untrust|ls|doctor` | P0 | 1, 2 | L |
-| 5 | `kodel plugin install`: `npm pack`, registry integrity, self-contained check, unpack into the Kodel home | P0 | 4 | M |
-| 6 | Plugin testkit: `startPluginForTest`, `manifestCheck`, publish `taskAdapterContract` | P0 | 3 | M |
-| 7 | Tracker: proxy adapter, registry wiring, `plugin:<id>`, `details.plugin`, project redaction rules in `TaskService`, serve without a tracker | P1 | 3, 4, 6 | M |
-| 8 | Reference tracker plugin (Linear or GitHub Issues) | P1 | 7 | L |
-| 9 | MCP tools: from manifests at server start, `needs: run`, answer bounds and redaction, worker allow-list, surface fingerprint, instructions section | P2 | 3, 4 | M |
-| 10 | Events: `projectEvents` in `pipeline-core`, delivery pass with cursors, lock, retries, delivery-state codec; run by `kodel mcp` and `kodel serve` | P3 | 3, 4 | L |
-| 11 | Reference `notify` plugin (Slack-compatible webhook); Telegram example in the docs | P3 | 10 | S |
-| 12 | `docs/plugins.md`: sources, the threat model, trust, the three surfaces, writing a plugin; `AGENTS.md` lines | P0-P3 | each | S |
-| 13 | `kodel plugin new` (templates per surface, project or home) and `kodel plugin test` (`--contract`, `--tool`, `--event`, `--from-run`, `--env-file`) | P1 | 3, 6 | M |
-| 14 | Skill `kodel-plugin` for the agent; the `PLUGIN_UNTRUSTED` answer text; the pipeline-check example in the docs | P1 | 13 | S |
-| 15 | `kodel serve`: drop plugin variables from workers' environment, `serve.pass_env`, secrets recipes in `docs/serve.md` | P1 | 4, 7 | S |
-| 16 | Windows: tree kill and Node lookup for the plugin process, `--permission` paths, a Windows CI job for the plugin tests | P0 | 3 | M |
-| 17 | `kodel init` and the docs: the sandbox folder to open (`~/.kodel/projects/<id>/`, not `~/.kodel`); the reminder in `doctor` | P0 | 4 | S |
+| 1 | `@kodel-ai/plugin-api` types; manifest schema (zod, in `pipeline-core`), JSON-Schema subset and its conversion; `PLUGIN_API_SUPPORTED`; error codes. Stage 1 takes manifests with `tasks` only (`tools`, `events` are `PLUGIN_INVALID` until their stages) | 1 | — | M |
+| 2 | Declaration: the plugin keys of a source entry (`from`, `options`, `pass_env`) in the person's settings, next to the several-sources shape; later, `plugins:` in the project config (person-owned: `AGENTS.md`, deny rules) and `~/.kodel/config.yaml` | 1 (source entry); 2-3 (config blocks) | several task sources | S |
+| 3 | Plugin process: `kodel-plugin-host` bundle, protocol, handshake, cancel, kill on deadline, stdout guard, `--permission` flags, Node lookup (macOS and Linux) | 1 | 1 | L |
+| 4 | Trust: store outside the history base, record codec, tree/manifest/source-entry hashes, verified copies, `kodel plugin trust|untrust|ls|doctor` for folder sources | 1 | 1, 2 | L |
+| 5 | `kodel plugin install`: `npm pack`, registry integrity, self-contained check, unpack into the Kodel home | later | 4 | M |
+| 6 | Plugin testkit: `startPluginForTest` and `taskAdapterContract` over it (stage 1); `manifestCheck` and publishing (later) | 1 (part) | 3 | M |
+| 7 | Tracker: proxy adapter per `plugin:<id>` source in `openTaskService`, stand-in for an untrusted source, the source policy before the call, `details.plugin`, project redaction rules in `TaskService`, the node's serve work without a tracker | 1 | 3, 4, 6, per-source policy | M |
+| 8 | Reference tracker plugin (Linear or GitHub Issues) | later | 7 | L |
+| 9 | MCP tools: from manifests at server start, `needs: run`, answer bounds and redaction, worker allow-list, surface fingerprint, instructions section | 2 | 3, 4 | M |
+| 10 | Events: `projectEvents` in `pipeline-core`, delivery pass with cursors, lock, retries, delivery-state codec; run by `kodel mcp` and the node | 3 | 3, 4 | L |
+| 11 | Reference `notify` plugin (Slack-compatible webhook); Telegram example in the docs | 3 | 10 | S |
+| 12 | `docs/plugins.md`: sources, the threat model, trust, the surfaces, writing a plugin; `AGENTS.md` lines. Stage 1 writes the tracker part | each | each | S |
+| 13 | `kodel plugin new` (templates per surface, project or home) and `kodel plugin test` (`--contract`, `--tool`, `--event`, `--from-run`, `--env-file`) | later | 3, 6 | M |
+| 14 | Skill `kodel-plugin` for the agent; the `PLUGIN_UNTRUSTED` answer text; the pipeline-check example in the docs | later | 13 | S |
+| 15 | The node: drop plugin variables from the environment of every worker it starts (claude terminal and sdk; codex and opencode keep their allow-lists), `pass_env` of the source; secrets recipes (systemd `EnvironmentFile`, launchd) in `docs/daemon.md`, `kodel daemon unit` naming an environment file | 1 | 4, 7 | S |
+| 16 | Windows: tree kill and Node lookup for the plugin process, `--permission` paths, a Windows CI job for the plugin tests | 2 | 3 | M |
+| 17 | `kodel init` and the docs: the sandbox folder to open (`<base>/projects/<id>/`, not the base); the reminder in `doctor` | 1 | 4 | S |
+| 18 | Desktop app and page: in the project's settings, add a `plugin:<id>` source from a folder the node sees, show trusted or not, and for an untrusted one the command for the person; the readiness of the node says whether each plugin source is trusted and answers `verify` | 1 | 7 | M |
 
-Tasks 1 and 2 in parallel; 3 and 4 in parallel after 1; after 3 and 4, tasks 7, 9, 10, 13, 16 and 17 in parallel.
+Order of stage 1: 1, then 3 and 4 in parallel (2 beside 4, once the several-sources shape has landed), then 7 with the
+part of 6 its tests need, then 15, 17 and 18 in parallel, with 12 written along the way. Stages 2 (tools, Windows) and
+3 (events) follow the tracker, in either order.
 
-Later: tools limited to steps (`tools:` on a node) and plugin provenance on tool-call rows (both run-format
-changes); task events and `worker_gave_up`; check kinds (provenance in the journal, kept snapshots that tolerate an
-unknown kind); redaction rules and agent-history collectors from plugins; agent-hook handlers (after TASK-R7AF);
-an external MCP server proxied as a plugin; node kinds. Storage backends are not a plugin surface.
+Later: the package source (5) and the reference tracker (8); `kodel plugin new|test` and the skill (13, 14); tools
+limited to steps (`tools:` on a node) and plugin provenance on tool-call rows (both run-format changes); task events
+and `worker_gave_up`; check kinds (provenance in the journal, kept snapshots that tolerate an unknown kind); redaction
+rules and agent-history collectors from plugins; agent-hook handlers (after TASK-R7AF); an external MCP server proxied
+as a plugin; node kinds. Storage backends are not a plugin surface.
 
 ## Open questions
 
-None left from revision 2; the five were decided on 2026-11-22 (top of this document). New ones go here.
+1. **Windows in stage 1?** Decision 5 says Windows is supported; revision 3 moves its work (task 16) to stage 2, so
+   that the first tracker, which runs on a Linux or macOS node, is not held up. Until then a plugin source on a
+   Windows node is refused with a plain message. Confirm, or keep task 16 in stage 1.
+2. **Trust from a paired device.** Stage 1 trusts in a terminal on the node's machine only (over SSH for a server).
+   The desktop app could show the same summary and diff and record trust over the node's API, as it decides gates;
+   that makes trust a network decision under principle 6 and needs its own threat-model row. Later, or never?
+3. **Where the later surfaces are declared on a node.** Tools in the project config and notifications in the user
+   config were decided before nodes; a node may want notifications in its registry or per project in the person's
+   settings. Decide when stage 2 or 3 starts.
 
 ## Revision 2: what the review found and what changed
 
@@ -702,3 +851,17 @@ led to these changes:
 | plugin tools invisible to workers | the worker allow-list is built from the built-in tools | allow-list includes manifest tools |
 | events fired by the writing process | every decision command would load plugins; a worker's `gate_waiting` fires while its server shuts down | cursor per plugin over the journal, delivered by `kodel mcp` and `kodel serve`, at least once |
 | adapter options in `tasks.adapters.<kind>`, bare adapter name | two places for options; collides with a later built-in | `plugins.<id>.options`, `tasks.adapter: plugin:<id>` |
+
+## Revision 3: tasks always on, several task sources, the node
+
+| Revision 2 | What changed since (checked against the code and the docs) | Now |
+| --- | --- | --- |
+| a tracker declared in `.kodel/config.yaml` (`plugins.<id>`, `tasks.adapter: plugin:<id>`) | `tasks.adapter` and `tasks.adapters` are refused in the project config; the task settings are the person's, kept by the node under its state base (PR #88, `docs/tasks.md`) | a tracker is a source entry `kind: plugin:<id>` of `tasks.sources` in the person's settings, with `from`, `options`, `prefix`, `create`, `transition`, `pass_env` |
+| decision 1: only the project chooses its tracker | decided on 2026-12-05: the local tracker is always on, an external tracker comes beside it, `create` and `transition` per source | decision 1 replaced; a shared node gives everyone on it the same sources |
+| one adapter per project | several sources routed by key | a proxy per plugin source; an untrusted or failing plugin leaves the other sources working |
+| `allow_create` / `allow_transition` thought of as plugin options | the source keys `create`, `transition` | policy checked by the proxy before the call; forced fields (space, component) stay plugin options, enforced in `list`, `get`, `update`, `resolveKey` |
+| trust pins `from`, `options`, `projects` | the settings sit in the history folder an agent's sandbox may open | trust pins the whole source entry, so an edit of it stops the plugin |
+| `kodel serve` restarts plugins, drops secrets, `serve.pass_env` | `kodel serve` is now the serve work of the node, `kodel daemon`; the `serve` block is committed config, the repository's | the node does it; `pass_env` moves into the source entry (pinned); secrets come from the node's environment (systemd `EnvironmentFile`, launchd) |
+| trust in `~/.kodel/trust/` | the state base may be `KODEL_STATE_DIR`; a node may be remote | `<base>/trust/` of the node's base; trust in a terminal on the node's machine |
+| v1 = all three surfaces, Windows included | the first real plugin is a tracker on a Linux node | stage 1 = the tracker (tasks 1, 3, 4, 7, 15 with 2, 6 in part, 12, 17 and the new 18); tools, events, packages and Windows later |
+| fixtures of old record formats | no backward compatibility before the first release (AGENTS.md) | records change in place; no fixtures of old shapes |
