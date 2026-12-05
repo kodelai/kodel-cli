@@ -612,9 +612,35 @@ export interface ProjectView {
   repositories?: RepositoryView[];
   state: "active" | "idle" | "off" | "error" | "missing";
   reason?: string;
-  serve?: boolean;
+  /** Whether and why the node starts the project's ready tasks on its own (`docs/daemon.md`, "Autostart"). */
+  autostart?: AutostartView;
+  /** Since when the node starts the project's tasks on its own; absent while it does not. */
   serving_since?: number;
   counts?: { runs?: number; waiting?: number; agents?: number };
+}
+
+/** Who paused a queue (a paired device's name, `local`, or `terminal`) and when (milliseconds). */
+export interface AutostartPause {
+  by: string;
+  at: number;
+}
+
+/** Whether and why the node starts a project's ready tasks on its own. */
+export interface AutostartView {
+  /** The node starts them now. */
+  on: boolean;
+  /** The node's setting (`autostart` in its `projects.yaml`, on by default). */
+  setting: boolean;
+  /** The pause of the node's queue, every project's. */
+  node_paused?: AutostartPause;
+  /** The pause of this project's queue. */
+  paused?: AutostartPause;
+  /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
+  why?: string;
+  /** The tasks the node would start, in their order, as its last cycle saw them. */
+  queue?: string[];
+  /** The limits that hold the queue back, when they do. */
+  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */

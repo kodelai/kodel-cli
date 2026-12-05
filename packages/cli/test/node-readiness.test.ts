@@ -51,7 +51,7 @@ const CLAUDE: EngineView = {
   name: "claude",
   found: true,
   path: "/usr/bin/claude",
-  version: "2.1.0",
+  version: "2.1.335",
 };
 const NO_CODEX: EngineView = { name: "codex", found: false, problem: "not on PATH" };
 
@@ -100,12 +100,24 @@ const items = (r: NodeReadiness): ReadinessItem[] => r.groups.flatMap((g) => g.i
 const byId = (r: NodeReadiness, id: string) => items(r).find((i) => i.id === id);
 
 describe("the readiness of a node", () => {
+  test("task_fhxb_server_node_an_engine_too_old_for_a_background_agent_is_a_problem", async () => {
+    const r = await checkReadiness(
+      options({ probe: async () => [{ ...CLAUDE, version: "2.1.259" }, NO_CODEX] }),
+    );
+    expect(r.ready).toBe(false);
+    expect(byId(r, "engine:claude")).toMatchObject({
+      state: "problem",
+      value: "2.1.259: older than 2.1.332, which a background agent needs",
+      fix: "on the node: `claude update`",
+    });
+  });
+
   test("server_node_ready_when_git_an_engine_and_every_project_hold", async () => {
     const r = await checkReadiness(options());
     expect(r.ready).toBe(true);
     expect(r.groups.map((g) => g.title)).toEqual(["This machine", "Engines", "app"]);
     expect(byId(r, "git")).toMatchObject({ state: "ok", value: "2.43.0" });
-    expect(byId(r, "engine:claude")).toMatchObject({ state: "ok", value: "2.1.0" });
+    expect(byId(r, "engine:claude")).toMatchObject({ state: "ok", value: "2.1.335" });
     expect(byId(r, "signed_in:claude")?.state).toBe("ok");
     // An engine that is not installed is not set up, not a problem.
     expect(byId(r, "engine:codex")).toMatchObject({ state: "off", value: "not installed" });

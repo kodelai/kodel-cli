@@ -20,15 +20,19 @@ import {
   type Column,
   cardError,
   cardNote,
+  type QueueHead,
+  queueHead,
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
+import { Icon } from "./icons";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
+import { clock } from "./ui";
 import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
@@ -198,13 +202,14 @@ function Board(props: {
         const rows = tasks.get(p.id);
         return {
           id: p.id,
-          serve: p.serve === true,
+          ...(p.autostart === undefined ? {} : { autostart: p.autostart }),
           sessions: data.runs.get(p.id)?.sessions ?? [],
           ...(rows === undefined ? {} : { tasks: rows }),
         };
       });
-    return boardOf(projects);
+    return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
+  const head = <QueueHeadView head={board.head} notify={data.notify} />;
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -213,7 +218,7 @@ function Board(props: {
       <div class="ws-list" id="ws-board" data-view="list">
         {LIST_ORDER.map((id) => {
           const c = COLUMNS.find((x) => x.id === id);
-          const cards = board[id];
+          const cards = board.cards[id];
           const folded = id === "done" && !doneOpen;
           return (
             <section key={id} data-column={id}>
@@ -225,6 +230,7 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
+              {id === "queue" ? head : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -249,9 +255,10 @@ function Board(props: {
         <section key={c.id} class="ws-col" data-column={c.id}>
           <h4>
             <span>{c.title}</span>
-            <span class="ws-faint">{board[c.id].length}</span>
+            <span class="ws-faint">{board.cards[c.id].length}</span>
           </h4>
-          {board[c.id].map((card) => (
+          {c.id === "queue" ? head : null}
+          {board.cards[c.id].map((card) => (
             <CardView
               key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
               card={card}
@@ -263,6 +270,62 @@ function Board(props: {
           ))}
         </section>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Under the title of the Queue column: why it does not start what it holds, and Start/Stop of the queue of the node
+ * (every project on the board) or of the project. Stop pauses only new starts: runs go on and resume after a decision.
+ */
+function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
+  const api = useClient();
+  const { head } = props;
+  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  const paused = asked ?? head.paused;
+  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
+  const target = head.target;
+  const toggle = () => {
+    if (target === undefined) return;
+    const next = !paused;
+    setAsked(next);
+    api
+      .pauseQueue(next, target.scope === "project" ? target.project : undefined)
+      .catch((e: unknown) => {
+        setAsked(undefined);
+        props.notify(`The queue could not be ${next ? "paused" : "resumed"}: ${String(e)}`, false);
+      });
+  };
+  const line =
+    head.pause !== undefined
+      ? `${target?.scope === "node" ? "Node paused" : "Paused"} by ${head.pause.by} · ${clock(head.pause.at)}`
+      : head.line;
+  const what = target?.scope === "node" ? "every project's queue" : "this project's queue";
+  return (
+    <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
+      {line === undefined ? (
+        <span class="ws-faint">Starts on its own</span>
+      ) : (
+        <span class="ws-qwhy" title={head.detail ?? line}>
+          {line}
+        </span>
+      )}
+      {target === undefined ? null : (
+        <button
+          type="button"
+          class="ws-chip ws-qbtn"
+          title={
+            paused
+              ? `Resume ${what}: ready tasks start on their own`
+              : `Pause ${what}: nothing new starts; runs go on`
+          }
+          onClick={toggle}
+        >
+          <Icon name={paused ? "play" : "pause"} size={13} />
+          {paused ? "Start" : "Stop"}
+        </button>
+      )}
     </div>
   );
 }

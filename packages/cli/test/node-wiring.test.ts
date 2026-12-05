@@ -292,7 +292,7 @@ describe("jegn the node through its real wiring", () => {
         worker(note, { state: "lost", label: "lost (holder gone)", since: Date.now() }),
       );
       runs.set(id, { resume, note });
-      await addProject(stateDir, { root, id, serve: true });
+      await addProject(stateDir, { root, id });
     }
     const controller = new AbortController();
     const node = startNode(projects, controller.signal);
@@ -349,7 +349,7 @@ describe("jegn the node through its real wiring", () => {
       worker(runId, { state: "running", label: "running", started, terminal: true }),
     );
     expect((await (await openRun(host, runId)).decideHuman("review", "approved")).ok).toBe(true);
-    await addProject(stateDir, { root, id: "one", serve: true });
+    await addProject(stateDir, { root, id: "one" });
     const projects = new Map<string, Wired>([["one", { root, launcher }]]);
     for (const round of ["first", "after the restart"]) {
       const controller = new AbortController();
@@ -402,7 +402,7 @@ describe("jegn a hung cycle through the real wiring", () => {
     const launcher = new FakeLauncher();
     const runId = await decidedAfterExit(root, launcher, "resumed by the person");
     const daemonHost = new HungLockHost({ root, heartbeatMs: 0, environment: {} });
-    await addProject(stateDir, { root, id: "one", serve: true });
+    await addProject(stateDir, { root, id: "one" });
     const projects = new Map<string, Wired>([["one", { root, launcher, host: () => daemonHost }]]);
     const controller = new AbortController();
     const node = startNode(projects, controller.signal);

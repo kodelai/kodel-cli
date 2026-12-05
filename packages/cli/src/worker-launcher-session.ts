@@ -44,6 +44,7 @@ import {
   agentProfile,
   settingsFor,
   terminalRefusal,
+  versionOlder,
   workerEngines,
   workerMechanismOf,
   workerProgramOf,
@@ -933,6 +934,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
       return refuse(`${program} was not found on PATH`);
     }
+    const tooOld = await sdkVersionProblem(profile, mechanism, program, deps.exec);
+    if (tooOld !== undefined) return refuse(tooOld);
     const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
       return refuse(
@@ -1133,4 +1136,23 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       return answer.ok ? { ok: true, id: latest.id } : answer;
     },
   };
+}
+
+/**
+ * Why the engine is too old for a worker of `worker: sdk`, or nothing: its `--version` is older than the profile's
+ * `sdkMinVersion`. A version it does not print, or that cannot be read, lets the start go on.
+ */
+export async function sdkVersionProblem(
+  profile: AgentProfile,
+  mechanism: WorkerMechanism,
+  program: string,
+  exec: Exec,
+): Promise<string | undefined> {
+  const min = profile.sdkMinVersion;
+  if (mechanism !== "sdk" || min === undefined) return undefined;
+  const printed = await exec(program, ["--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  const version =
+    printed === undefined ? undefined : /\d+\.\d+(?:\.\d+)?/.exec(printed.stdout)?.[0];
+  if (version === undefined || versionOlder(version, min.version) !== true) return undefined;
+  return `${profile.name} ${version} is older than ${min.version}, which a background agent (worker: sdk) needs: run \`${min.update}\` on the node`;
 }

@@ -39,6 +39,9 @@ pub const ROUTES: &[Route] = &[
     // Whether the node can work on its own: it only reads, so a remote node answers it too.
     json("GET", "/v1/node/readiness"),
     json("GET", "/v1/projects"),
+    // Start/Stop of the queue, of the node or of a project: any paired device, a remote node's too.
+    json("POST", "/v1/node/autostart"),
+    json("POST", "/v1/projects/{id}/autostart"),
     json("GET", "/v1/inbox"),
     stream("/v1/events"),
     // Adding a project from the window: the node answers these to its socket only (`local_only`).
@@ -101,7 +104,6 @@ pub const LOCAL_ONLY: &[(&str, &str)] = &[
     ("POST", "/v1/projects/clone"),
     ("POST", "/v1/projects"),
     ("DELETE", "/v1/projects/{id}"),
-    ("POST", "/v1/projects/{id}/serve"),
     ("GET", "/v1/projects/{id}/settings"),
     ("POST", "/v1/projects/{id}/settings"),
 ];
@@ -350,11 +352,8 @@ mod tests {
 
     /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts) the window does not make yet: it checks,
     /// clones and adds a project and reads and changes its settings, and takes the others in with TASK-WAMV.
-    const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
-        "GET /v1/engines",
-        "DELETE /v1/projects/{id}",
-        "POST /v1/projects/{id}/serve",
-    ];
+    const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] =
+        &["GET /v1/engines", "DELETE /v1/projects/{id}"];
 
     #[test]
     fn the_local_commands_are_the_ones_of_the_node_and_never_go_to_a_remote_node() {

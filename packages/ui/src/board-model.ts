@@ -2,16 +2,17 @@
  * The board of the workspace's home: the tasks and the runs of the projects in five columns, the way a person
  * reads them. Pure, so a test reads it without a browser.
  *
- * - Backlog: open tasks no run works on, which the node would not start by itself (its serve is off, the task waits
+ * - Backlog: open tasks no run works on, which the node would not start by itself (no rule takes it, the task waits
  *   for a person's approval, or another task holds it back).
- * - Queue: open tasks the node's serve starts by itself when a place is free (serve on, approved, not held back).
+ * - Queue: open tasks the node starts by itself, in its order (`ProjectView.autostart.queue`); while the queue is
+ *   stopped (a pause, the node's setting, a limit) the column says why and its cards say it short.
  * - Running: runs at work. Waiting for me: runs at a gate or a pause, failed runs, and running runs whose agent ended
  *   outside a wait (`agentExited`: nothing drives them until the person restarts the agent or cancels the run).
  *   Done: finished runs, newest first, at most `DONE_SHOWN`.
  *
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
-import type { Session, TaskRow } from "@kodel-ai/node-client";
+import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
 
 export type Column = "backlog" | "queue" | "running" | "waiting" | "done";
 
@@ -28,14 +29,21 @@ export const DONE_SHOWN = 20;
 
 /** A card: a task no run works on, or a run (with the task it is for, when it has one). */
 export type Card =
-  | { kind: "task"; project: string; task: TaskRow; column: "backlog" | "queue" }
+  | {
+      kind: "task";
+      project: string;
+      task: TaskRow;
+      column: "backlog" | "queue";
+      /** Why a ready task does not start now, short: the queue is paused, full, or no rule takes it. */
+      stop?: string;
+    }
   | { kind: "run"; project: string; run: Session; column: "running" | "waiting" | "done" };
 
 /** What the board reads of one project. `tasks` is absent where tasks are off or not read yet. */
 export interface BoardProject {
   id: string;
-  /** Whether the node's serve starts this project's tasks by itself. */
-  serve: boolean;
+  /** Whether and why the node starts this project's tasks by itself; absent from an older node. */
+  autostart?: AutostartView;
   sessions: Session[];
   tasks?: TaskRow[];
 }
@@ -49,9 +57,23 @@ const runColumn = (s: Session): "running" | "waiting" | "done" =>
       ? "waiting"
       : "done";
 
-/** Whether the node's serve would start this task by itself. */
+/** A task nothing holds back: open, approved, its links let go. */
+const ready = (t: TaskRow): boolean =>
+  t.state === "todo" && !t.waitsForApproval && (t.blockedBy?.length ?? 0) === 0;
+
+/** Whether the node would start this task by itself: in its queue when it says one, else every ready task. */
 const queued = (p: BoardProject, t: TaskRow): boolean =>
-  p.serve && t.state === "todo" && !t.waitsForApproval && (t.blockedBy?.length ?? 0) === 0;
+  p.autostart !== undefined &&
+  (p.autostart.queue === undefined ? ready(t) : p.autostart.queue.includes(t.key));
+
+/** The short words on a queued card when it does not start now; absent when it would. */
+function stopOf(a: AutostartView): string | undefined {
+  if (!a.setting) return "autostart off";
+  if (a.node_paused !== undefined || a.paused !== undefined) return "paused";
+  if (a.why !== undefined) return "stopped";
+  if (a.full !== undefined) return "waits for a place";
+  return undefined;
+}
 
 export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[]> {
   const board: Record<Column, Card[]> = {
@@ -70,8 +92,27 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
     }
     for (const task of p.tasks ?? []) {
       if (task.state === "done" || working.has(task.key)) continue;
-      const column = queued(p, task) ? "queue" : "backlog";
-      board[column].push({ kind: "task", project: p.id, task, column });
+      if (queued(p, task)) {
+        const stop = p.autostart === undefined ? undefined : stopOf(p.autostart);
+        board.queue.push({
+          kind: "task",
+          project: p.id,
+          task,
+          column: "queue",
+          ...(stop === undefined ? {} : { stop }),
+        });
+      } else {
+        // Ready, yet the node's queue does not have it: no rule takes it (several pipelines, a rule's match).
+        const left =
+          ready(task) && p.autostart?.queue !== undefined && p.autostart.why === undefined;
+        board.backlog.push({
+          kind: "task",
+          project: p.id,
+          task,
+          column: "backlog",
+          ...(left ? { stop: "no rule starts it" } : {}),
+        });
+      }
     }
   }
   const since = (c: Card) => (c.kind === "run" ? c.run.since : 0);
@@ -89,8 +130,9 @@ export const taskOfCard = (c: Card): string | undefined =>
 /** The words at the foot of a card: where it stands. */
 export function cardNote(c: Card): string {
   if (c.kind === "task") {
-    if (c.task.waitsForApproval) return "needs approval";
+    if (c.task.waitsForApproval) return "waits for task approve";
     if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
+    if (c.stop !== undefined) return c.stop;
     if (c.column === "queue") return "queued";
     return c.task.state === "progress" ? "in progress" : "backlog";
   }
@@ -122,3 +164,79 @@ export function agentExitedText(r: Session): string {
 export const cardError = (c: Card): boolean =>
   c.kind === "run" &&
   (c.run.status === "failed" || (c.run.status === "running" && c.run.agentExited !== undefined));
+
+/** What the head of the Queue column says, and what its Start/Stop acts on. */
+export interface QueueHead {
+  /** The pause the button lifts or makes: the node's on the board of every project, else the project's (or the node's,
+   * while the node's holds it). Absent: no button (the node's setting is off, or nothing is known yet). */
+  target?: { scope: "node" } | { scope: "project"; project: string };
+  /** Whether the target is paused now: the button says Start, else Stop. */
+  paused: boolean;
+  /** Who paused it and when. */
+  pause?: AutostartPause;
+  /** One line under the title when the queue does not start everything it holds; its full text in `detail`. */
+  line?: string;
+  detail?: string;
+}
+
+const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
+  f.runs >= f.max_runs
+    ? `limit reached: ${f.runs} of ${f.max_runs} open runs`
+    : `limit reached: ${f.workers} of ${f.max_workers} agents at work`;
+
+/**
+ * The head of the Queue column for the projects on the board: one project (`all` false) or every one. Pure.
+ */
+export function queueHead(projects: readonly BoardProject[], all: boolean): QueueHead {
+  const known = projects.flatMap((p) =>
+    p.autostart === undefined ? [] : [{ id: p.id, a: p.autostart }],
+  );
+  const first = known[0];
+  if (first === undefined) return { paused: false };
+  if (!first.a.setting) {
+    return {
+      paused: true,
+      line: "autostart is off in the node's settings",
+      detail: "autostart: false in the node's projects.yaml: no task starts on its own",
+    };
+  }
+  const node = first.a.node_paused;
+  if (node !== undefined) return { target: { scope: "node" }, paused: true, pause: node };
+  if (all) {
+    const stopped = known.filter((k) => k.a.paused !== undefined || k.a.why !== undefined);
+    const full = known.filter((k) => k.a.why === undefined && k.a.full !== undefined);
+    const lines = [
+      ...stopped.map(
+        (k) => `${k.id}: ${k.a.paused === undefined ? k.a.why : `paused by ${k.a.paused.by}`}`,
+      ),
+      ...full.map((k) => `${k.id}: ${k.a.full === undefined ? "" : fullWords(k.a.full)}`),
+    ];
+    const [one] = lines;
+    return {
+      target: { scope: "node" },
+      paused: false,
+      ...(one === undefined
+        ? {}
+        : {
+            line: lines.length === 1 ? one : `${lines.length} projects do not start: see why`,
+            detail: lines.join("\n"),
+          }),
+    };
+  }
+  const own = first.a;
+  if (own.paused !== undefined) {
+    return {
+      target: { scope: "project", project: first.id },
+      paused: true,
+      pause: own.paused,
+    };
+  }
+  // A pause after dead workers is lifted by Start, as a person's pause is.
+  const dead = own.why?.includes("in a row ended outside a wait") === true;
+  const why = own.why ?? (own.full === undefined ? undefined : fullWords(own.full));
+  return {
+    target: { scope: "project", project: first.id },
+    paused: dead,
+    ...(why === undefined ? {} : { line: why, detail: why }),
+  };
+}

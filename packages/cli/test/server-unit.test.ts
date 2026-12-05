@@ -53,6 +53,12 @@ describe("the unit", () => {
     expect(systemdWord('a"b')).toBe('"a\\"b"');
     expect(systemdWord("50%")).toBe("50%%");
     // A folder with ':' cannot go on a PATH; a relative one is no place at all.
+    // task_zdxq: an older claude in /usr/bin (git's folder) must not hide the one found in /usr/local/bin.
+    expect(
+      unitPath("/snap/node/1/bin/node", ["/usr/local/bin/claude", "/usr/bin/git"])
+        .split(":")
+        .slice(0, 3),
+    ).toEqual(["/snap/node/1/bin", "/usr/local/bin", "/usr/bin"]);
     expect(unitPath("/usr/bin/node", ["/odd:dir/claude", "rel/git"])).toBe(
       "/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/bin",
     );

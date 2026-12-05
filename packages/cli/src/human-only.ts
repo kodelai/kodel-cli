@@ -28,7 +28,8 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "daemon stop",
   "project add",
   "project rm",
-  "project serve",
+  "project pause",
+  "project resume",
   ...AGENT_HUMAN_COMMANDS,
 ];
 

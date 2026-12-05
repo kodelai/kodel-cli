@@ -12,6 +12,7 @@ import type {
   AgentView,
   AskRef,
   AskThread,
+  AutostartPause,
   CancelAnswer,
   CardSlot,
   CheckResult,
@@ -225,22 +226,26 @@ export function createNodeClient(options: NodeClientOptions) {
         CLONE_WAIT_MS,
       ).then((r) => r.path),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
-    addProject: (path: string, serve?: boolean, id?: string) =>
+    addProject: (path: string, id?: string) =>
       call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(
         "POST",
         "/v1/projects",
-        {
-          path,
-          ...(serve === undefined ? {} : { serve }),
-          ...(id === undefined ? {} : { id }),
-        },
+        { path, ...(id === undefined ? {} : { id }) },
       ).then((r) => ({ project: r.project, init: r.init })),
     removeProject: (id: string) =>
       call<{ ok: true }>("DELETE", `/v1/projects/${encodeURIComponent(id)}`),
-    serveProject: (id: string, on: boolean) =>
-      call<{ project: ProjectView }>("POST", `/v1/projects/${encodeURIComponent(id)}/serve`, {
-        on,
-      }).then((r) => r.project),
+    /**
+     * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
+     * this machine or from afar. Only new starts stop; the node reads it at its next look.
+     */
+    pauseQueue: (paused: boolean, project?: string) =>
+      call<{ paused?: AutostartPause }>(
+        "POST",
+        project === undefined
+          ? "/v1/node/autostart"
+          : `/v1/projects/${encodeURIComponent(project)}/autostart`,
+        { paused },
+      ).then((r) => r.paused),
     /** The person's settings of the project (where its tasks are kept, the adapter), as the node keeps them. */
     projectSettings: (id: string) =>
       call<ProjectSettingsView & { ok: true }>(

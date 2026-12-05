@@ -16,7 +16,7 @@ describe("the home", () => {
   });
 
   it("puts the tasks and the runs in their columns", async () => {
-    // T-3 waits for a person's approval, T-2 is approved and etude's serve is on, T-1 is worked by r-gate.
+    // T-3 waits for a person's approval, T-2 is in the node's queue of etude, T-1 is worked by r-gate.
     await expect(column("backlog").$('[data-card="T-3"]')).toBeDisplayed();
     await expect(column("queue").$('[data-card="T-2"]')).toBeDisplayed();
     await expect(column("running").$('[data-card="r-work"]')).toBeDisplayed();
@@ -26,6 +26,22 @@ describe("the home", () => {
     await expect(cards("done")).toBeElementsArrayOfSize(0);
     await expect($('[data-card="T-1"]')).not.toBeExisting();
     await expect($('[data-card="T-4"]')).not.toBeExisting();
+  });
+
+  it("pauses the queue and says who paused it, then starts it again (TASK-ZDXQ)", async () => {
+    const head = column("queue").$(".ws-qhead");
+    await expect(head).toHaveAttribute("data-queue", "on");
+    await head.$(".ws-qbtn").click();
+    await expect(head).toHaveAttribute("data-queue", "paused");
+    await expect(head).toHaveText(expect.stringContaining("aused by this computer"));
+    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
+      expect.stringContaining("paused"),
+    );
+    await head.$(".ws-qbtn").click();
+    await expect(head).toHaveAttribute("data-queue", "on");
+    await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
+      expect.stringContaining("queued"),
+    );
   });
 
   it("opens a task's card beside the board, from a task card and from its run's card", async () => {

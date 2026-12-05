@@ -358,7 +358,7 @@ describe("jegn the node's /v1 API", () => {
         project: "a",
         kind: "node_serving",
         since: 1_000,
-        title: "the node starts and resumes agents here since 1970-01-01T00:00:01.000Z",
+        title: "the node starts tasks here on its own since 1970-01-01T00:00:01.000Z",
       },
     ]);
   });
@@ -412,6 +412,8 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/node device",
       "GET /v1/node/readiness device",
       "GET /v1/projects device",
+      "POST /v1/node/autostart device",
+      "POST /v1/projects/{id}/autostart device",
       "GET /v1/inbox device",
       "GET /v1/events device",
       "GET /v1/managers/engines device",
@@ -428,7 +430,6 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/clone device",
       "POST /v1/projects device",
       "DELETE /v1/projects/{id} device",
-      "POST /v1/projects/{id}/serve device",
       "GET /v1/projects/{id}/settings device",
       "POST /v1/projects/{id}/settings device",
       "GET /v1/projects/{id}/me device",
