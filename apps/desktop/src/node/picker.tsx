@@ -98,6 +98,15 @@ export function NodePicker(props: {
 const messageOf = (e: unknown): string =>
   isCommandError(e) ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
 
+/**
+ * The link `kodel web pair` prints (`http://host:port/#pair=<code>`), pasted whole: its address and its code. Over a
+ * tunnel the address is the server's own; the person changes the port then.
+ */
+export function splitPairLink(text: string): { address: string; code: string } | undefined {
+  const m = /^\s*(https?:\/\/[^/#\s]+)\/?#pair=([^&\s]+)\s*$/.exec(text);
+  return m?.[1] && m[2] ? { address: m[1], code: m[2] } : undefined;
+}
+
 /** The words of a failed pairing, by the shell's code. */
 export function pairError(e: unknown): string {
   const error: CommandError = isCommandError(e) ? e : { code: "BRIDGE_ERROR", message: String(e) };
@@ -140,8 +149,14 @@ export function PairScreen(props: {
       setBusy(false);
     }
   };
-  const value = (set: (v: string) => void) => (e: Event) =>
-    set((e.target as HTMLInputElement).value);
+  const value = (set: (v: string) => void) => (e: Event) => {
+    const text = (e.target as HTMLInputElement).value;
+    const link = splitPairLink(text);
+    if (link) {
+      setCode(link.code);
+      setAddress((old) => (set === setAddress || old.trim() === "" ? link.address : old));
+    } else set(text);
+  };
   return (
     <div class="ws-solo ws-ap-place" data-tauri-drag-region>
       {props.drag ? <div class="desktop-drag" data-tauri-drag-region /> : null}
@@ -159,13 +174,14 @@ export function PairScreen(props: {
             id="node-pair-address"
             class="ws-ap-input"
             value={address}
-            placeholder="https://build-box.example.com"
+            placeholder="https://build-box.example.com, or the pairing link"
             autocomplete="off"
             spellcheck={false}
             onInput={value(setAddress)}
           />
           <span class="ws-faint node-pair-hint">
-            https://, or http:// on a local network or Tailscale only.
+            https://, or http:// on a local network or Tailscale only. Through an SSH tunnel, use
+            the tunnel's port on this computer.
           </span>
         </label>
         <div class="node-pair-two">
@@ -175,7 +191,7 @@ export function PairScreen(props: {
               id="node-pair-code"
               class="ws-ap-input"
               value={code}
-              placeholder="000-000"
+              placeholder="from kodel web pair"
               autocomplete="off"
               spellcheck={false}
               onInput={value(setCode)}
