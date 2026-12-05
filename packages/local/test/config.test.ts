@@ -16,6 +16,7 @@ import {
   DEFAULT_AGENTS,
   DEFAULT_WORKTREE_DIR,
   HISTORY_SECTION_KEYS,
+  loadAgentHints,
   loadConfig,
   loadMcpRoles,
 } from "../src";
@@ -55,7 +56,7 @@ describe("the project config", () => {
       version: "1.0.0",
       worktree: expected,
       pipeline: { uncommitted: "ask" },
-      agent_hints: { wait: true },
+      agent_hints: { wait: true, suggest_task: true },
       decisions: { dialog: false, agent: OFF_AGENT },
       tasks: { timeout_s: 30, on_run: { mode: "auto" } },
       history: {
@@ -119,15 +120,25 @@ describe("the project config", () => {
   });
 
   test("tNN_config_can_turn_off_the_offer_of_kodel_wait", async () => {
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: true });
     await write("agent_hints:\n  wait: false\n");
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: false });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: false, suggest_task: true });
     await write("agent_hints: {}\n");
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: true });
     // A word is not a boolean, and a misspelled key is named, not ignored.
     expect((await failure("agent_hints:\n  wait: never\n")).code).toBe("CONFIG_INVALID");
     expect((await failure("agent_hints:\n  waits: false\n")).message).toContain("waits");
     expect((await failure("agent_hint:\n  wait: false\n")).message).toContain("agent_hint");
+  });
+
+  test("task_6fbt_config_can_turn_off_the_offer_of_a_task", async () => {
+    await write("agent_hints:\n  suggest_task: false\n");
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: false });
+    expect(await loadAgentHints(dir)).toEqual({ wait: true, suggest_task: false });
+    expect((await failure("agent_hints:\n  suggest_task: maybe\n")).code).toBe("CONFIG_INVALID");
+    // A bad value elsewhere does not undo the hint.
+    await write("agent_hints:\n  suggest_task: false\nworktree:\n  mode: sideways\n");
+    expect((await loadAgentHints(dir)).suggest_task).toBe(false);
   });
 
   test("t_decisions_defaults_are_all_off", async () => {

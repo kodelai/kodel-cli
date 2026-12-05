@@ -207,7 +207,9 @@ no ceiling on how many a person has alive.
 - **Its tools.** The agent has what the worker role has (`docs/mcp-roles.md`) and the deny rules of its engine, as every
   background agent: no tool decides for the person, and `kodel gate`, `ack`, `seal` and the other commands of a person
   refuse inside its session. It may call `pipeline_start`; a run it starts is not watched by it (nobody wakes the session
-  after a gate). It is never woken: it has no run to watch. A request of the engine for a permission it was not given is
+  after a gate). It is never woken: it has no run to watch. Started with no task, it offers you once to create one
+  or to tie the work to a key when you ask it for a change of the code; started on a task, it is told the key
+  (`docs/tasks.md`, "A session worked by hand"; `agent_hints: { suggest_task: false }` turns the offer off). A request of the engine for a permission it was not given is
   refused (as for every `worker: sdk` agent), so it cannot ask the person at the page yet. A session lives 7 days at most.
 - **Asleep, and continued.** After 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`, as for a manager of the node,
   `docs/daemon.md`) the holder ends the session: `exited` with code 0 and no stop record, the process freed. A message to

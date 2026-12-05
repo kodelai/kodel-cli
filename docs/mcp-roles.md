@@ -200,7 +200,9 @@ answers that there is no project.
 The server of a background worker is `kodel mcp --role worker --no-decisions --no-wait-hint` (a worker in a
 terminal of its own has `--wait-command <command>` in place of `--no-wait-hint`, `docs/engines.md`; the agent of a run
 the node drives one step at a time has `--host-drives` besides: a completion answers `host_drives` in place of the next
-step, and the agent ends its turn, `docs/daemon.md`). The launcher works
+step, and the agent ends its turn, `docs/daemon.md`; a session a person started by hand, with no run, has
+`--manual-session`, and `--session-task <key>` when it was started on a task: its agent is offered a task once, or
+told the key of its own, `docs/tasks.md`). The launcher works
 out the worker's set from the config the way that server does, at the preflight and again just before every
 start and every resume, and allows the worker exactly those tools. If the set does not resolve (an unusable
 `mcp` block), nothing is spawned: `kodel daemon` is idle with the reason (it reads the whole config every cycle),
