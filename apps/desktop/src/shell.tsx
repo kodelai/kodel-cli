@@ -516,6 +516,7 @@ export function Shell() {
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
       nodes: ({ live }) => picker(live),
+      addRemoteNode: () => setAdding(true),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (

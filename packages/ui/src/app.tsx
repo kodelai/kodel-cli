@@ -2,7 +2,7 @@
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
-import { useClient, usePlatform } from "./context";
+import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { useNodeData } from "./node-data";
@@ -159,7 +159,6 @@ export function App() {
   const { me, projects, project, runs, inbox, live, now, unreachable, noProject, toast } = data;
   const { choose, whoami, notify } = data;
   const wide = useWide();
-  const platform = usePlatform();
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
@@ -199,11 +198,6 @@ export function App() {
         <p class="ws-faint ws-solo-foot">
           Or run <code>kodel project add</code> in a project on the node's computer.
         </p>
-        {platform.nodes ? (
-          <div class="ws-solo-nodes" id="no-project-nodes">
-            {platform.nodes({ live })}
-          </div>
-        ) : null}
       </div>
     ) : (
       <p class="empty">Loading…</p>

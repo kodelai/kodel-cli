@@ -121,6 +121,7 @@ export function AddProject(props: AddProjectProps) {
 
 function AddProjectHere(props: AddProjectProps) {
   const api = useClient();
+  const addRemoteNode = usePlatform().addRemoteNode;
   const [mode, setMode] = useState<Mode>("choose");
   const [path, setPath] = useState("");
   const [check, setCheck] = useState<ProjectCheck | undefined>(undefined);
@@ -190,7 +191,12 @@ function AddProjectHere(props: AddProjectProps) {
   };
 
   return (
-    <div class="ws-ap" id="ws-add-project" data-mode={mode}>
+    <div
+      class="ws-ap"
+      id="ws-add-project"
+      data-mode={mode}
+      data-choices={mode === "choose" && addRemoteNode ? 3 : 2}
+    >
       <div class="ws-ap-top">
         <h1>
           {mode === "clone"
@@ -235,6 +241,22 @@ function AddProjectHere(props: AddProjectProps) {
             <b>Clone a repository</b>
             <span class="ws-faint">From GitHub, GitLab or any git host, into a folder here.</span>
           </button>
+          {addRemoteNode ? (
+            <button
+              type="button"
+              class="ws-ap-choice"
+              id="ws-ap-remote"
+              onClick={() => addRemoteNode()}
+            >
+              <span class="ws-ap-icon">
+                <Icon name="server" />
+              </span>
+              <b>Connect a remote node</b>
+              <span class="ws-faint">
+                Projects on a server or another computer, with a pairing code from it.
+              </span>
+            </button>
+          ) : null}
         </div>
       ) : mode === "folder" ? (
         <form
