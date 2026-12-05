@@ -443,6 +443,8 @@ describe("how the end of a run is told to the task", () => {
       mode: real.mode,
       prepare: real.prepare,
       begin: real.begin,
+      resolve: real.resolve,
+      attach: real.attach,
       end: async (...args) => {
         reached();
         await gate;

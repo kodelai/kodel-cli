@@ -155,6 +155,11 @@ export const workerRecordSchema = z
     branch: z.string().min(1).max(300),
     /** The session works in the worktree of an open run (it did not make its own). */
     shared: z.boolean(),
+    /** `task` was given afterwards (TS5): who tied the session to it, and when (milliseconds). */
+    linked: z
+      .object({ by: z.enum(["person", "agent"]), at: z.number().int().nonnegative() })
+      .strict()
+      .optional(),
   })
   .strict();
 

@@ -96,6 +96,11 @@ export function taskInstructions(
       "8. When the person gives the key of a task to work on through a pipeline, pass it as `task_key` to pipeline_start: the run is then tied to the task. If pipeline_start answers TASK_ALREADY_DONE, tell the person and ask; set `restart_task` only if they say to start the task again, never on your own.",
     );
   }
+  if (tied && names !== undefined && names.has("task_link_run")) {
+    lines.push(
+      "9. A run you work that was started without a task can be tied to one afterwards with task_link_run, but only when the person asks for it or agrees when you offer it; never on your own, and never a run you do not work here.",
+    );
+  }
   return lines.join("\n");
 }
 

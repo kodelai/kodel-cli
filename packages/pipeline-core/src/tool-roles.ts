@@ -144,6 +144,7 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "task_list",
     "task_schema",
     "task_create",
+    "task_link_run",
   ],
   manager: [
     ...HISTORY,

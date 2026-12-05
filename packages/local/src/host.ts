@@ -2229,6 +2229,14 @@ export class LocalRun {
       // The note of the run's patch is written long after the run was sealed, and writing it seals the
       // run again over whatever the files are by then: it must not make a change of the journal look
       // like the run's own. Under the lock, so nothing is written between the look and the write.
+      // A link to a task seals a finished run again as well: refused over files that are not as the run left them.
+      if (event.type === "task_linked" && !trust && (await this.sealStatus()) === "modified") {
+        const error = new KodelError(
+          "STATE_MODIFIED_EXTERNALLY",
+          `the files of run ${this.runId} are not as the run left them; look at what changed, then accept it with "kodel seal ${this.runId}" before you link it`,
+        );
+        return { ok: false, error } satisfies Decision;
+      }
       if (event.type === "changes_recorded" && !trust && (await this.sealStatus()) !== "sealed") {
         const error = new KodelError(
           "STATE_MODIFIED_EXTERNALLY",
@@ -4166,6 +4174,44 @@ export class LocalRun {
       ...(options.reason === undefined ? {} : { reason: options.reason }),
       ...(options.source === undefined ? {} : { source: options.source }),
     });
+  }
+
+  /**
+   * Ties this run, made without a task, to one afterwards (TS5): a person's `kodel run link` and the node's API, or
+   * the agent that works the run (`task_link_run`, `by: "agent"`). The key is looked up first and recorded as the
+   * tracker resolved it; then the task gets the run (`add_run`) and a comment, and a run that still goes moves it to
+   * `progress`. What the tracker could not do is a warning and a `task_note`, never a reason to undo the link.
+   * Throws `TASKS_DISABLED` where no tracker is open.
+   */
+  async linkTask(
+    typed: string,
+    options: { by: "person" | "agent"; source?: DecidedVia },
+  ): Promise<{ decision: Decision; key?: string; warning?: string }> {
+    await this.assertOurs();
+    const link = await this.host.taskLink();
+    if (!link) {
+      throw new KodelError(
+        "TASKS_DISABLED",
+        "tasks cannot be read here, so no run is linked to one",
+      );
+    }
+    const key = await link.resolve(typed);
+    const decision = await this.apply({
+      type: "task_linked",
+      task: key,
+      by: options.by,
+      ...(options.source === undefined ? {} : { source: options.source }),
+    });
+    if (!decision.ok || decision.noop) return { decision, key };
+    const live = decision.state.status === "running" || decision.state.status === "paused";
+    const done = await link.attach(key, this.runId, live);
+    await this.apply({
+      type: "task_note",
+      what: done.failed ? "failed" : "linked",
+      task: key,
+      ...(done.note === undefined ? {} : { note: done.note }),
+    }).catch(() => undefined);
+    return { decision, key, ...(done.note === undefined ? {} : { warning: done.note }) };
   }
 
   /** Where the session of an open record stands, for a person's resume. */

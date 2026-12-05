@@ -96,6 +96,8 @@ export const askLink: RunTaskLink = {
   mode: "ask",
   prepare: async (typed) => ({ key: typed.toUpperCase(), restarting: false }),
   begin: async () => ({}),
+  resolve: async (typed) => typed,
+  attach: async () => ({}),
   end: async () => ({ what: "hinted" }),
 };
 

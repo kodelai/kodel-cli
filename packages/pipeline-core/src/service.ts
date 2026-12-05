@@ -216,6 +216,14 @@ export interface RunHandle {
    * default; see `WaitScope`).
    */
   waitForRest(ms: number, node?: string, scope?: WaitScope): Promise<void>;
+  /**
+   * Ties the run, made without a task, to one afterwards (TS5); the agent's `task_link_run` comes here with
+   * `by: "agent"`. A host that cannot leaves it out, and the tool refuses.
+   */
+  linkTask?(
+    typed: string,
+    options: { by: "person" | "agent" },
+  ): Promise<{ decision: Decision; key?: string; warning?: string }>;
 }
 
 /** Where a run's commands and checks run, when that is not the directory the agent started in. */
@@ -426,6 +434,11 @@ export class PipelineService {
   private readonly surface: ServedSurface | undefined;
   private readonly waitCommand: string | undefined;
   private readonly hostDrives: boolean;
+  /**
+   * The runs this server worked in this process (started, served a step of, took or completed one): the agent's
+   * own runs, the only ones `task_link_run` links.
+   */
+  private readonly worked = new Set<string>();
 
   constructor(
     private readonly host: PipelineHost,
@@ -737,6 +750,7 @@ export class PipelineService {
           return { ok: true, started: false, choice: error.choice };
         throw error;
       }
+      this.worked.add(outcome.run.runId);
       return this.spelled(outcome.run.runId, {
         ok: true,
         run_id: outcome.run.runId,
@@ -771,6 +785,7 @@ export class PipelineService {
   }): Promise<ToolResult> {
     return guarded(async () => {
       const run = await this.run(input.run_id);
+      this.worked.add(run.runId);
       const completion = input.after_completion;
       const request: NextStepRequest = {
         serve: this.who(),
@@ -822,6 +837,7 @@ export class PipelineService {
   }): Promise<ToolResult> {
     return guarded(async () => {
       const run = await this.run(input.run_id);
+      this.worked.add(run.runId);
       const outcome = await run.takeStep({
         ...(input.node_slug === undefined ? {} : { node: input.node_slug }),
         ...(input.claim_token === undefined ? {} : { token: input.claim_token }),
@@ -910,6 +926,7 @@ export class PipelineService {
   }): Promise<ToolResult> {
     return guarded(async () => {
       const run = await this.run(input.run_id);
+      this.worked.add(run.runId);
       const decision = await run.completeStep(
         input.node_slug,
         input.attempt,
@@ -1066,6 +1083,40 @@ export class PipelineService {
       if (!decision.ok)
         return failure(decision.error.code, decision.error.message, decision.error.issues);
       return { ok: true, id: String(decision.journal[0]?.seq ?? 0) };
+    });
+  }
+
+  /**
+   * The agent ties its own run, made without a task, to a task, on the person's word (TS5). Its own: one this
+   * server worked in this process; another run is linked by the person (`kodel run link`).
+   */
+  linkTask(input: { run_id: string; task_key: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      if (!this.worked.has(input.run_id)) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `run ${input.run_id} is not one you work here; only the person links another run to a task (kodel run link ${input.run_id} <key>)`,
+        );
+      }
+      const run = await this.run(input.run_id);
+      if (run.linkTask === undefined) {
+        throw new KodelError("TASKS_DISABLED", "this host does not link runs to tasks");
+      }
+      const out = await run.linkTask(input.task_key, { by: "agent" });
+      if (!out.decision.ok) {
+        return failure(
+          out.decision.error.code,
+          out.decision.error.message,
+          out.decision.error.issues,
+        );
+      }
+      return {
+        ok: true,
+        run_id: input.run_id,
+        task_key: out.key ?? input.task_key,
+        linked: out.decision.noop !== true,
+        ...(out.warning === undefined ? {} : { warning: out.warning }),
+      };
     });
   }
 }

@@ -32,6 +32,8 @@ import {
   type Started,
   type StopVia,
   sdkCapabilities,
+  sessionTaskDraft,
+  type TaskDraft,
 } from "@kodel-ai/pipeline-core";
 import { stateLabel } from "../agent-commands";
 import { AGENT_PROFILES, settingsFor, workerMechanismOf } from "../agent-profiles";
@@ -120,7 +122,22 @@ export interface WorkerSessions {
   ): Promise<WorkerAct | { ok: false; code: "not_supported"; reason: string }>;
   /** A person's stop; `via` says the path (the page by default, `manager` for a manager's). */
   stop(wid: string, via?: StopVia): Promise<WorkerAct>;
+  /**
+   * Ties a session started without a task to one afterwards (TS5): every session of its chain from the newest on
+   * (a continuation keeps it), with a note on the task.
+   */
+  linkTask(wid: string, typed: string, by?: "person" | "agent"): Promise<WorkerLinkResult>;
+  /** A task drafted from the session (what the person asked, the branch); nothing for a session that is not ours. */
+  taskDraft(wid: string): Promise<TaskDraft | undefined>;
 }
+
+export type WorkerLinkResult =
+  | { ok: true; key: string; already: boolean; warning?: string }
+  | {
+      ok: false;
+      code: "not_found" | "no_tasks" | "task_not_found" | "already_linked" | "not_supported";
+      reason: string;
+    };
 
 /** A directory made for a session, as the provider says it (`GitWorktreeProvider.prepareSession`). */
 export interface WorkerWorkdir {
@@ -131,7 +148,8 @@ export interface WorkerWorkdir {
 }
 
 export interface WorkerSessionsDeps {
-  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop" | "feed" | "setModel">;
+  adapter: AgentLink["adapter"] &
+    Pick<SessionAdapter, "list" | "stop" | "feed" | "setModel" | "linkTask">;
   /** The launcher's start of a session with no run. */
   startSession(input: StartSessionInput): Promise<{ id: string; name: string }>;
   /** The launcher's continuation of one that is over; absent: a message to it is refused. */
@@ -148,6 +166,15 @@ export interface WorkerSessionsDeps {
   engines(): Promise<EnginesAgainstHead>;
   /** The engines found on the node's machine; absent: every engine counts as found. */
   installed?(): Promise<string[]>;
+  /**
+   * The tracker, for a session tied to a task afterwards (TS5): the key as it resolves it (throws for one that is
+   * not there), and a note on the task that names the session (a warning when it could not be written). Absent: this
+   * project keeps no tasks.
+   */
+  tasks?: {
+    resolve(typed: string): Promise<string>;
+    note(key: string, text: string): Promise<string | undefined>;
+  };
   /** The project's redaction. */
   redact: (text: string) => string;
   /** A new id; random unless a test gives one. */
@@ -256,6 +283,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   );
 
   const missing = (wid: string): WorkerAct => ({
+    ok: false,
+    code: "not_found",
+    reason: `there is no session ${wid} started by hand`,
+  });
+
+  const notOurs = (wid: string): WorkerLinkResult => ({
     ok: false,
     code: "not_found",
     reason: `there is no session ${wid} started by hand`,
@@ -628,6 +661,77 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       }
       chosenModels.set(wid, model);
       return { ok: true };
+    },
+
+    async linkTask(wid, typed, by = "person") {
+      const entry = await find(wid);
+      if (entry === undefined) return notOurs(wid);
+      if (deps.tasks === undefined) {
+        return { ok: false, code: "no_tasks", reason: "this project keeps no tasks" };
+      }
+      if (deps.adapter.linkTask === undefined) {
+        return { ok: false, code: "not_supported", reason: "sessions cannot be linked here" };
+      }
+      let key: string;
+      try {
+        key = await deps.tasks.resolve(typed);
+      } catch (error) {
+        return {
+          ok: false,
+          code: "task_not_found",
+          reason: plain(deps.redact(messageOf(error))),
+        };
+      }
+      if (entry.worker.task !== undefined) {
+        return entry.worker.task === key
+          ? { ok: true, key, already: true }
+          : {
+              ok: false,
+              code: "already_linked",
+              reason: `${entry.name} is already tied to task ${entry.worker.task}; a session belongs to one task`,
+            };
+      }
+      try {
+        await deps.adapter.linkTask(entry.id, key, by);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === "UNSUPPORTED") {
+          return { ok: false, code: "already_linked", reason: plain(messageOf(error)) };
+        }
+        if (code === "NOT_FOUND") return notOurs(wid);
+        throw error;
+      }
+      const warning = await deps.tasks
+        .note(key, `session ${entry.name} (branch ${entry.worker.branch}) was linked to this task`)
+        .catch((error: unknown) => `the task was not updated: ${messageOf(error)}`);
+      return {
+        ok: true,
+        key,
+        already: false,
+        ...(warning === undefined ? {} : { warning: plain(deps.redact(warning)) }),
+      };
+    },
+
+    async taskDraft(wid) {
+      const chain = await chainOf(wid);
+      const newest = chain.at(-1);
+      if (newest === undefined) return undefined;
+      const messages: string[] = [];
+      if (deps.adapter.feed !== undefined) {
+        for (const entry of chain) {
+          const events = await deps.adapter.feed(entry.id, 0).catch(() => []);
+          for (const event of events) {
+            if (event.type === "message.person") messages.push(deps.redact(event.text));
+          }
+        }
+      }
+      return sessionTaskDraft({
+        name: newest.name ?? workerSessionNameOf(wid),
+        title: deps.redact(newest.worker.title),
+        branch: deps.redact(newest.worker.branch),
+        messages,
+        files: [],
+      });
     },
 
     async stop(wid, via = "web") {
