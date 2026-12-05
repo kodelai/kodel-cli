@@ -29,6 +29,8 @@ export interface Platform {
    * and the remote ones it paired) and switches between them. `live` says whether the open node's stream is up.
    */
   nodes?(state: { live: boolean }): ComponentChildren;
+  /** The name of the node the window shows, where the app opens more than one. */
+  nodeName?: string;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
 }

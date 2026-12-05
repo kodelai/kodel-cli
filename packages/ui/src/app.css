@@ -2683,6 +2683,44 @@ body:has(.ws) {
   min-height: 100%;
   padding: 48px 24px;
 }
+/* The node of the window, top right of a screen with no left column (node-switch.tsx). */
+.ws-nodeswitch {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 40;
+}
+.ws-nodeswitch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  background: var(--ws-side);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ws-nodeswitch-btn:hover {
+  border-color: var(--ws-faint);
+}
+.ws-nodeswitch-btn svg {
+  color: var(--ws-faint);
+}
+.ws-nodeswitch-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+  padding: 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-side);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+}
 .ws-solo-foot {
   margin-top: 18px;
   text-align: center;

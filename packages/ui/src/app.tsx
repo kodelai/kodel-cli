@@ -6,6 +6,7 @@ import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { useNodeData } from "./node-data";
+import { NodeSwitch } from "./node-switch";
 import { groupRuns, isWaiting } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -194,6 +195,7 @@ export function App() {
       </div>
     ) : noProject ? (
       <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
+        <NodeSwitch live={live} />
         <AddProject />
         <p class="ws-faint ws-solo-foot">
           Or run <code>kodel project add</code> in a project on the node's computer.

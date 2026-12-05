@@ -517,6 +517,7 @@ export function Shell() {
       ...(MAC ? { titleBarInset: 42 } : {}),
       nodes: ({ live }) => picker(live),
       addRemoteNode: () => setAdding(true),
+      ...(current ? { nodeName: current.name } : {}),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
@@ -526,7 +527,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker, remote, current?.address],
+    [picker, remote, current?.address, current?.name],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves.
