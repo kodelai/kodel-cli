@@ -41,7 +41,7 @@ import {
   servePlace,
   serveTasksOf,
   sessionPlace,
-  setProjectServe,
+  setAutostartPause,
   type UnattendedEngines,
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
@@ -74,7 +74,7 @@ import {
   type TaskSummary,
   type ToolResult,
 } from "@kodel-ai/pipeline-core";
-import { DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { autostartOf, DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import {
@@ -2338,6 +2338,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 environment,
                 projects: () => readinessProjects(base),
               }),
+              autostart: async (input) => {
+                const paused = await setAutostartPause(base, input);
+                // Held at once, by a cycle already going too: the next look would read it up to 5 s later.
+                node()?.notePause({
+                  ...(input.project === undefined ? {} : { project: input.project }),
+                  ...(paused === undefined ? {} : { paused }),
+                  at: input.at,
+                });
+                return paused;
+              },
               announceLater: true,
               source: {
                 projects: () => node()?.projects() ?? [],
@@ -2494,7 +2504,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(opts.mcp === true ? { mcp: true } : {}),
             ...(opts.ask === true ? { ask: true } : {}),
             ...(stateDir === undefined || stateDir === "" ? {} : { stateDir: resolve(stateDir) }),
-            programs: [...(git === undefined ? [] : [git]), ...engines],
+            // The engines first: git's folder (often /usr/bin) may hold an older engine that would hide the one found.
+            programs: [...engines, ...(git === undefined ? [] : [git])],
           }),
         );
       },
@@ -2551,27 +2562,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "--id <id>",
       "the id of the project in the registry and in the addresses (default: the folder's name)",
     )
-    .option(
-      "--serve",
-      "let the node start and resume agents here too (asks first; serve.enabled must be true as well)",
-    )
-    .action(async (opts: { id?: string; serve?: boolean }) => {
+    .action(async (opts: { id?: string }) => {
       requireHuman();
       const base = resolveBase(env.environment ?? process.env);
       const { root } = await project();
-      if (opts.serve === true) {
-        await mustConfirm(
-          `Let kodel daemon start and resume agents in ${plain(root)}, by the serve block of its config?`,
-        );
-      }
       const added = await addProject(base, {
         root,
         env: env.environment ?? process.env,
         ...(opts.id === undefined ? {} : { id: opts.id }),
-        ...(opts.serve === true ? { serve: true } : {}),
       });
+      const registry = await readRegistry(base).catch(() => undefined);
       env.out(
-        `added ${plain(added.id)}: ${plain(added.path)}${added.serve ? " (serve on)" : " (serve off: kodel project serve on)"}\n`,
+        `added ${plain(added.id)}: ${plain(added.path)}${registry !== undefined && !autostartOf(registry) ? " (autostart is off in projects.yaml: its tasks start by hand)" : " (the node starts its ready tasks by the serve.start rules; pause with kodel project pause)"}\n`,
       );
       // D-14: a device or a token reaches every project of the node.
       const { webDir } = await import("./web/command");
@@ -2629,44 +2631,65 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         return;
       }
       const lines = formatTable(
-        ["ID", "SERVE", "PATH"],
-        registry.projects.map((p) => [plain(p.id), p.serve ? "on" : "off", plain(p.path)]),
+        ["ID", "QUEUE", "PATH"],
+        registry.projects.map((p) => [
+          plain(p.id),
+          p.paused === undefined ? "on" : `paused by ${plain(p.paused.by)}`,
+          plain(p.path),
+        ]),
         true,
       );
       env.out(`${lines.join("\n")}\n`);
+      if (!autostartOf(registry))
+        env.out("autostart is off in projects.yaml: no task starts on its own\n");
+      else if (registry.paused !== undefined) {
+        env.out(
+          `the node's queue is paused by ${plain(registry.paused.by)}: kodel project resume --node\n`,
+        );
+      }
+    });
+
+  /** `kodel project pause|resume`: the queue of a project (this one by default), or of the whole node. */
+  const queueCommand =
+    (paused: boolean) => async (id: string | undefined, opts: { node?: boolean }) => {
+      const base = resolveBase(env.environment ?? process.env);
+      const entry = opts.node === true ? undefined : await entryOf(base, id);
+      await setAutostartPause(base, {
+        ...(entry === undefined ? {} : { project: entry.id }),
+        paused,
+        by: "terminal",
+        at: Date.now(),
+      });
+      const what = entry === undefined ? "the node's queue" : `${plain(entry.id)}: the queue`;
+      env.out(
+        paused
+          ? `${what} is paused: nothing new starts on its own; the runs go on and resume after your decisions\n`
+          : `${what} is resumed: the ready tasks start on their own again${entry === undefined ? "" : " (a pause after dead workers is lifted too)"}\n`,
+      );
+      const line = await nodeLine(base);
+      if (line !== undefined) env.out(line);
+    };
+
+  projects
+    .command("pause [id]")
+    .description(
+      "Pause the queue of a project (this one by default) or, with --node, of every project: nothing new starts on its own; runs go on",
+    )
+    .option("--node", "the node's queue: every project")
+    .action(async (id: string | undefined, opts: { node?: boolean }) => {
+      requireHuman();
+      await queueCommand(true)(id, opts);
     });
 
   projects
-    .command("serve <switch> [id]")
+    .command("resume [id]")
     .description(
-      "Turn on or off whether the node starts and resumes agents in a project (this one by default); off, then on, also lifts a pause of its starts",
+      "Resume the queue of a project (this one by default) or, with --node, of the node; also lifts a pause after dead workers",
     )
-    .action(async (to: string, id: string | undefined) => {
-      if (to !== "on" && to !== "off") throw new UserError(`say on or off (got ${to})`);
+    .option("--node", "the node's queue: every project")
+    .action(async (id: string | undefined, opts: { node?: boolean }) => {
       requireHuman();
-      const base = resolveBase(env.environment ?? process.env);
-      const entry = await entryOf(base, id);
-      if (to === "on") {
-        await mustConfirm(
-          `Let kodel daemon start and resume agents in ${plain(entry.id)}, by the serve block of its config?`,
-        );
-      }
-      await setProjectServe(base, entry.id, to === "on");
-      if (to === "off") {
-        env.out(
-          `${plain(entry.id)}: serve off (the node starts and resumes no agent there; its agents go on)\n`,
-        );
-      } else {
-        const enabled = await loadConfig(join(entry.path, ".kodel")).then(
-          (c) => c.serve.enabled,
-          () => false,
-        );
-        env.out(
-          `${plain(entry.id)}: serve on (${enabled ? "serve.enabled is true in its config: the node acts from its next cycle" : "serve.enabled is not true in its config: the node waits for it"})\n`,
-        );
-      }
-      const line = await nodeLine(base);
-      if (line !== undefined) env.out(line);
+      await queueCommand(false)(id, opts);
     });
 
   web

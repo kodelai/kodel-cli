@@ -2223,6 +2223,35 @@ body:has(.ws) {
   gap: 8px;
   padding: 0 2px 2px;
 }
+.ws-qhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.ws-qhead > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-qwhy {
+  color: var(--ws-muted);
+}
+.ws-qhead.stopped .ws-qwhy {
+  color: var(--ws-wait);
+}
+.ws-qbtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
 .ws-card {
   position: relative;
   background: var(--ws-bg);

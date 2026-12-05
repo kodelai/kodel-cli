@@ -1,6 +1,6 @@
 /**
  * The projects of this machine as the node's page and the desktop window change them (`docs/web.md`,
- * "Projects of this machine"): `kodel project add|rm|serve` and `kodel agent doctor` as calls, an add that
+ * "Projects of this machine"): `kodel project add|rm|pause|resume` and `kodel agent doctor` as calls, an add that
  * prepares an empty folder (`git init`, the basic config of `kodel init --yes`), a check that writes
  * nothing, and the person's settings of a project, which the node keeps under its state base, not in the
  * project (`docs/tasks.md`).
@@ -27,7 +27,6 @@ import {
   removeProject,
   resolveBase,
   SAFE_CONFIG,
-  setProjectServe,
   taskStoreRoot,
   writeProjectSettings,
 } from "@kodel-ai/local";
@@ -247,9 +246,7 @@ const settingsPatchSchema = z
   .strict()
   .refine((patch) => patch.tasks !== undefined || patch.agents !== undefined);
 
-const addSchema = z
-  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
-  .strict();
+const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
 
 const cloneSchema = z
   .object({ url: z.string(), path: z.string(), name: z.string().optional() })
@@ -615,7 +612,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     uuid: entry.uuid,
     state: "off",
     reason,
-    serve: entry.serve === true,
   });
 
   async function homeProjectId(root: string): Promise<string | undefined> {
@@ -688,13 +684,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     async add(input) {
       const parsed = addSchema.safeParse(input);
       if (!parsed.success) {
-        return fail(
-          400,
-          "bad_request",
-          "give the folder as path, and serve and id only as the API says",
-        );
+        return fail(400, "bad_request", "give the folder as path, and id only as the API says");
       }
-      const { path, serve, id: givenId } = parsed.data;
+      const { path, id: givenId } = parsed.data;
       const folder = await usableFolder(path);
       if (!folder.ok) return fail(422, "path_not_usable", folder.problem);
       const rooted = await rootOf(folder.path);
@@ -782,7 +774,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           root: canonical,
           env: environment,
           id,
-          ...(serve === undefined ? {} : { serve }),
         });
       } catch (error) {
         return registryRefusal(error, id);
@@ -902,15 +893,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return registryRefusal(error, undefined);
       }
       return { ok: true };
-    },
-
-    async serve(id, on) {
-      try {
-        const entry = await setProjectServe(options.base, id, on);
-        return { ok: true, project: viewOf(entry, "the node has not looked at the change yet") };
-      } catch (error) {
-        return registryRefusal(error, undefined);
-      }
     },
 
     async has(id) {

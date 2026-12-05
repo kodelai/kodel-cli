@@ -17,7 +17,7 @@
  * never local, and the marker is set by the server alone, never read from a header.
  *
  * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, a clone, adding and
- * removing a project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
+ * removing a project, its settings) answer only a call from this machine: the socket, or a TCP call whose raw
  * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
  * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
  */
@@ -214,6 +214,13 @@ export interface HandlerOptions {
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: { check(): Promise<NodeReadiness> };
+  /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
+  autostart?: (input: {
+    project?: string;
+    paused: boolean;
+    by: string;
+    at: number;
+  }) => Promise<{ by: string; at: number } | undefined>;
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -349,10 +356,8 @@ const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
   .object({ url: z.string(), path: z.string(), name: z.string().optional() })
   .strict();
-const addBody = z
-  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
-  .strict();
-const serveBody = z.object({ on: z.boolean() }).strict();
+const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
+const autostartBody = z.object({ paused: z.boolean() }).strict();
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({ tasks: z.record(z.unknown()).optional() })
@@ -525,7 +530,14 @@ export function projectViews(source: NodeWebSource) {
       ...(p.repositories === undefined ? {} : { repositories: p.repositories }),
       state: p.state,
       ...(p.reason === undefined ? {} : { reason: clean(p.reason) }),
-      ...(p.serve === undefined ? {} : { serve: p.serve }),
+      ...(p.autostart === undefined
+        ? {}
+        : {
+            autostart: {
+              ...p.autostart,
+              ...(p.autostart.why === undefined ? {} : { why: clean(p.autostart.why) }),
+            },
+          }),
       ...(p.serving_since === undefined ? {} : { serving_since: p.serving_since }),
       ...(p.counts === undefined ? {} : { counts: p.counts }),
     };
@@ -1240,8 +1252,6 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return "add a project";
     case "DELETE /v1/projects/{id}":
       return `remove project ${auditId(id)}`;
-    case "POST /v1/projects/{id}/serve":
-      return `turn serve for ${auditId(id)}`;
     case "GET /v1/projects/{id}/settings":
       return `read the settings of ${auditId(id)}`;
     default:
@@ -1490,7 +1500,7 @@ export function createHandler(options: HandlerOptions): Handler {
           project: view.id,
           kind: "node_serving",
           since: view.serving_since,
-          title: `the node starts and resumes agents here since ${new Date(view.serving_since).toISOString()}`,
+          title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
         });
       }
       const project = source.project(view.id);
@@ -1635,7 +1645,6 @@ export function createHandler(options: HandlerOptions): Handler {
           if (!body) return bad();
           const r = await admin.add({
             path: body.path,
-            ...(body.serve === undefined ? {} : { serve: body.serve }),
             ...(body.id === undefined ? {} : { id: body.id }),
           });
           if (!r.ok) return refused(r);
@@ -1643,23 +1652,13 @@ export function createHandler(options: HandlerOptions): Handler {
             (p) => p !== "",
           );
           return done(
-            `added project ${auditId(r.project.id)}${body.serve === true ? " with serve on" : ""}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
+            `added project ${auditId(r.project.id)}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
             { project: r.project, init: r.init },
           );
         }
         case "DELETE /v1/projects/{id}": {
           const r = await admin.remove(id);
           return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
-        }
-        case "POST /v1/projects/{id}/serve": {
-          const body = parseStrict(serveBody, request.body);
-          if (!body) return bad();
-          const r = await admin.serve(id, body.on);
-          return r.ok
-            ? done(`turned serve ${body.on ? "on" : "off"} for ${auditId(id)}`, {
-                project: r.project,
-              })
-            : refused(r);
         }
         case "GET /v1/projects/{id}/settings": {
           const r = await admin.settings(id);
@@ -1683,6 +1682,35 @@ export function createHandler(options: HandlerOptions): Handler {
       options.audit(`${who} was refused: failed (${what})`);
       throw error;
     }
+  };
+
+  /**
+   * Stop or go on with the autostart of the node (no `project`) or of one project: what a paired device asks, from this
+   * machine or from afar. Only new starts stop; runs go on and resume after a decision. The node reads the registry
+   * at its next look (5 s).
+   */
+  const pauseQueue = async (
+    request: WebRequest,
+    device: Device,
+    project: string | undefined,
+  ): Promise<WebResponse> => {
+    const autostart = options.autostart;
+    if (!autostart) return fail(404, "not_found", "This node keeps no queue to pause.");
+    const body = parseStrict(autostartBody, request.body);
+    if (!body) return fail(400, "bad_request", "Send {paused: true} or {paused: false}.");
+    if (project !== undefined && !source.projects().some((p) => p.id === project)) {
+      return fail(404, "unknown_project", "No project is served under this id.");
+    }
+    const by = isLocal(device) ? "local" : device.name;
+    const pause = await autostart({
+      ...(project === undefined ? {} : { project }),
+      paused: body.paused,
+      by,
+      at: clock(),
+    });
+    const what = project === undefined ? "the node's queue" : `the queue of ${auditId(project)}`;
+    options.audit(`${whoOf(device, true)} ${body.paused ? "paused" : "resumed"} ${what}`, project);
+    return json(200, { ok: true, ...(pause === undefined ? {} : { paused: pause }) });
   };
 
   const handle = async (request: WebRequest): Promise<WebResponse> => {
@@ -1710,6 +1738,9 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":
           return await inbox();
+        case "POST /v1/node/autostart":
+        case "POST /v1/projects/{id}/autostart":
+          return await pauseQueue(request, device, params.id);
       }
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;

@@ -22,6 +22,7 @@ import {
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
 import {
+  autostartOf,
   maxAgentsOf,
   REGISTRY_READ_VERSION,
   type RegistryEntry,
@@ -207,7 +208,11 @@ export async function runNode(input: RunNodeInput): Promise<number> {
         const registry = await readRegistry(input.base);
         // The executor's limit is read with the registry: an edit applies at the next look.
         input.queue?.setMaxAgents(maxAgentsOf(registry));
-        return registry.projects;
+        return {
+          projects: registry.projects,
+          autostart: autostartOf(registry),
+          ...(registry.paused === undefined ? {} : { paused: registry.paused }),
+        };
       },
       ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
       exists: (path) =>
@@ -301,6 +306,13 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
   if (registry?.managerProblem !== undefined) {
     input.out(`manager sessions are off: ${plain(registry.managerProblem)}\n`);
   }
+  if (registry !== undefined && !autostartOf(registry)) {
+    input.out("autostart: off (autostart: false in projects.yaml); no task starts on its own\n");
+  } else if (registry?.paused !== undefined) {
+    input.out(
+      `autostart: the node's queue is paused by ${plain(registry.paused.by)} since ${iso(registry.paused.at)}: kodel project resume --node\n`,
+    );
+  }
   const live = read?.kind === "record" && read.alive ? read.record : undefined;
   const shown =
     input.project === undefined ? entries : entries.filter((e) => e.id === input.project);
@@ -316,7 +328,7 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
   input.out(`${"ID".padEnd(width)}  STATE    PATH\n`);
   for (const entry of shown) {
     const seen = live?.projects.find((p) => p.id === entry.id);
-    const state = seen?.state ?? (entry.serve ? "-" : "off");
+    const state = seen?.state ?? "-";
     input.out(`${plain(entry.id).padEnd(width)}  ${state.padEnd(7)}  ${plain(entry.path)}\n`);
     if (seen?.serving_since !== undefined) {
       input.out(`${" ".repeat(width)}  serving since ${iso(seen.serving_since)}\n`);
@@ -329,8 +341,10 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     if (seen?.detail !== undefined) {
       input.out(`${" ".repeat(width)}  ${plain(redactText(seen.detail))}\n`);
     }
-    if (!entry.serve && live !== undefined) {
-      input.out(`${" ".repeat(width)}  serve off: kodel project serve on, in the project\n`);
+    if (entry.paused !== undefined) {
+      input.out(
+        `${" ".repeat(width)}  queue paused by ${plain(entry.paused.by)} since ${iso(entry.paused.at)}: kodel project resume, in the project\n`,
+      );
     }
   }
   if (input.project !== undefined && input.printProject !== undefined && shown[0] !== undefined) {

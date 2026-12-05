@@ -535,7 +535,8 @@ describe("onboard the projects of the node's machine", () => {
       { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
       { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
       { ok: true },
-      { ok: true, project: { id: "my app", state: "off", serve: true } },
+      { ok: true, paused: { by: "laptop", at: 5 } },
+      { ok: true },
       {
         ok: true,
         settings: {
@@ -573,12 +574,14 @@ describe("onboard the projects of the node's machine", () => {
       { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
     ]);
     expect((await client.checkProject("/p")).path).toBe("/p");
-    expect(await client.addProject("/p", true, "app")).toEqual({
+    expect(await client.addProject("/p", "app")).toEqual({
       project: { id: "app", state: "off" },
       init: { git: true, kodel: true },
     });
     await client.removeProject("my app");
-    expect((await client.serveProject("my app", true)).serve).toBe(true);
+    // TASK-ZDXQ: the queue of a project, then the node's; any paired device, a remote one's too.
+    expect(await client.pauseQueue(true, "my app")).toEqual({ by: "laptop", at: 5 });
+    expect(await client.pauseQueue(false)).toBeUndefined();
     // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
     expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
@@ -598,16 +601,17 @@ describe("onboard the projects of the node's machine", () => {
     ).toEqual([
       ["GET", "/v1/engines", undefined],
       ["POST", "/v1/projects/check", JSON.stringify({ path: "/p" })],
-      ["POST", "/v1/projects", JSON.stringify({ path: "/p", serve: true, id: "app" })],
+      ["POST", "/v1/projects", JSON.stringify({ path: "/p", id: "app" })],
       ["DELETE", "/v1/projects/my%20app", undefined],
-      ["POST", "/v1/projects/my%20app/serve", JSON.stringify({ on: true })],
+      ["POST", "/v1/projects/my%20app/autostart", JSON.stringify({ paused: true })],
+      ["POST", "/v1/node/autostart", JSON.stringify({ paused: false })],
       ["GET", "/v1/projects/my%20app/settings", undefined],
       ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
     expect(headersOf(seen[1]).get("content-type")).toBe("application/json");
-    // Without `serve` and `id`, the body has neither.
+    // Without `id`, the body has none.
     const bare = recorder(() =>
       Response.json({
         ok: true,
@@ -638,7 +642,6 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.checkProject("/p"),
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
-      () => remote.serveProject("a", false),
       () => remote.projectSettings("a"),
       () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
     ]) {
