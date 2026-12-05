@@ -40,6 +40,7 @@ import {
   type FakeFeed,
   fakeAgentTurn,
   fakeRunDetail,
+  fakeRunDiff,
   fakeRunFeed,
 } from "./fake-feed.ts";
 
@@ -937,6 +938,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         };
         if (what === undefined && req.method === "GET") {
           return json(200, { ok: true, detail: fakeRunDetail(feed) });
+        }
+        if (what === "diff" && req.method === "GET") {
+          const file = url.searchParams.get("path");
+          if (!file) return fail(400, "bad_request", "Which file?");
+          return json(200, { ok: true, diff: fakeRunDiff(file) });
         }
         if (what === "feed" && req.method === "GET") return json(200, feed.answer);
         if (what === "feed/events" && req.method === "GET") {

@@ -14,6 +14,7 @@ import {
   type GateDetail,
   type Me,
   type Session,
+  type WebDiff,
 } from "@kodel-ai/node-client";
 import {
   createFeedBatcher,
@@ -45,21 +46,28 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
+import { DiffRows } from "./run";
 import {
   artifactsOf,
   type ChangedFile,
   cardIdOf,
   cardMeta,
-  changesOf,
   clockOf,
   costText,
+  diffStat,
   type FeedItem,
   feedItems,
+  filesOfAttempts,
   frameOf,
+  type GateReview,
+  gateReviewOf,
   holderLabel,
+  newFileText,
   openByDefault,
   type RailItem,
+  type RunChanges,
   railOf,
+  runChangesOf,
   type StepCard,
   spanText,
   statusMark,
@@ -68,6 +76,7 @@ import {
   timeOf,
   tokensText,
   toolLabel,
+  withoutDecisionHints,
 } from "./task-feed-model";
 import { workHash } from "./workspace-model";
 
@@ -302,7 +311,7 @@ function useAgent(runId: string, key: string, live: boolean, here: boolean): Age
   return agent;
 }
 
-/** The run's detail, for the step screen an attempt leads to; nothing where the node cannot give it. */
+/** The run's detail, for the files it changed and the agent's words at a gate; nothing where the node cannot give it. */
 function useDetail(runId: string, key: string): GateDetail | undefined {
   const api = useClient();
   const [detail, setDetail] = useState<GateDetail | undefined>();
@@ -352,7 +361,7 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
     case "response":
       return (
         <div class={`tf-msg${e.streaming ? " live" : ""}`} data-entry={e.id}>
-          <Markdown text={e.text ?? ""} />
+          <Markdown text={withoutDecisionHints(e.text ?? "")} />
         </div>
       );
     case "tool_call": {
@@ -434,6 +443,200 @@ function Chips(props: { names: string[] }) {
   );
 }
 
+// The files the run changed, each opening in place.
+
+const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
+
+/** A changed file's diff, read from the node once; a new file reads as its text, a Markdown one drawn. */
+function useDiff(runId: string, path: string, open: boolean): WebDiff | undefined {
+  const api = useClient();
+  const [diff, setDiff] = useState<WebDiff | undefined>();
+  useEffect(() => {
+    if (!open || diff !== undefined) return;
+    let live = true;
+    api
+      .diff(runId, path)
+      .then((d) => live && setDiff(d))
+      .catch((e: Error) => live && setDiff({ kind: "error", message: e.message }));
+    return () => {
+      live = false;
+    };
+  }, [open, diff, runId, path]);
+  return diff;
+}
+
+function FileBody(props: { path: string; diff: WebDiff | undefined }) {
+  const { diff } = props;
+  if (diff?.kind !== "rows") return <DiffRows diff={diff} comments={[]} />;
+  const text = newFileText(diff.rows);
+  if (text === undefined) return <DiffRows diff={diff} comments={[]} />;
+  return (
+    <div class="tf-fbody">
+      {isMarkdown(props.path) ? <Markdown text={text} /> : <pre class="tf-out">{text}</pre>}
+      {diff.truncated ? <div class="tf-note">The file is cut here: it is too long.</div> : null}
+    </div>
+  );
+}
+
+function FileLine(props: { runId: string; file: ChangedFile }) {
+  const { runId, file } = props;
+  const [open, setOpen] = useState(false);
+  const diff = useDiff(runId, file.path, open);
+  const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
+  const isNew = diff?.kind === "rows" && newFileText(diff.rows) !== undefined;
+  const slash = file.path.lastIndexOf("/");
+  return (
+    <div class={`tf-file${open ? " open" : ""}`} data-path={file.path}>
+      <button type="button" class="tf-fh" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="tf-fchev">▶</span>
+        <span class="p" title={file.path}>
+          {slash >= 0 ? <span class="ws-faint">{file.path.slice(0, slash + 1)}</span> : null}
+          {file.path.slice(slash + 1)}
+        </span>
+        {isNew ? <span class="n">new</span> : null}
+        {stat ? (
+          <>
+            {stat.added > 0 ? <span class="a">+{stat.added}</span> : null}
+            {stat.removed > 0 ? <span class="d">−{stat.removed}</span> : null}
+          </>
+        ) : (
+          <span class="l">
+            {file.lines} {file.lines === 1 ? "line" : "lines"}
+          </span>
+        )}
+      </button>
+      {open ? <FileBody path={file.path} diff={diff} /> : null}
+    </div>
+  );
+}
+
+/** The run's changed files from the node, each opening in place to its diff or, new, to its text. */
+function ChangedFiles(props: { runId: string; changes: RunChanges | undefined; id?: string }) {
+  const { changes } = props;
+  if (!changes) return <p class="ws-faint tf-small">Loading…</p>;
+  if (changes.note) return <p class="ws-faint tf-small">{changes.note}</p>;
+  if (changes.files.length === 0) return <p class="ws-faint tf-small">No changes yet.</p>;
+  return (
+    <div class="tf-files" id={props.id}>
+      {changes.files.map((f) => (
+        <FileLine key={f.path} runId={props.runId} file={f} />
+      ))}
+      {changes.more > 0 ? <p class="ws-faint tf-small">…and {changes.more} more</p> : null}
+    </div>
+  );
+}
+
+/** Where the agent's words are cut until the person opens them: about a dozen lines. */
+const LONG_WORDS = 700;
+
+/** The agent's last message before the gate: what it asks the person to decide. Long, it opens on a press. */
+function AgentWords(props: { text: string }) {
+  const long = props.text.length > LONG_WORDS || props.text.split("\n").length > 14;
+  const [all, setAll] = useState(false);
+  return (
+    <div class={`tf-words${long && !all ? " cut" : ""}`}>
+      <div class="tf-words-text">
+        <Markdown text={props.text} />
+      </div>
+      {long ? (
+        <button type="button" class="tf-more" onClick={() => setAll(!all)}>
+          {all ? "Show less" : "Show all"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * What a gate asks to look at: the notes of the steps that lead into it by the pipeline (one per branch after a join),
+ * then the files the run changed.
+ */
+function GateReviewView(props: { runId: string; review: GateReview | undefined }) {
+  const { review } = props;
+  const notes = review?.notes ?? [];
+  const n = (review?.changes?.files.length ?? 0) + (review?.changes?.more ?? 0);
+  return (
+    <div class="tf-review" data-review="gate">
+      {notes.length > 0 ? <div class="tf-rh">What to decide</div> : null}
+      {notes.map((note) => (
+        <div key={note.key} class="tf-note-of" data-note={`${note.step.slug}:${note.step.attempt}`}>
+          {notes.length > 1 ? (
+            <div class="tf-note-from">
+              {stepLabel(note.step)}
+              {showAttempt(note.step) ? `, attempt ${note.step.attempt}` : ""}
+            </div>
+          ) : null}
+          <AgentWords text={note.text} />
+        </div>
+      ))}
+      <div class="tf-rh">
+        Changed in this run
+        {n > 0 ? <span class="ws-faint"> · {n}</span> : null}
+      </div>
+      <ChangedFiles runId={props.runId} changes={review?.changes} />
+    </div>
+  );
+}
+
+/** Where a finished card's log starts until the person asks for the rest. */
+const LOG_TAIL = 30;
+
+/** A finished attempt's log, inline like the feed: its last entries, the earlier ones on a press. */
+function CardLog(props: { log: FeedEntry[]; view: FeedView; tech: boolean }) {
+  const [all, setAll] = useState(false);
+  const hidden = all ? 0 : Math.max(0, props.log.length - LOG_TAIL);
+  return (
+    <div class="tf-log">
+      <div class="tf-logh">Agent log</div>
+      {hidden > 0 ? (
+        <button type="button" class="tf-more" onClick={() => setAll(true)}>
+          Show {hidden} earlier
+        </button>
+      ) : null}
+      {props.log.slice(hidden).map((e) => (
+        <EntryLine key={e.id} entry={e} view={props.view} tech={props.tech} />
+      ))}
+    </div>
+  );
+}
+
+/** The files a finished attempt changed, as chips; a press opens one in place. */
+function FileChips(props: { runId: string; paths: string[] }) {
+  const [open, setOpen] = useState<string | undefined>();
+  if (props.paths.length === 0) return null;
+  return (
+    <>
+      <div class="tf-arts" data-files="attempt">
+        {props.paths.map((p) => (
+          <button
+            type="button"
+            key={p}
+            class={`tf-art${open === p ? " on" : ""}`}
+            title={p}
+            aria-pressed={open === p}
+            onClick={() => setOpen(open === p ? undefined : p)}
+          >
+            {p.slice(p.lastIndexOf("/") + 1)}
+          </button>
+        ))}
+      </div>
+      {open !== undefined ? <ChipFile key={open} runId={props.runId} path={open} /> : null}
+    </>
+  );
+}
+
+function ChipFile(props: { runId: string; path: string }) {
+  const diff = useDiff(props.runId, props.path, true);
+  return (
+    <div class="tf-file open" data-path={props.path}>
+      <div class="tf-fh static">
+        <span class="p">{props.path}</span>
+      </div>
+      <FileBody path={props.path} diff={diff} />
+    </div>
+  );
+}
+
 function CardView(props: {
   card: StepCard;
   log: FeedEntry[];
@@ -441,10 +644,13 @@ function CardView(props: {
   open: boolean;
   onToggle: () => void;
   now: number;
-  visit: number;
   tech: boolean;
   stopped: RunStep | null;
   agent: AgentView | undefined;
+  /** For the gate that waits: what it asks to look at. */
+  review?: GateReview | undefined;
+  /** For a finished agent attempt: the changed files it shows. */
+  files?: string[] | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
@@ -463,25 +669,18 @@ function CardView(props: {
       : step.holder?.kind === "this_session"
         ? props.agent?.name
         : undefined;
+  const result = label === "agent" ? withoutDecisionHints(step.summary ?? "") : "";
   const deep = (
     <div class="tf-deep">
-      {label === "agent" ? (
-        <a href={`#/run/${encodeURIComponent(runId)}`}>raw agent session</a>
-      ) : null}
-      {props.visit >= 0 ? (
-        <a href={`#/run/${encodeURIComponent(runId)}/step/${props.visit}`}>step details</a>
-      ) : null}
-      {props.tech ? (
-        <span class="tf-tech">
-          {[
-            `${step.slug}:${step.attempt}`,
-            session ? `conversation ${session}` : "",
-            ...(step.params ?? []).map((p) => `${p.key} ${p.value}`),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-      ) : null}
+      <span class="tf-tech">
+        {[
+          `${step.slug}:${step.attempt}`,
+          session ? `conversation ${session}` : "",
+          ...(step.params ?? []).map((p) => `${p.key} ${p.value}`),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
     </div>
   );
 
@@ -491,7 +690,10 @@ function CardView(props: {
     body = (
       <>
         {step.status === "waiting" ? (
-          <div class="tf-sum">{step.prompt || "Waiting for your decision."}</div>
+          <>
+            <div class="tf-sum">{step.prompt || "Waiting for your decision."}</div>
+            <GateReviewView runId={runId} review={props.review} />
+          </>
         ) : (
           <div class="tf-decision">
             {step.status === "approved" ? "Approved" : "Sent back"}
@@ -527,7 +729,7 @@ function CardView(props: {
         </div>
         {out ? <pre class="tf-out">{out}</pre> : null}
         <Chips names={(step.artifacts ?? []).map((a) => a.name)} />
-        {deep}
+        {props.tech ? deep : null}
       </>
     );
   } else if (running) {
@@ -552,11 +754,6 @@ function CardView(props: {
         {stopped ? (
           <div class="tf-sum tf-bad">
             The agent stopped: <span class="tf-mono">{props.agent?.state ?? "gone"}</span>
-          </div>
-        ) : null}
-        {step.summary ? (
-          <div class="tf-sum">
-            <Markdown text={step.summary} />
           </div>
         ) : null}
         {step.error?.message ? <div class="tf-sum tf-bad">{step.error.message}</div> : null}
@@ -594,22 +791,17 @@ function CardView(props: {
           ) : null}
         </div>
         <Chips names={(step.artifacts ?? []).map((a) => a.name)} />
-        {log.length > 0 ? (
-          <>
-            <div class="tf-logh">
-              <span>Agent log</span>
-              <span>
-                {log.length} {log.length === 1 ? "entry" : "entries"}
-              </span>
+        <FileChips runId={runId} paths={props.files ?? []} />
+        {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
+        {result ? (
+          <div class="tf-result" data-result={`${step.slug}:${step.attempt}`}>
+            <div class="tf-rh">Result</div>
+            <div class="tf-sum">
+              <Markdown text={result} />
             </div>
-            <div class="tf-log">
-              {log.map((e) => (
-                <EntryLine key={e.id} entry={e} view={view} tech={props.tech} />
-              ))}
-            </div>
-          </>
+          </div>
         ) : null}
-        {deep}
+        {props.tech ? deep : null}
       </>
     );
   }
@@ -651,6 +843,7 @@ function GatePin(props: {
   decision: DecisionRef;
   canDecide: boolean;
   why: string;
+  review: GateReview | undefined;
   notify: Notify;
   onDecided: () => void;
 }) {
@@ -702,6 +895,9 @@ function GatePin(props: {
       </div>
       {props.gate.prompt ? <div class="tf-pin-why">{props.gate.prompt}</div> : null}
       {props.why ? <div class="tf-pin-why">{props.why}</div> : null}
+      <div class="tf-pin-review">
+        <GateReviewView runId={props.runId} review={props.review} />
+      </div>
       {confirm ? (
         <>
           <ul class="tf-pin-q">
@@ -862,22 +1058,6 @@ function Rail(props: { items: RailItem[]; onGo: (step: RunStep) => void }) {
           </span>
           <span class="m">{r.meta}</span>
         </button>
-      ))}
-    </div>
-  );
-}
-
-function Files(props: { files: ChangedFile[] }) {
-  if (props.files.length === 0) return <p class="ws-faint tf-small">No changes yet.</p>;
-  return (
-    <div class="tf-files" id="tf-files">
-      {props.files.map((f) => (
-        <div key={f.path} data-path={f.path}>
-          <span class="p">{f.path}</span>
-          {f.deleted ? <span class="d">deleted</span> : null}
-          {f.added > 0 ? <span class="a">+{f.added}</span> : null}
-          {f.removed > 0 ? <span class="d">−{f.removed}</span> : null}
-        </div>
       ))}
     </div>
   );
@@ -1075,7 +1255,7 @@ export function RunPanel(props: {
   const api = useClient();
   const { project, runId, data } = props;
   const { me, now } = data;
-  const { load, run, view, reload, live, here, agent, session, gate, stopped } = useRunState(
+  const { load, run, reload, live, stepsKey, here, agent, session, gate, stopped } = useRunState(
     project,
     runId,
     data,
@@ -1083,7 +1263,8 @@ export function RunPanel(props: {
   const [tech] = useTech();
   const [canceling, setCanceling] = useState<Canceling | undefined>();
   const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
-  const files = useMemo(() => changesOf(view), [view]);
+  const detail = useDetail(runId, stepsKey);
+  const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
 
@@ -1127,7 +1308,7 @@ export function RunPanel(props: {
       </section>
       <section class="tf-sec">
         <h3>Changes</h3>
-        <Files files={files} />
+        <ChangedFiles runId={runId} changes={changes} id="tf-files" />
       </section>
       {arts.length > 0 ? (
         <section class="tf-sec">
@@ -1282,7 +1463,16 @@ export function TaskFeedScreen(props: {
     () => (run ? feedItems(run, start, view) : []),
     [run, start, view],
   );
-  const files = useMemo(() => changesOf(view), [view]);
+  const changes = useMemo(() => runChangesOf(detail), [detail]);
+  const review = useMemo(
+    () => (run ? gateReviewOf(run, view, gate, detail) : undefined),
+    [run, view, gate?.slug, detail],
+  );
+  const attemptFiles = useMemo(
+    () => (run ? filesOfAttempts(run, view, changes) : new Map<string, string[]>()),
+    [run, view, changes],
+  );
+  const files = changes?.files ?? [];
 
   // The feed follows what comes, unless the person scrolled up to read.
   const pinned = useRef(true);
@@ -1337,7 +1527,6 @@ export function TaskFeedScreen(props: {
   const why = [
     files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"} changed` : "",
     lastCheck ? `tests ${lastCheck.passed} of ${lastCheck.passed + lastCheck.failed}` : "",
-    files.length > 0 ? "the changes are in the run's window" : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1483,14 +1672,15 @@ export function TaskFeedScreen(props: {
                   )
                 }
                 now={now}
-                visit={
-                  detail?.visits.findIndex(
-                    (v) => v.slug === card.step.slug && v.attempt.n === card.step.attempt,
-                  ) ?? -1
-                }
                 tech={tech}
                 stopped={stopped}
                 agent={agent}
+                review={
+                  gate?.slug === card.step.slug && card.step.status === "waiting"
+                    ? review
+                    : undefined
+                }
+                files={attemptFiles.get(id)}
                 refOf={(el) => {
                   if (el) cards.current.set(id, el);
                   else cards.current.delete(id);
@@ -1515,6 +1705,7 @@ export function TaskFeedScreen(props: {
               decision={ref}
               canDecide={me.canDecide}
               why={why}
+              review={review}
               notify={data.notify}
               onDecided={reload}
             />
