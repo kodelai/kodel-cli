@@ -58,6 +58,7 @@ import {
   START_ATTEMPTS,
   servePlaces,
   type WorkSource,
+  withDefaultRules,
 } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig, movedWords, type ProjectConfig } from "../config";
@@ -110,7 +111,10 @@ export interface ServeHostPort {
   open(runId: string): Promise<ServeRunPort | undefined>;
   /** Every run; a run `skip` names comes back `skipped`, its state not read. */
   runSummaries(options?: { skip?: (runId: string) => boolean }): Promise<RunSummary[]>;
-  list(): Promise<{ pipelines: { name: string }[] }>;
+  list(): Promise<{
+    pipelines: { name: string }[];
+    problems?: { file: string; message: string }[];
+  }>;
   taskLink(): Promise<unknown>;
   start(input: {
     pipeline: string;
@@ -330,9 +334,22 @@ export interface ServeDaemonDeps {
   memory?: ServeMemory;
 }
 
+/**
+ * The queue of a project as its last cycle saw it, for the board: the tasks the node would start in their order,
+ * and why none of them starts now, when none does.
+ */
+export interface ServeQueueView {
+  /** Keys of the tasks the rules take and their links let go, in the order they start. */
+  tasks: string[];
+  /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
+  why?: string;
+  /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
+  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+}
+
 export type ServeCycleResult =
   /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
-  | { kind: "active"; blocked?: string }
+  | { kind: "active"; blocked?: string; queue?: ServeQueueView }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -358,8 +375,15 @@ export type ServeStatusPlan =
 export interface ServeDaemon {
   /** Reads and plans; acts on nothing and writes nothing (`kodel serve --status`). */
   plan(): Promise<ServeStatusPlan>;
-  /** One cycle; between actions it stops when `signal` is aborted. */
-  cycle(signal?: AbortSignal): Promise<ServeCycleResult>;
+  /**
+   * One cycle; between actions it stops when `signal` is aborted. `hold`: why the node starts nothing in the project
+   * now (its autostart setting, a pause of the queue); resumes, notes and finishes go on. It is asked again before
+   * each start, so a pause made while the cycle runs stops the starts it has not made yet.
+   */
+  cycle(
+    signal?: AbortSignal,
+    options?: { hold?: () => string | undefined },
+  ): Promise<ServeCycleResult>;
   /** Cycles until `signal` is aborted (exit 0), the config or the build changed (75) or the record was taken over (78). */
   run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
   /** What the daemon keeps in memory; for tests. */
@@ -542,11 +566,22 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const loadRules = async (): Promise<
     { ok: true; config: ProjectConfig } | { ok: false; reason: string }
   > => {
+    let config: ProjectConfig;
     try {
-      return { ok: true, config: await load(deps.storeRoot) };
+      config = await load(deps.storeRoot);
     } catch (error) {
       return { ok: false, reason: `the config does not load: ${messageOf(error)}` };
     }
+    if (config.serve.no_rule === undefined) return { ok: true, config };
+    // No rule written: the pipelines decide (one pipeline starts its ready tasks); one listing a cycle at most.
+    const listed = await deps.host.list().catch(() => undefined);
+    const names = listed?.pipelines.map((p) => p.name) ?? [];
+    const serve = withDefaultRules(config.serve, names);
+    const problem = listed?.problems?.[0];
+    if (names.length === 0 && problem !== undefined) {
+      serve.no_rule = `no pipeline loads: ${problem.file}: ${problem.message}`;
+    }
+    return { ok: true, config: { ...config, serve } };
   };
 
   /** The runs as the plan sees them; throws, naming what, when the runs or the worker records cannot be read. */
@@ -720,9 +755,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const { runs, unreadable, unreadableOpen } = await gatherRuns();
     let env: ServeInput["environment"] = { ok: true };
     let tasks: ServeInput["tasks"];
-    const wanted =
-      serve.start.length > 0 &&
-      (forStatus || (serve.enabled && memory.dead_in_a_row < DEAD_IN_A_ROW));
+    // Read under a hold too: the board shows what would start.
+    const wanted = serve.start.length > 0 && (forStatus || memory.dead_in_a_row < DEAD_IN_A_ROW);
     if (wanted) {
       try {
         env = await environment(config, serve.start);
@@ -1180,7 +1214,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const refusedBy = (reason: string | undefined): ServeCycleResult | undefined =>
     reason === undefined ? undefined : { kind: "refused", reason };
 
-  const cycle = async (signal?: AbortSignal): Promise<ServeCycleResult> => {
+  const cycle = async (
+    signal?: AbortSignal,
+    options: { hold?: () => string | undefined } = {},
+  ): Promise<ServeCycleResult> => {
     const at = now();
     if (lastCycleAt !== undefined && at - lastCycleAt > GAP_MS) quietFrom = at;
     lastCycleAt = at;
@@ -1190,8 +1227,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       return { kind: "restart", reason: changed };
     }
     const loaded = await loadRules();
-    if (!loaded.ok || !loaded.config.serve.enabled) {
-      const reason = loaded.ok ? "serve.enabled is not true in the config" : loaded.reason;
+    if (!loaded.ok) {
+      const reason = loaded.reason;
       sayOnChange("idle", `idle: ${reason}`);
       return (
         refusedBy(await writeRecord({ state: "idle", reason, cycle_at: now() })) ?? {
@@ -1202,14 +1239,20 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     }
     if (said.has("idle")) {
       said.delete("idle");
-      say("active: the serve block is on");
+      say("active: the config loads again");
     }
     const config = loaded.config;
+    const hold = options.hold?.();
+    sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
+    sayOnChange("no_rule", config.serve.no_rule);
     sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
     let input: Awaited<ReturnType<typeof gather>>;
     let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {
-      input = await gather(config, at, false);
+      input = {
+        ...(await gather(config, at, false)),
+        ...(hold === undefined ? {} : { hold }),
+      };
       placed = await placedPlan(input);
     } catch (error) {
       const reason = `${messageOf(error)}; nothing is done in this cycle`;
@@ -1252,9 +1295,15 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           case "give_up":
             await giveUp(action);
             break;
-          case "start":
+          case "start": {
+            const held = options.hold?.();
+            if (held !== undefined) {
+              sayOnChange("hold", `no task is started: ${held}`);
+              break;
+            }
             await start(action, config, limitsNow);
             break;
+          }
           case "log":
             logLine(action);
             break;
@@ -1282,7 +1331,39 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     });
     const blocked =
       preflight !== undefined && !preflight.result.ok ? preflight.result.reason : undefined;
-    return refusedBy(refused) ?? { kind: "active", ...(blocked === undefined ? {} : { blocked }) };
+    return (
+      refusedBy(refused) ?? {
+        kind: "active",
+        ...(blocked === undefined ? {} : { blocked }),
+        queue: queueView(plan, config.serve),
+      }
+    );
+  };
+
+  /** The queue as the board reads it: what would start, and why nothing does now. */
+  const queueView = (plan: ServePlan, serve: ServeConfig): ServeQueueView => {
+    const tasks = plan.queues.starts.map((s) => s.key);
+    const waiting = plan.waiting.starts.length > 0;
+    const full =
+      plan.blocked === undefined && waiting
+        ? {
+            workers: plan.counts.workers,
+            max_workers: plan.counts.max_workers,
+            runs: plan.counts.runs.length,
+            max_runs: plan.counts.max_runs,
+          }
+        : undefined;
+    const why =
+      plan.blocked ??
+      serve.no_rule ??
+      (serve.start.length === 0
+        ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
+        : undefined);
+    return {
+      tasks,
+      ...(why === undefined ? {} : { why }),
+      ...(full === undefined ? {} : { full }),
+    };
   };
 
   return {
