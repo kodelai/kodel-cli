@@ -45,10 +45,24 @@ import {
 
 export type FakeMode = "ok" | "down" | "no-header" | "other-version" | "not-local";
 
+/** Who paused a queue and when, as the node says it. */
+interface FakePause {
+  by: string;
+  at: number;
+}
+
 export interface FakeProject {
   id: string;
   state: "active" | "idle" | "off" | "error" | "missing";
-  serve: boolean;
+  /** Whether and why the node starts the project's tasks on its own (`ProjectView.autostart`). */
+  autostart?: {
+    on: boolean;
+    setting: boolean;
+    node_paused?: FakePause;
+    paused?: FakePause;
+    why?: string;
+    queue?: string[];
+  };
   serving_since?: number;
   reason?: string;
 }
@@ -165,9 +179,14 @@ export interface FakeNode {
 }
 
 export const FAKE_PROJECTS: FakeProject[] = [
-  { id: "etude", state: "active", serve: true, serving_since: 1_764_590_000_000 },
-  { id: "notes", state: "idle", serve: false },
-  { id: "gone", state: "missing", serve: false, reason: "the folder is not there" },
+  {
+    id: "etude",
+    state: "active",
+    autostart: { on: true, setting: true, queue: ["T-2"] },
+    serving_since: 1_764_590_000_000,
+  },
+  { id: "notes", state: "idle", autostart: { on: true, setting: true } },
+  { id: "gone", state: "missing", reason: "the folder is not there" },
 ];
 
 export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
@@ -493,6 +512,44 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     }
     if (req.method === "GET" && path === "/v1/projects") {
       return json(200, { ok: true, projects: state.projects });
+    }
+    // The pause of a queue (TASK-ZDXQ): the node's, or one project's; the fake device is the one that paused it.
+    const queue = /^\/v1\/(?:node|projects\/([^/]+))\/autostart$/.exec(path);
+    if (queue && req.method === "POST") {
+      const body = (await readBody(req)) as { paused?: unknown } | undefined;
+      if (typeof body?.paused !== "boolean") return fail(400, "bad_request", "Send {paused}.");
+      const id = queue[1] === undefined ? undefined : decodeURIComponent(queue[1]);
+      const pause = body.paused ? { by: "this computer", at: Date.now() } : undefined;
+      for (const p of state.projects) {
+        if (id !== undefined && p.id !== id) continue;
+        const a = p.autostart ?? { on: true, setting: true };
+        const { node_paused: _n, paused: _p, why: _w, ...rest } = a;
+        const next = {
+          ...rest,
+          ...(id === undefined
+            ? pause
+              ? { node_paused: pause }
+              : {}
+            : a.node_paused
+              ? { node_paused: a.node_paused }
+              : {}),
+          ...(id !== undefined
+            ? pause
+              ? { paused: pause }
+              : {}
+            : a.paused
+              ? { paused: a.paused }
+              : {}),
+        };
+        const held = next.node_paused ?? next.paused;
+        p.autostart = {
+          ...next,
+          on: held === undefined,
+          ...(held === undefined ? {} : { why: `the queue is paused by ${held.by}` }),
+        };
+      }
+      for (const s of streams) send(s, "node", { projects: state.projects });
+      return json(200, { ok: true, ...(pause ? { paused: pause } : {}) });
     }
     if (req.method === "GET" && path === "/v1/inbox") {
       const entries = state.projects.flatMap((p) =>

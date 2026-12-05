@@ -130,9 +130,8 @@ export async function printServeStatus(input: ServeStatusInput): Promise<void> {
   for (const key of answer.moved ?? []) {
     out(`config:      ${plain(movedWords([key]))}; remove it\n`);
   }
-  if (!rules.enabled) out("config:      serve.enabled is not true; a daemon would be idle\n");
-  // Disabled, a daemon acts on nothing: what waits is what it would take up once enabled.
-  const waitLabel = rules.enabled ? "waits:      " : "if enabled: ";
+  if (rules.no_rule !== undefined) out(`config:      ${plain(rules.no_rule)}\n`);
+  const waitLabel = "waits:      ";
   // The limits at the host: the agents at work (a worker whose run only waits for you holds no place; a
   // session started by hand that lives holds one) against the places this project may use now, and the
   // runs that have a worker against the project's cap of open runs; `alive` is every live agent process.

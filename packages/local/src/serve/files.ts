@@ -251,7 +251,7 @@ export async function readServeStatus(
   if (text === undefined)
     return {
       kind: "off",
-      why: "kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off)",
+      why: "kodel daemon does not serve this project (no node runs, or the project is not registered)",
     };
   const decoded = decodeText(text);
   if (!decoded.ok) return { kind: "unknown", why: `${decoded.why}: ${place.file}` };

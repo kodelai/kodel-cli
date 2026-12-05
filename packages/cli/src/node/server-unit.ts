@@ -35,7 +35,10 @@ export function systemdWord(word: string): string {
   return `"${escaped.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-/** The PATH of the unit: the folders of the programs it must find, then the system's, each once. */
+/**
+ * The PATH of the unit: the folders of the programs it must find, in the order given (the engines before git, so a
+ * second, older engine beside git does not win), then the system's, each once.
+ */
 export function unitPath(exec: string, programs: readonly string[]): string {
   const dirs = [dirname(exec), ...programs.map((p) => dirname(p)), ...BASE_PATH];
   return [...new Set(dirs.filter((d) => d.startsWith("/") && !d.includes(":")))].join(":");

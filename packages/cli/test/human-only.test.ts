@@ -42,9 +42,10 @@ const ARGS: Record<string, string[]> = {
   "web token add": ["web", "token", "add", "--name", "laptop"],
   "web token revoke": ["web", "token", "revoke", "none"],
   "daemon stop": ["daemon", "stop"],
-  "project add": ["project", "add", "--serve"],
+  "project add": ["project", "add"],
   "project rm": ["project", "rm", "none"],
-  "project serve": ["project", "serve", "on", "none"],
+  "project pause": ["project", "pause", "none"],
+  "project resume": ["project", "resume", "none"],
   "agent stop": ["agent", "stop", SESSION],
   "agent rm": ["agent", "rm", SESSION],
   // A name that is not valid: outside a session the command stops there, before it starts anything.

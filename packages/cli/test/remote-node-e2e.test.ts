@@ -110,7 +110,7 @@ describe("the desktop window's path against a remote node", () => {
       mkdirSync(bin);
       writeFileSync(
         join(bin, "claude"),
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.330 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.335 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
         { mode: 0o755 },
       );
       const path = [bin, "/usr/bin", "/bin", join(process.execPath, "..")].join(":");
@@ -202,6 +202,9 @@ describe("the desktop window's path against a remote node", () => {
         },
       });
       try {
+        // The node would start the task on its own (one pipeline, no rule): the device pauses the project's queue
+        // first, and the person starts the task by hand (TASK-ZDXQ).
+        await node.pauseQueue(true, "app");
         // The board: a task created, read and commented on.
         const key = await node.createTask({ title: "Say hello", body: "Print hello." });
         expect(JSON.stringify(await node.task(key))).toContain("Say hello");

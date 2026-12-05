@@ -91,13 +91,20 @@ describe("the node's commands", () => {
       ["daemon", "stop"],
       ["project", "add"],
       ["project", "rm", "x"],
-      ["project", "serve", "on", "x"],
+      ["project", "pause", "x"],
+      ["project", "resume", "--node"],
     ]) {
       const result = await cli({ interactive: false }, args);
       expect(result.code).not.toBe(0);
       expect(result.err).toContain("for a person at a terminal");
     }
-    for (const command of ["daemon stop", "project add", "project rm", "project serve"]) {
+    for (const command of [
+      "daemon stop",
+      "project add",
+      "project rm",
+      "project pause",
+      "project resume",
+    ]) {
       expect(HUMAN_ONLY_COMMANDS).toContain(command);
     }
     // AGENTS.md and the server's instructions say it too.
@@ -108,42 +115,47 @@ describe("the node's commands", () => {
       join(import.meta.dir, "../../pipeline-core/src/mcp/tools.ts"),
       "utf8",
     );
-    expect(tools).toContain("never run `kodel daemon run` or `kodel project add|rm|serve`");
+    expect(tools).toContain("never run `kodel daemon run` or `kodel project add|rm|pause|resume`");
   });
 
   test("jegn_registry_change_is_picked_up through the commands", async () => {
     const added = await cli({}, ["project", "add", "--id", "etude"]);
     expect(added.code).toBe(0);
-    expect(added.out).toContain(`added etude: ${dir} (serve off: kodel project serve on)`);
+    expect(added.out).toContain(
+      `added etude: ${dir} (the node starts its ready tasks by the serve.start rules; pause with kodel project pause)`,
+    );
     expect(added.out).toContain("0 paired devices and 0 tokens can now reach this project");
     expect(added.out).toContain(
       `no kodel daemon runs for this state base (${state}): start it with kodel daemon run`,
     );
-    // `project add --serve` and `project serve on` ask first; a no changes nothing.
-    const refused = await cli({}, ["project", "serve", "on"]);
-    expect(refused.code).not.toBe(0);
-    expect(refused.questions[0]).toContain("Let kodel daemon start and resume agents in etude");
-    expect((await readRegistry(state)).projects[0]?.serve).toBe(false);
-    const on = await cli({ yes: true }, ["project", "serve", "on"]);
-    expect(on.out).toContain(
-      "etude: serve on (serve.enabled is true in its config: the node acts from its next cycle)",
-    );
-    expect((await readRegistry(state)).projects[0]?.serve).toBe(true);
+    // TASK-ZDXQ: `project pause` stops the queue of this project, with who and when; `resume` lifts it.
+    const paused = await cli({}, ["project", "pause"]);
+    expect(paused.out).toContain("etude: the queue is paused: nothing new starts on its own");
+    expect((await readRegistry(state)).projects[0]?.paused?.by).toBe("terminal");
     const ls = await cli({}, ["project", "ls"]);
     expect(ls.out).toContain("etude");
-    expect(ls.out).toContain("on");
-    const off = await cli({}, ["project", "serve", "off"]);
-    expect(off.out).toContain("etude: serve off");
+    expect(ls.out).toContain("paused by terminal");
+    const resumed = await cli({}, ["project", "resume"]);
+    expect(resumed.out).toContain("etude: the queue is resumed");
+    expect((await readRegistry(state)).projects[0]?.paused).toBeUndefined();
+    // The node's queue, every project's.
+    await cli({}, ["project", "pause", "--node"]);
+    expect((await readRegistry(state)).paused?.by).toBe("terminal");
+    expect((await cli({}, ["project", "ls"])).out).toContain(
+      "the node's queue is paused by terminal",
+    );
+    await cli({}, ["project", "resume", "--node"]);
+    expect((await readRegistry(state)).paused).toBeUndefined();
     const removed = await cli({ yes: true }, ["project", "rm"]);
     expect(removed.out).toBe("removed etude\n");
     expect((await readRegistry(state)).projects).toEqual([]);
   });
 
   test("jegn_status_is_read_from_the_nodes_record", async () => {
-    await cli({ yes: true }, ["project", "add", "--id", "etude", "--serve"]);
+    await cli({ yes: true }, ["project", "add", "--id", "etude"]);
     await writeFile(
       join(state, "projects.yaml"),
-      `version: 3\nprojects:\n  - id: etude\n    uuid: 00000000-0000-7000-8000-000000000001\n    path: ${dir}\n    serve: true\n  - id: my-app\n    uuid: 00000000-0000-7000-8000-000000000002\n    path: ${dir}-other\n  - id: docs\n    uuid: 00000000-0000-7000-8000-000000000003\n    path: ${dir}-docs\n`,
+      `version: 3\nprojects:\n  - id: etude\n    uuid: 00000000-0000-7000-8000-000000000001\n    path: ${dir}\n  - id: my-app\n    uuid: 00000000-0000-7000-8000-000000000002\n    path: ${dir}-other\n    paused: { by: laptop, at: 1000 }\n  - id: docs\n    uuid: 00000000-0000-7000-8000-000000000003\n    path: ${dir}-docs\n`,
     );
     // No node.
     let out = "";
@@ -192,7 +204,9 @@ describe("the node's commands", () => {
     expect(out).toContain("starts are blocked: claude is not on PATH");
     // A secret in a reason is not printed.
     expect(out).not.toContain(SECRET);
-    expect(out).toContain("serve off: kodel project serve on");
+    expect(out).toContain(
+      "queue paused by laptop since 1970-01-01T00:00:01.000Z: kodel project resume, in the project",
+    );
     // A project in error shows its detail here, and only here.
     expect(out).toContain("the config does not load: unknown key: serv");
     // One project.

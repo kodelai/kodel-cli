@@ -1,14 +1,16 @@
 /**
  * The registry of the node on disk, `<state base>/projects.yaml` (TASK-JEGN): the projects one
- * `kodel daemon` serves. Read on every cycle of the node, so a change by `kodel project add|rm|serve`
- * is picked up without a restart. A change is made under a lock file, from the file as it is then, and
+ * `kodel daemon` serves. Read on every cycle of the node, so a change by `kodel project add|rm|pause|resume`
+ * (or a pause from a client) is picked up without a restart. A change is made under a lock file, from the file as it is then, and
  * written with a rename, so two writers at once both land and a reader never sees half a file.
  */
 import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
+  type AutostartPause,
   defaultProjectId,
+  PAUSED_BY_MAX,
   PROJECT_ID_PATTERN,
   parseRegistry,
   REGISTRY_VERSION,
@@ -200,7 +202,6 @@ export interface AddProjectInput {
   root: string;
   /** The id; by default made from the folder's name. */
   id?: string;
-  serve?: boolean;
   /** The environment the settings of the project are found with; the state base is always `base`. */
   env?: Record<string, string | undefined>;
 }
@@ -236,8 +237,6 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
     id: chosen,
     uuid: identity.uuid,
     path,
-    serve: input.serve ?? false,
-    ...(input.serve === true ? { serve_on_at: Date.now() } : {}),
   };
   const projectId = await homeProjectId(path);
   await updateRegistry(base, async (registry) => {
@@ -287,26 +286,33 @@ export async function removeProject(base: string, id: string): Promise<RegistryE
   return removed as RegistryEntry;
 }
 
-/** Turn the node's serving of a project on or off; returns the entry as written. */
-export async function setProjectServe(
+/**
+ * Pause or resume the autostart of one project (`project`) or of the whole node (no `project`): a pause says who
+ * stopped the queue and when; a resume removes it. Returns the pause as written, `undefined` after a resume.
+ */
+export async function setAutostartPause(
   base: string,
-  id: string,
-  on: boolean,
-): Promise<RegistryEntry> {
-  let changed: RegistryEntry | undefined;
+  input: { project?: string; paused: boolean; by: string; at: number },
+): Promise<AutostartPause | undefined> {
+  const pause: AutostartPause | undefined = input.paused
+    ? { by: input.by.slice(0, PAUSED_BY_MAX), at: input.at }
+    : undefined;
   await updateRegistry(base, (registry) => {
-    if (!registry.projects.some((entry) => entry.id === id)) throw unknownId(id);
+    if (input.project === undefined) {
+      const { paused: _was, ...rest } = registry;
+      return pause === undefined ? rest : { ...rest, paused: pause };
+    }
+    if (!registry.projects.some((entry) => entry.id === input.project)) {
+      throw unknownId(input.project);
+    }
     return {
       ...registry,
       projects: registry.projects.map((entry) => {
-        if (entry.id !== id) return entry;
-        const { serve_on_at: _was, ...rest } = entry;
-        changed = on
-          ? { ...rest, serve: true, serve_on_at: Date.now() }
-          : { ...rest, serve: false };
-        return changed;
+        if (entry.id !== input.project) return entry;
+        const { paused: _was, ...rest } = entry;
+        return pause === undefined ? { ...rest, resumed_at: input.at } : { ...rest, paused: pause };
       }),
     };
   });
-  return changed as RegistryEntry;
+  return pause;
 }
