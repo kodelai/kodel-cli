@@ -1,5 +1,7 @@
 /** @jsxImportSource preact */
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
+
+import type { Me } from "@kodel-ai/node-client";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
 import { useClient } from "./context";
@@ -155,6 +157,22 @@ const routeKey = (r: Route) =>
           ? `task:${r.key}`
           : "pair";
 
+/** The rights of a device on a node with no project: none, as nothing is there to act on. */
+const NO_PROJECT_ME: Me = {
+  device: { id: "", name: "" },
+  project: "",
+  source: "project",
+  canDecide: false,
+  canComment: false,
+  canAsk: false,
+  canCommentTask: false,
+  canCreateTask: false,
+  canCancel: false,
+  canStartTask: false,
+  canStopAgent: false,
+  canChat: false,
+};
+
 export function App() {
   const data = useNodeData();
   const { me, projects, project, runs, inbox, live, now, unreachable, noProject, toast } = data;
@@ -184,6 +202,9 @@ export function App() {
 
   if (route.kind === "pair" && !me) {
     return <PairScreen code={route.code} onPaired={whoami} />;
+  }
+  if (me === undefined && noProject && wide) {
+    return <Workspace data={{ ...data, me: NO_PROJECT_ME }} empty />;
   }
   if (me === undefined) {
     return unreachable ? (

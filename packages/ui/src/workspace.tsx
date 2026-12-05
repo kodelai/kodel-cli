@@ -551,10 +551,15 @@ function Windows(props: {
   );
 }
 
-export function Workspace(props: { data: NodeData & { me: Me } }) {
+/**
+ * `empty`: the node has no project yet. The left column stays (the nodes, the way to another one), and the middle
+ * adds a project whatever the address says.
+ */
+export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean }) {
   const { data } = props;
   const start = targetOf(location.hash);
-  const [route, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
+  const route: WsRoute = props.empty ? { kind: "onboarding" } : chosen;
   const [wins, setWins] = useState<Win[]>(
     "task" in start
       ? openWindow([], {
