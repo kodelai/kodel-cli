@@ -329,6 +329,25 @@ export interface TaskCardData extends TaskLinkData {
   body?: string;
   comments: TaskComment[];
   subtasks: { key: string; title: string }[];
+  /** The key this task was published to in another source; it is closed here and goes on there. */
+  movedTo?: string;
+  /**
+   * The task sources a person may publish this task to (`kodel task publish`): its source keeps `moved_to`, the task
+   * is open and not published yet, and the target's `create` is not `off`. Absent when there is none.
+   */
+  publishTo?: string[];
+}
+
+/** What publishing a task to another source answers. */
+export interface PublishedTask {
+  /** The key of the new task in the target source. */
+  key: string;
+  /** The runs attached to it. */
+  runs: string[];
+  /** What was not carried over (a parent, links, fields, a value the target does not have). */
+  left: string[];
+  /** Steps that failed after the new task was made (a run not attached, the old task not closed). */
+  problems: string[];
 }
 
 export type TasksLoad =
@@ -529,6 +548,8 @@ export interface Me {
   canAsk: boolean;
   canCommentTask: boolean;
   canCreateTask: boolean;
+  /** Publish a task to another task source (`kodel task publish`): off in the demo and where nothing is written. */
+  canPublishTask?: boolean;
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;

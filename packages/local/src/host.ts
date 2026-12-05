@@ -177,6 +177,7 @@ import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served"
 import { RunStartCache } from "./session-finder";
 import { type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
+import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
@@ -750,6 +751,7 @@ export class LocalHost {
       rules: this.rules,
       extraChecks: extraChecksOf(registry),
       ...(options.storage === undefined ? {} : { place: options.storage }),
+      taskMoves: projectTaskMoves(options.root, options.environment ?? process.env),
     });
     this.agentLog =
       options.agentLog ??

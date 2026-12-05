@@ -21,6 +21,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "pipeline proposals apply",
   "pipeline proposals discard",
   "task approve",
+  "task publish",
   "web pair",
   "web revoke",
   "web token add",

@@ -20,6 +20,7 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
+import { PublishButton } from "./publish";
 import { Fold, Modal, TextBox } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -450,6 +451,18 @@ export function TaskScreen(props: {
             Start
           </button>
         ) : null}
+        {card?.publishTo !== undefined ? (
+          <PublishButton
+            taskKey={taskKey}
+            project={undefined}
+            targets={card.publishTo}
+            notify={props.notify}
+            button="btn"
+            onDone={(p) => {
+              location.hash = `#/task/${encodeURIComponent(p.key)}`;
+            }}
+          />
+        ) : null}
       </header>
       {starting ? (
         <StartSheet
@@ -476,6 +489,15 @@ export function TaskScreen(props: {
               ) : null}
             </div>
           </div>
+          {card.movedTo !== undefined ? (
+            <a class="row" href={`#/task/${encodeURIComponent(card.movedTo)}`}>
+              <span class="row-main">
+                <span class="row-meta">Published to</span>
+                <span class="row-title task-key">{card.movedTo}</span>
+              </span>
+              <span class="chev" aria-hidden="true" />
+            </a>
+          ) : null}
           {card.parent ? (
             <a class="row" href={`#/task/${encodeURIComponent(card.parent)}`}>
               <span class="row-main">
