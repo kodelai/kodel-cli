@@ -245,6 +245,7 @@ export function fakeRunFeed(
   turn("m1", at(0, 20), "Write the plan of the change to docs/plans/discount-code.md.", true);
   step(at(0, 20), "plan", "running", 1);
   ev(at(0, 20), "turn.start", { turn_id: "m1", message_id: "m1" }, "plan");
+  tool(at(0, 25), "plan", "ToolSearch", "select:pipeline_complete_step", { output: "1 tool" });
   tool(at(0, 30), "plan", "read", "src/cart.js", { output: "export function total(cart) { … }" });
   tool(at(0, 50), "plan", "read", "test/cart.test.js", { output: "test('sums the items', …)" });
   ev(
@@ -257,6 +258,9 @@ export function fakeRunFeed(
   );
   tool(at(2, 20), "plan", "write", "docs/plans/discount-code.md", { added: 28, kind: "create" });
   ev(at(2, 58), "message", { text: "The plan is written. Handing the step in." }, "plan");
+  tool(at(2, 59), "plan", "mcp__kodel__pipeline_complete_step", "plan", {
+    output: "next: plan-approval",
+  });
   ev(at(3, 0), "turn.end", { turn_id: "m1", status: "completed" }, "plan");
   ev(at(3, 0), "usage", { tokens_in: 31_000, tokens_out: 7_200, context_window: 200_000 }, "plan");
   step(at(3, 0), "plan", "passed", 1);
@@ -328,6 +332,7 @@ export function fakeRunFeed(
         source: "ui",
         startedBy: "you",
         startedAt: iso(at(0, 0)),
+        task: PROMPT,
         stepCount: 5,
         status: "running",
         ...(taskKey === undefined ? {} : { taskKey }),

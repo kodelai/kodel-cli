@@ -26,6 +26,7 @@ import {
   stoppedAgentStep,
   tail,
   timeOf,
+  toolLabel,
 } from "@kodel-ai/ui/task-feed-model";
 import { hashOf, runWindowHash, targetOf, windowOf, workHash } from "@kodel-ai/ui/workspace-model";
 import { decideFakeGate, fakeRunFeed } from "./fake-feed.ts";
@@ -51,14 +52,16 @@ const outline = (items: FeedItem[]) =>
       ? `card ${i.card.step.slug}:${i.card.step.attempt}`
       : i.kind === "system"
         ? `system ${i.line.text}`
-        : i.entry.kind,
+        : i.kind === "ask"
+          ? "ask"
+          : i.entry.kind,
   );
 
 describe("the task screen's feed", () => {
   test("run_feed_the_feed_reads_as_the_story_with_one_card_per_attempt", () => {
     const { answer } = fakeRunFeed("r-feed", "running", NOW);
     expect(outline(feedItems(answer.run, answer.start, viewOf(answer)))).toEqual([
-      "prompt",
+      "ask",
       "system run started · pipeline feature",
       "card plan:1",
       "card plan-approval:1",
@@ -67,6 +70,51 @@ describe("the task screen's feed", () => {
       "card tests:1",
       "card implement:2",
     ]);
+  });
+
+  test("run_feed_the_feed_opens_with_what_the_person_asked_then_the_start", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    const start = answer.start;
+    if (!start) throw new Error("no start");
+    const withTask = { ...start, task: "Say hello\n\nPrint *hello world*.", taskKey: "T-9" };
+    const [first] = feedItems(answer.run, withTask, viewOf(answer));
+    expect(first).toEqual({
+      kind: "ask",
+      ask: { key: "T-9", title: "Say hello", body: "Print *hello world*." },
+    });
+    // Without the task text, the person's first message stands before the start, as what was asked.
+    const { task: _, ...bare } = start;
+    expect(outline(feedItems(answer.run, bare, viewOf(answer))).slice(0, 3)).toEqual([
+      "prompt",
+      "system run started · pipeline feature",
+      "card plan:1",
+    ]);
+  });
+
+  test("run_feed_the_start_stands_above_a_step_entered_in_the_same_moment_or_before", () => {
+    const { answer } = fakeRunFeed("r-feed", "running", NOW);
+    const start = answer.start;
+    const plan = stepOf(answer, "plan");
+    if (!start || !plan.startedAt) throw new Error("no start");
+    for (const at of [plan.startedAt, new Date(Date.parse(plan.startedAt) + 5_000).toISOString()]) {
+      const items = outline(feedItems(answer.run, { ...start, startedAt: at }, viewOf(answer)));
+      expect(items.slice(0, 3)).toEqual([
+        "ask",
+        "system run started · pipeline feature",
+        "card plan:1",
+      ]);
+    }
+  });
+
+  test("run_feed_a_tool_reads_in_words_and_keeps_its_raw_name_aside", () => {
+    expect(toolLabel("mcp__kodel__pipeline_next_step")).toBe("kodel · next step");
+    expect(toolLabel("mcp__kodel__pipeline_complete_step")).toBe("kodel · complete step");
+    expect(toolLabel("mcp__kodel__task_get")).toBe("kodel · task get");
+    expect(toolLabel("mcp__github__create_pull_request")).toBe("github · create pull request");
+    expect(toolLabel("ToolSearch")).toBe("load tools");
+    expect(toolLabel("read")).toBe("Read");
+    expect(toolLabel("Bash")).toBe("Bash");
+    expect(toolLabel("")).toBe("tool");
   });
 
   test("run_feed_a_card_holds_the_agents_lines_of_its_own_attempt", () => {

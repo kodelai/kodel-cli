@@ -38,7 +38,16 @@ export interface SystemLine {
   at: string;
 }
 
+/** What the person asked the run to do: the first message of the feed. */
+export interface TaskAsk {
+  /** The run's task, when it was started for one. */
+  key?: string;
+  title: string;
+  body?: string;
+}
+
 export type FeedItem =
+  | { kind: "ask"; ask: TaskAsk }
   | { kind: "entry"; entry: FeedEntry }
   | { kind: "card"; card: StepCard; log: FeedEntry[] }
   | { kind: "system"; line: SystemLine };
@@ -141,10 +150,34 @@ export function cardLog(run: RunView, view: FeedView, step: RunStep): FeedEntry[
   return idx >= 0 && at >= 0 ? (chunks[idx] ?? []) : [];
 }
 
-/** The feed in order: the person's and the agent's lines outside steps, the cards and the grey lines, by time. */
+/**
+ * What the person asked, from the run's task text (a task's title, a blank line, its body): the first line is the
+ * title. Nothing when the node sent no text.
+ */
+export function taskAskOf(run: RunView, start: RunStartInfo | null): TaskAsk | null {
+  const text = start?.task?.trim();
+  if (!text) return null;
+  const [first = "", ...rest] = text.split("\n");
+  const body = rest.join("\n").trim();
+  const key = run.taskKey ?? start?.taskKey;
+  return {
+    ...(key ? { key } : {}),
+    title: first.trim(),
+    ...(body ? { body } : {}),
+  };
+}
+
+/**
+ * The feed in order: what the person asked, the run's start, then the person's and the agent's lines outside steps,
+ * the cards and the grey lines, by time. The start goes first whatever its time says: a step entered in the same
+ * moment (or a clock that put it a little earlier) must not stand above it.
+ */
 export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedView): FeedItem[] {
   const cards = stepCards(run);
-  const lines = systemLines(run, start);
+  const all = systemLines(run, start);
+  const startId = `sys:start:${run.runId}`;
+  const head = all.find((l) => l.id === startId);
+  const lines = all.filter((l) => l !== head);
   const byId = new Map(cards.map((c) => [c.entry.id, c]));
   const lineById = new Map(lines.map((l) => [l.id, l]));
   const merged = mergeRunCards(
@@ -158,7 +191,22 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     ],
     view.steps,
   );
-  return merged.map((entry): FeedItem => {
+  const ask = taskAskOf(run, start);
+  const asked = start?.task?.trim();
+  // The person's messages the run opened with (a session that kept the first message as a turn) go before the
+  // start, as what was asked; one that says what the ask already says is not shown twice.
+  const startAt = parseTs(head?.at);
+  const opening: FeedEntry[] = [];
+  let i = 0;
+  for (let e = merged[i]; e?.kind === "prompt" && parseTs(e.at) <= startAt; e = merged[++i]) {
+    if (!asked || e.text?.trim() !== asked) opening.push(e);
+  }
+  const top: FeedItem[] = [
+    ...(ask ? [{ kind: "ask", ask } as const] : []),
+    ...opening.map((entry) => ({ kind: "entry", entry }) as const),
+    ...(head ? [{ kind: "system", line: head } as const] : []),
+  ];
+  const rest = merged.slice(i).map((entry): FeedItem => {
     const card = byId.get(entry.id);
     if (card) return { kind: "card", card, log: cardLog(run, view, card.step) };
     const line = lineById.get(entry.id);
@@ -168,9 +216,35 @@ export function feedItems(run: RunView, start: RunStartInfo | null, view: FeedVi
     }
     return { kind: "entry", entry };
   });
+  return [...top, ...rest];
 }
 
 // Words and numbers.
+
+/** Tools of the engines whose names say nothing to a person, by their raw name. */
+const TOOL_WORDS: Record<string, string> = {
+  ToolSearch: "load tools",
+};
+
+/**
+ * A tool's name as a person reads it: a tool of an MCP server is `<server> · <tool words>` (`kodel · next step` for
+ * `mcp__kodel__pipeline_next_step`: kodel's `pipeline_` says nothing), an engine's own tool keeps its name with a capital
+ * (`Read`, `Bash`). The raw name stays for a tooltip and the technical details.
+ */
+export function toolLabel(raw: string): string {
+  const name = raw.trim();
+  if (!name) return "tool";
+  const known = TOOL_WORDS[name];
+  if (known) return known;
+  const mcp = /^mcp__(.+?)__(.+)$/i.exec(name);
+  if (mcp) {
+    const server = mcp[1] ?? "";
+    const tool = server === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : (mcp[2] ?? "");
+    const words = tool.replace(/[_-]+/g, " ").trim();
+    return words ? `${server} · ${words}` : server;
+  }
+  return name[0]?.toUpperCase() + name.slice(1);
+}
 
 /** `2m 40s`, `3s`, `1h 05m`. */
 export function spanText(ms: number | undefined): string {

@@ -3398,6 +3398,15 @@ body:has(.ws) {
 .tf-msg.you.queued {
   opacity: 0.6;
 }
+/* What the person asked, the first message of a run's feed: the title, then the body. */
+.tf-msg.tf-ask {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+.tf-ask .tf-key {
+  justify-self: start;
+}
 .tf-msg.live {
   color: var(--ws-muted);
 }

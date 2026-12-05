@@ -67,6 +67,7 @@ import {
   tail,
   timeOf,
   tokensText,
+  toolLabel,
 } from "./task-feed-model";
 import { workHash } from "./workspace-model";
 
@@ -320,8 +321,6 @@ function useDetail(runId: string, key: string): GateDetail | undefined {
 
 // The lines of the feed.
 
-const toolName = (t: string) => (t ? t[0]?.toUpperCase() + t.slice(1) : "tool");
-
 const lastLine = (text: string | undefined) =>
   (text ?? "")
     .trim()
@@ -341,7 +340,7 @@ function Typing() {
   );
 }
 
-function EntryLine(props: { entry: FeedEntry; view: FeedView }) {
+function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
   const { entry: e, view } = props;
   switch (e.kind) {
     case "prompt":
@@ -364,7 +363,12 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView }) {
           : "";
       return (
         <div class={`tf-tool${e.status === "error" ? " bad" : ""}`} data-entry={e.id}>
-          <span class="t">{toolName(e.tool_name)}</span>
+          <span class="t" title={e.tool_name}>
+            {toolLabel(e.tool_name)}
+          </span>
+          {props.tech && e.tool_name.toLowerCase() !== toolLabel(e.tool_name).toLowerCase() ? (
+            <span class="tf-tech">{e.tool_name}</span>
+          ) : null}
           <span class="o">{e.file_path ?? e.preview ?? ""}</span>
           {e.pending ? (
             <Typing />
@@ -532,7 +536,7 @@ function CardView(props: {
       <>
         {log.length === 0 ? <div class="tf-tool faint">Starting…</div> : null}
         {log.map((e) => (
-          <EntryLine key={e.id} entry={e} view={view} />
+          <EntryLine key={e.id} entry={e} view={view} tech={props.tech} />
         ))}
         {log.at(-1)?.streaming ? null : (
           <div class="tf-tool faint">
@@ -600,7 +604,7 @@ function CardView(props: {
             </div>
             <div class="tf-log">
               {log.map((e) => (
-                <EntryLine key={e.id} entry={e} view={view} />
+                <EntryLine key={e.id} entry={e} view={view} tech={props.tech} />
               ))}
             </div>
           </>
@@ -1452,8 +1456,17 @@ export function TaskFeedScreen(props: {
                 </div>
               );
             }
+            if (item.kind === "ask") {
+              return (
+                <div key="ask" class="tf-msg you tf-ask" id="tf-ask">
+                  {item.ask.key ? <span class="tf-key">{item.ask.key}</span> : null}
+                  <b>{item.ask.title}</b>
+                  {item.ask.body ? <Markdown text={item.ask.body} /> : null}
+                </div>
+              );
+            }
             if (item.kind === "entry") {
-              return <EntryLine key={item.entry.id} entry={item.entry} view={view} />;
+              return <EntryLine key={item.entry.id} entry={item.entry} view={view} tech={tech} />;
             }
             const { card } = item;
             const id = card.entry.id;

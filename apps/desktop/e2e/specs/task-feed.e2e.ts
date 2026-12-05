@@ -61,6 +61,10 @@ describe("the task screen", () => {
     await expect($("#tf-feed")).toHaveText(
       expect.stringContaining("run started · pipeline feature"),
     );
+    // The feed opens with what the person asked, then the start.
+    await expect($("#tf-ask")).toHaveText(expect.stringContaining("applyDiscount(cart, code)"));
+    await expect($("#tf-feed .tf-col > :first-child")).toHaveAttribute("id", "tf-ask");
+    await expect($("#tf-feed .tf-col > :nth-child(2)")).toHaveElementClass("tf-sys");
     // The run's panel is a window of the right column, not a column of the screen.
     await expect($("#ws-task-feed #tf-panel")).not.toBeExisting();
     await openRunWindow("r-feed");
@@ -77,6 +81,10 @@ describe("the task screen", () => {
       expect.stringContaining("docs/plans/discount-code.md"),
     );
     await expect(plan.$(".tf-art")).toHaveText("plan.md");
+    // A tool reads in words; its raw name stays in the tooltip.
+    const kodel = plan.$('.tf-log .t[title="mcp__kodel__pipeline_complete_step"]');
+    await expect(kodel).toHaveText("kodel · complete step");
+    await expect(plan.$(".tf-log")).toHaveText(expect.stringContaining("load tools"));
     await expect(plan.$("a*=raw agent session")).toHaveAttribute("href", "#/run/r-feed");
     await expect(plan.$("a*=step details")).toHaveAttribute("href", "#/run/r-feed/step/0");
     await plan.$(".tf-ch").click();

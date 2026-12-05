@@ -524,6 +524,13 @@ describe("the step cards of the feed", () => {
     expect(runStartCard({ ...d, started_at: null }, { sessionId: "s1" })).toBeNull();
   });
 
+  test("run_feed_the_start_block_carries_what_the_person_asked", () => {
+    const d = detail([]);
+    const task = "Say hello\n\nPrint hello world.";
+    expect(must(runStartCard(d, { sessionId: null, task: `  ${task}\n` })).info.task).toBe(task);
+    expect(must(runStartCard(d, { sessionId: null, task: "  " })).info.task).toBeUndefined();
+  });
+
   test("run_feed_the_start_block_goes_in_by_time_and_is_not_merged_with_step_events", () => {
     const d = detail([
       node("analyze", {

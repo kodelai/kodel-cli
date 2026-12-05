@@ -124,6 +124,8 @@ export interface RunContext {
   taskRef?: string;
   taskKey?: string;
   projectKey?: string;
+  /** What the person asked the run to do (the run's task text: a task's title, a blank line and its body). */
+  task?: string;
 }
 
 /** The status of an attempt on the rail: for a gate the outcome matters more than the status. */
@@ -562,6 +564,8 @@ export interface RunStartInfo {
   startedBy: string | null;
   startedAt: string;
   taskKey?: string;
+  /** What the person asked: the run's task text, the first message of its feed. */
+  task?: string;
   stepCount: number;
   status: RunStatus;
 }
@@ -595,6 +599,7 @@ export function runStartCard(detail: RunDetail, ctx: RunContext): RunStartCard |
   };
   if (typeof description === "string" && description.trim()) info.description = description.trim();
   if (ctx.taskKey) info.taskKey = ctx.taskKey;
+  if (ctx.task?.trim()) info.task = ctx.task.trim();
   return {
     entry: cardEntry(`runstart:${detail.id}`, detail.started_at, detail.pipeline_slug),
     runId: detail.id,
