@@ -27,7 +27,7 @@ import {
   tail,
   timeOf,
 } from "@kodel-ai/ui/task-feed-model";
-import { hashOf, targetOf, workHash } from "@kodel-ai/ui/workspace-model";
+import { hashOf, runWindowHash, targetOf, windowOf, workHash } from "@kodel-ai/ui/workspace-model";
 import { decideFakeGate, fakeRunFeed } from "./fake-feed.ts";
 import { type FakeNode, setFakeNode, startFakeNode } from "./fake-node.ts";
 
@@ -201,16 +201,18 @@ describe("the stream and the address", () => {
     expect(frameOf("delta", JSON.stringify({ messageId: "m" }))).toBeNull();
   });
 
-  test("run_feed_the_task_screen_has_an_address_of_its_own_and_one_for_the_panel_alone", () => {
+  test("run_feed_the_task_screen_has_an_address_and_the_run_window_one_that_keeps_the_place", () => {
     expect(workHash("my app", "r/1")).toBe("#/work/my%20app/r%2F1");
     expect(targetOf("#/work/my%20app/r%2F1")).toEqual({
-      route: { kind: "work", project: "my app", run: "r/1", only: false },
+      route: { kind: "work", project: "my app", run: "r/1" },
     });
-    expect(targetOf("#/work/etude/r-feed/run")).toEqual({
-      route: { kind: "work", project: "etude", run: "r-feed", only: true },
-    });
-    const only = { kind: "work", project: "etude", run: "r-feed", only: true } as const;
-    expect(targetOf(hashOf(only))).toEqual({ route: only });
+    const work = { kind: "work", project: "etude", run: "r-feed" } as const;
+    expect(targetOf(hashOf(work))).toEqual({ route: work });
+    // The status of a board card opens the run's window beside the board: no place of its own.
+    expect(runWindowHash("etude", "r-feed")).toBe("#/work/etude/r-feed/run");
+    const target = targetOf(runWindowHash("my app", "r/1"));
+    expect(target).toEqual({ run: "r/1", project: "my app" });
+    expect(windowOf(target)).toEqual({ kind: "run", id: "r/1", project: "my app" });
     // A malformed one is the home, as every other address that leads nowhere.
     expect(targetOf("#/work/%zz/r")).toEqual({ route: { kind: "home" } });
   });

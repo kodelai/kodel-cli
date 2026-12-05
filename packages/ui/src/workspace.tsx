@@ -1,7 +1,8 @@
 /** @jsxImportSource preact */
 /**
  * The workspace of a wide screen: the projects, the places and the sessions on the left, the place itself in the
- * centre, and the windows the person opened (tasks for now) on the right. A narrow screen keeps the tabs of `App`.
+ * centre, and the windows the person opened (tasks, the panels of runs) on the right. A narrow screen keeps the tabs of
+ * `App`.
  */
 
 import type { Me } from "@kodel-ai/node-client";
@@ -17,7 +18,7 @@ import { isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
-import { TaskFeedScreen } from "./task-feed";
+import { RunPanel, type RunWindowToggle, runWindowTitle, TaskFeedScreen } from "./task-feed";
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
@@ -25,17 +26,23 @@ import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
+  flipWindow,
   hashOf,
   leftColumnOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
+  roomForWindow,
   settingsHash,
   targetOf,
   toggleWindow,
   type Win,
+  type WinRef,
   type WsRoute,
+  windowOf,
+  windowState,
   workerHash,
+  workHash,
 } from "./workspace-model";
 
 /** The widths of the side columns, as a person drags them; kept on this device. */
@@ -436,7 +443,13 @@ function Left(props: {
   );
 }
 
-function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: ProjectFilter }) {
+function Center(props: {
+  data: NodeData & { me: Me };
+  route: WsRoute;
+  filter: ProjectFilter;
+  /** The run's window of the task screen in the centre, and its toggle. */
+  runWindow: RunWindowToggle;
+}) {
   const { data, route } = props;
   const { me, runs, project, choose } = data;
   const platform = usePlatform();
@@ -491,8 +504,8 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
           key={`${route.project}:${route.run}`}
           project={route.project}
           runId={route.run}
-          only={route.only}
           data={data}
+          runWindow={props.runWindow}
         />
       );
     case "manager":
@@ -547,56 +560,78 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
 }
 
 function Windows(props: {
-  data: NodeData;
+  data: NodeData & { me: Me };
+  route: WsRoute;
   wins: Win[];
   onClose: (w: Win) => void;
   onToggle: (w: Win) => void;
+  onOpenRun: (project: string, run: string) => void;
 }) {
+  const { data, route } = props;
   return (
     <aside class="ws-right" id="ws-windows" aria-label="Windows">
-      {props.wins.map((w) => (
-        <section
-          key={`${w.kind}:${w.project ?? ""}:${w.id}`}
-          class={`ws-win${w.folded ? " folded" : ""}`}
-          data-window={`${w.kind}:${w.id}`}
-          data-project={w.project}
-        >
-          <div class="ws-wbar">
-            <button
-              type="button"
-              class="ws-wtog"
-              aria-expanded={!w.folded}
-              aria-label={w.folded ? "Unfold" : "Fold"}
-              onClick={() => props.onToggle(w)}
-            >
-              {w.folded ? "▸" : "▾"}
-            </button>
-            <span class="ws-wk">Task</span>
-            <span class="ws-wt">{w.id}</span>
-            <button type="button" class="ws-wx" aria-label="Close" onClick={() => props.onClose(w)}>
-              ×
-            </button>
-          </div>
-          {w.folded ? null : (
-            <div class="ws-wbody">
-              <TaskPanel
-                taskKey={w.id}
-                project={w.project}
-                sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
-                workers={props.data.workers.get(w.project ?? props.data.project ?? "")}
-                onOpened={(worker) => {
-                  const project = w.project ?? props.data.project;
-                  if (project === undefined) return;
-                  props.data.refreshWorkers(project);
-                  location.hash = workerHash(project, worker.wid);
-                }}
-                now={props.data.now}
-                notify={props.data.notify}
-              />
+      {props.wins.map((w) => {
+        const project = w.project ?? data.project ?? "";
+        const run =
+          w.kind === "run"
+            ? data.runs.get(project)?.sessions.find((s) => s.id === w.id)
+            : undefined;
+        return (
+          <section
+            key={`${w.kind}:${w.project ?? ""}:${w.id}`}
+            class={`ws-win${w.folded ? " folded" : ""}`}
+            data-window={`${w.kind}:${w.id}`}
+            data-project={w.project}
+          >
+            <div class="ws-wbar">
+              <button
+                type="button"
+                class="ws-wtog"
+                aria-expanded={!w.folded}
+                aria-label={w.folded ? "Unfold" : "Fold"}
+                onClick={() => props.onToggle(w)}
+              >
+                {w.folded ? "▸" : "▾"}
+              </button>
+              <span class="ws-wk">{w.kind === "run" ? "Run" : "Task"}</span>
+              <span class="ws-wt" title={w.kind === "run" ? runWindowTitle(run, w.id) : w.id}>
+                {w.kind === "run" ? runWindowTitle(run, w.id) : w.id}
+              </span>
+              <button
+                type="button"
+                class="ws-wx"
+                aria-label="Close"
+                onClick={() => props.onClose(w)}
+              >
+                ×
+              </button>
             </div>
-          )}
-        </section>
-      ))}
+            {w.folded ? null : w.kind === "run" ? (
+              <div class="ws-wbody">
+                <RunPanel
+                  project={project}
+                  runId={w.id}
+                  feedOpen={
+                    route.kind === "work" && route.project === project && route.run === w.id
+                  }
+                  data={data}
+                />
+              </div>
+            ) : (
+              <div class="ws-wbody">
+                <TaskPanel
+                  taskKey={w.id}
+                  project={w.project}
+                  sessions={data.runs.get(project)?.sessions}
+                  onOpenRun={(run) => props.onOpenRun(project, run)}
+                  now={data.now}
+                  notify={data.notify}
+                />
+              </div>
+            )}
+          </section>
+        );
+      })}
     </aside>
   );
 }
@@ -614,40 +649,69 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
     props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
       ? { kind: "onboarding" }
       : chosen;
-  const [wins, setWins] = useState<Win[]>(
-    "task" in start
-      ? openWindow([], {
-          kind: "task",
-          id: start.task,
-          ...(start.project === undefined ? {} : { project: start.project }),
-        })
-      : [],
-  );
+  const [wins, setWins] = useState<Win[]>(() => {
+    const first = windowOf(start);
+    return first === undefined ? [] : openWindow([], first);
+  });
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const [widths, setWidth] = usePanelWidths();
   const routeRef = useRef(route);
   routeRef.current = route;
+  const winsRef = useRef(wins);
+  winsRef.current = wins;
+  const widthsRef = useRef(widths);
+  widthsRef.current = widths;
+
+  // A run's window acts on the open project: opening one opens its project, as its feed does.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const openRunProject = (win: WinRef | undefined) => {
+    const now = dataRef.current;
+    if (win?.kind === "run" && win.project !== undefined && win.project !== now.project) {
+      now.choose(win.project);
+    }
+  };
+  useEffect(() => openRunProject(windowOf(start)), []);
 
   useEffect(() => {
     const onHash = () => {
       const target = targetOf(location.hash);
-      if ("route" in target) {
-        setRoute(target.route);
+      const win = windowOf(target);
+      if (win === undefined) {
+        if ("route" in target) setRoute(target.route);
         return;
       }
-      // A task opens beside the place, which stays: the address goes back to it.
-      setWins((old) =>
-        openWindow(old, {
-          kind: "task",
-          id: target.task,
-          ...(target.project === undefined ? {} : { project: target.project }),
-        }),
-      );
+      // A task or a run's panel opens beside the place, which stays: the address goes back to it.
+      setWins((old) => openWindow(old, win));
+      openRunProject(win);
       history.replaceState(null, "", hashOf(routeRef.current));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  // The task screen opens its run's window beside it, where the centre keeps room for the feed.
+  const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
+  useEffect(() => {
+    if (route.kind !== "work") return;
+    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    if (windowState(winsRef.current, win) === "open") return;
+    if (!roomForWindow(winsRef.current, window.innerWidth, widthsRef.current)) return;
+    setWins((old) => openWindow(old, win));
+  }, [workKey]);
+  const runWindow: RunWindowToggle = (() => {
+    if (route.kind !== "work") return { state: "closed", flip: () => undefined };
+    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    return {
+      state: windowState(wins, win),
+      flip: () => setWins((old) => flipWindow(old, win)),
+    };
+  })();
+  // A task's window opens the feed of one of its runs, with the run's window.
+  const openRun = (project: string, run: string) => {
+    setWins((old) => openWindow(old, { kind: "run", id: run, project }));
+    location.hash = workHash(project, run);
+  };
 
   const setFilter = (f: ProjectFilter) => {
     setFilterState(f);
@@ -671,12 +735,14 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
         <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
       ) : null}
       <main class="ws-center" aria-label="Place">
-        <Center data={data} route={route} filter={filter} />
+        <Center data={data} route={route} filter={filter} runWindow={runWindow} />
       </main>
       {wins.length > 0 ? (
         <Windows
           data={data}
+          route={route}
           wins={wins}
+          onOpenRun={openRun}
           onClose={(w) => setWins((old) => closeWindow(old, w))}
           onToggle={(w) => setWins((old) => toggleWindow(old, w))}
         />

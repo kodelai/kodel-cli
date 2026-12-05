@@ -28,7 +28,13 @@ import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
-import { type ProjectFilter, taskHash, workerHash, workHash } from "./workspace-model";
+import {
+  type ProjectFilter,
+  runWindowHash,
+  taskHash,
+  workerHash,
+  workHash,
+} from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -119,7 +125,7 @@ function CardView(props: {
         />
       </span>
     ) : null;
-  // A run opens on its task screen: its feed in the centre, or, from its status, its panel alone.
+  // A run opens on its task screen, its feed in the centre; its status opens its panel beside the board.
   const open =
     card.kind === "run" ? (
       <a
@@ -167,9 +173,9 @@ function CardView(props: {
         <div class="ws-cfoot">
           <a
             class={`ws-pill ws-cstat p-${card.column}`}
-            href={workHash(card.project, card.run.id, true)}
+            href={runWindowHash(card.project, card.run.id)}
             data-status-of={card.run.id}
-            title="The run's panel: its steps, changes and time"
+            title="The run's window beside the board: its steps, changes and time"
           >
             {cardNote(card)}
           </a>

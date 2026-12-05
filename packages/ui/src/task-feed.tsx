@@ -2,8 +2,9 @@
 /**
  * The screen a person opens to follow the agent doing a task: one feed of the run, where every attempt of every step is
  * a card (the one that runs open, like a chat), the gate that waits or the agent that stopped pinned above the
- * composer, and the run's panel on the right (the rail of attempts, the changes, what the steps left, the time and the
- * actions). The model is `@kodel-ai/run-feed`, glued to the screen by `task-feed-model.ts`.
+ * composer; and the run's panel (the rail of attempts, the changes, what the steps left, the time and the actions), a
+ * window of the workspace's right column. The model is `@kodel-ai/run-feed`, glued to the screen by
+ * `task-feed-model.ts`.
  */
 import {
   type AgentView,
@@ -18,7 +19,9 @@ import {
   createFeedBatcher,
   createFeedViewCache,
   EMPTY_FEED,
+  type FeedAction,
   type FeedEntry,
+  type FeedState,
   type FeedTurn,
   type FeedView,
   feedActionOf,
@@ -36,8 +39,9 @@ import {
   stepLabel,
 } from "@kodel-ai/run-feed";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
@@ -75,34 +79,74 @@ const POLL_MS = 5_000;
 /** How often the run's agent is looked at again while the run goes on: an agent that exits says nothing. */
 const AGENT_POLL_MS = 15_000;
 
-/** The run, its feed and its stream: the answer first, then every frame, gathered by the batcher. */
-function useRunFeed(runId: string, project: string) {
-  const api = useClient();
-  const [feed, dispatch] = useReducer(feedReducer, EMPTY_FEED);
-  const [run, setRun] = useState<RunView | undefined>();
-  const [start, setStart] = useState<RunStartInfo | null>(null);
-  const [turns, setTurns] = useState<FeedTurn[]>([]);
-  const [load, setLoad] = useState<Load>({ status: "loading" });
-  const [round, setRound] = useState(0);
-  const viewOf = useMemo(() => createFeedViewCache(), [runId, project]);
+/** What a run's feed holds: the answer first, then every frame, gathered by the batcher. */
+interface FeedShared {
+  feed: FeedState;
+  run: RunView | undefined;
+  start: RunStartInfo | null;
+  turns: FeedTurn[];
+  load: Load;
+}
 
-  useEffect(() => {
-    let live = true;
+/**
+ * One run's feed and stream, shared by every screen that shows it (the feed in the centre and the run's window on the
+ * right read one stream, not two). It lives while one of them does.
+ */
+interface FeedHub {
+  state: FeedShared;
+  subs: Set<() => void>;
+  stopped: boolean;
+  reload: () => void;
+  stop: () => void;
+}
+
+type Client = ReturnType<typeof useClient>;
+
+const hubs = new WeakMap<Client, Map<string, FeedHub>>();
+
+function openHub(api: Client, runId: string, project: string): FeedHub {
+  let state: FeedShared = {
+    feed: EMPTY_FEED,
+    run: undefined,
+    start: null,
+    turns: [],
+    load: { status: "loading" },
+  };
+  const subs = new Set<() => void>();
+  const set = (patch: (s: FeedShared) => Partial<FeedShared>) => {
+    state = { ...state, ...patch(state) };
+    hub.state = state;
+    for (const s of subs) s();
+  };
+  const dispatch = (a: FeedAction) => set((s) => ({ feed: feedReducer(s.feed, a) }));
+  let round = 0;
+  let close = (): void => undefined;
+  const begin = () => {
+    const mine = ++round;
     let stream: EventStream | undefined;
     let poll: ReturnType<typeof setTimeout> | undefined;
+    const live = () => mine === round;
     const batcher = createFeedBatcher(dispatch);
+    close = () => {
+      round += 1;
+      stream?.close();
+      if (poll) clearTimeout(poll);
+      batcher.dispose();
+    };
     api
       .runFeed(runId, project)
       .then((answer) => {
-        if (!live) return;
-        for (const a of feedActionsOfAnswer(answer)) dispatch(a);
-        setRun(answer.run);
-        setStart(answer.start);
-        setTurns((old) => (sameTurns(old, answer.turns) ? old : answer.turns));
-        setLoad({ status: "ready" });
+        if (!live()) return;
+        set((s) => ({
+          feed: feedActionsOfAnswer(answer).reduce(feedReducer, s.feed),
+          run: answer.run,
+          start: answer.start,
+          turns: sameTurns(s.turns, answer.turns) ? s.turns : answer.turns,
+          load: { status: "ready" },
+        }));
         if (!isRunLive(answer.run.status)) return;
         if (!api.canStream) {
-          poll = setTimeout(() => live && setRound((r) => r + 1), POLL_MS);
+          poll = setTimeout(() => live() && hub.reload(), POLL_MS);
           return;
         }
         const handlers = Object.fromEntries(
@@ -110,22 +154,23 @@ function useRunFeed(runId: string, project: string) {
             name,
             (data: string) => {
               const frame = frameOf(name, data);
-              if (!frame || !live) return;
+              if (!frame || !live()) return;
               switch (frame.event) {
                 case "run":
-                  setRun(frame.data);
+                  set(() => ({ run: frame.data }));
                   return;
                 case "turns":
-                  setTurns((old) => (sameTurns(old, frame.data.turns) ? old : frame.data.turns));
+                  set((s) => ({
+                    turns: sameTurns(s.turns, frame.data.turns) ? s.turns : frame.data.turns,
+                  }));
                   return;
                 case "reset":
                   // The cursor is not known any more: the answer is read again.
-                  stream?.close();
-                  setRound((r) => r + 1);
+                  hub.reload();
                   return;
                 case "end":
                   batcher.flush();
-                  setRun((r) => (r ? { ...r, status: frame.data.status } : r));
+                  set((s) => ({ run: s.run ? { ...s.run, status: frame.data.status } : s.run }));
                   stream?.close();
                   return;
                 default: {
@@ -139,25 +184,107 @@ function useRunFeed(runId: string, project: string) {
         stream = api.runFeedEvents(runId, answer.cursor, { events: handlers }, project);
       })
       .catch((e: unknown) => {
-        if (live) setLoad({ status: "error", message: (e as Error).message });
+        if (live()) set(() => ({ load: { status: "error", message: (e as Error).message } }));
       });
-    return () => {
-      live = false;
-      stream?.close();
-      if (poll) clearTimeout(poll);
-      batcher.dispose();
-    };
-  }, [runId, project, round]);
-
-  const view = useMemo(() => viewOf(feed, turns), [feed, turns, viewOf]);
-  return { load, run, start, view, reload: () => setRound((r) => r + 1) };
+  };
+  const hub: FeedHub = {
+    state,
+    subs,
+    stopped: false,
+    reload: () => {
+      close();
+      begin();
+    },
+    stop: () => close(),
+  };
+  begin();
+  return hub;
 }
 
+/** The run, its feed and its stream, shared with every other screen of the same run. */
+function useRunFeed(runId: string, project: string) {
+  const api = useClient();
+  const key = `${project}\u0000${runId}`;
+  const [, setTick] = useState(0);
+  const hub = useMemo(() => {
+    let byKey = hubs.get(api);
+    if (!byKey) {
+      byKey = new Map();
+      hubs.set(api, byKey);
+    }
+    let got = byKey.get(key);
+    if (!got) {
+      got = openHub(api, runId, project);
+      byKey.set(key, got);
+    }
+    return got;
+  }, [api, key]);
+  useEffect(() => {
+    const changed = () => setTick((t) => t + 1);
+    const byKey = hubs.get(api);
+    if (hub.stopped) {
+      // The last screen of the run went in the same render this one came in: the stream starts again.
+      hub.stopped = false;
+      if (byKey && !byKey.has(key)) byKey.set(key, hub);
+      hub.reload();
+    }
+    hub.subs.add(changed);
+    changed();
+    return () => {
+      hub.subs.delete(changed);
+      if (hub.subs.size > 0) return;
+      hub.stop();
+      hub.stopped = true;
+      if (hubs.get(api)?.get(key) === hub) hubs.get(api)?.delete(key);
+    };
+  }, [hub]);
+  const viewOf = useMemo(() => createFeedViewCache(), [hub]);
+  const { feed, turns, run, start, load } = hub.state;
+  const view = useMemo(() => viewOf(feed, turns), [feed, turns, viewOf]);
+  return { load, run, start, view, reload: hub.reload };
+}
+
+/** Whether the technical details show, on every screen of a run at once. */
+let techOn = false;
+const techSubs = new Set<(on: boolean) => void>();
+
+function useTech(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(techOn);
+  useEffect(() => {
+    techSubs.add(setOn);
+    setOn(techOn);
+    return () => {
+      techSubs.delete(setOn);
+    };
+  }, []);
+  return [
+    on,
+    (next) => {
+      techOn = next;
+      for (const s of techSubs) s(next);
+    },
+  ];
+}
+
+/** A rail click of a run's window asks the feed of that run to show an attempt: `detail` names the run and the card. */
+export const RUN_STEP_EVENT = "kodel:run-step";
+export interface RunStepDetail {
+  runId: string;
+  key: string;
+}
+
+/** A card to open once the feed of its run is shown (a rail click while the centre showed something else). */
+let goAfterOpen: RunStepDetail | undefined;
+
 /** The run's agent of `worker: sdk`, looked at again while the run goes on; none when it has none. */
-function useAgent(runId: string, key: string, live: boolean): AgentView | undefined {
+function useAgent(runId: string, key: string, live: boolean, here: boolean): AgentView | undefined {
   const api = useClient();
   const [agent, setAgent] = useState<AgentView | undefined>();
   useEffect(() => {
+    if (!here) {
+      setAgent(undefined);
+      return;
+    }
     let on = true;
     const look = () =>
       api
@@ -170,7 +297,7 @@ function useAgent(runId: string, key: string, live: boolean): AgentView | undefi
       on = false;
       if (t) clearInterval(t);
     };
-  }, [runId, key, live]);
+  }, [runId, key, live, here]);
   return agent;
 }
 
@@ -663,6 +790,8 @@ function AgentPin(props: {
   agent: AgentView;
   canCancel: boolean;
   onCancel: () => void;
+  /** The cancel of the run, once pressed. */
+  children?: ComponentChildren;
 }) {
   const { step, agent } = props;
   return (
@@ -699,6 +828,7 @@ function AgentPin(props: {
           Restart agent
         </button>
       </div>
+      {props.children}
     </div>
   );
 }
@@ -906,50 +1036,249 @@ function runWord(run: RunView, gate: PendingGate | null, stopped: RunStep | null
   }
 }
 
-// The screen.
+// What the feed and the run's window both read.
 
-export function TaskFeedScreen(props: {
+function useRunState(project: string, runId: string, data: NodeData & { me: Me }) {
+  const feed = useRunFeed(runId, project);
+  const { run } = feed;
+  const live = isRunLive(run?.status);
+  const stepsKey = run
+    ? `${run.status}:${run.steps.map((s) => `${s.slug}${s.attempt}${s.status}`).join(",")}`
+    : "";
+  // The calls about the run's agent go to the open project: a run of another one has none here.
+  const here = project === data.project;
+  const agent = useAgent(runId, stepsKey, live, here);
+  const session: Session | undefined = data.runs.get(project)?.sessions.find((s) => s.id === runId);
+  const gate = run ? pendingGate(run) : null;
+  const stopped = run ? stoppedAgentStep(run, agent) : null;
+  return { ...feed, live, stepsKey, here, agent, session, gate, stopped };
+}
+
+// The run's window.
+
+/**
+ * The run's panel, a window of the workspace's right column: the rail of its attempts, the changes, what the steps
+ * left, the time and tokens, and the actions. A rail click shows the attempt in the run's feed, which opens first
+ * when the centre shows something else.
+ */
+export function RunPanel(props: {
   project: string;
   runId: string;
-  /** The run's panel alone, without the feed. */
-  only: boolean;
+  /** Whether the centre shows this run's feed now. */
+  feedOpen: boolean;
   data: NodeData & { me: Me };
 }) {
   const api = useClient();
   const { project, runId, data } = props;
   const { me, now } = data;
-  const { load, run, start, view, reload } = useRunFeed(runId, project);
-  const live = isRunLive(run?.status);
-  const stepsKey = run
-    ? `${run.status}:${run.steps.map((s) => `${s.slug}${s.attempt}${s.status}`).join(",")}`
-    : "";
-  const agent = useAgent(runId, stepsKey, live);
+  const { load, run, view, reload, live, here, agent, session, gate, stopped } = useRunState(
+    project,
+    runId,
+    data,
+  );
+  const [tech] = useTech();
+  const [canceling, setCanceling] = useState<Canceling | undefined>();
+  const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
+  const files = useMemo(() => changesOf(view), [view]);
+  const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
+  const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
+
+  if (!run || !time) {
+    return (
+      <div class="tf-panel" id="tf-panel" data-run={runId}>
+        <p class="ws-faint tf-small tf-pad">
+          {load.status === "error" ? load.message : "Loading…"}
+        </p>
+      </div>
+    );
+  }
+
+  const go = (step: RunStep) => {
+    const detail: RunStepDetail = { runId, key: cardIdOf(run.runId, step) };
+    if (props.feedOpen) {
+      window.dispatchEvent(new CustomEvent<RunStepDetail>(RUN_STEP_EVENT, { detail }));
+      return;
+    }
+    goAfterOpen = detail;
+    location.hash = workHash(project, runId);
+  };
+  const state = runWord(run, gate, stopped);
+  const notHere = here ? undefined : `Open the project ${project} to act on this run`;
+  const holdable = here && me.canStopRun === true && session?.stopAfterStep === undefined && live;
+  const cancelable = here && me.canCancel && live;
+
+  return (
+    <div class="tf-panel" id="tf-panel" data-run={runId} data-state={state.word}>
+      <div class="tf-phead">
+        <span class={`tf-dot ${state.dot}`} />
+        <span class="tf-pstate" id="tf-run-state">
+          {state.word}
+        </span>
+        <span class="ws-sp" />
+        <span class="ws-faint">{spanText(time.totalMs)}</span>
+      </div>
+      <section class="tf-sec">
+        <h3>Steps</h3>
+        <Rail items={rail} onGo={go} />
+      </section>
+      <section class="tf-sec">
+        <h3>Changes</h3>
+        <Files files={files} />
+      </section>
+      {arts.length > 0 ? (
+        <section class="tf-sec">
+          <h3>Artifacts</h3>
+          <Chips names={arts} />
+        </section>
+      ) : null}
+      <section class="tf-sec">
+        <h3>Time and tokens</h3>
+        {time.totalMs > 0 ? (
+          <>
+            <div class="tf-bar" role="img" aria-label="Where the time went">
+              {time.parts.map((p, i) => (
+                <i
+                  key={p.key}
+                  title={`${p.label}: ${spanText(p.ms)}`}
+                  style={{
+                    width: `${(p.ms / time.totalMs) * 100}%`,
+                    background: p.wait ? "var(--ws-wait)" : PALETTE[i % PALETTE.length],
+                  }}
+                />
+              ))}
+            </div>
+            <div class="tf-legend">
+              {time.parts.map((p, i) => (
+                <span
+                  key={p.key}
+                  style={{ "--c": p.wait ? "var(--ws-wait)" : PALETTE[i % PALETTE.length] }}
+                >
+                  {p.label} {spanText(p.ms)}
+                </span>
+              ))}
+            </div>
+          </>
+        ) : null}
+        <div class="tf-kv">
+          <span>Tokens</span>
+          <span>
+            {[tokensText(time.tokens) || "—", costText(time.costUsd || undefined)]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          {agent ? (
+            <>
+              <span>Agent</span>
+              <span>{[agent.engine, agent.state].filter(Boolean).join(" · ")}</span>
+            </>
+          ) : null}
+          {run.startedAt ? (
+            <>
+              <span>Started</span>
+              <span>{clockOf(run.startedAt)}</span>
+            </>
+          ) : null}
+          {tech ? (
+            <>
+              <span>Run</span>
+              <span class="tf-mono">{run.runId}</span>
+              {agent ? (
+                <>
+                  <span>Agent session</span>
+                  <span class="tf-mono">
+                    {agent.name} · {agent.id}
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      </section>
+      <section class="tf-sec" id="tf-actions">
+        <h3>Actions</h3>
+        <div class="tf-racts" title={notHere}>
+          <StopAfterStep
+            runId={runId}
+            allowed={holdable}
+            marked={session?.stopAfterStep !== undefined}
+            notify={data.notify}
+          />
+          <button
+            type="button"
+            class="ws-btn danger"
+            id="tf-cancel-run"
+            disabled={!cancelable || canceling !== undefined}
+            onClick={() => setCanceling({ step: "reason", reason: "" })}
+          >
+            Cancel run
+          </button>
+          {props.feedOpen ? null : (
+            <a class="ws-btn" id="tf-open-feed" href={workHash(project, runId)}>
+              Open the feed
+            </a>
+          )}
+        </div>
+        {canceling ? (
+          <CancelFlow
+            runId={runId}
+            state={canceling}
+            set={setCanceling}
+            notify={data.notify}
+            onDone={() => {
+              if (!api.canStream) reload();
+            }}
+          />
+        ) : null}
+      </section>
+    </div>
+  );
+}
+
+/** The words on the bar of a run's window, after "Run": the run's title, or its pipeline. */
+export function runWindowTitle(session: Session | undefined, id: string): string {
+  return session?.title ?? session?.pipeline ?? id;
+}
+
+// The screen.
+
+/** The run's window as the task screen's Run button sees it, and the button's press. */
+export interface RunWindowToggle {
+  state: "closed" | "folded" | "open";
+  flip: () => void;
+}
+
+/**
+ * The task screen: the run's feed in the centre, one column of cards, the gate or the stopped agent pinned above the
+ * composer. The run's panel is a window of the right column (`RunPanel`), which the header's Run button opens.
+ */
+export function TaskFeedScreen(props: {
+  project: string;
+  runId: string;
+  data: NodeData & { me: Me };
+  runWindow: RunWindowToggle;
+}) {
+  const api = useClient();
+  const { project, runId, data } = props;
+  const { me, now } = data;
+  const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
+    useRunState(project, runId, data);
   const detail = useDetail(runId, stepsKey);
-  const session: Session | undefined = data.runs.get(project)?.sessions.find((s) => s.id === runId);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const [tech, setTech] = useState(false);
+  const [tech, setTech] = useTech();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [canceling, setCanceling] = useState<Canceling | undefined>();
   const feedBox = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const cards = useRef(new Map<string, HTMLElement>());
-  const panel = useRef<HTMLElement>(null);
-  /** A card to scroll to once the feed is shown (a rail click in the panel alone). */
-  const goAfter = useRef<string | undefined>();
   useAutoGrow(field, text);
 
   const items = useMemo<FeedItem[]>(
     () => (run ? feedItems(run, start, view) : []),
     [run, start, view],
   );
-  const gate = run ? pendingGate(run) : null;
-  const stopped = run ? stoppedAgentStep(run, agent) : null;
-  const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
   const files = useMemo(() => changesOf(view), [view]);
-  const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
-  const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
 
   // The feed follows what comes, unless the person scrolled up to read.
   const pinned = useRef(true);
@@ -963,28 +1292,33 @@ export function TaskFeedScreen(props: {
   const scrollTo = (id: string) => {
     const el = cards.current.get(id);
     if (!el) return;
+    pinned.current = false;
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     el.classList.remove("tf-flash");
     void el.offsetWidth;
     el.classList.add("tf-flash");
   };
-  const go = (step: RunStep) => {
-    if (!run) return;
-    const id = cardIdOf(run.runId, step);
-    setToggled((old) => new Map(old).set(id, true));
-    if (props.only) {
-      goAfter.current = id;
-      location.hash = workHash(project, runId);
-      return;
-    }
-    requestAnimationFrame(() => scrollTo(id));
+  const show = (key: string) => {
+    setToggled((old) => new Map(old).set(key, true));
+    requestAnimationFrame(() => requestAnimationFrame(() => scrollTo(key)));
   };
+  // The rail of the run's window shows an attempt here.
   useEffect(() => {
-    const id = goAfter.current;
-    if (props.only || id === undefined) return;
-    goAfter.current = undefined;
-    requestAnimationFrame(() => scrollTo(id));
-  }, [props.only]);
+    const onStep = (e: Event) => {
+      const d = (e as CustomEvent<RunStepDetail>).detail;
+      if (d?.runId === runId) show(d.key);
+    };
+    window.addEventListener(RUN_STEP_EVENT, onStep);
+    return () => window.removeEventListener(RUN_STEP_EVENT, onStep);
+  }, [runId]);
+  // A rail click that opened this feed shows its attempt once the cards are there.
+  const loaded = run !== undefined;
+  useEffect(() => {
+    if (!loaded || goAfterOpen?.runId !== runId) return;
+    const { key } = goAfterOpen;
+    goAfterOpen = undefined;
+    show(key);
+  }, [loaded, runId]);
 
   const ref: DecisionRef | undefined = gate
     ? (session?.decisions?.find((d) => d.kind === "gate" && d.node === gate.slug) ?? {
@@ -999,7 +1333,7 @@ export function TaskFeedScreen(props: {
   const why = [
     files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"} changed` : "",
     lastCheck ? `tests ${lastCheck.passed} of ${lastCheck.passed + lastCheck.failed}` : "",
-    files.length > 0 ? "the changes are on the right" : "",
+    files.length > 0 ? "the changes are in the run's window" : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1021,326 +1355,163 @@ export function TaskFeedScreen(props: {
       setSending(false);
     }
   };
-  const startCancel = () => {
-    setCanceling({ step: "reason", reason: "" });
-    requestAnimationFrame(() =>
-      panel.current?.querySelector("#tf-actions")?.scrollIntoView({ block: "nearest" }),
-    );
-  };
 
+  const title = session?.title ?? run?.pipelineName ?? runId;
+  const taskKey = run?.taskKey ?? session?.taskKey;
+  const sub = [run?.pipelineName ?? session?.pipeline, agent?.engine].filter(Boolean).join(" · ");
   const head = (
     <header class="ws-head tf-head" data-tauri-drag-region>
-      <h1>{session?.title ?? run?.pipelineName ?? runId}</h1>
-      {(run?.taskKey ?? session?.taskKey) ? (
-        <span class="tf-key">{run?.taskKey ?? session?.taskKey}</span>
-      ) : null}
+      <h1 class="tf-title" title={title}>
+        {title}
+      </h1>
+      {taskKey ? <span class="tf-key">{taskKey}</span> : null}
       <span class="ws-sp" />
-      <span class="ws-faint tf-small">
-        {[run?.pipelineName ?? session?.pipeline, agent?.engine].filter(Boolean).join(" · ")}
-      </span>
+      {sub ? (
+        <span class="ws-faint tf-small tf-sub" title={sub}>
+          {sub}
+        </span>
+      ) : null}
       <button
         type="button"
-        class="ws-chip"
-        id="tf-only"
-        aria-pressed={props.only}
-        title={props.only ? "Show the agent's feed" : "Show the run's panel alone"}
-        onClick={() => {
-          location.hash = workHash(project, runId, !props.only);
-        }}
+        class="ws-chip tf-hbtn"
+        id="tf-tech"
+        aria-pressed={tech}
+        aria-label="Technical details"
+        title={tech ? "Hide the technical details" : "Show the technical details"}
+        onClick={() => setTech(!tech)}
       >
-        Run panel only
+        <Icon name="code" size={15} />
       </button>
       <button
         type="button"
-        class="ws-chip"
-        id="tf-tech"
-        aria-pressed={tech}
-        onClick={() => setTech(!tech)}
+        class="ws-chip tf-hbtn"
+        id="tf-run-toggle"
+        aria-pressed={props.runWindow.state === "open"}
+        title={
+          props.runWindow.state === "open"
+            ? "Fold the run's window"
+            : "Show the run: its steps, changes, time and actions"
+        }
+        onClick={props.runWindow.flip}
       >
-        Technical details
+        <Icon name="pane" size={15} />
+        Run
       </button>
     </header>
   );
 
-  if (load.status === "error" && !run) {
+  if (!run) {
     return (
       <div class="ws-view tf" id="ws-task-feed" data-run={runId}>
         {head}
-        <p class="ws-pad ws-faint tf-empty">{load.message}</p>
-      </div>
-    );
-  }
-  if (!run || !time) {
-    return (
-      <div class="ws-view tf" id="ws-task-feed" data-run={runId}>
-        {head}
-        <p class="ws-pad ws-faint tf-empty">Loading…</p>
+        <p class="ws-pad ws-faint tf-empty">
+          {load.status === "error" ? load.message : "Loading…"}
+        </p>
       </div>
     );
   }
 
   const state = runWord(run, gate, stopped);
-  const holdable = me.canStopRun === true && session?.stopAfterStep === undefined && live;
   const cancelable = me.canCancel && live;
 
   return (
     <div
-      class={`ws-view tf${props.only ? " only" : ""}${tech ? " tech-on" : ""}`}
+      class={`ws-view tf${tech ? " tech-on" : ""}`}
       id="ws-task-feed"
       data-run={runId}
       data-state={state.word}
     >
       {head}
-      <div class="tf-body">
-        {props.only ? null : (
-          <main class="tf-center">
-            <div
-              class="tf-feed"
-              id="tf-feed"
-              ref={feedBox}
-              onScroll={(e) => {
-                const b = e.currentTarget as HTMLDivElement;
-                pinned.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
-              }}
-            >
-              <div class="tf-col">
-                {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
-                {items.map((item) => {
-                  if (item.kind === "system") {
-                    return (
-                      <div key={item.line.id} class="tf-sys">
-                        <span>
-                          {item.line.text}
-                          {clockOf(item.line.at) ? ` · ${clockOf(item.line.at)}` : ""}
-                          {tech && item.line.id.startsWith("sys:start:") ? (
-                            <span class="tf-tech">
-                              {" "}
-                              {[run.runId, agent?.name, agent ? "worker: sdk" : ""]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          ) : null}
-                        </span>
-                      </div>
-                    );
-                  }
-                  if (item.kind === "entry") {
-                    return <EntryLine key={item.entry.id} entry={item.entry} view={view} />;
-                  }
-                  const { card } = item;
-                  const id = card.entry.id;
-                  return (
-                    <CardView
-                      key={id}
-                      card={card}
-                      log={item.log}
-                      view={view}
-                      open={isOpen(card.step, id)}
-                      onToggle={() =>
-                        setToggled((old) =>
-                          new Map(old).set(id, !(old.get(id) ?? openByDefault(card.step, stopped))),
-                        )
-                      }
-                      now={now}
-                      visit={
-                        detail?.visits.findIndex(
-                          (v) => v.slug === card.step.slug && v.attempt.n === card.step.attempt,
-                        ) ?? -1
-                      }
-                      tech={tech}
-                      stopped={stopped}
-                      agent={agent}
-                      refOf={(el) => {
-                        if (el) cards.current.set(id, el);
-                        else cards.current.delete(id);
-                      }}
-                    />
-                  );
-                })}
-                {view.queued.map((q) => (
-                  <div key={q.id} class="tf-msg you queued" title="Waits for the end of the turn">
-                    {q.text}
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div class="ws-composer tf-dock">
-              <div class="ws-comp">
-                {gate && ref ? (
-                  <GatePin
-                    key={`${gate.slug}`}
-                    runId={runId}
-                    gate={gate}
-                    decision={ref}
-                    canDecide={me.canDecide}
-                    why={why}
-                    notify={data.notify}
-                    onDecided={reload}
-                  />
-                ) : stopped && agent ? (
-                  <AgentPin
-                    step={stopped}
-                    agent={agent}
-                    canCancel={cancelable}
-                    onCancel={startCancel}
-                  />
-                ) : null}
-                <div class="ws-cbox tf-cbox">
-                  <textarea
-                    ref={field}
-                    id="tf-text"
-                    rows={1}
-                    value={text}
-                    disabled={!agentLive || !me.canChat}
-                    placeholder={
-                      !live
-                        ? "The run is over."
-                        : !agentLive
-                          ? "No agent works this run now."
-                          : !me.canChat
-                            ? "This device may not write to the agent."
-                            : "Message the agent…"
-                    }
-                    aria-label="Message to the run's agent"
-                    {...PLAIN_TEXT}
-                    onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-                    onKeyDown={sendOnEnter(() => void send())}
-                  />
-                  <div class="ws-cbar">
-                    <span class="ws-hint">
-                      {agentLive ? "It reaches the agent at the end of its turn." : ""}
-                    </span>
-                    <button
-                      type="button"
-                      id="tf-send"
-                      class="ws-send"
-                      aria-label="Send"
-                      title={SEND_KEYS}
-                      disabled={!canSend}
-                      onClick={() => void send()}
-                    >
-                      ↑
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </main>
-        )}
-        <aside class="tf-panel" id="tf-panel" ref={panel} aria-label="The run">
-          <div class="tf-phead">
-            <b>Run</b>
-            <span class="ws-faint">
-              {run.pipelineName} · {spanText(time.totalMs)}
-            </span>
-            <span class="ws-sp" />
-            <span class={`tf-dot ${state.dot}`} />
-            <span class="tf-pstate" id="tf-run-state">
-              {state.word}
-            </span>
-          </div>
-          <div class="tf-pbody">
-            <section class="tf-sec">
-              <h3>Steps</h3>
-              <Rail items={rail} onGo={go} />
-            </section>
-            <section class="tf-sec">
-              <h3>Changes</h3>
-              <Files files={files} />
-            </section>
-            {arts.length > 0 ? (
-              <section class="tf-sec">
-                <h3>Artifacts</h3>
-                <Chips names={arts} />
-              </section>
-            ) : null}
-            <section class="tf-sec">
-              <h3>Time and tokens</h3>
-              {time.totalMs > 0 ? (
-                <>
-                  <div class="tf-bar" role="img" aria-label="Where the time went">
-                    {time.parts.map((p, i) => (
-                      <i
-                        key={p.key}
-                        title={`${p.label}: ${spanText(p.ms)}`}
-                        style={{
-                          width: `${(p.ms / time.totalMs) * 100}%`,
-                          background: p.wait ? "var(--ws-wait)" : PALETTE[i % PALETTE.length],
-                        }}
-                      />
-                    ))}
-                  </div>
-                  <div class="tf-legend">
-                    {time.parts.map((p, i) => (
-                      <span
-                        key={p.key}
-                        style={{ "--c": p.wait ? "var(--ws-wait)" : PALETTE[i % PALETTE.length] }}
-                      >
-                        {p.label} {spanText(p.ms)}
+      <div
+        class="tf-feed"
+        id="tf-feed"
+        ref={feedBox}
+        onScroll={(e) => {
+          const b = e.currentTarget as HTMLDivElement;
+          pinned.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+        }}
+      >
+        <div class="tf-col">
+          {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
+          {items.map((item) => {
+            if (item.kind === "system") {
+              return (
+                <div key={item.line.id} class="tf-sys">
+                  <span>
+                    {item.line.text}
+                    {clockOf(item.line.at) ? ` · ${clockOf(item.line.at)}` : ""}
+                    {tech && item.line.id.startsWith("sys:start:") ? (
+                      <span class="tf-tech">
+                        {" "}
+                        {[run.runId, agent?.name, agent ? "worker: sdk" : ""]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
-                    ))}
-                  </div>
-                </>
-              ) : null}
-              <div class="tf-kv">
-                <span>Tokens</span>
-                <span>
-                  {[tokensText(time.tokens) || "—", costText(time.costUsd || undefined)]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-                {agent ? (
-                  <>
-                    <span>Agent</span>
-                    <span>{[agent.engine, agent.state].filter(Boolean).join(" · ")}</span>
-                  </>
-                ) : null}
-                {run.startedAt ? (
-                  <>
-                    <span>Started</span>
-                    <span>{clockOf(run.startedAt)}</span>
-                  </>
-                ) : null}
-                {tech ? (
-                  <>
-                    <span>Run</span>
-                    <span class="tf-mono">{run.runId}</span>
-                    {agent ? (
-                      <>
-                        <span>Agent session</span>
-                        <span class="tf-mono">
-                          {agent.name} · {agent.id}
-                        </span>
-                      </>
                     ) : null}
-                  </>
-                ) : null}
-              </div>
-            </section>
-            <section class="tf-sec" id="tf-actions">
-              <h3>Actions</h3>
-              <div class="tf-racts">
-                <StopAfterStep
-                  runId={runId}
-                  allowed={holdable}
-                  marked={session?.stopAfterStep !== undefined}
-                  notify={data.notify}
-                />
-                <button
-                  type="button"
-                  class="ws-btn danger"
-                  id="tf-cancel-run"
-                  disabled={!cancelable || canceling !== undefined}
-                  onClick={startCancel}
-                >
-                  Cancel run
-                </button>
-                {props.only ? (
-                  <a class="ws-btn" id="tf-open-feed" href={workHash(project, runId)}>
-                    Open the agent's feed
-                  </a>
-                ) : null}
-              </div>
+                  </span>
+                </div>
+              );
+            }
+            if (item.kind === "entry") {
+              return <EntryLine key={item.entry.id} entry={item.entry} view={view} />;
+            }
+            const { card } = item;
+            const id = card.entry.id;
+            return (
+              <CardView
+                key={id}
+                card={card}
+                log={item.log}
+                view={view}
+                open={isOpen(card.step, id)}
+                onToggle={() =>
+                  setToggled((old) =>
+                    new Map(old).set(id, !(old.get(id) ?? openByDefault(card.step, stopped))),
+                  )
+                }
+                now={now}
+                visit={
+                  detail?.visits.findIndex(
+                    (v) => v.slug === card.step.slug && v.attempt.n === card.step.attempt,
+                  ) ?? -1
+                }
+                tech={tech}
+                stopped={stopped}
+                agent={agent}
+                refOf={(el) => {
+                  if (el) cards.current.set(id, el);
+                  else cards.current.delete(id);
+                }}
+              />
+            );
+          })}
+          {view.queued.map((q) => (
+            <div key={q.id} class="tf-msg you queued" title="Waits for the end of the turn">
+              {q.text}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div class="ws-composer tf-dock">
+        <div class="ws-comp">
+          {gate && ref ? (
+            <GatePin
+              key={`${gate.slug}`}
+              runId={runId}
+              gate={gate}
+              decision={ref}
+              canDecide={me.canDecide}
+              why={why}
+              notify={data.notify}
+              onDecided={reload}
+            />
+          ) : stopped && agent ? (
+            <AgentPin
+              step={stopped}
+              agent={agent}
+              canCancel={cancelable && canceling === undefined}
+              onCancel={() => setCanceling({ step: "reason", reason: "" })}
+            >
               {canceling ? (
                 <CancelFlow
                   runId={runId}
@@ -1352,9 +1523,47 @@ export function TaskFeedScreen(props: {
                   }}
                 />
               ) : null}
-            </section>
+            </AgentPin>
+          ) : null}
+          <div class="ws-cbox tf-cbox">
+            <textarea
+              ref={field}
+              id="tf-text"
+              rows={1}
+              value={text}
+              disabled={!agentLive || !me.canChat}
+              placeholder={
+                !live
+                  ? "The run is over."
+                  : !agentLive
+                    ? "No agent works this run now."
+                    : !me.canChat
+                      ? "This device may not write to the agent."
+                      : "Message the agent…"
+              }
+              aria-label="Message to the run's agent"
+              {...PLAIN_TEXT}
+              onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
+              onKeyDown={sendOnEnter(() => void send())}
+            />
+            <div class="ws-cbar">
+              <span class="ws-hint">
+                {agentLive ? "It reaches the agent at the end of its turn." : ""}
+              </span>
+              <button
+                type="button"
+                id="tf-send"
+                class="ws-send"
+                aria-label="Send"
+                title={SEND_KEYS}
+                disabled={!canSend}
+                onClick={() => void send()}
+              >
+                ↑
+              </button>
+            </div>
           </div>
-        </aside>
+        </div>
       </div>
     </div>
   );

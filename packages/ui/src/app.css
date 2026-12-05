@@ -2481,6 +2481,52 @@ body:has(.ws) {
   display: grid;
   gap: 2px;
 }
+/* What kodel wrote on the task for a run: a grey line, not a person's comment. */
+.ws-tp-sys {
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+/* The latest run, under the Open that leads to it; the earlier ones fold into one quiet line. */
+.ws-tp-latest {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  min-width: 0;
+  margin-top: -6px;
+}
+.ws-tp-latest .ws-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-tp-earlier {
+  display: grid;
+  gap: 2px;
+  margin-top: -6px;
+}
+.ws-tp-fold {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-faint);
+  cursor: pointer;
+}
+.ws-tp-fold:hover {
+  color: var(--ws-muted);
+}
+.ws-tp-earlier .ws-tp-run {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .ws-bad {
   color: var(--ws-fail);
 }
@@ -2601,6 +2647,8 @@ body:has(.ws) {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  /* A pill keeps its words on one line: a narrow row wraps the buttons, not their words. */
+  white-space: nowrap;
 }
 .ws-btn:hover {
   border-color: var(--ws-faint);
@@ -3239,7 +3287,7 @@ body:has(.ws) {
   align-items: center;
 }
 
-/* The task screen of a run (task-feed.tsx): one feed of cards in the centre, the run's panel on the right. */
+/* The task screen of a run (task-feed.tsx): one feed of cards in the centre; the run's panel is a window. */
 .tf {
   --tf-done-soft: #e5f3ea;
   --tf-fail-soft: #fbe9e4;
@@ -3256,15 +3304,19 @@ body:has(.ws) {
 }
 .tf-head {
   flex: none;
-  gap: 10px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 .tf-head h1 {
+  flex: 0 1 auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
 }
 .tf-key {
+  flex: none;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--ws-faint);
@@ -3273,8 +3325,22 @@ body:has(.ws) {
 .tf-small {
   font-size: 12px;
 }
-.tf-head .tf-small {
+.tf-head .tf-sub {
+  flex: 0 3 auto;
+  min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The header's toggles: an icon (the technical details) and the Run window's button; never broken over lines. */
+.tf-hbtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 4px 8px;
+  line-height: 1;
 }
 .tf-empty {
   padding: 24px 20px;
@@ -3282,21 +3348,6 @@ body:has(.ws) {
 .tf-mono {
   font-family: var(--mono);
   font-size: 12px;
-}
-.tf-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-}
-.tf.only .tf-body {
-  grid-template-columns: minmax(0, 1fr);
-}
-.tf-center {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
 }
 .tf-feed {
   flex: 1;
@@ -3317,6 +3368,7 @@ body:has(.ws) {
 }
 .tf-dock .ws-comp {
   max-width: 736px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* The lines of the feed. */
@@ -3676,10 +3728,18 @@ body:has(.ws) {
   align-items: center;
   flex-wrap: wrap;
 }
+/* Pills on one line each: a narrow column wraps the row of buttons, never the words of a button. */
 .tf-pin-acts .ws-btn,
 .tf-racts .ws-btn {
+  flex: none;
   font-size: 12.5px;
   padding: 4px 12px;
+  white-space: nowrap;
+}
+.tf-pin {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 .tf-note {
   margin-right: auto;
@@ -3710,28 +3770,22 @@ body:has(.ws) {
 }
 
 /* The run's panel. */
+/* The run's panel, the body of a Run window of the right column (`.ws-win`); the column scrolls it. */
 .tf-panel {
-  border-left: 1px solid var(--ws-line);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+  display: grid;
+  gap: 16px;
+  align-content: start;
   min-width: 0;
-}
-.tf.only .tf-panel {
-  border-left: 0;
+  font-size: 13px;
 }
 .tf-phead {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 14px;
-  min-height: 44px;
-  border-bottom: 1px solid var(--ws-line);
-  font-size: 13px;
-  flex: none;
+  font-size: 12.5px;
 }
-.tf-phead b {
-  font-weight: 600;
+.tf-pad {
+  margin: 0;
 }
 .tf-pstate {
   color: var(--ws-muted);
@@ -3753,22 +3807,6 @@ body:has(.ws) {
 }
 .tf-dot.done {
   background: var(--ws-done);
-}
-.tf-pbody {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 12px 14px;
-  display: grid;
-  gap: 18px;
-  align-content: start;
-}
-.tf.only .tf-pbody {
-  max-width: 760px;
-  width: 100%;
-  margin: 0 auto;
-  box-sizing: border-box;
 }
 .tf-sec h3 {
   margin: 0 0 6px;

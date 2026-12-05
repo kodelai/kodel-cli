@@ -1,7 +1,8 @@
 // The task screen of a run (packages/ui/src/task-feed.tsx) against the fake node's feeds (test/fake-feed.ts): a run's
 // card on the board opens it, every attempt of a step is a card (the one that runs open), a card opens and closes, the
-// rail of the run's panel scrolls the feed to an attempt and opens it, the status of a card opens the panel alone, and
-// the gate that waits is pinned above the composer and decided there.
+// run's panel is a window of the right column that the header's Run button folds and opens, its rail scrolls the
+// feed to an attempt and opens it, the status of a card opens the run's window beside the board, and the gate that
+// waits is pinned above the composer and decided there.
 import { $, browser, expect } from "@wdio/globals";
 import { fakeSessions, setFakeNode } from "../../test/fake-node.ts";
 
@@ -13,6 +14,16 @@ const go = (hash: string) =>
   }, hash);
 
 const card = (key: string) => $(`#tf-feed [data-card="${key}"]`);
+const runWindow = (run: string) => $(`[data-window="run:${run}"]`);
+
+/** The run's window opens with the feed where the centre keeps room; on a narrow window the Run button opens it. */
+async function openRunWindow(run: string) {
+  const win = runWindow(run);
+  if (!(await win.isExisting()) || (await win.getAttribute("class")).includes("folded")) {
+    await $("#tf-run-toggle").click();
+  }
+  await expect(win.$("#tf-panel")).toBeDisplayed();
+}
 
 describe("the task screen", () => {
   before(async () => {
@@ -27,6 +38,9 @@ describe("the task screen", () => {
       feeds: "reset",
       sessions: { etude: fakeSessions().get("etude") ?? [] },
     });
+    for (const run of ["r-feed", "r-gate"]) {
+      if (await runWindow(run).isExisting()) await runWindow(run).$(".ws-wx").click();
+    }
     await go("#/");
   });
 
@@ -47,6 +61,10 @@ describe("the task screen", () => {
     await expect($("#tf-feed")).toHaveText(
       expect.stringContaining("run started · pipeline feature"),
     );
+    // The run's panel is a window of the right column, not a column of the screen.
+    await expect($("#ws-task-feed #tf-panel")).not.toBeExisting();
+    await openRunWindow("r-feed");
+    await expect(runWindow("r-feed").$(".ws-wk")).toHaveText("Run");
     await expect($("#tf-run-state")).toHaveText("running");
   });
 
@@ -65,7 +83,7 @@ describe("the task screen", () => {
     await expect(plan).not.toHaveElementClass("open");
   });
 
-  it("scrolls the feed to an attempt from the rail and opens it", async () => {
+  it("scrolls the feed to an attempt from the rail of the run's window and opens it", async () => {
     await expect($('#tf-rail [data-go="implement:2"]')).toHaveElementClass("cur");
     await expect($('#tf-rail [data-go="review:1"]')).toBeDisabled();
     await $('#tf-rail [data-go="tests:1"]').click();
@@ -76,32 +94,52 @@ describe("the task screen", () => {
     await expect($("#tf-files")).toHaveText(expect.stringContaining("src/cart.js"));
   });
 
-  it("shows the technical details on demand", async () => {
+  it("shows the technical details on demand, in the feed and the run's window", async () => {
     await expect($(".tf-tech")).not.toBeExisting();
     await $("#tf-tech").click();
     await expect($("#tf-feed")).toHaveText(expect.stringContaining("kw-r-feed"));
+    await expect($("#tf-panel")).toHaveText(expect.stringContaining("r-feed"));
     await $("#tf-tech").click();
   });
 
-  it("opens the run's panel alone from a card's status, and the feed back from it", async () => {
+  it("folds the run's window from the Run button and opens it again", async () => {
+    await $("#tf-run-toggle").click();
+    // Alone in the column it closes, and the feed takes the width; beside others it folds to its bar.
+    await expect($("#tf-panel")).not.toBeExisting();
+    await $("#tf-run-toggle").click();
+    await expect(runWindow("r-feed").$("#tf-panel")).toBeDisplayed();
+    await expect($("#tf-run-toggle")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("opens the run's window beside the board from a card's status, and the feed from its rail", async () => {
+    await runWindow("r-feed").$(".ws-wx").click();
     await go("#/");
+    await expect($("#ws-board")).toBeDisplayed();
     await $('[data-card="r-feed"] [data-status-of="r-feed"]').click();
-    await expect(browser).toHaveUrl(expect.stringContaining("#/work/etude/r-feed/run"));
-    await expect($("#ws-task-feed")).toHaveElementClass("only");
+    // The board stays in the centre, and so does its address.
+    await expect($(".ws")).toHaveAttribute("data-route", "home");
+    await expect(browser).toHaveUrl(expect.stringMatching(/#\/$/));
+    await expect(runWindow("r-feed").$("#tf-rail")).toBeDisplayed();
     await expect($("#tf-feed")).not.toBeExisting();
-    await expect($("#tf-rail")).toBeDisplayed();
-    await $("#tf-open-feed").click();
-    await expect($("#tf-feed")).toBeDisplayed();
+    // A rail click with the feed not open opens it, then shows the attempt.
+    await $('#tf-rail [data-go="tests:1"]').click();
+    await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-feed");
+    await expect(card("tests:1")).toHaveElementClass("open");
+    await expect(card("tests:1")).toBeDisplayedInViewport();
   });
 
   it("pins the gate that waits above the composer and approves it there", async () => {
     await go("#/work/etude/r-gate");
     await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-gate");
+    await openRunWindow("r-gate");
     const pin = $("#tf-pin-gate");
     await expect(pin).toBeDisplayed();
     await expect(pin).toHaveText(expect.stringContaining("Waiting for you: Final approval"));
     await expect(card("review:1")).toHaveAttribute("data-status", "waiting");
-    await expect($("#tf-run-state")).toHaveText("waiting for you");
+    await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("waiting for you");
+    // The buttons are pills on one line: none is taller than one line of text.
+    const reject = await $("#tf-gate-reject").getSize();
+    expect(reject.height).toBeLessThan(40);
     // Sending back asks for a comment first, in place.
     await $("#tf-gate-reject").click();
     await expect($("#tf-gate-comment")).toBeDisplayed();
@@ -110,6 +148,6 @@ describe("the task screen", () => {
     await $("#tf-gate-approve").click();
     await expect(pin).not.toBeExisting();
     await expect(card("review:1")).toHaveAttribute("data-status", "approved");
-    await expect($("#tf-run-state")).toHaveText("completed");
+    await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("completed");
   });
 });

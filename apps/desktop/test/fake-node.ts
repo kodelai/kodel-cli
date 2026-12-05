@@ -11,7 +11,7 @@
  *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
  *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
  *   one fixed line; and per project the sessions started by hand (`workers`, the Worker mode), the same way. A
- *   session on task `T-1` asks first: its engine's settings are not the committed ones.
+ *   session on task `T-3` asks first: its engine's settings are not the committed ones.
  * - the feed of a run (`runs/{run}/feed` and its stream, `fake-feed.ts`) for `r-feed`, which implements a second
  *   time, and `r-gate`, whose final approval waits; with the run's detail, its agent (a message to it is answered
  *   with one fixed line) and the decisions of its gate (`decisions/check`, then `decisions`).
@@ -671,7 +671,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         if (body.task !== undefined && !state.tasks.get(id)?.some((x) => x.key === body.task)) {
           return fail(404, "not_found", `there is no task ${body.task}`);
         }
-        if (body.task === "T-1" && body.flow === undefined) {
+        if (body.task === "T-3" && body.flow === undefined) {
           return json(200, {
             ok: true,
             step: "confirm",
