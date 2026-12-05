@@ -76,11 +76,14 @@ export async function pluginTracker(o: PluginTrackerOptions): Promise<TaskAdapte
         new KodelError("PLUGIN_INVALID", `plugin "${o.id}" provides no tracker`, undefined, {
           plugin: o.id,
         }),
+        NO_CAPABILITIES,
+        prefixOf(o.entry),
       );
     }
     return new PluginTrackerAdapter(o, prepared);
   } catch (e) {
-    if (e instanceof KodelError) return standIn(o.id, e, await capabilitiesIfReadable(o));
+    if (e instanceof KodelError)
+      return standIn(o.id, e, await capabilitiesIfReadable(o), prefixOf(o.entry));
     throw e;
   }
 }
@@ -94,11 +97,15 @@ async function capabilitiesIfReadable(o: PluginTrackerOptions): Promise<TaskAdap
   }
 }
 
+const prefixOf = (entry: PluginEntry): string | undefined =>
+  typeof entry.prefix === "string" ? entry.prefix : undefined;
+
 /** An adapter that only says why the source cannot be used. */
 export function standIn(
   id: string,
   reason: KodelError,
   capabilities: TaskAdapterCapabilities = NO_CAPABILITIES,
+  prefix?: string,
 ): TaskAdapter & { reason: KodelError } {
   const fail = async (): Promise<never> => {
     throw reason;
@@ -108,8 +115,13 @@ export function standIn(
     kind: pluginKind(id),
     capabilities,
     reason,
-    // A key is not this source's to resolve while it cannot be used: the other sources still route theirs.
-    resolveKey: async () => undefined,
+    // A key with this source's prefix gets the reason; any other key is not this source's, so the other
+    // sources still resolve theirs.
+    resolveKey: async (input: string) => {
+      if (prefix !== undefined && input.trim().toUpperCase().startsWith(`${prefix.toUpperCase()}-`))
+        throw reason;
+      return undefined;
+    },
     schema: fail,
     create: fail,
     get: fail,

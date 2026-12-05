@@ -167,6 +167,8 @@ export class PluginProcess {
       windowsHide: true,
     });
     this.child = child;
+    // An idle plugin does not keep a one-shot command alive; a call in flight does (`hold`).
+    this.release();
     child.on("error", (e) => this.end(`it cannot be started: ${e.message}`));
     child.on("exit", (code, signal) =>
       this.end(signal ? `it was ended by ${signal}` : `it exited with code ${code}`),
@@ -224,7 +226,19 @@ export class PluginProcess {
         this.kill(`${method} did not answer within ${Math.round(timeoutMs / 1000)} s`);
       }, timeoutMs);
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, timer, method });
+      this.pending.set(id, {
+        resolve: (v) => {
+          resolve(v);
+          this.release();
+        },
+        reject: (e) => {
+          reject(e);
+          this.release();
+        },
+        timer,
+        method,
+      });
+      this.hold();
       if (signal) {
         const cancel = () => {
           this.notify("$/cancel", { id });
@@ -232,13 +246,31 @@ export class PluginProcess {
           if (!p) return;
           clearTimeout(p.timer);
           this.pending.delete(id);
-          reject(failed(this.o.plugin, `${method} was cancelled`));
+          p.reject(failed(this.o.plugin, `${method} was cancelled`));
         };
         if (signal.aborted) cancel();
         else signal.addEventListener("abort", cancel, { once: true });
       }
       child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
+  }
+
+  private handles(): { ref?: () => void; unref?: () => void }[] {
+    const c = this.child;
+    if (!c) return [];
+    return [c, c.stdin, c.stdout, c.stderr] as unknown as {
+      ref?: () => void;
+      unref?: () => void;
+    }[];
+  }
+
+  private hold(): void {
+    for (const h of this.handles()) h?.ref?.();
+  }
+
+  private release(): void {
+    if (this.pending.size > 0) return;
+    for (const h of this.handles()) h?.unref?.();
   }
 
   private notify(method: string, params: unknown): void {

@@ -16,6 +16,8 @@ export async function writeTaskSettings(
       options?: Record<string, unknown>;
       create?: "off" | "person" | "agent";
       transition?: "off" | "person" | "agent";
+      from?: string;
+      pass_env?: string[];
     }[];
     default_create?: string;
   } = {},

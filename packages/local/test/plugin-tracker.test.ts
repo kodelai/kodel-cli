@@ -79,8 +79,11 @@ describe("a plugin source", () => {
     });
     expect(adapter.kind).toBe("plugin:mem-tracker");
     expect(adapter.capabilities.runs).toBe("full");
-    expect(await adapter.resolveKey("MEM-1", o())).toBeUndefined();
-    expect((await failure(adapter.list({ state: ["todo"], limit: 10 }, o()))).code).toBe("PLUGIN_UNTRUSTED");
+    expect(await adapter.resolveKey("KDL-1", o())).toBeUndefined();
+    expect((await failure(adapter.resolveKey("MEM-1", o()))).code).toBe("PLUGIN_UNTRUSTED");
+    expect((await failure(adapter.list({ state: ["todo"], limit: 10 }, o()))).code).toBe(
+      "PLUGIN_UNTRUSTED",
+    );
     expect((await adapter.verify?.(o()))?.[0]?.message).toContain("not trusted");
   });
 
