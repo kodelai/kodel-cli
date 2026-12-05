@@ -95,6 +95,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   }
   const host = {
     options: Object.freeze({ ...options }),
+    ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
     fetch: globalThis.fetch,
@@ -107,14 +108,19 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
             code: "PLUGIN_INVALID",
           });
         }
-        for (const [name, fn] of Object.entries(impl)) {
-          if (!TASK_METHODS.includes(name)) {
+        // A plain object or an instance of a class: its methods may live on the prototype, and its other
+        // properties (a client, the options) are its own business. An own function that is not a tracker
+        // method is a mistake worth saying (a typo of a method's name).
+        for (const [name, value] of Object.entries(impl)) {
+          if (typeof value === "function" && !TASK_METHODS.includes(name)) {
             throw Object.assign(new Error(`tasks.${name} is not a method of a tracker`), {
               code: "PLUGIN_INVALID",
             });
           }
-          if (typeof fn !== "function") continue;
-          tasks.set(name, (fn as Handler).bind(impl));
+        }
+        for (const name of TASK_METHODS) {
+          const fn = impl[name];
+          if (typeof fn === "function") tasks.set(name, (fn as Handler).bind(impl));
         }
       },
     },

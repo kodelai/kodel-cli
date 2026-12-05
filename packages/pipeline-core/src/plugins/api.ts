@@ -39,6 +39,8 @@ export interface PluginTracker {
 export interface PluginHost {
   /** The options the person set, already checked against the manifest's schema. */
   readonly options: Readonly<Record<string, unknown>>;
+  /** The prefix of the task source this plugin serves (`ABC` of `ABC-12`): the keys it makes carry it. */
+  readonly prefix?: string;
   /** A variable the manifest declares in `env`; undefined for any other name. */
   env(name: string): string | undefined;
   fetch: typeof fetch;

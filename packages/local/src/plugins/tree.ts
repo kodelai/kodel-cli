@@ -99,6 +99,11 @@ export async function hashTree(root: string, plugin?: string): Promise<PluginTre
   return { hash, files, bytes };
 }
 
+// Names, braces, commas and `* as` only, and never a second `import` or `export` inside: so a type import
+// cannot swallow a real one that follows it.
+const TYPE_ONLY =
+  /\b(?:import|export)\s+type\s+(?:(?!\b(?:import|export|from)\b)[\w\s{},*$])*\bfrom\s*["'][^"']+["']/g;
+
 const SPECIFIERS = [
   /\bfrom\s*["']([^"']+)["']/g,
   /\bimport\s*["']([^"']+)["']/g,
@@ -115,7 +120,8 @@ export async function importsLeavingTree(root: string, tree: PluginTree): Promis
   const out: string[] = [];
   for (const f of tree.files) {
     if (!CODE_FILE.test(f.path)) continue;
-    const text = await readFile(join(root, f.path), "utf8");
+    // A type-only import or export is erased before the code runs (Node's type stripping): it loads nothing.
+    const text = (await readFile(join(root, f.path), "utf8")).replace(TYPE_ONLY, "");
     for (const re of SPECIFIERS) {
       for (const m of text.matchAll(re)) {
         const spec = m[1] as string;

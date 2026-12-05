@@ -164,6 +164,20 @@ describe("trust", () => {
     expect(e.details?.issues).toHaveLength(2);
   });
 
+  test("pc62_type_only_import_is_not_a_package", async () => {
+    const { store, entry, dir } = setup();
+    writeFileSync(
+      join(dir, "types.ts"),
+      `import type { KodelPlugin } from "@kodel-ai/pipeline-core/plugins";\nexport type { TaskSchema } from "@kodel-ai/pipeline-core";\nexport type P = KodelPlugin;\n`,
+    );
+    await store.inspect(PROJECT, "acme", entry);
+    // A type import cannot hide a real one written after it.
+    writeFileSync(join(dir, "types.ts"), `import type X\nimport y from "left-pad";\n`);
+    const e = await failure(store.inspect(PROJECT, "acme", entry));
+    expect(e.code).toBe("PLUGIN_INVALID");
+    expect(e.message).toContain("left-pad");
+  });
+
   test("pc62_symlink_and_node_modules_refused", async () => {
     const { store, entry, dir } = setup();
     symlinkSync("/etc/hosts", join(dir, "hosts"));

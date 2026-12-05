@@ -147,6 +147,42 @@ describe("plugin process", () => {
     expect(e.message).toContain("does not provide");
   });
 
+  test("pc62_class_tracker_and_source_prefix", async () => {
+    const root = writePlugin(
+      join(tmp(), "cls"),
+      "cls",
+      `class Tracker {
+  constructor(prefix) { this.prefix = prefix; this.client = { secret: 1 }; }
+  async resolveKey(i) { return \`\${this.prefix}-\${i}\`; }
+  async schema() { return { statuses: [], fields: [] }; }
+  async create() { return undefined; }
+  async get() { return undefined; }
+  async list() { return { tasks: [], truncated: false, problems: [] }; }
+  async update() { return undefined; }
+}
+export default { setup(host) { host.tasks.provide(new Tracker(host.prefix)); } };`,
+    );
+    const { p } = start(root, { prefix: "GH" });
+    await p.start();
+    expect(p.provides.tasks).toContain("resolveKey");
+    expect(await p.request("tasks.resolveKey", { args: ["12"] }, 5_000)).toBe("GH-12");
+  });
+
+  test("pc62_misspelt_tracker_method_refused", async () => {
+    const root = writePlugin(
+      join(tmp(), "typo"),
+      "typo",
+      trackerSource("return { tasks: [] };").replace(
+        "list: async",
+        "lsit: async () => [], list: async",
+      ),
+    );
+    const { p } = start(root);
+    const e = await failure(p.start());
+    expect(e.code).toBe("PLUGIN_INVALID");
+    expect(e.message).toContain("tasks.lsit");
+  });
+
   test("pc62_plugin_cannot_read_outside_its_folder", async () => {
     const base = tmp();
     const root = writePlugin(

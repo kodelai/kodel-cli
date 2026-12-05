@@ -135,6 +135,7 @@ import type { KodelPlugin } from "@kodel-ai/pipeline-core/plugins"; // types onl
 export default {
   setup(host) {
     const o = host.options as { base_url: string; token_env: string; space: string };
+    // host.prefix is the source's prefix: ENG here, so keys are ENG-12.
     const token = () => host.env(o.token_env);
     host.tasks.provide({
       resolveKey: async (input) => (/^[A-Z]+-\d+$/.test(input) ? input : undefined),
@@ -149,6 +150,12 @@ export default {
 } satisfies KodelPlugin;
 ```
 
+- `host.prefix` is the source's `prefix` (`ENG` of `ENG-12`): the keys the tracker makes carry it, since Kodel
+  routes a key to the source that owns its prefix.
+- `provide` takes a plain object or an instance of a class (methods on its prototype count); an own function that is
+  not a tracker method is refused, so a misspelt method name does not go unnoticed.
+- A type-only import (`import type … from "…"`, `export type … from "…"`) is erased before the code runs and may name
+  a package; any other import of a package is refused.
 - The contract is `TaskAdapter` (`packages/pipeline-core/src/tasks.ts`, `docs/tasks.md`, "Writing an adapter").
   Throw an error with a `code` from the task codes (`TASK_AUTH_FAILED`, `TASK_RATE_LIMITED`, `INVALID_TASK`,
   `TASK_NOT_FOUND`, …); anything else becomes `TASK_ADAPTER_FAILED`.

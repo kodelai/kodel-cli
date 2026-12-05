@@ -196,6 +196,10 @@ class PluginTrackerAdapter implements TaskAdapter {
         env,
         options: this.p.options,
         surfaces: ["tasks"],
+        ...(() => {
+          const prefix = prefixOf(this.o.entry);
+          return prefix === undefined ? {} : { prefix };
+        })(),
         onLog: (line) => this.log(line),
         onExit: (reason) => {
           if (reason === "test over" || reason === "closed") return;

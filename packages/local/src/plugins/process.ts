@@ -91,6 +91,8 @@ export interface PluginProcessOptions {
   env: Record<string, string>;
   options: Record<string, unknown>;
   surfaces: string[];
+  /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
+  prefix?: string;
   node?: NodeInfo;
   /** Each line the plugin writes on stderr, already capped; the caller redacts and keeps it. */
   onLog?: (line: string) => void;
@@ -191,6 +193,7 @@ export class PluginProcess {
         options: o.options,
         surfaces: o.surfaces,
         env: Object.keys(o.env),
+        ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
       },
       o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
     )) as InitializeResult | undefined;
