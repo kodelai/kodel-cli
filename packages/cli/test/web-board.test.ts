@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import {
+  type AutostartView,
+  type Session,
+  type TaskRow,
+  waitsForPerson,
+} from "@kodel-ai/node-client";
 import {
   boardOf,
   type Card,
+  cardError,
   cardNote,
   cardTone,
   DONE_SHOWN,
@@ -163,6 +169,56 @@ describe("board the columns of the home", () => {
       "canceled",
       "failed",
     ]);
+  });
+
+  test("task_zdxq_a_run_whose_agent_exited_waits_for_me_as_an_error", () => {
+    const dead: Session = {
+      ...run("r-dead", "running", 3, "T-1"),
+      step: "plan",
+      agentExited: {
+        agent: "kw-r-dead",
+        label: "exited (1)",
+        code: 1,
+        line: "claude said: error: unknown option '--permission-prompts'",
+      },
+    };
+    const board = boardOf([
+      {
+        id: "p",
+        autostart: ON,
+        sessions: [dead, run("r-run", "running", 4, "T-2"), run("r-gate", "waiting", 5)],
+        tasks: [task("T-1", "progress"), task("T-2", "progress")],
+      },
+    ]);
+    expect(ids(board.running)).toEqual(["r-run"]);
+    expect(ids(board.waiting)).toEqual(["r-dead", "r-gate"]);
+    // Its task is its run's card, not open again in the backlog.
+    expect(ids(board.backlog)).toEqual([]);
+    const [card, gate] = board.waiting;
+    if (!card || !gate) throw new Error("missing cards");
+    expect(cardNote(card)).toBe(
+      "agent exited (1): claude said: error: unknown option '--permission-prompts'",
+    );
+    expect(cardError(card)).toBe(true);
+    expect(cardError(gate)).toBe(false);
+    const lost: Card = {
+      kind: "run",
+      project: "p",
+      column: "waiting",
+      run: { ...dead, agentExited: { agent: "a", label: "lost" } },
+    };
+    expect(cardNote(lost)).toBe("agent lost");
+    // A failed run is drawn as an error too; a run at work is not.
+    const failed = boardOf([{ id: "p", autostart: ON, sessions: [run("r-f", "failed", 1)] }])
+      .waiting[0];
+    if (!failed) throw new Error("missing card");
+    expect(cardError(failed)).toBe(true);
+    // It counts as waiting for the person, as a gate does.
+    expect(
+      [dead, run("r-run", "running", 4), run("r-gate", "waiting", 5)]
+        .filter(waitsForPerson)
+        .map((s) => s.id),
+    ).toEqual(["r-dead", "r-gate"]);
   });
 });
 

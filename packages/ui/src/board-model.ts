@@ -6,8 +6,11 @@
  *   for a person's approval, or another task holds it back).
  * - Queue: open tasks the node starts by itself, in its order (`ProjectView.autostart.queue`); while the queue is
  *   stopped (a pause, the node's setting, a limit) the column says why and its cards say it short.
- * - Running: runs at work. Waiting for me: runs at a gate or a pause, and failed runs. Done: finished runs, newest
- *   first, at most `DONE_SHOWN`.
+ * - Running: runs at work. Waiting for me: runs at a gate or a pause, failed runs, and running runs whose agent ended
+ *   outside a wait (`agentExited`: nothing drives them until the person restarts the agent or cancels the run).
+ *   Done: finished runs, newest first, at most `DONE_SHOWN`.
+ *
+ * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
 import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
 import { runStateText } from "./workspace-model";
@@ -48,7 +51,9 @@ export interface BoardProject {
 
 const runColumn = (s: Session): "running" | "waiting" | "done" =>
   s.status === "running"
-    ? "running"
+    ? s.agentExited === undefined
+      ? "running"
+      : "waiting"
     : s.status === "waiting" || s.status === "failed" || s.status === "unreadable"
       ? "waiting"
       : "done";
@@ -132,6 +137,7 @@ export function cardNote(c: Card): string {
     if (c.column === "queue") return "queued";
     return c.task.state === "progress" ? "in progress" : "backlog";
   }
+  if (c.run.status === "running" && c.run.agentExited !== undefined) return agentExitedText(c.run);
   return runStateText(c.run);
 }
 
@@ -151,6 +157,18 @@ export function cardTone(c: Card): string {
       return c.column;
   }
 }
+
+/** `agent exited (1): <its last error>`: what a run whose agent ended outside a wait says. */
+export function agentExitedText(r: Session): string {
+  const gone = r.agentExited;
+  if (gone === undefined) return "";
+  return `agent ${gone.label}${gone.line === undefined ? "" : `: ${gone.line}`}`;
+}
+
+/** Whether a card is an error: a failed run, or a run whose agent ended outside a wait. */
+export const cardError = (c: Card): boolean =>
+  c.kind === "run" &&
+  (c.run.status === "failed" || (c.run.status === "running" && c.run.agentExited !== undefined));
 
 /** What the head of the Queue column says, and what its Start/Stop acts on. */
 export interface QueueHead {

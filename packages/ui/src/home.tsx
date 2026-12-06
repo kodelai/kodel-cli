@@ -18,6 +18,7 @@ import {
   type Card,
   COLUMNS,
   type Column,
+  cardError,
   cardNote,
   cardTone,
   type QueueHead,
@@ -31,7 +32,7 @@ import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
+import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
 import {
   type ProjectFilter,
@@ -100,8 +101,11 @@ function CardView(props: {
   row?: boolean;
   /** The tasks put into the manager's context, and how to put this card's in or take it out; absent: no ○. */
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
+  /** The node starts the agent of a run again (`canRestartAgent`): a run whose agent ended gets the button. */
+  restartable?: boolean;
 }) {
   const { card, pick } = props;
+  const err = cardError(card) ? " err" : "";
   const task = taskOfCard(card);
   const title = card.kind === "task" ? card.task.title : card.run.title;
   // A card about a task opens the task beside the board; a run of no task opens the run.
@@ -129,6 +133,12 @@ function CardView(props: {
           label={card.column === "queue" ? "Start now" : "Start"}
         />
       </span>
+    ) : props.restartable === true &&
+      card.run.status === "running" &&
+      card.run.agentExited !== undefined ? (
+      <span class="ws-cacts">
+        <RestartButton runId={card.run.id} project={card.project} notify={props.notify} />
+      </span>
     ) : null;
   // A run opens on its task screen, its feed in the centre; its status opens its panel beside the board.
   const open =
@@ -151,14 +161,14 @@ function CardView(props: {
           <span class="ws-ct">{title}</span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${cardTone(card)}`}>{cardNote(card)}</span>
+        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
   }
   return (
     <div
-      class={`ws-card c-${card.column}${picked ? " picked" : ""}`}
+      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}`}
       data-card={id}
       data-project={card.project}
     >
@@ -170,7 +180,7 @@ function CardView(props: {
         <span class="ws-ct">{title}</span>
         {card.kind === "task" ? (
           <span class="ws-foot">
-            <span class={`ws-pill p-${cardTone(card)}`}>{cardNote(card)}</span>
+            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
           </span>
         ) : null}
       </a>
@@ -214,6 +224,7 @@ function Board(props: {
 }) {
   const { data, filter, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
+  const restartable = data.me?.canRestartAgent === true;
   const opened = (project: string, worker: WorkerView) => {
     data.refreshWorkers(project);
     location.hash = workerHash(project, worker.wid);
@@ -262,6 +273,7 @@ function Board(props: {
                       card={card}
                       notify={data.notify}
                       onOpened={opened}
+                      restartable={restartable}
                       row
                     />
                   ))}
@@ -271,10 +283,29 @@ function Board(props: {
       </div>
     );
   }
+  // The Queue keeps its width while its head says why it stops or offers Start/Stop.
+  const narrow = (id: Column) =>
+    board.cards[id].length === 0 &&
+    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined));
   return (
-    <div class="ws-board" id="ws-board" data-view="kanban">
+    <div
+      class="ws-board"
+      id="ws-board"
+      data-view="kanban"
+      // An empty column shrinks to a strip: the columns with cards get the room.
+      style={{
+        gridTemplateColumns: COLUMNS.map((c) =>
+          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
+        ).join(" "),
+      }}
+    >
       {COLUMNS.map((c) => (
-        <section key={c.id} class="ws-col" data-column={c.id}>
+        <section
+          key={c.id}
+          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
+          data-column={c.id}
+          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
+        >
           <h4>
             <span>{c.title}</span>
             <span class="ws-faint">{board.cards[c.id].length}</span>
@@ -286,6 +317,7 @@ function Board(props: {
               card={card}
               notify={data.notify}
               onOpened={opened}
+              restartable={restartable}
               {...(props.pick ? { pick: props.pick } : {})}
             />
           ))}

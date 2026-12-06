@@ -220,6 +220,15 @@ export interface ResumeInput {
   driver?: "host";
 }
 
+/** The agent of a run started again where the run stands, after it ended outside a wait (task ZDXQ). */
+export interface RestartInput {
+  runId: string;
+  workdir: string;
+  /** What the agent's first prompt calls the run's task. */
+  title: string;
+  startedBy?: Started;
+}
+
 /** What the loop asks of a launcher. Nothing here decides anything about a run. */
 export interface WorkerLauncher {
   preflight(input: PreflightInput): Promise<PreflightResult>;
@@ -230,6 +239,12 @@ export interface WorkerLauncher {
    * did it already; any other `SessionError` is the reason the resume did not happen.
    */
   resume(input: ResumeInput): Promise<{ name: string }>;
+  /**
+   * Starts the agent of a run again, in a new conversation, under the name of its latest record (which it takes
+   * over): the same engine and mechanism, the same driver. Throws `SessionError` `NAME_TAKEN` when the latest record
+   * is alive, any other error with the reason it was not started. Absent where a launcher cannot.
+   */
+  restart?(input: RestartInput): Promise<{ name: string }>;
   /**
    * Starts the session of a person's own, `kx-<wid>`, with no run: the agent has the tools of a worker and no wake.
    * Throws `SessionError` or a plain `Error` with the reason (refused before anything is spawned, or the start failed).

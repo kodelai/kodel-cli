@@ -43,7 +43,9 @@ export interface ActingPorts {
   /** `LocalPipelineHost` fits both. */
   host: ManualStartHost & ManualStopHost;
   /** Opened at the first call: a manager that never acts opens nothing. */
-  launcher(): Promise<Pick<WorkerLauncher, "preflight" | "start" | "statuses" | "stop">>;
+  launcher(): Promise<
+    Pick<WorkerLauncher, "preflight" | "start" | "statuses" | "stop" | "restart">
+  >;
   /** The tracker; absent when tasks are off. */
   tasks?: TaskService;
   /** The `serve` block as it is now. */

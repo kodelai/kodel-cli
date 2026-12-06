@@ -33,6 +33,7 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  RestartResultView,
   RunStopView,
   Session,
   StartResultView,
@@ -340,6 +341,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<ActionAnswer<StopResultView>>(
         "POST",
         `${run(id)}/agent/stop`,
+        flow === undefined ? {} : { flow },
+      ),
+    /**
+     * Starts the agent of a run again where the run stands, after it ended outside a wait: first a question
+     * (`confirm`), then with its `flow`. `project`: the run's, when it is not the open one (a card of the board).
+     */
+    restartAgent: (id: string, flow?: number, project?: string) =>
+      call<ActionAnswer<RestartResultView>>(
+        "POST",
+        `${run(id, project)}/agent/restart`,
         flow === undefined ? {} : { flow },
       ),
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.

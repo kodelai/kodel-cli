@@ -77,6 +77,7 @@ export const SCOPE = [
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
+  { method: "POST", path: `${R}/agent/restart`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
   { method: "POST", path: `${R}/agent/send`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
