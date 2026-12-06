@@ -67,6 +67,7 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
     stream("/v1/projects/{id}/runs/{run}/agent/events"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/restart"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/interrupt"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/send"),
     json("GET", "/v1/projects/{id}/workers"),

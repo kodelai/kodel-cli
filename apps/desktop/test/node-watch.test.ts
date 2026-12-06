@@ -57,3 +57,19 @@ test("the watched client opens the node's one stream, with the handlers teed", (
   opened?.events.runs?.(JSON.stringify({ project: "p", sessions: [] }));
   expect(seen).toEqual(["waiting p 0", "runs p 0"]);
 });
+
+test("task_zdxq_a_running_run_whose_agent_exited_counts_as_waiting", () => {
+  const { seen, watch } = recorder();
+  const tee = teeHandlers({ events: {} }, watch);
+  tee.events.runs?.(
+    JSON.stringify({
+      project: "etude",
+      sessions: [
+        { status: "running", agentExited: { agent: "kw-r_1", label: "exited (1)" } },
+        { status: "running" },
+        { status: "waiting" },
+      ],
+    }),
+  );
+  expect(seen[0]).toBe("waiting etude 2");
+});
