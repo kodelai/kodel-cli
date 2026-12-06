@@ -6,6 +6,7 @@ export * from "./agent-history";
 export * from "./archive";
 export * from "./attachments";
 export * from "./canonical";
+export * from "./cards";
 export * from "./changes";
 export * from "./checks";
 export * from "./docs";

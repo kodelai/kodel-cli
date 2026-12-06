@@ -1711,6 +1711,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       },
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
+      // The holder above this server keeps the card in its feed; it is reached on its socket, as `kodel agent` does.
+      showCard: async (card) => {
+        const why = refusal();
+        if (why !== undefined || own === undefined || !own.ok) {
+          throw new Error(why ?? "no manager session is found");
+        }
+        const sessions = pipesAdapter({
+          root: managerPlaceInput(base).root,
+          environment,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+        });
+        await sessions.showCard(own.session.id, card);
+      },
     });
     await server.connect(new StdioServerTransport());
     await new Promise<void>((resolve) => {

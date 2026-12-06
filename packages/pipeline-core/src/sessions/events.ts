@@ -8,6 +8,14 @@
  * or written here.
  */
 import { z } from "zod";
+import {
+  CARD_TOOLS,
+  CARD_URI_LIST,
+  CARD_URIS,
+  cardInputSchema,
+  cardSnapshotSchema,
+  checkCardShow,
+} from "../cards";
 import { UUID_PATTERN } from "../project";
 // The pattern itself, not `session.ts`: the frames of the socket import this module, and `session.ts` imports them.
 import { ENGINE_PROFILE_NAME as AGENT_ENGINE_PATTERN } from "../registry";
@@ -156,6 +164,18 @@ const shapes = {
   "usage.limits": { windows: z.array(usageWindow) },
   error: { message: text },
   "log.truncated": { dropped: z.number().int().nonnegative() },
+  /**
+   * A card shown to the person (`docs/plans/agent_cards.md`): what a manager's `show_*` tool asked for and the
+   * snapshot its server took from the node. The holder writes it; the window reads only this, never the tool's input.
+   */
+  "ui.show": {
+    turn,
+    tool: z.enum(CARD_TOOLS),
+    uri: z.enum(CARD_URI_LIST),
+    args: z.record(z.unknown()),
+    snapshot: z.record(z.unknown()),
+    at: z.number().int().nonnegative(),
+  },
   /** A raw event of the engine, redacted (`redactNativeEvent`); only to live readers that asked for it. */
   native: {
     engine: z.string().regex(AGENT_ENGINE_PATTERN),
@@ -254,8 +274,36 @@ export function decodeEvent(raw: unknown): DecodeEventResult {
       why: `${type}: ${first?.path.join(".") ?? "?"}: ${first?.message ?? "invalid"}`,
     };
   }
+  if (type === "ui.show") return readCard(parsed.data as SessionEventOf<"ui.show">);
   return { ok: true, event: parsed.data as SessionEvent };
 }
+
+/**
+ * The card of a `ui.show` line, read as tolerantly as the rest of the line (unknown keys are dropped): its arguments
+ * and its snapshot must still hold to the schemas of its tool, and its resource must be that tool's.
+ */
+const readCard = (event: SessionEventOf<"ui.show">): DecodeEventResult => {
+  if (event.uri !== CARD_URIS[event.tool]) {
+    return { ok: false, code: "SKIP", why: `ui.show: ${event.tool} does not show ${event.uri}` };
+  }
+  const args = loosen(cardInputSchema(event.tool)).safeParse(event.args);
+  const snapshot = loosen(cardSnapshotSchema(event.tool)).safeParse(event.snapshot);
+  if (!args.success || !snapshot.success) {
+    return {
+      ok: false,
+      code: "SKIP",
+      why: `ui.show: the ${args.success ? "snapshot" : "args"} of ${event.tool} do not fit`,
+    };
+  }
+  return {
+    ok: true,
+    event: {
+      ...event,
+      args: args.data as Record<string, unknown>,
+      snapshot: snapshot.data as Record<string, unknown>,
+    },
+  };
+};
 
 export type DecodeEventsResult =
   | {
@@ -298,6 +346,11 @@ export function encodeEvent(event: SessionEvent): string {
   const type = (event as { type?: unknown }).type;
   if (!isType(type)) throw new Error(`unknown event type ${String(type)}`);
   const parsed = writeSchemas[type].parse(event);
+  if (parsed.type === "ui.show") {
+    const { tool, uri, args, snapshot, at } = parsed;
+    const card = checkCardShow({ tool, uri, args, snapshot, at });
+    if (!card.ok) throw new Error(`the session event ui.show: ${card.message}`);
+  }
   // The raw event of an engine goes to live readers only, redacted, and is never stored: it is not judged here.
   if (type !== "native") assertNoSecrets(parsed, `the session event ${type}`);
   return JSON.stringify(parsed);
@@ -388,6 +441,8 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[error] ${oneLine(event.message, 1000)}`;
     case "log.truncated":
       return `[${event.dropped} earlier events were dropped]`;
+    case "ui.show":
+      return `[card] ${event.uri}`;
     default:
       return undefined;
   }
