@@ -112,6 +112,16 @@ export const SCOPE = [
   { method: "GET", path: `${W}/task/draft`, auth: "device" },
   { method: "POST", path: `${W}/task`, auth: "device" },
   { method: "GET", path: `${P}/engines`, auth: "device" },
+  // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
+  // proposals accepted or dropped by the person. `check` is a literal and comes before `{name}`.
+  { method: "GET", path: `${P}/pipelines`, auth: "device" },
+  { method: "POST", path: `${P}/pipelines`, auth: "device" },
+  { method: "POST", path: `${P}/pipelines/check`, auth: "device" },
+  { method: "GET", path: `${P}/pipelines/{name}`, auth: "device" },
+  { method: "GET", path: `${P}/pipelines/{name}/versions/{n}`, auth: "device" },
+  { method: "GET", path: `${P}/proposals/{name}`, auth: "device" },
+  { method: "POST", path: `${P}/proposals/{name}/accept`, auth: "device" },
+  { method: "POST", path: `${P}/proposals/{name}/discard`, auth: "device" },
   { method: "GET", path: `${P}/tasks`, auth: "device" },
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },

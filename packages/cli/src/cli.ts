@@ -1413,6 +1413,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       }),
     };
+    // The pipelines: read, checked by the engine, saved by the person, proposals accepted or dropped.
+    {
+      const { webPipelines } = await import("./web/pipelines");
+      api = { ...api, pipelines: webPipelines(h) };
+    }
     // Stop after the step: the same engine call as `kodel run stop`.
     api = {
       ...api,

@@ -595,6 +595,8 @@ export interface Me {
   canChat: boolean;
   /** Sessions started by hand with no run: off in the demo, on Windows and where the server writes nothing. */
   canWorkers?: boolean;
+  /** The project's pipelines are read and changed here (`docs/pipelines.md`). */
+  canPipelines?: boolean;
 }
 
 /** What the server says about a start or a stop that was asked for; the words are the engine's. */
@@ -942,4 +944,182 @@ export interface NodeReadiness {
   ready: boolean;
   checked_at: number;
   groups: ReadinessGroup[];
+}
+
+// ── pipelines (`docs/pipelines.md`, "The window") ───────────────────────────
+
+/** What a step is: the coding agent's work, a command the engine runs, or a person's decision. */
+export type PipelineNodeKind = "agent" | "command" | "human" | (string & {});
+
+/** One check of a step as the engine reads it. */
+export interface PipelineCheckSpec {
+  kind: string;
+  /** The label the step ends with when this check fails. */
+  on_fail: string;
+  params: Record<string, unknown>;
+}
+
+/** One step as the engine reads it, with the labels it can end with. */
+export interface PipelineNodeSpec {
+  slug: string;
+  name?: string;
+  kind: PipelineNodeKind;
+  /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
+  params: Record<string, unknown>;
+  checks: PipelineCheckSpec[];
+  timeout?: number;
+  expected_duration?: number;
+  max_attempts: number;
+  max_consecutive_failures: number;
+  on_fail: string;
+  join?: "all";
+  /** The labels it ends with on success and on a failure. */
+  emits: { success: string[]; failure: string[] };
+}
+
+export interface PipelineEdgeSpec {
+  from: string;
+  to: string;
+  when: string;
+}
+
+export interface PipelineSpecView {
+  name: string;
+  description?: string;
+  version: string;
+  /** The step a run starts at: the first in the file. */
+  entry: string;
+  nodes: PipelineNodeSpec[];
+  edges: PipelineEdgeSpec[];
+}
+
+/** How one step fared over the runs of the pipeline's present definition. */
+export interface PipelineNodeStats {
+  node: string;
+  runs: number;
+  attempts: number;
+  /** Attempts that ended in a failure: a check, the command, a person's rejection. */
+  failed: number;
+  /** Seconds of an attempt; at a gate, of the wait for the person. */
+  median_s: number;
+  /** The most frequent reason of a failure, in the engine's words. */
+  top_failure?: string;
+}
+
+export interface PipelineStatsView {
+  /** Runs read, and how they ended. */
+  runs: number;
+  completed: number;
+  /** Per finished run, in seconds. */
+  median_s: number;
+  nodes: PipelineNodeStats[];
+}
+
+export interface PipelineSummaryView {
+  name: string;
+  description?: string;
+  file: string;
+  steps: number;
+  gates: number;
+  forks: number;
+  /** The kinds of the steps in the order of the file, for the strip on the card; a fork's heads are a pair. */
+  strip: (PipelineNodeKind | [PipelineNodeKind, PipelineNodeKind])[];
+  /** Runs of it that are not over. */
+  going: number;
+  /** Runs of it in all. */
+  runs: number;
+  /** A proposal of the agent waits for this pipeline. */
+  proposal: boolean;
+}
+
+/** A pipeline proposed by an agent outside a run, waiting for the person. */
+export interface PipelineProposalSummary {
+  name: string;
+  kind: "new" | "change";
+  summary: string;
+}
+
+export interface PipelinePlaceView {
+  store: PipelineStore;
+  chosen: boolean;
+  /** The folder, with the home folder written `~`. */
+  folder: string;
+}
+
+export interface PipelineListView {
+  place: PipelinePlaceView;
+  pipelines: PipelineSummaryView[];
+  /** Files that do not read as pipelines. */
+  problems: { file: string; message: string }[];
+  proposals: PipelineProposalSummary[];
+}
+
+/** A version the node keeps of a pipeline; `before`: the text a save replaced, from before kodel kept it. */
+export interface PipelineVersionView {
+  n: number;
+  at: number;
+  by: "person" | "agent" | "before";
+  summary?: string;
+}
+
+export interface PipelineView {
+  name: string;
+  file: string;
+  /** The hash of the text, sent back with a save so a change made since is not written over. */
+  hash: string;
+  yaml: string;
+  spec: PipelineSpecView;
+  place: PipelinePlaceView;
+  versions: PipelineVersionView[];
+  going: number;
+  stats: PipelineStatsView;
+  proposal: boolean;
+  /** The text had something that looks like a secret and is shown redacted: it is not edited here. */
+  redacted?: boolean;
+}
+
+/** One problem the engine's validator found, at a line of the text when it can tell. */
+export interface PipelineIssue {
+  message: string;
+  path: (string | number)[];
+  line?: number;
+  col?: number;
+}
+
+/** What differs per step between two versions of a pipeline. */
+export interface PipelineNodeChange {
+  slug: string;
+  changes: ("added" | "removed" | "work" | "checks" | "routing")[];
+}
+
+/** The engine's reading of a text the person edits: what is wrong, or the steps it makes. */
+export interface PipelineCheckView {
+  ok: boolean;
+  issues: PipelineIssue[];
+  spec?: PipelineSpecView;
+  /** Against the pipeline of the same name as it is now; absent for a new one. */
+  changes?: PipelineNodeChange[];
+}
+
+export type PipelineSaveAnswer =
+  | { ok: true; name: string; file: string; kind: "new" | "change"; hash: string }
+  | { ok: false; code: "invalid" | "conflict" | "exists" | "refused"; message: string };
+
+export interface PipelineProposalView {
+  name: string;
+  kind: "new" | "change";
+  summary: string;
+  at: number;
+  yaml: string;
+  /** The text it changes, for a change. */
+  base_yaml?: string;
+  /** Sent back with an accept: what is written is what was shown. */
+  hash: string;
+  spec?: PipelineSpecView;
+  changes?: PipelineNodeChange[];
+  /** The commands the pipeline would run, the new ones marked. */
+  commands: { where: string; command: string; is_new: boolean }[];
+  /** Why it cannot be accepted. */
+  refused?: string;
+  redacted?: boolean;
 }

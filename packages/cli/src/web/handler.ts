@@ -74,6 +74,7 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
+import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
 import {
@@ -212,6 +213,11 @@ export interface WebApi {
    * the demo, on Windows and where the server starts nothing.
    */
   workers?: WorkerSessions;
+  /**
+   * The project's pipelines: read, checked by the engine, saved by the person, and the agent's proposals accepted or
+   * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
+   */
+  pipelines?: WebPipelines;
 }
 
 /** The doors a person's action comes through at this server: a paired device's page, or the local socket. */
@@ -291,6 +297,24 @@ const newTaskBody = z.object({
 });
 
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** A pipeline's text as the window sends it: at most what an agent may propose. */
+const PIPELINE_TEXT = z
+  .string()
+  .min(1)
+  .max(256 * 1024);
+const PIPELINE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const pipelineCheckBody = z
+  .object({ yaml: PIPELINE_TEXT, base: z.string().regex(PIPELINE_NAME).optional() })
+  .strict();
+const pipelineSaveBody = z
+  .object({
+    yaml: PIPELINE_TEXT,
+    base_hash: z.string().max(128).optional(),
+    summary: z.string().max(300).optional(),
+  })
+  .strict();
+const proposalAcceptBody = z.object({ hash: z.string().min(1).max(128) }).strict();
 
 /** As the terminal's form: a text keeps its line breaks and loses every other control character; a line keeps none. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters taken out
@@ -825,6 +849,7 @@ function projectRoutes(
 
   // A project's server always reads tasks; only a partial API (a test's) has no reader.
   const noTasks = () => fail(404, "not_found", "This server reads no tasks.");
+  const noPipelines = () => fail(404, "not_found", "This server reads no pipelines.");
 
   /** The door a person's action came through, for the history that keeps it. */
   const doorOf = (device: Device): WebVia => (isLocal(device) ? "local" : "web");
@@ -967,6 +992,7 @@ function projectRoutes(
           canLinkTask: api.linkTask !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
+          canPipelines: api.pipelines !== undefined,
         });
       case "GET /v1/projects/{id}/runs": {
         const loaded = await api.sessions();
@@ -1347,6 +1373,99 @@ function projectRoutes(
         if (!done.ok)
           return fail(done.code === "not_found" ? 404 : 409, done.code, redact(done.reason));
         audit(`device ${device.id} stopped the session ${wid}`);
+        return json(200, { ok: true });
+      }
+      case "GET /v1/projects/{id}/pipelines": {
+        if (!api.pipelines) return noPipelines();
+        const list = await api.pipelines.list();
+        return json(200, {
+          ok: true,
+          ...list,
+          problems: list.problems.map((p) => ({ file: p.file, message: redact(p.message) })),
+          proposals: list.proposals.map((p) => ({ ...p, summary: redact(p.summary) })),
+          pipelines: list.pipelines.map((p) =>
+            p.description === undefined ? p : { ...p, description: redact(p.description) },
+          ),
+        });
+      }
+      case "GET /v1/projects/{id}/pipelines/{name}": {
+        if (!api.pipelines) return noPipelines();
+        const found = await api.pipelines.get(params.name ?? "");
+        if (!found) return fail(404, "not_found", "There is no such pipeline.");
+        const yaml = redact(found.yaml);
+        return json(200, {
+          ok: true,
+          pipeline: redactDeep(
+            { ...found, yaml, ...(yaml === found.yaml ? {} : { redacted: true }) },
+            redact,
+          ),
+        });
+      }
+      case "GET /v1/projects/{id}/pipelines/{name}/versions/{n}": {
+        if (!api.pipelines) return noPipelines();
+        const text = await api.pipelines.version(params.name ?? "", Number(params.n));
+        if (text === undefined) return fail(404, "not_found", "That version is not kept.");
+        return json(200, { ok: true, yaml: redact(text) });
+      }
+      case "POST /v1/projects/{id}/pipelines/check": {
+        if (!api.pipelines) return noPipelines();
+        const body = parse(pipelineCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The pipeline is not understood.");
+        return json(200, {
+          ok: true,
+          check: redactDeep(await api.pipelines.check(body.yaml, body.base), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/pipelines": {
+        if (!api.pipelines) return noPipelines();
+        const body = parse(pipelineSaveBody, request.body);
+        if (!body) return fail(400, "bad_request", "The pipeline is not understood.");
+        // A secret is never written into a pipeline from here: the text shown redacted is not the text in the file.
+        if (redact(body.yaml) !== body.yaml) {
+          return fail(
+            422,
+            "invalid",
+            "The pipeline has something that looks like a secret; keep secrets in the project's secrets, not in a pipeline.",
+          );
+        }
+        const saved = await api.pipelines.save({
+          yaml: body.yaml,
+          ...(body.base_hash === undefined ? {} : { base_hash: body.base_hash }),
+          ...(body.summary === undefined ? {} : { summary: cleanLine(body.summary) }),
+        });
+        if (!saved.ok) {
+          return fail(
+            saved.code === "conflict" || saved.code === "exists" ? 409 : 422,
+            saved.code,
+            redact(saved.message),
+          );
+        }
+        audit(`${whoOf(device)} saved the pipeline ${saved.name}`);
+        return json(200, { ok: true, saved });
+      }
+      case "GET /v1/projects/{id}/proposals/{name}": {
+        if (!api.pipelines) return noPipelines();
+        const found = await api.pipelines.proposal(params.name ?? "");
+        if (!found) return fail(404, "not_found", "No proposal of that name waits.");
+        const shown = redactDeep(found, redact);
+        const changed = shown.yaml !== found.yaml || shown.base_yaml !== found.base_yaml;
+        return json(200, { ok: true, proposal: changed ? { ...shown, redacted: true } : shown });
+      }
+      case "POST /v1/projects/{id}/proposals/{name}/accept": {
+        if (!api.pipelines) return noPipelines();
+        const body = parse(proposalAcceptBody, request.body);
+        if (!body) return fail(400, "bad_request", "Say which version of the proposal you accept.");
+        const done = await api.pipelines.accept(params.name ?? "", body.hash);
+        if (!done.ok) return fail(409, "refused", redact(done.message));
+        audit(`${whoOf(device)} accepted the proposed pipeline ${params.name ?? ""}`);
+        return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/proposals/{name}/discard": {
+        if (!api.pipelines) return noPipelines();
+        if (!(await api.pipelines.discard(params.name ?? ""))) {
+          return fail(404, "not_found", "No proposal of that name waits.");
+        }
+        audit(`${whoOf(device)} dropped the proposed pipeline ${params.name ?? ""}`);
         return json(200, { ok: true });
       }
       case "GET /v1/projects/{id}/engines": {
