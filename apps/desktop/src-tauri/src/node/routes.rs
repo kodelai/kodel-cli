@@ -50,6 +50,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/check"),
     json("POST", "/v1/projects/clone"),
     json("POST", "/v1/projects"),
+    // Taking a broken project off the node, from the list of the projects it cannot open.
+    json("DELETE", "/v1/projects/{id}"),
     // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
     json("POST", "/v1/projects/{id}/settings"),
@@ -356,9 +358,9 @@ mod tests {
         Some((device, streams))
     }
 
-    /// The person's commands (`ADMIN_ROUTES` in scope.ts) the window does not make yet: it checks, clones and adds a
-    /// project and reads and changes its settings, and takes the others in with TASK-WAMV.
-    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines", "DELETE /v1/projects/{id}"];
+    /// The person's commands (`ADMIN_ROUTES` in scope.ts) the window does not make yet: it checks, clones, adds and
+    /// removes a project and reads and changes its settings, and takes the others in with TASK-WAMV.
+    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {

@@ -104,6 +104,7 @@ import {
 } from "./feedback";
 import { formatEffects, formatProposal, formatReport } from "./format";
 import {
+  type CommentsChoice,
   commitGateDecision,
   commitResume,
   DecisionRefused,
@@ -2956,6 +2957,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "why (required when rejecting, unless comments were recorded at the step)",
     )
     .option(
+      "--with-comments",
+      "when approving: send the comments recorded at the step to the next step's agent",
+    )
+    .option("--drop-comments", "when approving: drop the comments recorded at the step")
+    .option(
       "--ignore-pending-change",
       "decide although a change of the pipeline is waiting for you",
     )
@@ -2963,15 +2969,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       async (
         decision: string,
         runId: string,
-        opts: { node?: string; reason?: string; ignorePendingChange?: boolean },
+        opts: {
+          node?: string;
+          reason?: string;
+          ignorePendingChange?: boolean;
+          withComments?: boolean;
+          dropComments?: boolean;
+        },
       ) => {
         requireHuman();
         if (decision !== "approve" && decision !== "reject") {
           throw new UserError(`the decision is "approve" or "reject", not "${decision}"`);
         }
+        if (opts.withComments && opts.dropComments) {
+          throw new UserError("--with-comments and --drop-comments do not go together");
+        }
+        if (decision === "reject" && (opts.withComments || opts.dropComments)) {
+          throw new UserError(
+            "--with-comments and --drop-comments are for an approval: a rejection always sends the comments back",
+          );
+        }
         const run = await openRun(await host(), runId);
         await warnIfForeign(run);
-        const prepared = await refusing(() =>
+        const prepare = (comments: CommentsChoice | undefined) =>
           prepareGateDecision(run, {
             decision,
             ...(opts.node === undefined ? {} : { node: opts.node }),
@@ -2979,8 +2999,35 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(opts.ignorePendingChange === undefined
               ? {}
               : { ignorePendingChange: opts.ignorePendingChange }),
-          }),
-        );
+            ...(comments === undefined ? {} : { comments }),
+          });
+        const given: CommentsChoice | undefined = opts.withComments
+          ? "carry"
+          : opts.dropComments
+            ? "drop"
+            : undefined;
+        const prepared = await refusing(async () => {
+          try {
+            return await prepare(given);
+          } catch (error) {
+            // Comments at the step and no flag: the person is asked here, not chosen for.
+            if (!(error instanceof DecisionRefused) || error.code !== "comments_undecided") {
+              throw error;
+            }
+            const recorded = error.comments;
+            const listed = recorded
+              ? recorded.csv
+                  .split("\n")
+                  .map((line) => `  ${plain(line)}`)
+                  .join("\n")
+              : "";
+            const carry = await env.confirm(
+              `${recorded?.count ?? "Some"} comment(s) were recorded at this step:\n${listed}\nSend them to the agent of the next step? (no: they are dropped)`,
+              true,
+            );
+            return prepare(carry ? "carry" : "drop");
+          }
+        });
         for (const question of prepared.questions) await mustConfirm(question);
         failIfRefused(await refusing(() => commitGateDecision(run, prepared, opts.reason)));
         const node = prepared.node;

@@ -11,7 +11,7 @@
  */
 
 import { createNodeClient, type Session } from "@kodel-ai/node-client";
-import { App, ClientContext, keptLeftWidth, type Platform, PlatformContext } from "@kodel-ai/ui";
+import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -124,7 +124,7 @@ function Notice(props: {
   onStart?: () => void;
 }) {
   return (
-    <div class="pair node-notice" id="node-state" data-state={props.state}>
+    <div class="pair node-notice" data-state={props.state}>
       <h1>{props.title}</h1>
       {props.children}
       {props.onStart ? (
@@ -137,29 +137,6 @@ function Notice(props: {
           Try again
         </button>
       ) : null}
-    </div>
-  );
-}
-
-/**
- * The window while the open node is not ready, or while a node is paired: the left column of the workspace with the
- * nodes (so another one is a click away) and the foot, and the notice in the middle.
- */
-function NodeFrame(props: { picker: ComponentChildren; children: ComponentChildren }) {
-  return (
-    <div class="ws no-right node-frame" style={{ "--ws-left-w": `${keptLeftWidth()}px` }}>
-      <aside class="ws-left" aria-label="Nodes">
-        {MAC ? <div class="ws-drag" data-tauri-drag-region style={{ height: "42px" }} /> : null}
-        <span class="ws-sp" />
-        <div class="ws-nodes">{props.picker}</div>
-        <div class="ws-footer">
-          <KodelStatus />
-          <CliCommand quiet />
-        </div>
-      </aside>
-      <main class="ws-center node-frame-center" data-tauri-drag-region>
-        {props.children}
-      </main>
     </div>
   );
 }
@@ -297,8 +274,6 @@ export function Shell() {
   const [socket, setSocket] = useState<string | undefined>();
   const [canStart, setCanStart] = useState(false);
   const [list, setList] = useState<NodesAnswer | undefined>();
-  /** The screen that pairs a new remote node is open. */
-  const [adding, setAdding] = useState(false);
   // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
   // node the person stopped is not started again behind their back (`node/autostart.ts`).
   const autoStart = useRef(new AutoStart());
@@ -430,7 +405,6 @@ export function Shell() {
 
   const paired = useCallback((next: NodesAnswer) => {
     setList(next);
-    setAdding(false);
   }, []);
 
   // A click on a notification of a run opens it, on its node; Rust has brought the window back already.
@@ -439,7 +413,6 @@ export function Shell() {
   useEffect(() => {
     const channel = new Channel<NoteTarget>();
     channel.onmessage = (target) => {
-      setAdding(false);
       openTarget(target, {
         current: opening.current.current,
         select: (node) => void opening.current.choose(node),
@@ -493,15 +466,14 @@ export function Shell() {
   }, [ready]);
 
   const picker = useCallback(
-    (live: boolean, inWorkspace = false) =>
+    (live: boolean) =>
       list ? (
         <NodePicker
           list={list}
           live={live}
           onChoose={(id) => void choose(id)}
           onAdd={() => {
-            if (inWorkspace) location.hash = "#/node-add";
-            else setAdding(true);
+            location.hash = "#/node-add";
           }}
           onSettings={(id) => {
             location.hash = "#/readiness";
@@ -518,7 +490,7 @@ export function Shell() {
     () => ({
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
-      nodes: ({ live }) => picker(live, true),
+      nodes: ({ live }) => picker(live),
       addRemoteNode: () => {
         location.hash = "#/node-add";
       },
@@ -566,40 +538,31 @@ export function Shell() {
     [fetchNode, watch],
   );
 
-  if (adding) {
-    return (
-      <NodeFrame picker={picker(false)}>
-        <PairScreen
-          pair={nodePair}
-          onPaired={paired}
-          onCancel={() => setAdding(false)}
-          drag={false}
-          embedded
-        />
-      </NodeFrame>
-    );
-  }
-  if (node.kind !== "ready" || shownFor !== currentId || client === undefined) {
-    return (
-      <NodeFrame picker={picker(false)}>
-        <NodeNotice
-          node={
-            node.kind === "ready" || shownFor !== currentId
-              ? { kind: "connecting", where: where ?? "…" }
-              : node
-          }
-          remote={remote}
-          onRetry={() => void check()}
-          {...(canStart && !remote ? { onStart: () => void start() } : {})}
-        />
-      </NodeFrame>
-    );
-  }
+  // The frame of the workspace stays through a switch of node and while a node is asked: only what the node fills in
+  // changes, and the notice of a node that is not ready shows in the middle (`App`'s `notice`).
+  const notice: Exclude<View, { kind: "ready" }> | undefined =
+    ready && client !== undefined
+      ? undefined
+      : node.kind === "ready" || shownFor !== currentId
+        ? { kind: "connecting", where: where ?? "…" }
+        : node;
   return (
-    <div id="node-state" data-state="ready" data-node={currentId}>
+    <div id="node-state" data-state={notice?.kind ?? "ready"} data-node={currentId}>
       <ClientContext.Provider value={client}>
         <PlatformContext.Provider value={platform}>
-          <App key={currentId} />
+          <App
+            node={currentId ?? ""}
+            notice={
+              notice === undefined ? undefined : (
+                <NodeNotice
+                  node={notice}
+                  remote={remote}
+                  onRetry={() => void check()}
+                  {...(canStart && !remote ? { onStart: () => void start() } : {})}
+                />
+              )
+            }
+          />
         </PlatformContext.Provider>
       </ClientContext.Provider>
     </div>

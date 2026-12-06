@@ -4,6 +4,7 @@
  * `node` is the first one that is free, `steps` lists every open one, and `execution.mode` says how
  * the project wants them worked (one by one, or by one worker each).
  */
+import { gateCommentsBlock } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { PipelineSpec } from "./pipeline";
 import type { AcceptEffect, NodeDiff } from "./pipeline-diff";
@@ -943,6 +944,8 @@ function agentStep(
   }
   const run = state.nodes[visit.node];
   const failure = run?.lastFailure;
+  // What a person approved the gate before this step with and sent on: a block of its own.
+  parts.push(gateCommentsBlock(run?.gateComments) ?? "");
   const out: AgentStep = {
     slug: spec_.slug,
     kind: spec_.kind,

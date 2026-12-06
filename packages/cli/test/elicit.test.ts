@@ -479,6 +479,34 @@ describe("t_elicit: the agent has no way to give the answer", () => {
     await s.close();
   });
 
+  test("t_approve_comments_an_approval_in_the_dialog_says_what_becomes_of_the_comments", async () => {
+    await useComments();
+    const first = await connect();
+    const runId = await start(first);
+    await toGate(first, runId);
+    await first.call("pipeline_report_result", {
+      run_id: runId,
+      node_slug: "approve",
+      attempt: 1,
+      rows: [{ place: "out.txt", problem: "too short" }],
+    });
+    await first.close();
+
+    let round = 0;
+    const s = await connect(() =>
+      round++ === 0
+        ? approve
+        : { action: "accept", content: { decision: "approve", comments: "drop" } },
+    );
+    const done = await s.call("pipeline_next_step", { run_id: runId });
+    // Asked again: an approval without the choice decides nothing.
+    expect(s.forms).toHaveLength(2);
+    expect(s.forms[1]?.message).toContain("say what becomes of the comments");
+    expect(done.body.dialog).toMatchObject({ answer: "decided" });
+    expect(await journalOf(runId)).toContain('"comments":{"count":1,"choice":"dropped"}');
+    await s.close();
+  });
+
   test("a client that declines is not turned into an approval by what the agent recorded", async () => {
     await useComments();
     const first = await connect();
