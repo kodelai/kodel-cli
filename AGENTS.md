@@ -32,13 +32,16 @@ This repository adds these rules:
   role of the server serves (`docs/mcp-roles.md`), and the `engines` block, which says which
   programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed), and the
   `commands` block, which names the commands a manager may run in the project's working copies (`docs/mcp-roles.md`).
-- Do not edit the files in `.kodel/pipelines/` while a run is going. To change the pipeline of a run, ask
+- Do not edit the pipeline files while a run is going (in `.kodel/pipelines/`, or under the state base when the
+  project keeps its pipelines on the node's machine: `docs/pipelines.md`). To change the pipeline of a run, ask
   the person whether to change it now, and then use `pipeline_propose_change`; the run stops at the end of
   its current step until the person accepts the change. A pipeline file edited by hand is noticed all the
   same and waits for the person in the same way, but the tool is the way to do it.
 - To add a pipeline, or to change one outside a run, use `pipeline_propose_change` without `run_id`; never
-  write into `.kodel/pipelines/` yourself. The proposal waits in `.kodel/proposals/` (with `storage: home`, in the
-  project's folder under `~/.kodel`; do not edit it) until the person accepts it.
+  write a pipeline file yourself (in `.kodel/pipelines/`, or in the project's folder under the state base). The
+  proposal waits in `.kodel/proposals/` (with `storage: home`, in the project's folder under `~/.kodel`; do not edit
+  it) until the person accepts it, with a command or in the window. Where the pipelines are kept (`pipelines.store` of
+  the project's settings) and their versions are the person's, like the rest of those settings: never write them.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`,
   `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`,
   `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or

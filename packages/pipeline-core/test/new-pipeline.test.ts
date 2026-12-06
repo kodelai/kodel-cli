@@ -122,7 +122,7 @@ describe("a pipeline proposed without a run", () => {
     expect(tool?.description).toContain("Without run_id");
     expect(tool?.description).toContain("never run that command");
     expect(SERVER_INSTRUCTIONS).toContain("pipeline_propose_change without run_id");
-    expect(SERVER_INSTRUCTIONS).toContain("Never put a file in .kodel/pipelines");
+    expect(SERVER_INSTRUCTIONS).toContain("Never write a pipeline file yourself (in .kodel/pipelines");
     const resolve = TOOLS.find((t) => t.name === "pipeline_resolve");
     expect(resolve?.description).toContain("outside a run");
   });
