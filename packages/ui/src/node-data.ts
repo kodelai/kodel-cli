@@ -192,7 +192,10 @@ export function useNodeData(): NodeData {
     return () => clearInterval(t);
   }, [unreachable, noProject, whoami]);
 
-  const signedIn = me !== null && me !== undefined;
+  // The node's stream is the node's, not a project's: it opens once the node answered for this device, also when
+  // no project can be opened (none yet, or every one broken), so the window says the node is live and hears when a
+  // project comes back or is added.
+  const signedIn = (me !== null && me !== undefined) || noProject;
   useEffect(() => {
     if (!signedIn) return;
     refreshInbox();
