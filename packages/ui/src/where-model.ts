@@ -4,12 +4,49 @@
  */
 import type { WorkspacePlace, WorkspaceRepo } from "@kodel-ai/node-client";
 
-/** A press on the line under a feed's header opens the Workspace window: `detail` names the workspace and its project. */
+/**
+ * A press that opens a window of a working copy: its Workspace (`workspace`, the id is the workspace's), its files
+ * (`files`), its history (`history`) or one file of it (`wfile`, the id is `wfileWinId`).
+ */
 export const WORKSPACE_WINDOW_EVENT = "kodel:workspace-window";
 export interface WorkspaceWindowDetail {
   project: string;
+  kind: "workspace" | "files" | "history" | "wfile";
+  id: string;
+}
+
+/** A file of a working copy as its window shows it: as it is now, or as a commit changed it. */
+export interface WorkspaceFileRef {
   /** `run:<id>` or `session:<wid>`. */
   ws: string;
+  path: string;
+  sha?: string;
+}
+
+const SEP = "\u001f";
+export const wfileWinId = (f: WorkspaceFileRef): string => [f.ws, f.path, f.sha ?? ""].join(SEP);
+export function wfileRefOf(id: string): WorkspaceFileRef | undefined {
+  const [ws, path, sha, ...rest] = id.split(SEP);
+  if (!ws || !path || sha === undefined || rest.length > 0) return undefined;
+  return sha === "" ? { ws, path } : { ws, path, sha };
+}
+
+/** A file's size in a few characters: `812 B`, `14 KB`, `3.2 MB`. */
+export function sizeWords(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** When a commit was made, from now: `4 min`, `2 h`, `3 days`, then the date. */
+export function agoWords(time: number, now: number): string {
+  const s = Math.max(0, Math.round((now - time) / 1000));
+  if (s < 60) return "now";
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86_400) return `${Math.round(s / 3600)} h`;
+  const days = Math.round(s / 86_400);
+  if (days < 30) return `${days} ${days === 1 ? "day" : "days"}`;
+  return new Date(time).toISOString().slice(0, 10);
 }
 
 /** The title of a Workspace window: `run r_0my3`, `session k3f9`. */

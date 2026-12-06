@@ -482,6 +482,11 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
       "POST /v1/projects/{id}/runs/{run}/agent/question device",
       "GET /v1/projects/{id}/workspaces/{ws} device",
+      "GET /v1/projects/{id}/workspaces/{ws}/tree device",
+      "GET /v1/projects/{id}/workspaces/{ws}/view device",
+      "GET /v1/projects/{id}/workspaces/{ws}/changes device",
+      "GET /v1/projects/{id}/workspaces/{ws}/log device",
+      "GET /v1/projects/{id}/workspaces/{ws}/commits/{sha} device",
       "GET /v1/projects/{id}/workers device",
       "POST /v1/projects/{id}/workers device",
       "GET /v1/projects/{id}/workers/{wid} device",
@@ -844,15 +849,57 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
     ],
     task: "GH-12",
     state: "waiting",
-    capabilities: { files: false, git: false, terminal: false },
+    capabilities: { files: "read", git: true, terminal: false },
+  };
+  const known = (id: string) => {
+    const ref = parseWorkspaceId(id);
+    if (ref.kind !== "run" || ref.runId !== RUN) {
+      throw new KodelError("UNKNOWN_WORKSPACE", `there is no workspace ${id} in this project`);
+    }
   };
   const withWorkspace = async (asked: string[]) => ({
     ...(await wordyApi("a", "words")),
-    workspace: async (id: string) => {
-      asked.push(id);
-      const ref = parseWorkspaceId(id);
-      if (ref.kind === "run" && ref.runId === RUN) return PLACE;
-      throw new KodelError("UNKNOWN_WORKSPACE", `there is no workspace ${id} in this project`);
+    workspaces: {
+      place: async (id: string) => {
+        asked.push(id);
+        known(id);
+        return PLACE;
+      },
+      tree: async (id: string, dir: string) => {
+        asked.push(`tree ${id} ${dir}`);
+        known(id);
+        return {
+          path: dir,
+          entries: [{ name: `notes-${A_SECRET}.md`, kind: "file" as const, change: "?" as const }],
+          truncated: false,
+          hidden: 1,
+          ignored: 0,
+        };
+      },
+      view: async (id: string, input: { path: string; sha?: string }) => {
+        asked.push(`view ${id} ${input.path} ${input.sha ?? ""}`);
+        known(id);
+        if (input.path === ".env") throw new KodelError("PATH_REFUSED", ".env is not read here");
+        if (input.path === "logo.png") return { kind: "binary" as const, bytes: 10 };
+        return {
+          kind: "text" as const,
+          text: `--- a/${input.path}\n+++ b/${input.path}\n@@ -1,1 +1,1 @@\n-old\n+${A_SECRET}\n`,
+          truncated: false,
+        };
+      },
+      changes: async (id: string) => {
+        known(id);
+        return { against: "3a9f1c2", files: [], truncated: false };
+      },
+      log: async (id: string, page: { skip: number; limit: number }) => {
+        asked.push(`log ${id} ${page.skip} ${page.limit}`);
+        known(id);
+        return { commits: [], more: false };
+      },
+      show: async (id: string, sha: string) => {
+        known(id);
+        throw new KodelError("INVALID_ARGUMENTS", `"${sha}" is not a commit`);
+      },
     },
   });
 
@@ -888,6 +935,46 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
     );
     expect(malformed.status).toBe(400);
     expect(bodyOf(malformed).code).toBe("bad_request");
+  });
+
+  test("rwsp_a_device_reads_a_folder_a_file_and_the_log_through_the_projects_rules", async () => {
+    const asked: string[] = [];
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace(asked), redact: ruleA },
+    ]);
+    const get = (rest: string) =>
+      handler.handle(request("GET", at("a", `/workspaces/run%3A${RUN}${rest}`), { cookie }));
+    const tree = await get("/tree?path=docs");
+    expect(tree.status).toBe(200);
+    expect(String(tree.body)).toContain("[A]");
+    expect(String(tree.body)).not.toContain(A_SECRET);
+    const view = await get("/view?path=a.ts&sha=9c04e7b");
+    expect(view.status).toBe(200);
+    const diff = (bodyOf(view) as { diff: { kind: string; rows: { segs: { text: string }[] }[] } })
+      .diff;
+    expect(diff.kind).toBe("rows");
+    expect(diff.rows.map((row) => row.segs.map((g) => g.text).join("")).join("\n")).toContain(
+      "[A]",
+    );
+    expect(String(view.body)).not.toContain(A_SECRET);
+    const binary = bodyOf(await get("/view?path=logo.png")) as { diff: { kind: string } };
+    expect(binary.diff.kind).toBe("error");
+    expect((await get("/view")).status).toBe(400);
+    const refused = await get("/view?path=.env");
+    expect(refused.status).toBe(403);
+    expect(bodyOf(refused).code).toBe("path_refused");
+    expect((await get("/log?skip=30&limit=30")).status).toBe(200);
+    expect((await get("/log?skip=-1")).status).toBe(400);
+    expect((await get("/changes")).status).toBe(200);
+    const commit = await get("/commits/HEAD~1");
+    expect(commit.status).toBe(400);
+    expect(asked).toEqual([
+      `tree run:${RUN} docs`,
+      `view run:${RUN} a.ts 9c04e7b`,
+      `view run:${RUN} logo.png `,
+      `view run:${RUN} .env `,
+      `log run:${RUN} 30 30`,
+    ]);
   });
 
   test("rwsp_no_device_no_place_and_a_node_without_working_copies_says_so", async () => {

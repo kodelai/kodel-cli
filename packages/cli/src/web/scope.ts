@@ -113,6 +113,11 @@ export const SCOPE = [
   // Where a run or a session works (RWSP): the machine, the folder, the branch. Reading only; `{ws}` is `run:<id>`,
   // `session:<wid>` or `main`, as the manager's workspace tools name them.
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/tree`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/view`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/changes`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/log`, auth: "device" },
+  { method: "GET", path: `${P}/workspaces/{ws}/commits/{sha}`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
   { method: "POST", path: `${P}/workers`, auth: "device" },
   { method: "GET", path: W, auth: "device" },

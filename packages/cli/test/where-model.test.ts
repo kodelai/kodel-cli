@@ -5,12 +5,16 @@
 import { expect, test } from "bun:test";
 import type { WorkspacePlace } from "@kodel-ai/node-client";
 import {
+  agoWords,
   aheadWords,
   branchWords,
   homeShort,
   sharedWords,
   shortRoot,
+  sizeWords,
   uncommittedWords,
+  wfileRefOf,
+  wfileWinId,
   workspaceTitle,
 } from "@kodel-ai/ui/where-model";
 
@@ -72,4 +76,25 @@ test("rwsp_a_session_in_a_runs_copy_says_whose_and_a_window_is_titled_by_its_wor
   expect(sharedWords(place({}))).toBeUndefined();
   expect(workspaceTitle("run:r_0my3abcde_k2p9")).toBe("run r_0my3abcde_k2p9");
   expect(workspaceTitle("session:wabcd1234")).toBe("session wabcd1234");
+});
+
+test("rwsp_a_file_window_is_named_by_its_workspace_path_and_commit", () => {
+  const now = { ws: "run:r_0my3abcde_k2p9", path: "pricing/coupon.go" };
+  const then = { ...now, sha: "9c04e7b1" };
+  expect(wfileRefOf(wfileWinId(now))).toEqual(now);
+  expect(wfileRefOf(wfileWinId(then))).toEqual(then);
+  expect(wfileWinId(now)).not.toBe(wfileWinId(then));
+  expect(wfileRefOf("run:x")).toBeUndefined();
+});
+
+test("rwsp_sizes_and_times_in_a_few_characters", () => {
+  expect(sizeWords(812)).toBe("812 B");
+  expect(sizeWords(14 * 1024)).toBe("14 KB");
+  expect(sizeWords(3.2 * 1024 * 1024)).toBe("3.2 MB");
+  const now = Date.UTC(2026, 11, 6, 12);
+  expect(agoWords(now - 20_000, now)).toBe("now");
+  expect(agoWords(now - 4 * 60_000, now)).toBe("4 min");
+  expect(agoWords(now - 2 * 3_600_000, now)).toBe("2 h");
+  expect(agoWords(now - 86_400_000, now)).toBe("1 day");
+  expect(agoWords(now - 40 * 86_400_000, now)).toBe("2026-10-27");
 });

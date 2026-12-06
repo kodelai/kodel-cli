@@ -302,9 +302,27 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 working copies elsewhere (Kodel Server's runners) answers with it too: `machine {kind, host, user?, os?, isolation?}`,
 `root`, `repos [{name, path, branch, head?, base? {ref, commit?}, ahead?, behind?, uncommitted, changes? {files,
 added, removed}, problem?}]`, `shared?` (a session in the worktree of a run says which), `task?`, `state?`, and
-`capabilities {files, git, terminal}`: what else the backend serves in that copy. This node serves where it works only,
-so all three are `false` and the window shows no button for them yet. The answer goes through the project's redaction;
-it reads git and changes nothing, and it is not audited, like every read.
+`capabilities {files, git, terminal}`: what else the backend serves in that copy. This node serves the files and the
+history to read (`files: "read"`, `git: true`); editing and a terminal come later, and the window shows a button only
+for what is served.
+
+The window's **Files** opens a tree of the copy, one folder at a time, each file marked with what the work did to it
+(`M`, `A`, `D`, `U` for a file git does not know yet), or only the files the work changed. **History** lists the
+branch's commits, newest first, the work's own above the line of its base, what is not committed, and the files each
+commit changed. A file opens in a window of its own, whole, in the viewer of a review: what the work did to it since the
+fork, committed or not, or what one commit did to it.
+
+| Call | Answer |
+| --- | --- |
+| `GET …/workspaces/<ws>/tree?path=<folder>` | `{"ok":true,"tree":{path, entries [{name, kind: file\|dir\|link, size?, change?}], truncated, hidden, ignored}}`: one level, folders first; what git ignores and secret files (`.env`, keys) are left out and counted |
+| `GET …/workspaces/<ws>/view?path=<file>[&sha=<commit>]` | `{"ok":true,"diff":WebDiff}`: the rows of a gate's diff with the whole file as context; a binary or too large file is a `diff` of kind `error` with why |
+| `GET …/workspaces/<ws>/changes` | `{"ok":true,"changes":{against, files [{path, code, added?, removed?, binary?, uncommitted}], truncated}}` |
+| `GET …/workspaces/<ws>/log?skip=&limit=` | `{"ok":true,"log":{commits [{sha, short, subject, author, time, parents, own}], more}}`, at most 100 a page |
+| `GET …/workspaces/<ws>/commits/<sha>` | `{"ok":true,"commit":{…, message, files [{path, added?, removed?, binary?}]}}` |
+
+A path that leaves the copy, through `..` or a link, or names a secret file is `403 path_refused`; a commit is named
+by its hex name only (`400 bad_request` otherwise); `409 not_a_repository` for history in a folder outside git.
+Everything goes through the project's redaction; nothing is written and nothing is audited, like every read.
 
 ## Asking the agent about a run
 
@@ -403,7 +421,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
-| `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works) | GET | a device |
+| `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |

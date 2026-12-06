@@ -13,9 +13,14 @@ import {
   type WorkspaceLocation,
 } from "@kodel-ai/local";
 import {
+  type ChangesData,
+  type CommitDetail,
+  type FileViewData,
+  type LogPage,
   type ManagerCommandRecord,
   type ManagerHost,
   parseWorkspaceId,
+  type TreeData,
   type WorkspacePlace,
 } from "@kodel-ai/pipeline-core";
 import { pipesAdapter } from "./agent-commands";
@@ -109,17 +114,32 @@ export function workspaceLocations(
   };
 }
 
-/** Where a workspace of the project is (RWSP), for a person's page: `run:<id>`, `session:<wid>` or `main`. */
-export function workspacePlaces(
-  input: Omit<WorkspacePortsInput, "dataDir" | "now">,
-): (id: string) => Promise<WorkspacePlace> {
+/** A working copy as a person's page reads it (RWSP), by its id: `run:<id>`, `session:<wid>` or `main`. */
+export interface WebWorkspaces {
+  place(id: string): Promise<WorkspacePlace>;
+  tree(id: string, dir: string): Promise<TreeData>;
+  view(id: string, input: { path: string; sha?: string }): Promise<FileViewData>;
+  changes(id: string): Promise<ChangesData>;
+  log(id: string, input: { skip: number; limit: number }): Promise<LogPage>;
+  show(id: string, sha: string): Promise<CommitDetail>;
+}
+
+/** The working copies of the project for a person's page: where they are, their files and history, to read. */
+export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now">): WebWorkspaces {
   const adapters = localWorkspaces({
     root: input.root,
     others: workspaceLocations(input),
     environment: input.environment,
     redact: (text) => input.host.historyRedact(text),
   });
-  return (id) => adapters.place(parseWorkspaceId(id));
+  return {
+    place: (id) => adapters.place(parseWorkspaceId(id)),
+    tree: (id, dir) => adapters.browse.tree(parseWorkspaceId(id), dir),
+    view: (id, view) => adapters.browse.view(parseWorkspaceId(id), view),
+    changes: (id) => adapters.history.changes(parseWorkspaceId(id)),
+    log: (id, page) => adapters.history.log(parseWorkspaceId(id), page),
+    show: (id, sha) => adapters.history.show(parseWorkspaceId(id), sha),
+  };
 }
 
 export function managerWorkspacePorts(

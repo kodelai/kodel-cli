@@ -17,10 +17,12 @@ import type {
   AutostartPause,
   CancelAnswer,
   CardSlot,
+  ChangesData,
   CheckResult,
   CloneResult,
   Comment,
   CommentsChoice,
+  CommitDetail,
   DecisionOutcome,
   DecisionRef,
   EngineView,
@@ -29,6 +31,7 @@ import type {
   GitHubRepo,
   GitHubView,
   InboxView,
+  LogPage,
   ManagerEngine,
   ManagerRef,
   ManagerView,
@@ -65,6 +68,7 @@ import type {
   TaskDraftView,
   TaskLinkInput,
   TasksLoad,
+  TreeData,
   WebDiff,
   WorkerEngine,
   WorkerView,
@@ -656,6 +660,42 @@ export function createNodeClient(options: NodeClientOptions) {
         "GET",
         `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}`,
       ).then((r) => r.workspace),
+    /** One level of a folder of a working copy, its folders first; what git ignores and secret files left out. */
+    workspaceTree: (ws: string, path: string, project?: string) =>
+      call<{ tree: TreeData }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/tree?${new URLSearchParams({ path })}`,
+      ).then((r) => r.tree),
+    /**
+     * A file of a working copy whole, as a diff with every line as context: what the work did to it since the fork,
+     * or, with `sha`, what that commit did to it. The rows of a gate's diff.
+     */
+    workspaceView: (ws: string, path: string, sha?: string, project?: string) => {
+      const q = new URLSearchParams({ path });
+      if (sha !== undefined) q.set("sha", sha);
+      return call<{ diff: WebDiff }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/view?${q}`,
+      ).then((r) => r.diff);
+    },
+    /** The files the work changed since the fork, committed or not. */
+    workspaceChanges: (ws: string, project?: string) =>
+      call<{ changes: ChangesData }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/changes`,
+      ).then((r) => r.changes),
+    /** A page of the branch's log, newest first. */
+    workspaceLog: (ws: string, skip: number, limit: number, project?: string) =>
+      call<{ log: LogPage }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/log?skip=${skip}&limit=${limit}`,
+      ).then((r) => r.log),
+    /** A commit: its message and the files it changed. */
+    workspaceCommit: (ws: string, sha: string, project?: string) =>
+      call<{ commit: CommitDetail }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}/commits/${encodeURIComponent(sha)}`,
+      ).then((r) => r.commit),
     /** The sessions started by hand in the open project, or in `project`: the live ones and the last twenty that ended. */
     workers: (project?: string) =>
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),

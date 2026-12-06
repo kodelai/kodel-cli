@@ -57,9 +57,15 @@ export function useWorkspacePlace(project: string, ws: string): PlaceState {
 }
 
 /** Opens the Workspace window of a run or a session, or brings the one already open to the top. */
-export function openWorkspaceWindow(project: string, ws: string): void {
+export function openWorkspaceWindow(
+  project: string,
+  id: string,
+  kind: WorkspaceWindowDetail["kind"] = "workspace",
+): void {
   window.dispatchEvent(
-    new CustomEvent<WorkspaceWindowDetail>(WORKSPACE_WINDOW_EVENT, { detail: { project, ws } }),
+    new CustomEvent<WorkspaceWindowDetail>(WORKSPACE_WINDOW_EVENT, {
+      detail: { project, kind, id },
+    }),
   );
 }
 
@@ -229,10 +235,42 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
           </div>
         );
       })}
-      {place.capabilities.files || place.capabilities.git || place.capabilities.terminal ? null : (
+      {place.capabilities.files || place.capabilities.git ? (
+        <div class="wh-open">
+          {place.capabilities.files ? (
+            <button
+              type="button"
+              class="ws-btn wh-big"
+              id="wh-files"
+              onClick={() => openWorkspaceWindow(props.project, props.ws, "files")}
+            >
+              <Icon name="folder" size={15} />
+              <span>
+                <b>Files</b>
+                <span class="ws-faint">
+                  {place.capabilities.files === "edit" ? "view and edit" : "view"}
+                </span>
+              </span>
+            </button>
+          ) : null}
+          {place.capabilities.git ? (
+            <button
+              type="button"
+              class="ws-btn wh-big"
+              id="wh-history"
+              onClick={() => openWorkspaceWindow(props.project, props.ws, "history")}
+            >
+              <Icon name="branch" size={15} />
+              <span>
+                <b>History</b>
+                <span class="ws-faint">commits, changes</span>
+              </span>
+            </button>
+          ) : null}
+        </div>
+      ) : (
         <p class="ws-faint wh-note">
-          Its files, history and a terminal in it will open from here; this node serves where it
-          works for now.
+          This node serves where it works only: no files or history to read here.
         </p>
       )}
     </div>

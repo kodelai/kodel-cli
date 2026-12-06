@@ -375,7 +375,7 @@ export function runStateText(s: Session): string {
  * `session:<wid>`.
  */
 export interface Win {
-  kind: "task" | "run" | "file" | "step" | "workspace";
+  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
   id: string;
   /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;
