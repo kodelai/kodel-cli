@@ -12,7 +12,14 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
-import { groupRuns, inboxLink, inboxText, isWaiting, pickProject } from "@kodel-ai/ui/projects";
+import {
+  groupRuns,
+  inboxLink,
+  inboxText,
+  isWaiting,
+  pickProject,
+  projectToOpen,
+} from "@kodel-ai/ui/projects";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -612,6 +619,20 @@ describe("jegn the node's /v1 API", () => {
     expect(pickProject([], "x")).toBeUndefined();
     expect(inboxLink({ project: "api", kind: "gate", run_id: "r_2" })).toBe("#/run/r_2");
     expect(inboxLink({ project: "api", kind: "task_approval", key: "T-1" })).toBe("#/task/T-1");
+  });
+
+  test("jegn_a_node_whose_projects_are_all_broken_opens_none", () => {
+    const broken = [
+      { id: "shop", state: "error" as const, reason: "settings.yaml: version 2" },
+      { id: "old", state: "missing" as const },
+    ];
+    // pickProject still names one; the page opens none of them (each shows its reason from the left column).
+    expect(pickProject(broken, "shop")).toBe("shop");
+    expect(projectToOpen(broken, "shop")).toBeUndefined();
+    expect(projectToOpen(broken, undefined)).toBeUndefined();
+    // One project served beside them: that one opens, whatever was remembered.
+    const mixed = [...broken, { id: "web", state: "idle" as const }];
+    expect(projectToOpen(mixed, "shop")).toBe("web");
   });
 
   test("jegn_turn_on_is_announced: the page shows node_serving apart, not as waiting", () => {

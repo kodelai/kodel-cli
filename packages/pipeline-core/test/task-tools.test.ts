@@ -14,6 +14,7 @@ import {
   invokeTaskTool,
   registerTaskTools,
   SERVER_INSTRUCTIONS,
+  sessionTaskRule,
   TASK_INSTRUCTIONS,
   taskInstructions,
   toolsFor,
@@ -296,5 +297,44 @@ describe("tools and instructions for runs tied to tasks", () => {
     expect(keys(toolsFor({ taskLink: true }))).toEqual(
       expect.arrayContaining(["task_key", "restart_task"]),
     );
+  });
+});
+
+describe("task_6fbt the task of a session worked by hand", () => {
+  const ALL = ["task_create", "task_get", "task_list"];
+
+  test("task_6fbt_the_offer_never_blocks_and_is_made_once", () => {
+    const [rule] = sessionTaskRule({ suggest: true }, ALL);
+    expect(rule).toContain("never refuse, hold back or delay a change because there is no task");
+    expect(rule).toContain("ask them once");
+    expect(rule).toContain("do not ask again");
+    expect(rule).toContain("task_get");
+    // No tool of the agent ties a conversation to a task: it names the key.
+    expect(rule).not.toContain("task_link_run");
+    expect(rule).not.toContain("Link to task");
+    expect(rule).toContain("mention its key");
+  });
+
+  test("task_6fbt_the_offer_names_the_default_source_and_a_worker_session_the_link_button", () => {
+    const [rule] = sessionTaskRule({ suggest: true, defaultSource: "local", worker: true }, [
+      ...ALL,
+      "task_link_run",
+    ]);
+    expect(rule).toContain("task_create (in local unless they name another source)");
+    // task_link_run ties a run, never a session: the person ties the session in its view.
+    expect(rule).toContain("tie this session to it with Link to task in the session's view");
+    expect(rule).not.toContain("task_link_run");
+  });
+
+  test("task_6fbt_no_offer_when_it_is_off_or_tasks_cannot_be_created", () => {
+    expect(sessionTaskRule({ suggest: false }, ALL)).toEqual([]);
+    expect(sessionTaskRule({ suggest: true }, ["task_get", "task_list"])).toEqual([]);
+  });
+
+  test("task_6fbt_a_session_with_a_task_is_told_its_key", () => {
+    const [rule] = sessionTaskRule({ suggest: true, task: "KDL-7K3Q" }, ALL);
+    expect(rule).toContain("started on task KDL-7K3Q");
+    expect(rule).not.toContain("ask them once");
+    expect(sessionTaskRule({ suggest: false, task: "KDL-7K3Q" }, [])[0]).not.toContain("task_get");
   });
 });

@@ -56,6 +56,9 @@ export interface HumanRun {
     byAgent?: AgentDecision,
     /** The attachments the person was shown: compared under the run's lock with the write. */
     seen?: { attachments: string | undefined },
+    source?: undefined,
+    /** What an approval does with the comments recorded at the step; needed when there are some. */
+    comments?: "carry" | "drop",
   ): Promise<Decision>;
   /** `node`: which paused branch, when more than one is paused. */
   resume(node?: string): Promise<Decision & { warning?: string }>;
@@ -477,6 +480,17 @@ async function gateQuestion(
         : "Reason (needed to reject)",
       maxLength: 2000,
     },
+    // An approval says what becomes of the comments: nothing chooses for the person.
+    ...(comments
+      ? {
+          comments: {
+            type: "string",
+            title: "When approving: the comments recorded at this step",
+            enum: ["carry", "drop"],
+            enumNames: ["Send them to the agent of the next step", "Delete them"],
+          },
+        }
+      : {}),
     ...(unverified
       ? {
           confirm_unverified: {
@@ -500,7 +514,7 @@ async function gateQuestion(
           gateChangesText(found),
           gateAttachmentsText(attachments, runId),
           comments
-            ? `${gateCommentsText(boundedComments(comments))}\n(The agent recorded these in your name: its wording.)`
+            ? `${gateCommentsText(boundedComments(comments), "either")}\n(The agent recorded these in your name: its wording.)`
             : undefined,
           NOT_THE_AGENT,
         ]
@@ -519,6 +533,14 @@ async function gateQuestion(
       }
       if (decision === "reject" && reason === "" && !comments) {
         return { retry: "a rejection needs a reason." };
+      }
+      const choice = content["comments"];
+      if (decision === "approve" && comments && choice !== "carry" && choice !== "drop") {
+        return { retry: "say what becomes of the comments: sent to the next step, or deleted." };
+      }
+      // What an approval carries on or deletes is what was shown.
+      if (decision === "approve" && (await run.gateResults(node))?.csv !== comments?.csv) {
+        return stale("the comments recorded at the step changed while the dialog was open");
       }
       const again = await run.state();
       if (
@@ -563,6 +585,10 @@ async function gateQuestion(
         // Compared once more under the run's lock, so no version lands between the look and the write.
         decision === "approve" && run.gateAttachments
           ? { attachments: attachments?.fingerprint }
+          : undefined,
+        undefined,
+        decision === "approve" && comments && (choice === "carry" || choice === "drop")
+          ? choice
           : undefined,
       );
       if (!done.ok) return refusedBy(done);

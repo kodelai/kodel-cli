@@ -22,6 +22,7 @@ export interface AgentDecider {
       reason?: string;
       confirm_unverified?: boolean;
       attachments_fingerprint?: string;
+      comments?: "carry" | "drop";
     },
   ): Promise<ToolResult>;
   acceptChange(
@@ -77,7 +78,10 @@ export function decisionTools(
       description:
         "Approve or reject the step a run is waiting at, in place of the person, because they told you to. " +
         `${ONLY_WHEN_TOLD} ${otherwise} The decision is recorded in the run's history as made by the agent, with ` +
-        "your `instruction`. A rejection needs a reason unless comments were recorded at the step. If the " +
+        "your `instruction`. A rejection needs a reason unless comments were recorded at the step; it sends them " +
+        "back. An approval of a step with comments needs `comments`, as the person said: `carry` sends them to " +
+        "every step the approval leads into, `drop` deletes them; without it the approval is refused with " +
+        "GATE_COMMENTS_UNDECIDED (`details.count`), and you ask the person. If the " +
         "engine could not tell what changed since the step was reached, approving needs " +
         `\`confirm_unverified: true\`, and only if the person said to approve anyway. If ${inbox ? "manager_gate_changes lists attachments of the run, tell the person about them first; its answer" : "the waiting answer"} ` +
         "carries `attachments_fingerprint`, an approval must send it back as it is: when an attachment was " +
@@ -107,6 +111,12 @@ export function decisionTools(
         instruction,
         reason: z.string().max(LIMITS.reason).optional().describe("Why, in the person's words."),
         confirm_unverified: z.boolean().optional(),
+        comments: z
+          .enum(["carry", "drop"])
+          .optional()
+          .describe(
+            "When approving a step with comments: `carry` sends them to the agent of every next step, `drop` deletes them. Ask the person which.",
+          ),
         attachments_fingerprint: z
           .string()
           .max(4_096)

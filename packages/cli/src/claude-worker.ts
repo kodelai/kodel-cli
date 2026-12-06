@@ -178,6 +178,11 @@ export interface McpConfigInput {
   waitCommand?: string;
   /** The node drives the agent one step at a time (`--host-drives`, decision V13). */
   hostDrives?: boolean;
+  /**
+   * A session a person started by hand, with no run (`--manual-session`, TS4), and the task it was started on
+   * (`--session-task`): its agent is told the key, or offered once to create or link a task.
+   */
+  manual?: { task?: string };
 }
 
 /**
@@ -201,6 +206,12 @@ export function workerMcpConfig(input: McpConfigInput): string {
           "--no-decisions",
           ...wait,
           ...(input.hostDrives === true ? ["--host-drives"] : []),
+          ...(input.manual === undefined
+            ? []
+            : [
+                "--manual-session",
+                ...(input.manual.task === undefined ? [] : ["--session-task", input.manual.task]),
+              ]),
         ],
         ...(input.stateDir === undefined ? {} : { env: { KODEL_STATE_DIR: input.stateDir } }),
       },

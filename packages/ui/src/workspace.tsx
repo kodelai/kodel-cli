@@ -7,15 +7,15 @@
 
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AddProject } from "./add-project";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { AddProject, BrokenProject } from "./add-project";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
-import { isWaiting } from "./projects";
+import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -64,16 +64,6 @@ const LEFT = { initial: 256, min: 180, max: 480 };
 const RIGHT = { initial: 380, min: 260, max: 760 };
 const clampTo = (limits: { min: number; max: number }, value: number) =>
   Math.round(Math.min(limits.max, Math.max(limits.min, value)));
-
-/** The width of the left column the person set, for a frame that stands in for the workspace (the desktop's notices). */
-export function keptLeftWidth(): number {
-  try {
-    const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as { left?: unknown };
-    return typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial;
-  } catch {
-    return LEFT.initial;
-  }
-}
 
 function usePanelWidths(): [
   { left: number; right: number },
@@ -333,30 +323,53 @@ function NavLink(props: {
   );
 }
 
+/** The project switch while the node is asked: its shape, muted, and nothing to click. */
+function ProjectSwitchPending() {
+  return (
+    <div class="ws-projsw" id="ws-project-pending" aria-busy="true">
+      <div class="ws-projbtn ws-pending-row">
+        <span class="ws-logo">K</span>
+        <span class="ws-pt">
+          <span class="ws-skel" style={{ width: "62%" }} />
+          <span class="ws-skel thin" style={{ width: "38%" }} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The sessions of the left column while the node is asked: muted rows of their shape. */
+function SessionsPending() {
+  return (
+    <>
+      <span class="ws-cap ws-pending-cap">
+        <span class="ws-skel thin" style={{ width: "34%" }} />
+      </span>
+      {["72%", "54%", "64%", "46%"].map((width) => (
+        <span key={width} class="ws-sess ws-pending-row">
+          <span class="ws-dot ws-skel-dot" />
+          <span class="ws-skel" style={{ width }} />
+        </span>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The left column. Its frame (the space under the window's buttons, the sections, the nodes and the foot) stays
+ * through a switch of node; what the node fills in (its projects and sessions) is drawn afresh for each node, and
+ * stands muted while the node is asked (`data` absent).
+ */
 function Left(props: {
-  data: NodeData;
+  data: NodeData | undefined;
+  node: string | undefined;
   route: WsRoute;
   filter: ProjectFilter;
   onFilter: (f: ProjectFilter) => void;
 }) {
-  const { data, route, filter } = props;
-  const column = useMemo(
-    () => leftColumnOf(data.managers, data.workers, filter, data.runs),
-    [data.managers, data.workers, filter, data.runs],
-  );
-  // A caption a project, only where the sessions of more than one could be listed.
-  const captions = filter.all && column.sessions.length > 1;
-  const [isFolded, toggle] = useFolded();
-  const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
-  const current =
-    route.kind === "run" || route.kind === "step" || route.kind === "manager"
-      ? route.id
-      : route.kind === "work"
-        ? route.run
-        : route.kind === "worker"
-          ? `${route.project}/${route.wid}`
-          : undefined;
+  const { data, route } = props;
   const platform = usePlatform();
+  const [isFolded, toggle] = useFolded();
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
       {platform.titleBarInset ? (
@@ -366,7 +379,16 @@ function Left(props: {
           style={{ height: `${platform.titleBarInset}px` }}
         />
       ) : null}
-      <ProjectSwitch data={data} filter={filter} onFilter={props.onFilter} />
+      {data ? (
+        <ProjectSwitch
+          key={props.node ?? ""}
+          data={data}
+          filter={props.filter}
+          onFilter={props.onFilter}
+        />
+      ) : (
+        <ProjectSwitchPending />
+      )}
       <nav class="ws-nav">
         <NavLink id="ws-new" href="#/" on={route.kind === "home"}>
           New session · board
@@ -375,125 +397,165 @@ function Left(props: {
           Tasks
         </NavLink>
       </nav>
-      <div class="ws-hist" id="ws-sessions">
-        {column.managers.length > 0 ? (
-          <GroupHead
-            id="ws-group-managers"
-            label="Managers"
-            folded={isFolded("managers")}
-            count={column.managers.length}
-            onToggle={() => toggle("managers")}
+      <div class="ws-hist" id="ws-sessions" aria-busy={data === undefined}>
+        {data ? (
+          <Sessions
+            key={props.node ?? ""}
+            data={data}
+            route={route}
+            filter={props.filter}
+            isFolded={isFolded}
+            toggle={toggle}
           />
-        ) : null}
-        {(isFolded("managers") ? [] : column.managers).map((manager) => (
-          <a
-            key={`m:${manager.id}`}
-            class="ws-sess"
-            href={`#/manager/${encodeURIComponent(manager.id)}`}
-            data-manager={manager.id}
-            aria-current={manager.id === current}
-            title={manager.title}
-          >
-            <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
-            <span class="ws-t">{manager.title}</span>
-          </a>
-        ))}
-        {column.work.length > 0 ? (
-          <GroupHead
-            id="ws-group-work"
-            label="Work"
-            folded={isFolded("work")}
-            count={column.work.length}
-            onToggle={() => toggle("work")}
-          />
-        ) : null}
-        {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
-          const state = runStateText(run);
-          return (
-            <a
-              key={`r:${project}:${run.id}`}
-              class="ws-sess"
-              href={workHash(project, run.id)}
-              data-run={run.id}
-              data-project={project}
-              data-task={run.taskKey}
-              aria-current={run.id === current}
-              title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
-            >
-              <span class={`ws-dot d-${dotOf(run)}`} />
-              <span class="ws-t">{run.title}</span>
-              {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
-            </a>
-          );
-        })}
-        <GroupHead
-          id="ws-group-sessions"
-          label="Sessions"
-          folded={isFolded("sessions")}
-          count={sessionCount}
-          onToggle={() => toggle("sessions")}
-        />
-        {column.sessions.length === 0 && !isFolded("sessions") ? (
-          <p class="ws-faint ws-pad">No sessions yet.</p>
-        ) : null}
-        {(isFolded("sessions") ? [] : column.sessions).map((group) => (
-          <div key={group.project} class="ws-sgroup" data-project={group.project}>
-            {captions ? (
-              <GroupHead
-                id={`ws-group-project-${group.project}`}
-                label={group.project}
-                folded={isFolded(`project:${group.project}`)}
-                count={group.workers.length}
-                onToggle={() => toggle(`project:${group.project}`)}
-                sub
-              />
-            ) : null}
-            {(captions && isFolded(`project:${group.project}`) ? [] : group.workers).map(
-              (worker) => (
-                <a
-                  key={`w:${group.project}:${worker.wid}`}
-                  class="ws-sess"
-                  href={workerHash(group.project, worker.wid)}
-                  data-worker={worker.wid}
-                  data-project={group.project}
-                  aria-current={`${group.project}/${worker.wid}` === current}
-                  title={[
-                    group.project,
-                    worker.title,
-                    group.folded[worker.wid]
-                      ? `${group.folded[worker.wid]} earlier on ${worker.task}`
-                      : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                >
-                  <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
-                  <span class="ws-t">{worker.title}</span>
-                  {group.folded[worker.wid] ? (
-                    <span class="ws-a" data-folded={group.folded[worker.wid]}>
-                      +{group.folded[worker.wid]}
-                    </span>
-                  ) : null}
-                </a>
-              ),
-            )}
-          </div>
-        ))}
+        ) : (
+          <SessionsPending />
+        )}
       </div>
       <div class="ws-nodes" id="ws-nodes">
         {platform.nodes ? (
-          platform.nodes({ live: data.live })
+          platform.nodes({ live: data?.live ?? false })
         ) : (
-          <div class="ws-node" data-live={data.live}>
-            <span class={`ws-dot ${data.live ? "d-done" : "d-fail"}`} />
+          <div class="ws-node" data-live={data?.live ?? false}>
+            <span class={`ws-dot ${data?.live ? "d-done" : "d-fail"}`} />
             <b>This node</b>
             <span class="ws-sp" />
-            <span class="ws-faint">{data.live ? "live" : "offline"}</span>
+            <span class="ws-faint">{data?.live ? "live" : "offline"}</span>
           </div>
         )}
         {platform.sideFooter ? <div class="ws-footer">{platform.sideFooter}</div> : null}
       </div>
     </aside>
+  );
+}
+
+/** The managers, the work and the sessions of the node, in the left column. */
+function Sessions(props: {
+  data: NodeData;
+  route: WsRoute;
+  filter: ProjectFilter;
+  isFolded: (group: string) => boolean;
+  toggle: (group: string) => void;
+}) {
+  const { data, route, filter, isFolded, toggle } = props;
+  const column = useMemo(
+    () => leftColumnOf(data.managers, data.workers, filter, data.runs),
+    [data.managers, data.workers, filter, data.runs],
+  );
+  // A caption a project, only where the sessions of more than one could be listed.
+  const captions = filter.all && column.sessions.length > 1;
+  const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
+  const current =
+    route.kind === "run" || route.kind === "step" || route.kind === "manager"
+      ? route.id
+      : route.kind === "work"
+        ? route.run
+        : route.kind === "worker"
+          ? `${route.project}/${route.wid}`
+          : undefined;
+  return (
+    <>
+      {column.managers.length > 0 ? (
+        <GroupHead
+          id="ws-group-managers"
+          label="Managers"
+          folded={isFolded("managers")}
+          count={column.managers.length}
+          onToggle={() => toggle("managers")}
+        />
+      ) : null}
+      {(isFolded("managers") ? [] : column.managers).map((manager) => (
+        <a
+          key={`m:${manager.id}`}
+          class="ws-sess"
+          href={`#/manager/${encodeURIComponent(manager.id)}`}
+          data-manager={manager.id}
+          aria-current={manager.id === current}
+          title={manager.title}
+        >
+          <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
+          <span class="ws-t">{manager.title}</span>
+        </a>
+      ))}
+      {column.work.length > 0 ? (
+        <GroupHead
+          id="ws-group-work"
+          label="Work"
+          folded={isFolded("work")}
+          count={column.work.length}
+          onToggle={() => toggle("work")}
+        />
+      ) : null}
+      {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
+        const state = runStateText(run);
+        return (
+          <a
+            key={`r:${project}:${run.id}`}
+            class="ws-sess"
+            href={workHash(project, run.id)}
+            data-run={run.id}
+            data-project={project}
+            data-task={run.taskKey}
+            aria-current={run.id === current}
+            title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
+          >
+            <span class={`ws-dot d-${dotOf(run)}`} />
+            <span class="ws-t">{run.title}</span>
+            {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
+          </a>
+        );
+      })}
+      <GroupHead
+        id="ws-group-sessions"
+        label="Sessions"
+        folded={isFolded("sessions")}
+        count={sessionCount}
+        onToggle={() => toggle("sessions")}
+      />
+      {column.sessions.length === 0 && !isFolded("sessions") ? (
+        <p class="ws-faint ws-pad">No sessions yet.</p>
+      ) : null}
+      {(isFolded("sessions") ? [] : column.sessions).map((group) => (
+        <div key={group.project} class="ws-sgroup" data-project={group.project}>
+          {captions ? (
+            <GroupHead
+              id={`ws-group-project-${group.project}`}
+              label={group.project}
+              folded={isFolded(`project:${group.project}`)}
+              count={group.workers.length}
+              onToggle={() => toggle(`project:${group.project}`)}
+              sub
+            />
+          ) : null}
+          {(captions && isFolded(`project:${group.project}`) ? [] : group.workers).map((worker) => (
+            <a
+              key={`w:${group.project}:${worker.wid}`}
+              class="ws-sess"
+              href={workerHash(group.project, worker.wid)}
+              data-worker={worker.wid}
+              data-project={group.project}
+              aria-current={`${group.project}/${worker.wid}` === current}
+              title={[
+                group.project,
+                worker.title,
+                group.folded[worker.wid]
+                  ? `${group.folded[worker.wid]} earlier on ${worker.task}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            >
+              <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
+              <span class="ws-t">{worker.title}</span>
+              {group.folded[worker.wid] ? (
+                <span class="ws-a" data-folded={group.folded[worker.wid]}>
+                  +{group.folded[worker.wid]}
+                </span>
+              ) : null}
+            </a>
+          ))}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -712,9 +774,20 @@ function Windows(props: {
 /**
  * `empty`: the node has no project yet. The left column stays (the nodes, the way to another one), and the middle
  * adds a project whatever the address says.
+ *
+ * Without `data` the node is being asked (or cannot be): the frame stands as it is, what the node fills in stands
+ * muted, and the middle shows `pending` (the desktop's notice of the node). `node` names the node shown: what reads
+ * it is drawn afresh for another one, and the windows of the one before are closed; the frame is not drawn again.
  */
-export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean }) {
+export function Workspace(props: {
+  data?: (NodeData & { me: Me }) | undefined;
+  empty?: boolean;
+  node?: string | undefined;
+  pending?: ComponentChildren;
+}) {
   const { data } = props;
+  const nodeKey = props.node ?? "";
+  const platform = usePlatform();
   const start = targetOf(location.hash);
   const [chosen, setRoute] = useState<WsRoute>("route" in start ? start.route : { kind: "home" });
   // With no project, only the node's own places open besides adding one.
@@ -740,11 +813,28 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
   dataRef.current = data;
   const openRunProject = (win: WinRef | undefined) => {
     const now = dataRef.current;
-    if (win?.kind === "run" && win.project !== undefined && win.project !== now.project) {
+    if (now && win?.kind === "run" && win.project !== undefined && win.project !== now.project) {
       now.choose(win.project);
     }
   };
-  useEffect(() => openRunProject(windowOf(start)), []);
+  // The window the address opened, once the node can be asked.
+  const firstWindow = useRef(windowOf(start));
+  const hasData = data !== undefined;
+  useEffect(() => {
+    if (!hasData) return;
+    openRunProject(firstWindow.current);
+    firstWindow.current = undefined;
+  }, [hasData]);
+
+  // Another node: the windows and the project filter were the last one's.
+  const shownNode = useRef(props.node);
+  useLayoutEffect(() => {
+    if (shownNode.current === props.node) return;
+    shownNode.current = props.node;
+    firstWindow.current = undefined;
+    setWins([]);
+    setFilterState({ all: true });
+  }, [props.node]);
 
   // A file of a run opens in a window of its own, on top; the same file again comes to the top.
   useEffect(() => {
@@ -777,6 +867,10 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // A project the node cannot open is shown as such and never becomes the one the calls go to.
+  const brokenOpen = filter.all
+    ? undefined
+    : data?.projects.find((p) => p.id === filter.project && !isServed(p));
   // The task screen opens its run's window beside it, where the centre keeps room for the feed.
   const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
   useEffect(() => {
@@ -802,30 +896,47 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
 
   const setFilter = (f: ProjectFilter) => {
     setFilterState(f);
-    if (!f.all) data.choose(f.project);
+    if (f.all || data === undefined) return;
+    const p = data.projects.find((x) => x.id === f.project);
+    if (p === undefined || isServed(p)) data.choose(f.project);
   };
 
-  const waiting = data.inbox.filter(isWaiting).length;
+  const waiting = data?.inbox.filter(isWaiting).length ?? 0;
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
+  const right = data !== undefined && wins.length > 0;
   return (
     <div
-      class={`ws${wins.length === 0 ? " no-right" : ""}`}
+      class={`ws${right ? "" : " no-right"}`}
       data-route={route.kind}
+      data-pending={data === undefined ? "" : undefined}
       style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${widths.right}px` }}
     >
-      <Left data={data} route={route} filter={filter} onFilter={setFilter} />
+      <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
       <Resizer side="left" onWidth={(w, keep) => setWidth("left", w, keep)} />
-      {wins.length > 0 ? (
-        <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
-      ) : null}
+      {right ? <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} /> : null}
       <main class="ws-center" aria-label="Place">
-        <Center data={data} route={route} filter={filter} runWindow={runWindow} />
+        {brokenOpen ? (
+          <div class="ws-view ws-ap-place">
+            <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />
+          </div>
+        ) : data ? (
+          <Center key={nodeKey} data={data} route={route} filter={filter} runWindow={runWindow} />
+        ) : route.kind === "node-add" ? (
+          <div class="ws-view ws-ap-place" id="ws-node-add">
+            {platform.pairNode ?? null}
+          </div>
+        ) : (
+          <div class="ws-pending" id="ws-pending" data-tauri-drag-region>
+            {props.pending}
+          </div>
+        )}
       </main>
-      {wins.length > 0 ? (
+      {right && data ? (
         <Windows
+          key={nodeKey}
           data={data}
           route={route}
           wins={wins}
@@ -834,7 +945,7 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
           onToggle={(w) => setWins((old) => toggleWindow(old, w))}
         />
       ) : null}
-      {data.toast ? <Toast text={data.toast.text} ok={data.toast.ok} /> : null}
+      {data?.toast ? <Toast text={data.toast.text} ok={data.toast.ok} /> : null}
     </div>
   );
 }

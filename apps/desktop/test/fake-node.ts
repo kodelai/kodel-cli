@@ -160,8 +160,20 @@ export type FakeReceived =
       location: string;
       description: string;
     }
-  | { kind: "check"; run: string; decision: "approve" | "reject"; reason?: string }
-  | { kind: "decision"; run: string; decision: "approve" | "reject"; reason?: string };
+  | {
+      kind: "check";
+      run: string;
+      decision: "approve" | "reject";
+      reason?: string;
+      comments?: "carry" | "drop";
+    }
+  | {
+      kind: "decision";
+      run: string;
+      decision: "approve" | "reject";
+      reason?: string;
+      comments?: "carry" | "drop";
+    };
 
 /** What `POST /__test` changes: `sessions` replaces the runs of the projects it names and sends `event: runs` for them. */
 export interface FakeChange {
@@ -328,7 +340,10 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     ]),
     feedStreams: new Map<string, Set<ServerResponse>>(),
     /** The decisions checked and not made yet, by their flow. */
-    flows: new Map<number, { run: string; decision: "approve" | "reject"; reason?: string }>(),
+    flows: new Map<
+      number,
+      { run: string; decision: "approve" | "reject"; reason?: string; comments?: "carry" | "drop" }
+    >(),
     /** What the screens sent about the runs' gates, in order: the tests read it (`GET /__test/received`). */
     received: [] as FakeReceived[],
     address: undefined as string | undefined,
@@ -1055,21 +1070,40 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const body = ((await readBody(req)) ?? {}) as {
             decision?: "approve" | "reject";
             reason?: string;
+            comments?: "carry" | "drop";
           };
           const decision = body.decision === "reject" ? "reject" : "approve";
+          const choice =
+            decision === "approve" && (body.comments === "carry" || body.comments === "drop")
+              ? body.comments
+              : undefined;
           state.received.push({
             kind: "check",
             run: runId,
             decision,
             ...(body.reason?.trim() ? { reason: body.reason.trim() } : {}),
+            ...(choice === undefined ? {} : { comments: choice }),
           });
           // As the engine: a rejection with no reason of its own carries the comments recorded at the gate.
-          const commented = state.received.some((r) => r.kind === "comment" && r.run === runId);
-          if (decision === "reject" && !body.reason?.trim() && !commented) {
+          const commented = state.received.filter((r) => r.kind === "comment" && r.run === runId);
+          if (decision === "reject" && !body.reason?.trim() && commented.length === 0) {
             return json(200, {
               ok: true,
               flow: 0,
               result: { ok: false, needsReason: true, message: "Say why it goes back." },
+            });
+          }
+          // As the engine: an approval of a gate with comments says what becomes of them.
+          if (decision === "approve" && commented.length > 0 && choice === undefined) {
+            return json(200, {
+              ok: true,
+              flow: 0,
+              result: {
+                ok: false,
+                code: "GATE_COMMENTS_UNDECIDED",
+                comments: commented.length,
+                message: `${commented.length} comment(s) were recorded at the gate: say whether they go to the next step.`,
+              },
             });
           }
           const flow = state.flows.size + 100;
@@ -1077,6 +1111,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             run: runId,
             decision,
             ...(body.reason?.trim() ? { reason: body.reason.trim() } : {}),
+            ...(choice === undefined ? {} : { comments: choice }),
           });
           return json(200, { ok: true, flow, result: { ok: true, questions: [] } });
         }
@@ -1092,6 +1127,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             run: runId,
             decision: asked.decision,
             ...(asked.reason === undefined ? {} : { reason: asked.reason }),
+            ...(asked.comments === undefined ? {} : { comments: asked.comments }),
           });
           const added = decideFakeGate(feed, asked.decision, asked.reason);
           const row = (state.sessions.get(id) ?? []).find((s) => s.id === runId);

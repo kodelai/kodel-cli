@@ -7,17 +7,19 @@
  * sends back; then the line and file comments are recorded at the gate and the overall one is the decision's reason.
  * The model is `review-model.ts`.
  */
-import { ApiError, type Comment, type Me, type WebDiff } from "@kodel-ai/node-client";
+import { ApiError, type CommentsChoice, type Me, type WebDiff } from "@kodel-ai/node-client";
 import { stepLabel } from "@kodel-ai/run-feed";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
+import { CommentsChoicePanel } from "./gate-comments";
 import { BlockView } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT } from "./prompt";
 import {
   addComment,
+  approvalComments,
   canSendBack,
   commentId,
   commentsOf,
@@ -48,6 +50,7 @@ import {
   reviewFilesOf,
   SEVERITIES,
   type Severity,
+  sendDrafted,
 } from "./review-model";
 import { gateRefOf, useChanges, useDetail, useRunState } from "./task-feed";
 import { runChangesOf } from "./task-feed-model";
@@ -623,6 +626,8 @@ export function ReviewScreen(props: {
   const [confirm, setConfirm] = useState<
     { decision: "approve" | "reject"; flow: number; questions: string[] } | undefined
   >();
+  /** How many comments an Approve is asked about, while it is. */
+  const [choosing, setChoosing] = useState<number | undefined>();
   const back = () => {
     location.hash = workHash(project, runId);
   };
@@ -636,31 +641,54 @@ export function ReviewScreen(props: {
       back();
     }
   };
-  const decide = async (decision: "approve" | "reject") => {
+  /**
+   * An Approve with comments, recorded or drafted, first asks what becomes of them (`comments`): sent to the agent of
+   * the next step (the drafts are recorded first), or deleted (the drafts are not sent). A Send back records them.
+   */
+  const decide = async (decision: "approve" | "reject", comments?: CommentsChoice) => {
     if (!waiting || !step) return;
     setBusy(true);
     try {
-      const out = outgoingOf(latest.current);
-      const sent: string[] = [];
-      const folded: Comment[] = [];
-      for (const { id, comment } of out.comments) {
-        try {
-          await api.addComment(runId, props.gate, attempt, comment);
-          sent.push(id);
-        } catch (e) {
-          // A gate that records no comments refuses them: they go in the decision's reason instead.
-          if (e instanceof ApiError && e.status >= 500) throw e;
-          folded.push(comment);
-        }
-      }
-      if (sent.length > 0) setDraft((d) => markSent(d, sent));
-      const reason = reasonWith(out.reason, folded);
       const ref = gateRefOf(session, waiting, run);
-      const { flow, result } = await api.check(runId, ref, decision, reason);
+      let reason = outgoingOf(latest.current).reason;
+      // Drafts not sent yet are comments too: asked about before anything is recorded.
+      const drafted = approvalComments(0, latest.current);
+      if (decision === "approve" && comments === undefined) {
+        const first = await api.check(runId, ref, decision, reason);
+        const recorded =
+          !first.result.ok && first.result.code === "GATE_COMMENTS_UNDECIDED"
+            ? (first.result.comments ?? 0)
+            : 0;
+        if (recorded + drafted > 0) {
+          setChoosing(recorded + drafted);
+          return;
+        }
+        if (!first.result.ok) {
+          data.notify(first.result.message, false);
+          return;
+        }
+        // No comments at all: that check is the decision's.
+        if (first.result.questions.length > 0) {
+          setConfirm({ decision, flow: first.flow, questions: first.result.questions });
+        } else await finish(first.flow);
+        return;
+      }
+      if (decision === "reject" || comments === "carry") {
+        const out = await sendDrafted(api, runId, props.gate, attempt, latest.current);
+        if (out.sent.length > 0) setDraft((d) => markSent(d, out.sent));
+        // A gate that records no comments refuses them: they go in the decision's reason instead.
+        reason = reasonWith(out.reason, out.folded);
+      }
+      const { flow, result } = await api.check(runId, ref, decision, reason, comments);
       if (!result.ok) {
+        if (result.code === "GATE_COMMENTS_UNDECIDED") {
+          setChoosing(result.comments ?? 0);
+          return;
+        }
         data.notify(result.message, false);
         return;
       }
+      setChoosing(undefined);
       if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
       else await finish(flow);
     } catch (e) {
@@ -792,6 +820,14 @@ export function ReviewScreen(props: {
                       : "This gate does not wait for a decision now."}
                 </b>
               </div>
+            ) : choosing !== undefined && !confirm ? (
+              <CommentsChoicePanel
+                prefix="rv"
+                count={choosing}
+                busy={busy}
+                onChoose={(choice) => void decide("approve", choice)}
+                onCancel={() => setChoosing(undefined)}
+              />
             ) : confirm ? (
               <>
                 <ul class="tf-pin-q">
@@ -804,7 +840,10 @@ export function ReviewScreen(props: {
                     type="button"
                     class="ws-btn"
                     disabled={busy}
-                    onClick={() => setConfirm(undefined)}
+                    onClick={() => {
+                      setConfirm(undefined);
+                      setChoosing(undefined);
+                    }}
                   >
                     Back
                   </button>

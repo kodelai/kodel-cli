@@ -147,7 +147,9 @@ Tasks (`docs/tasks.md`) are always on: the server offers the `task_*` tools. Whe
 home by default, or in `.kodel/tasks/`) and their sources (`tasks.sources`) are the person's settings of the project, kept by the node
 under its state base, not in the project: never write them. When the user asks you to "create a task" for
 something you should not fix now, use `task_create` (after one `task_schema`) and tell the user the key; change a
-status only when asked. Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools
+status only when asked. When the person asks you for a change of the code in a conversation with no task (no key was
+given and you work no run), offer once to create a task or tie the work to a key, as the server's instructions say;
+a refusal ends it, and work without a task is never held back (`agent_hints.suggest_task`, `docs/tasks.md`). Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools
 keep their format and their keys.
 
 The server has roles (`docs/mcp-roles.md`): `kodel mcp --role worker` serves the tools a run is worked with,
