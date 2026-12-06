@@ -32,6 +32,7 @@ import type {
   NewTaskInput,
   NodeReadiness,
   PipelineCheckView,
+  PipelineEdit,
   PipelineListView,
   PipelineProposalView,
   PipelineSaveAnswer,
@@ -306,10 +307,11 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/pipelines/${encodeURIComponent(name)}/versions/${n}`,
       ).then((r) => r.yaml),
     /** The engine's own reading of a text: what is wrong with it, or its steps and what differs from `base`. */
-    checkPipeline: (yaml: string, base?: string, project?: string) =>
+    checkPipeline: (yaml: string, base?: string, edits?: PipelineEdit[], project?: string) =>
       call<{ check: PipelineCheckView }>("POST", `${projectApi(project)}/pipelines/check`, {
         yaml,
         ...(base === undefined ? {} : { base }),
+        ...(edits === undefined || edits.length === 0 ? {} : { edits }),
       }).then((r) => r.check),
     /**
      * The person saves a pipeline: `base_hash` the hash of the text they edited (none for a new one). A refusal of the

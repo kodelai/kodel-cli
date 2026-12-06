@@ -27,6 +27,7 @@ export * from "./next-step";
 export * from "./origin";
 export * from "./pipeline";
 export * from "./pipeline-diff";
+export * from "./pipeline-edit";
 export * from "./pipeline-stats";
 export * from "./plain";
 export * from "./price-table";

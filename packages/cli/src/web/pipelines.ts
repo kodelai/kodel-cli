@@ -14,6 +14,7 @@ import {
 } from "@kodel-ai/local";
 import type {
   PipelineCheckView,
+  PipelineEdit,
   PipelineListView,
   PipelineNodeSpec,
   PipelinePlaceView,
@@ -26,6 +27,8 @@ import type {
 } from "@kodel-ai/node-client";
 import {
   diffNodes,
+  editPipelineText,
+  KodelError,
   labelsOf,
   type PipelineSpec,
   parsePipeline,
@@ -38,7 +41,7 @@ export interface WebPipelines {
   list(): Promise<PipelineListView>;
   get(name: string): Promise<PipelineView | undefined>;
   /** The engine's reading of a text: `base` the pipeline it changes, for what differs per step. */
-  check(yaml: string, base?: string): Promise<PipelineCheckView>;
+  check(yaml: string, base?: string, edits?: PipelineEdit[]): Promise<PipelineCheckView>;
   save(input: { yaml: string; base_hash?: string; summary?: string }): Promise<PipelineSaveAnswer>;
   version(name: string, n: number): Promise<string | undefined>;
   proposal(name: string): Promise<PipelineProposalView | undefined>;
@@ -243,10 +246,21 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       };
     },
 
-    async check(yaml, base) {
+    async check(given, base, edits) {
+      let yaml = given;
+      if (edits !== undefined && edits.length > 0) {
+        try {
+          yaml = editPipelineText(given, edits);
+        } catch (error) {
+          if (!(error instanceof KodelError)) throw error;
+          return { yaml: given, ok: false, issues: [{ message: error.message, path: [] }] };
+        }
+      }
+      const edited = edits !== undefined && edits.length > 0 ? { yaml } : {};
       const result = validatePipeline(yaml, { registry: host.registry });
       if (!result.ok) {
         return {
+          ...edited,
           ok: false,
           issues: result.issues.length
             ? result.issues.map((i) => ({
@@ -260,6 +274,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       }
       const before = base === undefined ? undefined : await host.pipelineFile(base);
       return {
+        ...edited,
         ok: true,
         issues: [],
         spec: specView(result.spec, host),

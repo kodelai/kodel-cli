@@ -304,8 +304,27 @@ const PIPELINE_TEXT = z
   .min(1)
   .max(256 * 1024);
 const PIPELINE_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const pathPart = z.union([z.string().min(1).max(100), z.number().int().min(0).max(10_000)]);
+const pipelineEdit = z.discriminatedUnion("op", [
+  z
+    .object({ op: z.literal("set"), path: z.array(pathPart).min(1).max(8), value: z.unknown() })
+    .strict(),
+  z
+    .object({
+      op: z.literal("add_step"),
+      after: z.string().regex(PIPELINE_NAME),
+      slug: z.string().max(63),
+      kind: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+    })
+    .strict(),
+  z.object({ op: z.literal("remove_step"), slug: z.string().regex(PIPELINE_NAME) }).strict(),
+]);
 const pipelineCheckBody = z
-  .object({ yaml: PIPELINE_TEXT, base: z.string().regex(PIPELINE_NAME).optional() })
+  .object({
+    yaml: PIPELINE_TEXT,
+    base: z.string().regex(PIPELINE_NAME).optional(),
+    edits: z.array(pipelineEdit).max(64).optional(),
+  })
   .strict();
 const pipelineSaveBody = z
   .object({
@@ -1413,7 +1432,16 @@ function projectRoutes(
         if (!body) return fail(400, "bad_request", "The pipeline is not understood.");
         return json(200, {
           ok: true,
-          check: redactDeep(await api.pipelines.check(body.yaml, body.base), redact),
+          check: redactDeep(
+            await api.pipelines.check(
+              body.yaml,
+              body.base,
+              body.edits?.map((e) =>
+                e.op === "set" && e.value === null ? { op: "set" as const, path: e.path } : e,
+              ),
+            ),
+            redact,
+          ),
         });
       }
       case "POST /v1/projects/{id}/pipelines": {
