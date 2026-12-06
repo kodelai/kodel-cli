@@ -72,8 +72,13 @@ export function placeOf(location: string): Pick<ReviewComment, "path" | "from" |
 }
 
 /** The place of a comment as a person reads it: `plan.md@1:5-7`, `src/cart.js:10`, `src/cart.js`. */
-export const placeLabel = (c: Pick<ReviewComment, "path" | "from" | "to">): string =>
-  locationOf(c).replace(/^attachment:/, "");
+export const placeLabel = (c: Pick<ReviewComment, "path" | "from" | "to">): string => {
+  const at = locationOf(c);
+  // An attachment's version stays in the stored location; a person reads the name.
+  return at.startsWith("attachment:")
+    ? at.slice("attachment:".length).replace(/@\d+(?=:|$)/, "")
+    : at;
+};
 
 /** The longest quote kept with a comment; a longer selection is cut, the agent has the lines. */
 export const QUOTE_MAX = 300;

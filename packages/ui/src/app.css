@@ -3909,10 +3909,30 @@ body:has(.ws) {
   padding-left: 18px;
   font-size: 12.5px;
 }
-/* An Approve that asks what becomes of the gate's comments. */
-.tf-pin-comments {
+.tf-gclist {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+/* Send back or Approve, confirmed: the gate's comments, an overall comment and the question. */
+.tf-pin-confirm {
   display: grid;
   gap: 8px;
+  min-width: 0;
+}
+.tf-pin-confirm .tf-gclist {
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.tf-pin-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-muted);
+}
+.tf-pin-sure {
+  margin-right: auto;
+  font-size: 13px;
+  font-weight: 600;
 }
 .tf-pin-acts {
   display: flex;

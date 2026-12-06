@@ -229,15 +229,34 @@ describe("the task screen", () => {
     const reject = await $("#tf-gate-reject").getSize();
     expect(reject.height).toBeLessThan(40);
     await expect($("#tf-gate-review")).not.toBeExisting();
-    // While the gate waits the composer is its comment field; Send back needs something said in it or on a file.
-    await expect($("#tf-gate-text")).toHaveAttribute(
-      "placeholder",
-      "Comment on the gate: what to change, or a note with the approval",
+    // While the gate waits the composer asks the agent about the step; it answers in the feed and the gate waits on.
+    await expect($("#tf-text")).toHaveAttribute("placeholder", "Ask the agent about this step");
+    await $("#tf-text").setValue("Why round at the end?");
+    await browser.keys("Enter");
+    await expect($("#tf-feed")).toHaveText(
+      expect.stringContaining('About "Why round at the end?"'),
     );
-    await expect($("#tf-text")).not.toBeExisting();
-    await expect($("#tf-gate-reject")).toBeDisabled();
+    await expect(card("review:1")).toHaveAttribute("data-status", "waiting");
+    await expect(pin).toBeDisplayed();
+    // Send back asks first: with no comment on a file, the overall comment is required.
+    await $("#tf-gate-reject").click();
+    const panel = $("#tf-gate-confirm-panel");
+    await expect(panel).toHaveText(expect.stringContaining("Are you sure?"));
+    await expect($("#tf-gate-send-back")).toBeDisabled();
+    await $("#tf-gate-cancel").click();
+    await expect(panel).not.toBeExisting();
+    // Approve with no comment: Approve and Cancel.
     await $("#tf-gate-approve").click();
+    await expect($("#tf-gate-comments-carry")).not.toBeExisting();
+    await $("#tf-gate-approve-confirm").click();
     await expect(pin).not.toBeExisting();
+    const asked = await fakeNodeReceived(socket());
+    expect(asked[0]).toEqual({
+      kind: "question",
+      run: "r-gate",
+      node: "review",
+      text: "Why round at the end?",
+    });
     await expect(card("review:1")).toHaveAttribute("data-status", "approved");
     await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("completed");
   });
@@ -270,7 +289,7 @@ describe("the task screen", () => {
     await plan.$(".rv-pop textarea").setValue("Say to which side.");
     await plan.$(".rv-pop [data-save-comment]").click();
     // Listed in the gate's card as a draft, with its place and quote; marked and counted in the window.
-    const first = review.$('.tf-gcomment[data-at="plan.md@1:9"]');
+    const first = review.$('.tf-gcomment[data-at="plan.md:9"]');
     await expect(first).toHaveText(expect.stringContaining("rounded"));
     await expect(first).toHaveText(expect.stringContaining("Say to which side."));
     await expect(first).toHaveElementClass("draft");
@@ -292,9 +311,15 @@ describe("the task screen", () => {
     // A press on a comment in the card shows its place in the window.
     await first.click();
     await expect(plan.$('[data-block="7-9"]')).toHaveElementClass("tf-flash");
-    // The overall comment is typed in the composer; Send back sends it with the comments.
-    await $("#tf-gate-text").setValue("Not yet.");
+    // Send back asks first: every comment, each opening its place, and an overall comment.
     await $("#tf-gate-reject").click();
+    const panel = $("#tf-gate-confirm-panel");
+    await expect(panel.$$(".tf-gcomment")).toBeElementsArrayOfSize(2);
+    await expect(panel.$('.tf-gcomment[data-at="src/cart.js:8-10"]')).toHaveText(
+      expect.stringContaining("Let the caller round."),
+    );
+    await $("#tf-gate-overall").setValue("Not yet.");
+    await $("#tf-gate-send-back").click();
     await expect(card("review:1")).toHaveAttribute("data-status", "rejected");
     const received = await fakeNodeReceived(socket());
     expect(received.map((r) => (r.kind === "comment" ? r.location : r.kind))).toEqual([

@@ -129,6 +129,10 @@ interface FakeWorker {
 export const fakeWorkerAnswer = (text: string) =>
   `Fake agent: working on "${text.split("\n")[0]}".`;
 
+/** The run's agent answering a person's question at its gate; it changes nothing. */
+export const fakeGateAnswer = (question: string) =>
+  `About "${question.split("\n")[0]}": applyDiscount rounds once, at the end, so the tests compare cents. Nothing was changed; the gate still waits for you.`;
+
 export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
   `Fake manager: I read "${text.split("\n")[0]}"${
     refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
@@ -159,6 +163,7 @@ export type FakeReceived =
       location: string;
       description: string;
     }
+  | { kind: "question"; run: string; node: string; text: string }
   | {
       kind: "check";
       run: string;
@@ -1043,6 +1048,21 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           frame("turns", { turns: feed.answer.turns });
           frame("events", { events: added.events }, feed.answer.cursor);
           return json(200, { ok: true });
+        }
+        if (what === "agent/question" && req.method === "POST") {
+          // As the node: a question to the agent at the gate that waits; it answers in the feed, the gate waits on.
+          const body = ((await readBody(req)) ?? {}) as { text?: string };
+          const question = body.text?.trim() ?? "";
+          if (question === "") return fail(400, "bad_request", "The question is empty.");
+          const gate = feed.answer.run.steps.find(
+            (s) => s.status === "waiting" && s.holder?.kind === "human",
+          );
+          if (!gate) return fail(409, "not_at_gate", `run ${runId} does not wait at a gate`);
+          state.received.push({ kind: "question", run: runId, node: gate.slug, text: question });
+          const added = fakeAgentTurn(feed, question, fakeGateAnswer(question));
+          frame("turns", { turns: feed.answer.turns });
+          frame("events", { events: added.events }, feed.answer.cursor);
+          return json(200, { ok: true, how: "sent" });
         }
         if (what === "comments" && req.method === "POST") {
           // As the node records a person's comments at a gate that takes them: a row of the attempt's report.

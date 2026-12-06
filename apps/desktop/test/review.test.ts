@@ -143,7 +143,8 @@ describe("t_review the comments of a gate", () => {
     ]) {
       expect(placeOf(locationOf(c))).toEqual(c);
     }
-    expect(placeLabel({ path: "/attachment:plan.md@1", from: 5, to: 7 })).toBe("plan.md@1:5-7");
+    expect(placeLabel({ path: "/attachment:plan.md@1", from: 5, to: 7 })).toBe("plan.md:5-7");
+    expect(placeLabel({ path: "/attachment:plan.md@2" })).toBe("plan.md");
   });
 
   test("t_review_the_quote_goes_in_the_description_the_agent_reads", () => {
@@ -175,7 +176,7 @@ describe("t_review the comments of a gate", () => {
     expect(list.map((c) => [c.key, placeLabel(c), c.quote, c.text, c.draft])).toEqual([
       ["n0", "src/cart.js:10", "round", "later", undefined],
       ["n1", "test/cart.test.js", undefined, "more cases", undefined],
-      ["b", "plan.md@1:9", "cents", "why?", "b"],
+      ["b", "plan.md:9", "cents", "why?", "b"],
       ["e", "src/cart.js:2-3", undefined, "split", "e"],
     ]);
     // A draft recorded by a decision that was not confirmed, before the node's list says so, is still shown.
@@ -444,7 +445,7 @@ describe("run_feed the fake node receives a review", () => {
         c.text,
       ]),
     ).toEqual([
-      ["plan.md@1:7", "The codes live in the module", "keep codes in a file"],
+      ["plan.md:7", "The codes live in the module", "keep codes in a file"],
       ["src/cart.js:10", undefined, "round later"],
     ]);
     const { flow, result } = await api.check(
@@ -481,6 +482,36 @@ describe("run_feed the fake node receives a review", () => {
     ).rejects.toThrow();
     await setFakeNode(node.socket, { feeds: "reset" });
     expect(node.received).toEqual([]);
+  });
+
+  test("t_gate_question_the_agent_answers_in_the_feed_and_the_gate_keeps_waiting", async () => {
+    await setFakeNode(node.socket, { feeds: "reset" });
+    const api = client();
+    const before = await api.runFeed("r-gate");
+    expect(await api.agentQuestion("r-gate", "Why round at the end?")).toEqual({
+      ok: true,
+      how: "sent",
+    });
+    // Asked again: another turn.
+    await api.agentQuestion("r-gate", "And the tests?");
+    const after = await api.runFeed("r-gate");
+    const asked = after.turns.slice(before.turns.length);
+    expect(asked.map((t) => t.prompt)).toEqual(["Why round at the end?", "And the tests?"]);
+    const answers = after.events
+      .slice(before.events.length)
+      .filter((e) => e.type === "message")
+      .map((e) => String(e.payload.text));
+    expect(answers).toHaveLength(2);
+    expect(answers[0]).toContain('About "Why round at the end?"');
+    // The gate still waits, and nothing was decided.
+    expect(pendingGate(after.run)?.slug).toBe("review");
+    expect(node.received).toEqual([
+      { kind: "question", run: "r-gate", node: "review", text: "Why round at the end?" },
+      { kind: "question", run: "r-gate", node: "review", text: "And the tests?" },
+    ]);
+    // A run that waits at no gate takes no question.
+    await expect(api.agentQuestion("r-feed", "Why?")).rejects.toThrow("does not wait at a gate");
+    await setFakeNode(node.socket, { feeds: "reset" });
   });
 
   const gateRef = { kind: "gate" as const, node: "review", attempt: 1, prompt: "", command: "" };

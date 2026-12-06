@@ -426,7 +426,13 @@ function Commentable(props: {
     if (span && props.rendered && props.lines) span = narrowSpan(props.lines, span, quote);
     const rects = range.getClientRects();
     const last = rects[rects.length - 1] ?? range.getBoundingClientRect();
-    setPopup({ kind: "button", at: where(last, 96), span, quote });
+    // By the end of the selection, where the drag stopped.
+    setPopup({
+      kind: "button",
+      at: where({ left: last.right - 8, bottom: last.bottom }, 96),
+      span,
+      quote,
+    });
   };
 
   const here = (span: SourceSpan | undefined) =>
