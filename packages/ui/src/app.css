@@ -4440,6 +4440,17 @@ button.tf-art:hover {
 .ws-wfile-body .rv-md {
   padding: 4px 12px 12px 0;
 }
+/* Code in the narrow window keeps its lines whole and scrolls sideways, as an editor does. */
+.ws-wfile-body .rv-code {
+  overflow-x: auto;
+}
+.ws-wfile-body .rv-code .rv-row {
+  width: max-content;
+  min-width: 100%;
+}
+.ws-wfile-body .rv-code .d-code {
+  white-space: pre;
+}
 @media (max-width: 760px) {
   .rv-body {
     grid-template-columns: minmax(0, 1fr);

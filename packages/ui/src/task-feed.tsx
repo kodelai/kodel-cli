@@ -714,12 +714,21 @@ function CardView(props: {
   tests?: string | undefined;
   /** For a finished agent attempt: the changed files it shows. */
   files?: string[] | undefined;
+  /** The run's artifacts with their files: a gate lists a plan by name only, and opens it by the file found here. */
+  known?: { name: string; fileId?: string }[] | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
   const { step, runId } = card;
   const at: FileWhere = { project: props.project, runId };
-  const arts = <ArtifactChips at={at} artifacts={step.artifacts ?? []} />;
+  const arts = (
+    <ArtifactChips
+      at={at}
+      artifacts={(step.artifacts ?? []).map((a) =>
+        a.fileId !== undefined ? a : (props.known?.find((k) => k.name === a.name) ?? a),
+      )}
+    />
+  );
   const stopped = props.stopped === step;
   const label = holderLabel(step);
   const meta = stopped
@@ -1546,6 +1555,7 @@ export function TaskFeedScreen(props: {
   const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
     useRunState(project, runId, data);
   const detail = useDetail(runId, stepsKey);
+  const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
@@ -1791,6 +1801,7 @@ export function TaskFeedScreen(props: {
                 look={id === gateCard ? look : undefined}
                 tests={id === gateCard ? tests : undefined}
                 files={attemptFiles.get(id)}
+                known={known}
                 refOf={(el) => {
                   if (el) cards.current.set(id, el);
                   else cards.current.delete(id);
