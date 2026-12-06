@@ -29,6 +29,57 @@ export interface RunFeedAnswer {
   /** Where the stream goes on from; for an empty feed, its start. */
   cursor: RunFeedCursor;
   truncated?: boolean;
+  /**
+   * The files each gate and each agent attempt changed, from the trees the node kept; absent where it kept none (no
+   * git, or a source that does not know). Only in the answer: the stream does not carry it, read the answer again.
+   */
+  changes?: RunFeedChanges;
+}
+
+/** A step of the run and the try at it. */
+export interface FeedStepRef {
+  node_slug: string;
+  attempt: number;
+}
+
+/** One path a window changed: its lines added and removed; a binary file has no counts. */
+export interface FeedFileStat {
+  path: string;
+  added: number;
+  removed: number;
+  binary?: true;
+}
+
+/**
+ * What one window of the run changed. For a gate: from where the run reached the gate before (`since`; the run's
+ * start when absent) to where it reached this one: what is new since the person last looked. For an attempt: from
+ * the hand-in before it (whatever step it was; the run's start when absent) to its own hand-in. `files` is absent
+ * when the window cannot be told, `unavailable` says why: never shown as "nothing changed".
+ */
+export interface FeedChangeWindow extends FeedStepRef {
+  since?: FeedStepRef;
+  files?: FeedFileStat[];
+  unavailable?: string;
+  /** Other branches of a fork worked in the same files at the time: the list may hold their writes. */
+  note?: string;
+}
+
+export interface RunFeedChanges {
+  /** One per time the run reached a gate, oldest first. */
+  gates: FeedChangeWindow[];
+  /** One per agent hand-in, oldest first. */
+  attempts: FeedChangeWindow[];
+}
+
+/** The window of a gate's attempt, or of an agent's attempt; undefined when the answer has none. */
+export function changeWindowOf(
+  changes: RunFeedChanges | undefined,
+  kind: "gate" | "attempt",
+  node: string,
+  attempt: number,
+): FeedChangeWindow | undefined {
+  const list = kind === "gate" ? changes?.gates : changes?.attempts;
+  return list?.findLast((w) => w.node_slug === node && w.attempt === attempt);
 }
 
 /**

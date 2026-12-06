@@ -2,9 +2,9 @@
 // card on the board opens it, every attempt of a step is a card (the one that runs open), a card opens and closes, the
 // run's panel is a window of the right column that the header's Run button folds and opens, its rail scrolls the
 // feed to an attempt and opens it, the status of a card opens the run's window beside the board, and the gate that
-// waits is pinned above the composer and decided there.
+// waits is pinned above the composer and decided there, or reviewed in the centre (comments on lines, then a decision).
 import { $, browser, expect } from "@wdio/globals";
-import { fakeSessions, setFakeNode } from "../../test/fake-node.ts";
+import { fakeNodeReceived, fakeSessions, setFakeNode } from "../../test/fake-node.ts";
 
 const socket = () => process.env.KODEL_DESKTOP_NODE_SOCKET ?? "";
 
@@ -191,5 +191,53 @@ describe("the task screen", () => {
     await expect(pin).not.toBeExisting();
     await expect(card("review:1")).toHaveAttribute("data-status", "approved");
     await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("completed");
+  });
+
+  it("reviews a gate in the centre: comments on a plan's block and a code range, then sends it back", async () => {
+    await setFakeNode(socket(), {
+      feeds: "reset",
+      sessions: { etude: fakeSessions().get("etude") ?? [] },
+    });
+    await go("#/work/etude/r-gate");
+    await expect($("#tf-pin-gate")).toBeDisplayed();
+    await $("#tf-gate-review").click();
+    const screen = $("#ws-review");
+    await expect(screen).toHaveAttribute("data-gate", "review");
+    await expect(browser).toHaveUrl(expect.stringContaining("#/work/etude/r-gate/review/review"));
+    // What changed since the plan's approval first, the plan of the run among the artifacts, drawn.
+    await expect($(".rv-list")).toHaveText(expect.stringContaining("Changed since Plan approval"));
+    await expect($('.rv-item[data-file="src/cart.js"]')).toHaveText(expect.stringContaining("+8"));
+    await expect($('.rv-file[data-path="/attachment:plan.md@1"] .rv-md h3')).toHaveText(
+      "Discount codes",
+    );
+    // A block of the drawn Markdown is a comment on its lines of the source.
+    await $('.rv-block[data-block="7-9"] .rv-no').click();
+    await $('[data-editor="lines 7–9"] textarea').setValue("Keep the codes in a file.");
+    await $("[data-save-comment]").click();
+    await expect($('[data-at="lines 7–9"]')).toHaveText(expect.stringContaining("in a file"));
+    // A range of code: a click on a line, Shift+click on another.
+    await $('.rv-item[data-file="src/cart.js"]').click();
+    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="10"]').click();
+    await browser.performActions([
+      { type: "key", id: "kb", actions: [{ type: "keyDown", value: "\uE008" }] },
+    ]);
+    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]').click();
+    await browser.releaseActions();
+    await $('[data-editor="lines 8–10"] textarea').setValue("Let the caller round.");
+    await $("[data-save-comment]").click();
+    await expect($("#rv-summary")).toHaveText(expect.stringContaining("2 comments"));
+    await $("#rv-overall").setValue("Not yet.");
+    await $("#rv-send-back").click();
+    // Back in the feed, the gate sent back; the node got the comments, then the decision with its reason.
+    await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-gate");
+    await expect(card("review:1")).toHaveAttribute("data-status", "rejected");
+    const received = await fakeNodeReceived(socket());
+    expect(received.map((r) => (r.kind === "comment" ? r.location : r.kind))).toEqual([
+      "attachment:plan.md@1:7-9",
+      "src/cart.js:8-10",
+      "check",
+      "decision",
+    ]);
+    expect(received.at(-1)).toMatchObject({ decision: "reject", reason: "Not yet." });
   });
 });

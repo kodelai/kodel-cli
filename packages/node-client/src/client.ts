@@ -270,10 +270,20 @@ export function createNodeClient(options: NodeClientOptions) {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
       return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
     },
-    diff: (id: string, path: string) =>
-      call<{ diff: WebDiff }>("GET", `${run(id)}/diff?path=${encodeURIComponent(path)}`).then(
-        (r) => r.diff,
-      ),
+    /**
+     * A file's diff from the run's start, or from where the run reached the gate `since` (what changed after the
+     * person last looked there); `full`: every line of the file as context, so its whole new text is in the rows.
+     */
+    diff: (
+      id: string,
+      path: string,
+      options: { since?: { node: string; attempt: number }; full?: boolean } = {},
+    ) => {
+      const q = new URLSearchParams({ path });
+      if (options.since) q.set("since", `${options.since.node}:${options.since.attempt}`);
+      if (options.full) q.set("full", "1");
+      return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
+    },
     addComment: (id: string, node: string, attempt: number, c: Comment) =>
       call<{ ok: true }>("POST", `${run(id)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number) =>

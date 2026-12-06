@@ -5,7 +5,14 @@
  * passed and the final approval waiting for the person (`gate`). A decision of the gate closes it (`decideFakeGate`).
  */
 import type { GateDetail, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
-import type { FeedEvent, FeedTurn, RunFeedAnswer, RunStep, RunView } from "@kodel-ai/run-feed";
+import type {
+  FeedEvent,
+  FeedTurn,
+  RunFeedAnswer,
+  RunFeedChanges,
+  RunStep,
+  RunView,
+} from "@kodel-ai/run-feed";
 
 export type FakeFeedStage = "running" | "gate";
 
@@ -67,7 +74,7 @@ export function fakeRunFeed(
       summary:
         'applyDiscount in `src/cart.js`, the codes in the module; an unknown code throws `Error("unknown code")`. Tests: SAVE10 on a cart of 11 gives 9.9; an unknown code throws.',
       metrics: { durationMs: 160_000, tokens: 38_200, costUsd: 0.11 },
-      artifacts: [{ name: "plan.md", kind: "file", note: "+28" }],
+      artifacts: [{ name: "plan.md", kind: "file", note: "+28", fileId: FAKE_PLAN_KEY }],
       params: [{ key: "model", value: "sonnet" }],
     },
     {
@@ -322,10 +329,36 @@ export function fakeRunFeed(
     step(at(11, 30), "review", "waiting", 1);
   }
 
+  // What each gate changed since the gate before: the plan at the plan's approval, the code at the final one.
+  const changes: RunFeedChanges = {
+    gates: [
+      {
+        node_slug: "plan-approval",
+        attempt: 1,
+        files: [{ path: FAKE_PLAN_PATH, added: FAKE_PLAN.split("\n").length, removed: 0 }],
+      },
+      ...(stage === "gate"
+        ? [
+            {
+              node_slug: "review",
+              attempt: 1,
+              since: { node_slug: "plan-approval", attempt: 1 },
+              files: [
+                { path: "src/cart.js", added: 8, removed: 0 },
+                { path: "test/cart.test.js", added: 5, removed: 1 },
+              ],
+            },
+          ]
+        : []),
+    ],
+    attempts: [],
+  };
+
   return {
     t0,
     answer: {
       ok: true,
+      changes,
       run,
       start: {
         runId,
@@ -560,9 +593,13 @@ What I did:
 
 The plan is in \`docs/plans/discount-code.md\`.`;
 
+/** Where the fake run keeps its plan in the project, and the key of the run's attachment of it. */
+export const FAKE_PLAN_PATH = "docs/plans/discount-code.md";
+export const FAKE_PLAN_KEY = "/attachment:plan.md@1";
+
 /** The files the fake run changed, as the node's detail counts them. */
 const FAKE_CHANGES = [
-  { path: "docs/plans/discount-code.md", lines: FAKE_PLAN.split("\n").length },
+  { path: FAKE_PLAN_PATH, lines: FAKE_PLAN.split("\n").length },
   { path: "src/cart.js", lines: 8 },
   { path: "test/cart.test.js", lines: 6 },
 ];
@@ -599,10 +636,14 @@ const TEST_ADDED = [
   "});",
 ];
 
-/** The diff of a file the fake run changed (`GET …/runs/{run}/diff?path=`): a new file only adds lines. */
+/**
+ * The diff of a file the fake run changed (`GET …/runs/{run}/diff?path=`): a new file only adds lines. The files are
+ * short, so a diff from a gate (`since`) or whole (`full`) is the same one; the plan is also the run's attachment.
+ */
 export function fakeRunDiff(path: string): WebDiff {
   switch (path) {
-    case "docs/plans/discount-code.md":
+    case FAKE_PLAN_KEY:
+    case FAKE_PLAN_PATH:
       return {
         kind: "rows",
         truncated: false,

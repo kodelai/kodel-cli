@@ -78,7 +78,7 @@ import {
   toolLabel,
   withoutDecisionHints,
 } from "./task-feed-model";
-import { workHash } from "./workspace-model";
+import { reviewHash, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -312,7 +312,7 @@ function useAgent(runId: string, key: string, live: boolean, here: boolean): Age
 }
 
 /** The run's detail, for the files it changed and the agent's words at a gate; nothing where the node cannot give it. */
-function useDetail(runId: string, key: string): GateDetail | undefined {
+export function useDetail(runId: string, key: string): GateDetail | undefined {
   const api = useClient();
   const [detail, setDetail] = useState<GateDetail | undefined>();
   useEffect(() => {
@@ -651,6 +651,8 @@ function CardView(props: {
   review?: GateReview | undefined;
   /** For a finished agent attempt: the changed files it shows. */
   files?: string[] | undefined;
+  /** For the gate that waits: opens its review. */
+  onReview?: (() => void) | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
@@ -693,6 +695,19 @@ function CardView(props: {
           <>
             <div class="tf-sum">{step.prompt || "Waiting for your decision."}</div>
             <GateReviewView runId={runId} review={props.review} />
+            {props.onReview ? (
+              <div class="tf-racts">
+                <button
+                  type="button"
+                  class="ws-btn primary"
+                  data-review-open={step.slug}
+                  title="Read the changes and the plan, comment on lines, then decide"
+                  onClick={props.onReview}
+                >
+                  Review
+                </button>
+              </div>
+            ) : null}
           </>
         ) : (
           <div class="tf-decision">
@@ -846,6 +861,7 @@ function GatePin(props: {
   review: GateReview | undefined;
   notify: Notify;
   onDecided: () => void;
+  onReview: () => void;
 }) {
   const api = useClient();
   const [commenting, setCommenting] = useState(false);
@@ -959,6 +975,15 @@ function GatePin(props: {
         </>
       ) : (
         <div class="tf-pin-acts">
+          <button
+            type="button"
+            class="ws-btn"
+            id="tf-gate-review"
+            title="Read the changes and the plan, comment on lines, then decide"
+            onClick={props.onReview}
+          >
+            Review
+          </button>
           <button
             type="button"
             class="ws-btn"
@@ -1222,7 +1247,29 @@ function runWord(run: RunView, gate: PendingGate | null, stopped: RunStep | null
 
 // What the feed and the run's window both read.
 
-function useRunState(project: string, runId: string, data: NodeData & { me: Me }) {
+/** The decision a gate's buttons check: the session's own, else one made from the run's view. */
+export function gateRefOf(
+  session: Session | undefined,
+  gate: PendingGate,
+  run: RunView | undefined,
+): DecisionRef {
+  return (
+    session?.decisions?.find((d) => d.kind === "gate" && d.node === gate.slug) ?? {
+      kind: "gate",
+      node: gate.slug,
+      attempt: run?.steps.find((s) => s.slug === gate.slug && s.status === "waiting")?.attempt,
+      prompt: gate.prompt,
+      command: "",
+    }
+  );
+}
+
+/** Opens the review of a gate in the centre, where the feed is. */
+export const openReview = (project: string, runId: string, gate: string): void => {
+  location.hash = reviewHash(project, runId, gate);
+};
+
+export function useRunState(project: string, runId: string, data: NodeData & { me: Me }) {
   const feed = useRunFeed(runId, project);
   const { run } = feed;
   const live = isRunLive(run?.status);
@@ -1514,15 +1561,7 @@ export function TaskFeedScreen(props: {
     show(key);
   }, [loaded, runId]);
 
-  const ref: DecisionRef | undefined = gate
-    ? (session?.decisions?.find((d) => d.kind === "gate" && d.node === gate.slug) ?? {
-        kind: "gate",
-        node: gate.slug,
-        attempt: run?.steps.find((s) => s.slug === gate.slug && s.status === "waiting")?.attempt,
-        prompt: gate.prompt,
-        command: "",
-      })
-    : undefined;
+  const ref: DecisionRef | undefined = gate ? gateRefOf(session, gate, run) : undefined;
   const lastCheck = run?.steps.filter((s) => s.check && s.metrics?.checks).at(-1)?.metrics?.checks;
   const why = [
     files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"} changed` : "",
@@ -1681,6 +1720,11 @@ export function TaskFeedScreen(props: {
                     : undefined
                 }
                 files={attemptFiles.get(id)}
+                onReview={
+                  gate?.slug === card.step.slug && card.step.status === "waiting"
+                    ? () => openReview(project, runId, card.step.slug)
+                    : undefined
+                }
                 refOf={(el) => {
                   if (el) cards.current.set(id, el);
                   else cards.current.delete(id);
@@ -1708,6 +1752,7 @@ export function TaskFeedScreen(props: {
               review={review}
               notify={data.notify}
               onDecided={reload}
+              onReview={() => openReview(project, runId, gate.slug)}
             />
           ) : stopped && agent ? (
             <AgentPin
