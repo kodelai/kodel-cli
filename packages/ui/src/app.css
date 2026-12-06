@@ -2868,6 +2868,39 @@ body:has(.ws) {
   min-height: 100%;
   padding: 48px 24px;
 }
+/* A project the node cannot open, opened from the left column (add-project.tsx). */
+.ws-broken {
+  box-sizing: border-box;
+  width: min(600px, 100%);
+  display: grid;
+  gap: 12px;
+}
+.ws-broken h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.ws-broken p {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ws-broken-error {
+  color: #d9534f;
+}
+.ws-broken-rm {
+  padding: 6px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ws-broken-rm:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 /* The node of the window, top right of a screen with no left column (node-switch.tsx). */
 .ws-nodeswitch {
   position: fixed;

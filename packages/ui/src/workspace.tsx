@@ -8,14 +8,14 @@
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AddProject } from "./add-project";
+import { AddProject, BrokenProject } from "./add-project";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
-import { isWaiting } from "./projects";
+import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -867,6 +867,10 @@ export function Workspace(props: {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // A project the node cannot open is shown as such and never becomes the one the calls go to.
+  const brokenOpen = filter.all
+    ? undefined
+    : data?.projects.find((p) => p.id === filter.project && !isServed(p));
   // The task screen opens its run's window beside it, where the centre keeps room for the feed.
   const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
   useEffect(() => {
@@ -892,7 +896,9 @@ export function Workspace(props: {
 
   const setFilter = (f: ProjectFilter) => {
     setFilterState(f);
-    if (!f.all) data?.choose(f.project);
+    if (f.all || data === undefined) return;
+    const p = data.projects.find((x) => x.id === f.project);
+    if (p === undefined || isServed(p)) data.choose(f.project);
   };
 
   const waiting = data?.inbox.filter(isWaiting).length ?? 0;
@@ -912,7 +918,11 @@ export function Workspace(props: {
       <Resizer side="left" onWidth={(w, keep) => setWidth("left", w, keep)} />
       {right ? <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} /> : null}
       <main class="ws-center" aria-label="Place">
-        {data ? (
+        {brokenOpen ? (
+          <div class="ws-view ws-ap-place">
+            <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />
+          </div>
+        ) : data ? (
           <Center key={nodeKey} data={data} route={route} filter={filter} runWindow={runWindow} />
         ) : route.kind === "node-add" ? (
           <div class="ws-view ws-ap-place" id="ws-node-add">

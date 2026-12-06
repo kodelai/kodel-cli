@@ -35,6 +35,19 @@ export function groupRuns(
 /** Whether the node can open a project's runs: one in error or gone has no runtime. */
 export const isServed = (p: ProjectView) => p.state !== "error" && p.state !== "missing";
 
+/**
+ * The project the page opens, or none when the node serves none of its projects: a broken one is never opened, so
+ * the page shows what is wrong with it instead of an error that looks like a node out of reach.
+ */
+export function projectToOpen(
+  projects: readonly ProjectView[],
+  remembered: string | undefined,
+): string | undefined {
+  const id = pickProject(projects, remembered);
+  const p = projects.find((x) => x.id === id);
+  return p !== undefined && isServed(p) ? p.id : undefined;
+}
+
 /** The project to open: the one remembered if the node still serves it, else the first it serves. */
 export function pickProject(
   projects: readonly ProjectView[],
