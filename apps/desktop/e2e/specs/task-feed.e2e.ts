@@ -228,9 +228,9 @@ describe("the task screen", () => {
     await $('.rv-item[data-file="src/cart.js"]').click();
     await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="10"]').click();
     // One sequence holds Shift down through the click: WebKitGTK drops a key held by an earlier sequence.
-    const eight = $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]');
+    const eight = await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]');
     await eight.scrollIntoView();
-    const origin = { "element-6066-11e4-a23d-4f8e1df48d8b": await eight.elementId };
+    const origin = { "element-6066-11e4-a23d-4f8e1df48d8b": eight.elementId };
     await browser.performActions([
       {
         type: "key",
