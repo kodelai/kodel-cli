@@ -83,7 +83,7 @@ describe("the task screen", () => {
     );
     await expect(plan.$(".tf-art")).toHaveText("plan.md");
     // The files the attempt changed, from the node, open in a window on the right: the new plan reads as Markdown.
-    const chip = plan.$('[data-files="attempt"] button=discount-code.md');
+    const chip = plan.$('[data-files="attempt"]').$('button=discount-code.md');
     await chip.click();
     const doc = fileWindow("docs/plans/discount-code.md");
     await expect(doc.$(".rv-md h1")).toHaveText("Discount codes");
