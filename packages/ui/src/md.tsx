@@ -98,19 +98,69 @@ export function blocksOf(text: string): Block[] {
   return blocks;
 }
 
-/** `code`, **bold**, *italic* and [links](https://...) inside a line. */
-export function inline(text: string): ComponentChildren[] {
+/** Where a word of the text leads, when it is an id the window knows (`id-links.ts`). */
+export interface IdLink {
+  href: string;
+  title: string;
+}
+export type Linker = (word: string) => IdLink | undefined;
+
+/** Words that may be ids; the trailing punctuation of a sentence is not part of one. */
+const WORD = /[A-Za-z0-9][A-Za-z0-9_.:-]*/g;
+
+/** Plain text with the words `linker` knows as links; a word in a path (`a/TASK-1`) stays text. */
+export function linkIds(text: string, linker: Linker): ComponentChildren[] {
   const out: ComponentChildren[] = [];
+  let last = 0;
+  for (const m of text.matchAll(WORD)) {
+    const at = m.index ?? 0;
+    const word = m[0].replace(/[._:-]+$/, "");
+    const end = at + m[0].length;
+    if (/[/\\]/.test(text[at - 1] ?? "") || text[end] === "/") continue;
+    const link = linker(word);
+    if (link === undefined) continue;
+    if (at > last) out.push(text.slice(last, at));
+    out.push(
+      <a class="md-id" href={link.href} title={link.title}>
+        {word}
+      </a>,
+    );
+    last = at + word.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/**
+ * `code`, **bold**, *italic* and [links](https://...) inside a line. With a `linker`, the ids it knows in the plain
+ * text and an inline code that is exactly one such id become links; the text of a link stays as it is.
+ */
+export function inline(text: string, linker?: Linker): ComponentChildren[] {
+  const out: ComponentChildren[] = [];
+  const plain = (s: string) => {
+    if (linker === undefined) out.push(s);
+    else out.push(...linkIds(s, linker));
+  };
   const pattern =
     /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
   let last = 0;
   for (const m of text.matchAll(pattern)) {
     const at = m.index ?? 0;
-    if (at > last) out.push(text.slice(last, at));
-    if (m[1] !== undefined) out.push(<code>{m[1]}</code>);
-    else if (m[2] !== undefined || m[3] !== undefined)
-      out.push(<b>{inline(m[2] ?? m[3] ?? "")}</b>);
-    else if (m[4] !== undefined) out.push(<i>{inline(m[4])}</i>);
+    if (at > last) plain(text.slice(last, at));
+    if (m[1] !== undefined) {
+      const link = linker?.(m[1]);
+      out.push(
+        link === undefined ? (
+          <code>{m[1]}</code>
+        ) : (
+          <a class="md-id" href={link.href} title={link.title}>
+            <code>{m[1]}</code>
+          </a>
+        ),
+      );
+    } else if (m[2] !== undefined || m[3] !== undefined)
+      out.push(<b>{inline(m[2] ?? m[3] ?? "", linker)}</b>);
+    else if (m[4] !== undefined) out.push(<i>{inline(m[4], linker)}</i>);
     else if (m[5] !== undefined) {
       const href = m[6] ?? "";
       out.push(
@@ -125,46 +175,47 @@ export function inline(text: string): ComponentChildren[] {
     }
     last = at + m[0].length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) plain(text.slice(last));
   return out;
 }
 
 /** One block as elements. */
-export function BlockView(props: { b: Block }): JSX.Element {
-  const { b } = props;
+export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
+  const { b, linker } = props;
   switch (b.kind) {
     case "heading":
-      return b.level <= 2 ? <h3>{inline(b.text)}</h3> : <h4>{inline(b.text)}</h4>;
+      return b.level <= 2 ? <h3>{inline(b.text, linker)}</h3> : <h4>{inline(b.text, linker)}</h4>;
     case "list":
       return b.ordered ? (
         <ol>
           {b.items.map((it, j) => (
-            <li key={j}>{inline(it)}</li>
+            <li key={j}>{inline(it, linker)}</li>
           ))}
         </ol>
       ) : (
         <ul>
           {b.items.map((it, j) => (
-            <li key={j}>{inline(it)}</li>
+            <li key={j}>{inline(it, linker)}</li>
           ))}
         </ul>
       );
     case "code":
       return <pre>{b.text}</pre>;
     case "quote":
-      return <blockquote>{inline(b.text)}</blockquote>;
+      return <blockquote>{inline(b.text, linker)}</blockquote>;
     case "rule":
       return <hr />;
     default:
-      return <p>{inline(b.text)}</p>;
+      return <p>{inline(b.text, linker)}</p>;
   }
 }
 
-export function Markdown(props: { text: string }) {
+/** A code block keeps its text as written: `linker` reaches the other blocks only. */
+export function Markdown(props: { text: string; linker?: Linker }) {
   return (
     <div class="md">
       {blocksOf(props.text).map((b, i) => (
-        <BlockView key={i} b={b} />
+        <BlockView key={i} b={b} {...(props.linker ? { linker: props.linker } : {})} />
       ))}
     </div>
   );

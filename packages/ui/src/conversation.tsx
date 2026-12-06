@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatCard } from "./cards";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
 import { useClient } from "./context";
+import { useIdLinker } from "./id-links";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
@@ -102,6 +103,8 @@ export function Conversation<V extends ConversationView>(props: {
   whom: string;
   /** More of the header, after the state. */
   extra?: (view: V | undefined) => ComponentChildren;
+  /** The project of a session started on one: a task key several projects have links to its task there. */
+  project?: string;
 }) {
   const { kind, id, ops, data, listed } = props;
   const [view, setView] = useState<V | undefined>(listed);
@@ -164,6 +167,9 @@ export function Conversation<V extends ConversationView>(props: {
     const b = body.current;
     if (b) b.scrollTop = b.scrollHeight;
   }, [chat.lines.length, chat.live?.text.length]);
+
+  // Ids in the agent's words link to what the node knows, read again after each turn (a task it has just made).
+  const linker = useIdLinker(data, !chat.working, props.project);
 
   const current = view ?? listed;
   const controls = current ? chatControls(current, true) : undefined;
@@ -258,7 +264,7 @@ export function Conversation<V extends ConversationView>(props: {
             <ChatCard key={l.key} line={l} data={data} />
           ) : l.kind === "message" ? (
             <div key={l.key} class="ws-msg ws-msg-agent">
-              <Markdown text={l.text} />
+              <Markdown text={l.text} linker={linker} />
             </div>
           ) : l.kind === "person" ? (
             <div key={l.key} class="ws-msg ws-msg-person">

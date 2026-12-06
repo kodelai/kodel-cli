@@ -11,6 +11,9 @@ import { z } from "zod";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { RUN_ID_PATTERN } from "./run-id";
 
+/** The window checks an id in an agent's text against it before it makes a link of it. */
+export { RUN_ID_PATTERN };
+
 /** The cards, by the tool that shows each. */
 export const CARD_TOOLS = [
   "show_gate",

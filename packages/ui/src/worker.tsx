@@ -54,6 +54,7 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
       <Conversation
         kind="worker"
         id={`${project}/${wid}`}
+        project={project}
         listed={data.workers.get(project)?.find((w) => w.wid === wid)}
         ops={ops}
         data={data}
