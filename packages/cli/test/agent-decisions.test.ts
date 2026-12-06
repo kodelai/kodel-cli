@@ -341,6 +341,36 @@ describe("t_decisions: the agent decides a gate on the person's instruction", ()
   });
 });
 
+describe("t_approve_comments: the agent approves a gate with comments", () => {
+  test("t_approve_comments_the_agent_says_what_the_person_chose_for_them", async () => {
+    await writeFile(
+      join(dir, ".kodel", "pipelines", "demo.yaml"),
+      DEMO("write a file").replace(
+        "    prompt: Looks fine?\n",
+        "    prompt: Looks fine?\n    results:\n      columns: { place: text, problem: longtext }\n",
+      ),
+    );
+    const s = await connect({ gate: true });
+    const { runId } = await toGate(s);
+    await s.call("pipeline_report_result", {
+      run_id: runId,
+      node_slug: "approve",
+      attempt: 1,
+      rows: [{ place: "out.txt", problem: "too short" }],
+    });
+    const refused = await s.call("pipeline_decide_gate", decide(runId));
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "GATE_COMMENTS_UNDECIDED",
+      details: { count: 1 },
+    });
+    const done = await s.call("pipeline_decide_gate", decide(runId, { comments: "carry" }));
+    expect(done).toMatchObject({ ok: true, decision: "approved" });
+    expect(await journalOf(runId)).toContain('"choice":"carried"');
+    await s.close();
+  });
+});
+
 describe("t_decisions: the agent accepts a change of the pipeline on the person's instruction", () => {
   async function toChange(s: Session) {
     const started = await s.call("pipeline_start", { task: "add a file" });

@@ -90,6 +90,13 @@ function contentOf(f: Flow, inner: number): string[] {
         "",
         ...hardWrap(`${f.text}▏`, inner),
       ];
+    case "comments":
+      return hardWrap(
+        (f.commentCount ?? 0) === 1
+          ? "1 comment on this gate. What to do with it? Send it to the agent of the next step, or delete it."
+          : `${f.commentCount ?? 0} comments on this gate. What to do with them? Send them to the agent of the next step, or delete them.`,
+        inner,
+      );
     case "confirm":
     case "writing": {
       const question = f.questions[Math.min(f.at, f.questions.length - 1)] ?? "";
@@ -105,6 +112,12 @@ function buttonsOf(f: Flow): { key: string; text: string }[] {
     case "reason":
       return [
         { key: "enter", text: "[Enter OK]" },
+        { key: "escape", text: "[Esc Cancel]" },
+      ];
+    case "comments":
+      return [
+        { key: "s", text: "[s Send to the agent]" },
+        { key: "d", text: "[d Delete]" },
         { key: "escape", text: "[Esc Cancel]" },
       ];
     case "confirm":

@@ -188,11 +188,15 @@ export function createAgentDecider(
           reason === "" ? undefined : reason,
           by,
           seen,
+          undefined,
+          input.decision === "approved" ? input.comments : undefined,
         );
       } finally {
         dialog.deciding--;
       }
-      if (!done.ok) return failure(done.error.code, done.error.message);
+      if (!done.ok) {
+        return failure(done.error.code, done.error.message, undefined, done.error.details);
+      }
       return after(service, input.run_id, { decision: input.decision, node_slug: node }, lookWith);
     },
 

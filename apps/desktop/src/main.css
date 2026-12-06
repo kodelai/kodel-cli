@@ -258,16 +258,8 @@
   animation: ws-late 0.2s ease 0.6s both;
 }
 
-/* The frame of the notices (shell.tsx): the workspace's left column, and the notice in the middle. */
-.node-frame {
-  height: 100vh;
-}
-.node-frame-center {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.node-frame-center .pair.node-notice {
+/* A notice in the middle of the workspace's frame (shell.tsx): the frame stays, the notice fills the middle. */
+.ws-pending .pair.node-notice {
   min-height: 0;
   margin: 0;
 }

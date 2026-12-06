@@ -24,6 +24,31 @@ the window"); `decisions.agent` does not reach them. Only the person edits this 
 a project should tell its agent not to (this repository does, in `AGENTS.md`), since a switch the agent
 can turn on for itself protects nothing.
 
+## Comments at a gate
+
+A gate that declares `results` takes comments while it waits: rows of its columns (a place and the
+problem, for example), recorded by the person from the web page or the TUI, or by the agent in the
+person's name with `pipeline_report_result`. A rejection always sends them back: the step it returns
+to reads them under `Comments (CSV):` after the person's reason.
+
+An approval of a gate that has comments is an explicit choice, and no client makes it for the person:
+
+- **carry** (`kodel gate approve <run> --with-comments`, "Send to the agent" on the web page, `s` in the
+  TUI): every step the approval leads into gets them in its prompt, as a block of its own, `Comments from
+  the gate "<slug>" (approved):` followed by the rows as CSV. All of them get it when the approval forks
+  the run into several branches. Only the next attempt of each of those steps gets them: they are
+  dropped when that attempt ends, whatever its outcome.
+- **drop** (`--drop-comments`, "Delete", `d`): the approval leaves them behind; the steps after it see
+  nothing of them.
+
+An approval of a gate with comments that says neither is refused with `GATE_COMMENTS_UNDECIDED`
+(`details.count` says how many there are); nothing is decided. `kodel gate approve` without a flag asks
+at the terminal, and the dialog (`decisions.dialog`) and the manager's `pipeline_decide_gate`
+(`comments: carry | drop`) take the choice the same way. A comment recorded between the look and the
+write refuses the decision; look again. The journal's `gate_decided` record says what was done:
+`comments: {count, choice: "carried", to: [<steps>]}` or `{count, choice: "dropped"}`. The comments are
+redacted on the way into the run's state, like every text that comes from outside.
+
 ## Cancelling a run
 
 A run that will not go on (started by mistake, a duplicate, one whose task was declined) is ended by a
@@ -102,7 +127,8 @@ against an agent that ignores its instructions: turn one on only where you accep
 The gate tool takes the step's `node_slug` and `attempt` from the `waiting` answer (every gate answer
 has both). What the engine does check is the same as for the command: the run is waiting at that step
 and attempt, no other change of the pipeline holds the run, a rejection has a reason (or recorded
-comments), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
+comments), an approval of a gate with comments says what becomes of them (`comments`, "Comments at a
+gate" above), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
 change is taken only if it is still the version named by `change_hash`. The waiting text offers
 `pipeline_accept_change` only for a change that has a hash and was not refused.
 

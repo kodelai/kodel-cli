@@ -368,6 +368,7 @@ export type Effect =
       ref: DecisionRef;
       decision: "approve" | "reject" | "resume";
       reason?: string;
+      comments?: "carry" | "drop";
     }
   | {
       type: "decide";
@@ -376,6 +377,7 @@ export type Effect =
       ref: DecisionRef;
       decision: "approve" | "reject" | "resume";
       reason?: string;
+      comments?: "carry" | "drop";
     }
   | { type: "load_task"; key: string }
   | { type: "add_task_comment"; key: string; text: string }
@@ -1771,7 +1773,9 @@ function updateKey(input: Model, key: string, size: Size, alone: boolean): Model
     // An answer is for a window that can be seen and has stood still: not on a terminal too small to
     // draw it, and not in the first moment after it changed what it asks (a double tap, a key held down).
     const answers =
-      (key === "y" && m.flow.phase === "confirm") || (key === "enter" && m.flow.phase === "reason");
+      (key === "y" && m.flow.phase === "confirm") ||
+      (key === "enter" && m.flow.phase === "reason") ||
+      ((key === "s" || key === "d") && m.flow.phase === "comments");
     if (answers) {
       if (tooSmall(size)) return m;
       if (m.now - m.flow.shownAt < CLICK_GUARD_MS) return m;

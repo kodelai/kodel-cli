@@ -2,8 +2,7 @@
  * The screens of a Kodel node (Preact), shared by the web UI a node serves and the desktop app. An entry gives
  * them a node client and a platform through `ClientContext` and `PlatformContext`; `web.tsx` is the web UI's.
  */
-export { App } from "./app";
+export { App, type AppProps } from "./app";
 export { ClientContext, PlatformContext, useClient, usePlatform } from "./context";
 export { Icon, type IconName } from "./icons";
 export { type Platform, WEB_PLATFORM } from "./platform";
-export { keptLeftWidth } from "./workspace";

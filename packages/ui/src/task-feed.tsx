@@ -9,6 +9,7 @@
 import {
   type AgentView,
   ApiError,
+  type CommentsChoice,
   type DecisionRef,
   type EventStream,
   type GateDetail,
@@ -42,11 +43,23 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { readDraft, writeDraft } from "./draft-store";
+import { CommentsChoicePanel } from "./gate-comments";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { type ReviewFile, type ReviewFiles, reviewFilesOf } from "./review-model";
+import {
+  approvalComments,
+  markSent,
+  type ReviewDraft,
+  type ReviewFile,
+  type ReviewFiles,
+  reasonWith,
+  reviewDraftKey,
+  reviewFilesOf,
+  sendDrafted,
+} from "./review-model";
 import {
   artifactsOf,
   cardIdOf,
@@ -917,6 +930,7 @@ function CardView(props: {
  * at is in the gate's card of the feed, which is open while the gate waits.
  */
 function GatePin(props: {
+  project: string;
   runId: string;
   gate: PendingGate;
   decision: DecisionRef;
@@ -932,26 +946,65 @@ function GatePin(props: {
   const [confirm, setConfirm] = useState<
     { decision: "approve" | "reject"; flow: number; questions: string[] } | undefined
   >();
-  const decide = async (flow: number) => {
+  /** How many comments an Approve is asked about, while it is. */
+  const [choosing, setChoosing] = useState<number | undefined>();
+  // The comments drafted on the Review screen go with an Approve from here too.
+  const draftKey = reviewDraftKey(
+    props.project,
+    props.runId,
+    props.gate.slug,
+    props.decision.attempt ?? 1,
+  );
+  const decide = async (flow: number, decision: "approve" | "reject") => {
     const outcome = await api.decide(props.runId, flow);
     props.notify(outcome.message, outcome.ok);
     setConfirm(undefined);
     setCommenting(false);
     setComment("");
+    if (outcome.ok && decision === "approve") writeDraft(draftKey, undefined);
     props.onDecided();
   };
-  const ask = async (decision: "approve" | "reject") => {
+  const ask = async (decision: "approve" | "reject", comments?: CommentsChoice) => {
     setBusy(true);
     try {
-      const reason = decision === "reject" ? comment.trim() : undefined;
-      const { flow, result } = await api.check(props.runId, props.decision, decision, reason);
+      let reason = decision === "reject" ? comment.trim() : undefined;
+      const draft = decision === "approve" ? readDraft<ReviewDraft>(draftKey) : undefined;
+      if (comments === "carry" && draft !== undefined) {
+        const out = await sendDrafted(
+          api,
+          props.runId,
+          props.gate.slug,
+          props.decision.attempt ?? 1,
+          draft,
+        );
+        if (out.sent.length > 0) writeDraft(draftKey, markSent(draft, out.sent));
+        reason = reasonWith(out.reason, out.folded);
+      }
+      const { flow, result } = await api.check(
+        props.runId,
+        props.decision,
+        decision,
+        reason,
+        comments,
+      );
       if (!result.ok) {
+        if (result.code === "GATE_COMMENTS_UNDECIDED") {
+          setChoosing(approvalComments(result.comments ?? 0, draft));
+          return;
+        }
         if (result.needsReason) setCommenting(true);
         props.notify(result.message, false);
         return;
       }
+      // Drafts not sent yet are comments too: the person says what becomes of them first.
+      const drafted = approvalComments(0, draft);
+      if (decision === "approve" && comments === undefined && drafted > 0) {
+        setChoosing(drafted);
+        return;
+      }
+      setChoosing(undefined);
       if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
-      else await decide(flow);
+      else await decide(flow, decision);
     } catch (e) {
       props.notify(e instanceof ApiError ? e.message : String(e), false);
     } finally {
@@ -972,7 +1025,7 @@ function GatePin(props: {
         <span class="tf-pin-name" title={props.gate.name}>
           Waiting for you: <b>{props.gate.name}</b>
         </span>
-        {confirm || commenting ? null : (
+        {confirm || commenting || choosing !== undefined ? null : (
           <span class="tf-pin-acts">
             <button
               type="button"
@@ -1006,7 +1059,15 @@ function GatePin(props: {
           </span>
         )}
       </div>
-      {confirm ? (
+      {choosing !== undefined && !confirm ? (
+        <CommentsChoicePanel
+          prefix="tf-gate"
+          count={choosing}
+          busy={busy}
+          onChoose={(choice) => void ask("approve", choice)}
+          onCancel={() => setChoosing(undefined)}
+        />
+      ) : confirm ? (
         <>
           <ul class="tf-pin-q">
             {confirm.questions.map((q) => (
@@ -1018,7 +1079,10 @@ function GatePin(props: {
               type="button"
               class="ws-btn"
               disabled={busy}
-              onClick={() => setConfirm(undefined)}
+              onClick={() => {
+                setConfirm(undefined);
+                setChoosing(undefined);
+              }}
             >
               Back
             </button>
@@ -1027,7 +1091,7 @@ function GatePin(props: {
               class="ws-btn primary"
               id="tf-gate-confirm"
               disabled={busy}
-              onClick={() => run(() => decide(confirm.flow))}
+              onClick={() => run(() => decide(confirm.flow, confirm.decision))}
             >
               {confirm.decision === "approve" ? "Approve anyway" : "Send back anyway"}
             </button>
@@ -1821,6 +1885,7 @@ export function TaskFeedScreen(props: {
           {gate && ref ? (
             <GatePin
               key={`${gate.slug}`}
+              project={project}
               runId={runId}
               gate={gate}
               decision={ref}

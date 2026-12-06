@@ -656,6 +656,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "PLUGIN_API_UNSUPPORTED",
       "PLUGIN_INVALID",
       "PLUGIN_FAILED",
+      "GATE_COMMENTS_UNDECIDED",
     ]);
   });
 });
