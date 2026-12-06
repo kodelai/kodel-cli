@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { $, browser, expect } from "@wdio/globals";
 import { type FakeSession, fakeSessions, setFakeNode } from "../../test/fake-node.ts";
+import { reloadPage } from "../page.ts";
 
 const socket = () => process.env.KODEL_DESKTOP_NODE_SOCKET ?? "";
 
@@ -24,7 +25,7 @@ describe("notifications", () => {
 
   it("tells a new gate once, and not what waited when the window opened", async () => {
     const at = told().length;
-    await browser.refresh();
+    await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     await browser.pause(500);

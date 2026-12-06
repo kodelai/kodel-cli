@@ -1726,7 +1726,10 @@ export function TaskFeedScreen(props: {
     const el = cards.current.get(id);
     if (!el) return;
     pinned.current = false;
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    // A jump, not an animated scroll: macOS WebKit keeps the animation of a scroller removed while it runs (the feed closed
+    // mid-scroll) as active for good, and from then on the app's main thread waits on WebKit's scrolling thread every
+    // frame, so the window stops answering. The flash shows where the feed went.
+    el.scrollIntoView({ block: "start" });
     el.classList.remove("tf-flash");
     void el.offsetWidth;
     el.classList.add("tf-flash");

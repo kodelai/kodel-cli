@@ -4,6 +4,7 @@
 // the node forgotten.
 import { $, browser, expect } from "@wdio/globals";
 import { setFakeNode } from "../../test/fake-node.ts";
+import { reloadPage } from "../page.ts";
 
 // Set by `wdio.conf.ts`.
 const REMOTE = process.env.KODEL_DESKTOP_E2E_REMOTE ?? "";
@@ -121,14 +122,14 @@ describe("a remote node", () => {
   });
 
   it("opens on the remote node again after a restart of the window's page", async () => {
-    await browser.refresh();
+    await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#node-state")).toHaveAttribute("data-node", REMOTE_ID);
   });
 
   it("says when the device was revoked there, and the node is not answering", async () => {
     await setFakeNode(REMOTE_SOCKET, { revoked: true });
-    await browser.refresh();
+    await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "error");
     await expect($("#node-error-detail")).toHaveText(expect.stringContaining("not_paired"));
     await setFakeNode(REMOTE_SOCKET, { revoked: false, mode: "down" });

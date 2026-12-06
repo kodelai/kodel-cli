@@ -1,6 +1,7 @@
 // A manager session against the fake node (`test/fake-node.ts`, whose manager answers each message with one fixed
 // line): started from the home with a task picked on the board, listed in the history, written to, and ended.
 import { $, browser, expect } from "@wdio/globals";
+import { reloadPage } from "../page.ts";
 
 describe("a manager session", () => {
   before(async () => {
@@ -34,7 +35,7 @@ describe("a manager session", () => {
       localStorage.removeItem("kodel.manager.engine");
       location.hash = "#/";
     });
-    await browser.refresh();
+    await reloadPage();
     await expect($("#ws-board")).toBeDisplayed();
     await $("#ws-mode-manager").click();
     // The engines come from the node after the page has loaded.
@@ -46,7 +47,7 @@ describe("a manager session", () => {
     await $("#ws-new-send").click();
     await expect($("#ws-manager-state")).toHaveAttribute("title", expect.stringContaining("codex"));
     // A new page of the same device opens with the engine picked last.
-    await browser.refresh();
+    await reloadPage();
     await browser.execute(() => {
       location.hash = "#/";
     });

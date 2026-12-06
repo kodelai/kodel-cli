@@ -1,6 +1,7 @@
 // Acting on a task from the workspace against the fake node (`test/fake-node.ts`): a start from a card of the board
 // that the node confirms with a warning, a start from a task's window, a comment, and the board as a list.
 import { $, browser, expect } from "@wdio/globals";
+import { reloadPage } from "../page.ts";
 
 const home = async () => {
   await browser.execute(() => {
@@ -52,7 +53,7 @@ describe("starting a task", () => {
     await $("#ws-view-list").click();
     await expect($("#ws-board")).toHaveAttribute("data-view", "list");
     await expect($('[data-column="waiting"] [data-card="r-gate"]')).toBeDisplayed();
-    await browser.refresh();
+    await reloadPage();
     await home();
     await expect($("#ws-board")).toHaveAttribute("data-view", "list");
     await $("#ws-view-kanban").click();
