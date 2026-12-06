@@ -88,7 +88,7 @@ import {
   toolLabel,
   withoutDecisionHints,
 } from "./task-feed-model";
-import { type FileRef, reviewHash, workHash } from "./workspace-model";
+import { type FileRef, pipelineHash, reviewHash, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -1738,6 +1738,8 @@ export function TaskFeedScreen(props: {
   const title = session?.title ?? run?.pipelineName ?? runId;
   const taskKey = run?.taskKey ?? session?.taskKey;
   const sub = [run?.pipelineName ?? session?.pipeline, agent?.engine].filter(Boolean).join(" · ");
+  // The run keeps the version it started with; the link opens the pipeline as it is now.
+  const pipelineOf = session?.pipeline ?? run?.pipelineName;
   const head = (
     <header class="ws-head tf-head" data-tauri-drag-region>
       <h1 class="tf-title" title={title}>
@@ -1747,7 +1749,16 @@ export function TaskFeedScreen(props: {
       <span class="ws-sp" />
       {sub ? (
         <span class="ws-faint tf-small tf-sub" title={sub}>
-          {sub}
+          {pipelineOf ? (
+            <a
+              class="tf-pipe"
+              href={pipelineHash(props.project, pipelineOf)}
+              title={`Open the pipeline ${pipelineOf}`}
+            >
+              {pipelineOf}
+            </a>
+          ) : null}
+          {pipelineOf ? sub.slice(pipelineOf.length) : sub}
         </span>
       ) : null}
       <button

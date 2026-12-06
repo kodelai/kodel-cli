@@ -23,6 +23,45 @@ const TEXT = [
 ].join("\n");
 
 describe("pe1 the form changes the text", () => {
+  test("pe1_an_edit_from_the_form_changes_only_its_own_lines", () => {
+    const aligned = TEXT.replace(
+      "  - { from: write, to: build }",
+      "  - { from: write,  to: build }",
+    );
+    const model = editPipelineText(aligned, [
+      { op: "set", path: ["nodes", 0, "model"], value: "opus" },
+    ]);
+    expect(model).toBe(
+      aligned.replace(
+        "    prompt: write it   # the work\n",
+        "    prompt: write it   # the work\n    model: opus\n",
+      ),
+    );
+    const command = editPipelineText(aligned, [
+      { op: "set", path: ["nodes", 1, "command"], value: "bun test" },
+    ]);
+    expect(command).toBe(aligned.replace("command: bun run build", "command: bun test"));
+    const route = editPipelineText(aligned, [
+      { op: "set", path: ["edges", 2, "to"], value: "look" },
+    ]);
+    expect(route).toBe(
+      aligned.replace(
+        "{ from: build, to: write, when: failed }",
+        "{ from: build, to: look, when: failed }",
+      ),
+    );
+    const prompt = editPipelineText(aligned, [
+      { op: "set", path: ["nodes", 2, "prompt"], value: "Look at it.\nThen decide." },
+    ]);
+    expect(prompt).toBe(
+      aligned.replace(
+        "    prompt: Look at it.\n",
+        "    prompt: |-\n      Look at it.\n      Then decide.\n",
+      ),
+    );
+    expect(parsePipeline(prompt).nodes[2]?.params.prompt).toBe("Look at it.\nThen decide.");
+  });
+
   test("pe1_a_value_set_from_the_form_keeps_the_comments_of_the_text", () => {
     const out = editPipelineText(TEXT, [
       { op: "set", path: ["nodes", 0, "model"], value: "opus" },

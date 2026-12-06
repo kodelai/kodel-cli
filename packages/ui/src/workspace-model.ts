@@ -21,13 +21,26 @@ export type WsRoute =
   | { kind: "readiness" }
   | { kind: "node-add" }
   | { kind: "task-new"; project?: string }
-  | { kind: "onboarding" };
+  | { kind: "onboarding" }
+  /** The pipelines of the projects the filter shows; one pipeline; a new one; an agent's proposal. */
+  | { kind: "pipelines" }
+  | { kind: "pipeline"; project: string; name: string }
+  | { kind: "pipeline-new"; project?: string }
+  | { kind: "proposal"; project: string; name: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
 export type WsTarget =
   | { route: WsRoute }
   | { task: string; project?: string }
   | { run: string; project: string };
+
+/** The address of a pipeline of `project`. */
+export const pipelineHash = (project: string, name: string): string =>
+  `#/pipeline/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
+
+/** The address of an agent's proposal of a pipeline. */
+export const proposalHash = (project: string, name: string): string =>
+  `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
 /** The address of a session started by hand. */
 export const workerHash = (project: string, wid: string): string =>
@@ -103,6 +116,22 @@ export function targetOf(hash: string): WsTarget {
       return { route: one[1] === "run" ? { kind: "run", id } : { kind: "manager", id } };
     }
   }
+  const pipe = /^#\/(pipeline|proposal)\/([^/]+)\/([^/]+)$/.exec(hash);
+  if (pipe?.[2] && pipe[3]) {
+    const project = decode(pipe[2]);
+    const name = decode(pipe[3]);
+    if (project !== undefined && name !== undefined) {
+      return { route: { kind: pipe[1] === "proposal" ? "proposal" : "pipeline", project, name } };
+    }
+  }
+  if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
+  const fresh = /^#\/pipeline-new(?:\/([^/]+))?$/.exec(hash);
+  if (fresh) {
+    const project = fresh[1] === undefined ? undefined : decode(fresh[1]);
+    return {
+      route: project === undefined ? { kind: "pipeline-new" } : { kind: "pipeline-new", project },
+    };
+  }
   const settings = /^#\/settings\/([^/]+)$/.exec(hash);
   if (settings?.[1]) {
     const project = decode(settings[1]);
@@ -153,6 +182,16 @@ export function hashOf(route: WsRoute): string {
         : `#/task-new/${encodeURIComponent(route.project)}`;
     case "onboarding":
       return "#/onboarding";
+    case "pipelines":
+      return "#/pipelines";
+    case "pipeline":
+      return pipelineHash(route.project, route.name);
+    case "proposal":
+      return proposalHash(route.project, route.name);
+    case "pipeline-new":
+      return route.project === undefined
+        ? "#/pipeline-new"
+        : `#/pipeline-new/${encodeURIComponent(route.project)}`;
   }
 }
 
@@ -341,10 +380,11 @@ export function runStateText(s: Session): string {
 
 /**
  * A window of the right column: a task (its card, runs, sessions and comments), a run's panel (its steps, changes,
- * time and actions), whose id is the run's, or a file a run changed or kept, whose id is `fileWinId`.
+ * time and actions), whose id is the run's, a file a run changed or kept, whose id is `fileWinId`, or a step of a
+ * pipeline, whose id is `stepWinId`.
  */
 export interface Win {
-  kind: "task" | "run" | "file";
+  kind: "task" | "run" | "file" | "step";
   id: string;
   /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;
@@ -383,6 +423,17 @@ export function fileRefOf(id: string): FileRef | undefined {
   const attempt = Number(since.slice(at + 1));
   if (at <= 0 || !Number.isInteger(attempt)) return undefined;
   return { run, path, since: { node: since.slice(0, at), attempt } };
+}
+
+/** The id of a step's window: the pipeline and the step. */
+export const stepWinId = (pipeline: string, slug: string): string =>
+  `${pipeline}${FILE_SEP}${slug}`;
+
+/** The pipeline and the step a step window's id names. */
+export function stepRefOf(id: string): { pipeline: string; slug: string } | undefined {
+  const [pipeline, slug, ...rest] = id.split(FILE_SEP);
+  if (!pipeline || !slug || rest.length > 0) return undefined;
+  return { pipeline, slug };
 }
 
 /** The name a file's window is titled with: the file's own, or an attachment's without its version. */
