@@ -227,10 +227,35 @@ describe("the task screen", () => {
     // A range of code: a click on a line, Shift+click on another.
     await $('.rv-item[data-file="src/cart.js"]').click();
     await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="10"]').click();
+    // One sequence holds Shift down through the click: WebKitGTK drops a key held by an earlier sequence.
+    const eight = $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]');
+    await eight.scrollIntoView();
+    const origin = { "element-6066-11e4-a23d-4f8e1df48d8b": await eight.elementId };
     await browser.performActions([
-      { type: "key", id: "kb", actions: [{ type: "keyDown", value: "\uE008" }] },
+      {
+        type: "key",
+        id: "kb",
+        actions: [
+          { type: "keyDown", value: "\uE008" },
+          { type: "pause" },
+          { type: "pause" },
+          { type: "pause" },
+          { type: "keyUp", value: "\uE008" },
+        ],
+      },
+      {
+        type: "pointer",
+        id: "mouse",
+        parameters: { pointerType: "mouse" },
+        actions: [
+          { type: "pause" },
+          { type: "pointerMove", origin, x: 0, y: 0 },
+          { type: "pointerDown", button: 0 },
+          { type: "pointerUp", button: 0 },
+          { type: "pause" },
+        ],
+      },
     ]);
-    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]').click();
     await browser.releaseActions();
     await $('[data-editor="lines 8–10"] textarea').setValue("Let the caller round.");
     await $("[data-save-comment]").click();
