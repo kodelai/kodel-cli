@@ -511,12 +511,15 @@ export function createNodeClient(options: NodeClientOptions) {
       /** What an approval does with the comments recorded at the gate; needed when it has some. */
       comments?: CommentsChoice,
       project?: string,
+      /** `card:<ui.show event id>`: the decision is made from a manager's card, and the node tells that manager. */
+      via?: string,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
         decision,
         ...(reason === undefined ? {} : { reason }),
         ...(comments === undefined ? {} : { comments }),
+        ...(via === undefined ? {} : { via }),
       }),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
@@ -677,10 +680,11 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
-    decide: (id: string, flow: number, project?: string) =>
-      call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, { flow }).then(
-        (r) => r.outcome,
-      ),
+    decide: (id: string, flow: number, project?: string, via?: string) =>
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, {
+        flow,
+        ...(via === undefined ? {} : { via }),
+      }).then((r) => r.outcome),
   };
 }
 

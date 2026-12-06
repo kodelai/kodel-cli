@@ -60,6 +60,8 @@ const holderInputSchema = z.object({
       prompt: z.string(),
       /** What the person said in the first turn, when the prompt holds more (a manager's rules and recap). */
       personText: z.string().optional(),
+      /** Kodel's words that come first in the prompt (notes of a manager's cards): shown as kodel's. */
+      kodelText: z.string().optional(),
       session: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       resume: z.string().regex(AGENT_SESSION_PATTERN).optional(),
       wake: z

@@ -389,6 +389,14 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
+A decision made from a manager's card (`docs/plans/agent_cards.md`) carries `via: "card:<id>"` on
+`decisions/check` (and may repeat it on `decisions`), where `<id>` is the id of the card's `ui.show` event: a lowercase
+uuid, anything else is `400 bad_request`, and so is a `decisions` whose `via` names another card than its check. The
+audit line of the decision says `from a card`. When the decision is written, the node looks for the manager
+conversation whose feed holds that card and that shows the decided run, and tells it what was done (below, and
+`docs/daemon.md`, "Notes of cards"); a decision without `via`, or with a card no conversation showed, tells nobody. The
+gate pin of a run sends no `via`.
+
 A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
 `{id, uuid, repositories?, state, reason?, autostart?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its

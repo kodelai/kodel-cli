@@ -85,6 +85,7 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
       throw new ManagerError("not_running", "not running");
     },
     stop: async (id) => void calls.push(`stop ${id}`),
+    note: async () => "unknown",
     events: async () => {
       throw new Error("not used");
     },

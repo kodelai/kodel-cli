@@ -144,6 +144,11 @@ const shapes = {
   "turn.started": { turn, origin: z.enum(["start", "person", "wake"]) },
   /** What a person sent, as the engine was given it (redacted and cut like every completed text); a steer has no turn of its own. */
   "message.person": { turn, text, truncated: z.literal(true).optional() },
+  /**
+   * A message of kodel's to the agent, shown as kodel's and never as the person's: what the person did through a card
+   * the agent showed (`docs/plans/agent_cards.md`). Built by kodel from the node's records.
+   */
+  "message.kodel": { turn, text, truncated: z.literal(true).optional() },
   "message.delta": { turn, text },
   "message.completed": { turn, text, truncated: z.literal(true).optional() },
   "tool.started": { turn, tool: label, name: label, summary: text.optional() },
@@ -425,6 +430,8 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[turn ${event.turn}] started (${event.origin})`;
     case "message.person":
       return `[person] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
+    case "message.kodel":
+      return `[kodel] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "message.completed":
       return `${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "tool.started":

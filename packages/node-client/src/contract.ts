@@ -78,6 +78,11 @@ export type CheckResult =
 export interface DecisionOutcome {
   ok: boolean;
   message: string;
+  /**
+   * How many of the gate's comments went to the run's agent with a decision that was written: the node's own count,
+   * which a note to a manager carries. The API leaves it out of its answer.
+   */
+  sent?: number;
 }
 
 export interface Session {

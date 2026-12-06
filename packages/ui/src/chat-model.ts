@@ -48,6 +48,8 @@ export interface TextLine {
  */
 export interface CardLine {
   key: string;
+  /** The id of the `ui.show` event: a decision made from the card names it (`via`), so its manager is told. */
+  id: string;
   kind: "card";
   tool: string;
   uri: string;
@@ -128,6 +130,13 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         kind: "person",
         text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
       });
+    case "message.kodel":
+      // Kodel's words to the agent (what the person did through a card): a quiet line of kodel's, never the person's.
+      return add({
+        key,
+        kind: "note",
+        text: `${e.text}${e.truncated ? "\n\n[the message was cut]" : ""}`,
+      });
     case "message.delta": {
       const live = state.live?.turn === e.turn ? state.live.text : "";
       return { ...state, live: { turn: e.turn, text: live + e.text } };
@@ -167,6 +176,7 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       );
       const card: CardLine = {
         key,
+        id: e.id,
         kind: "card",
         tool: e.tool,
         uri: e.uri,

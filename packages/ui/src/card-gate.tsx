@@ -8,7 +8,8 @@
 import { ApiError, type GateDetail, type Me, type Session } from "@kodel-ai/node-client";
 import type { CardSnapshot } from "@kodel-ai/pipeline-core/cards";
 import type { RunFeedChanges, RunView } from "@kodel-ai/run-feed";
-import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import {
   type DecidedHere,
   decidedText,
@@ -166,7 +167,9 @@ export function useCardGate(input: {
   const decision =
     session?.decisions?.find((d) => d.kind === "gate" && d.node === slug) ??
     ({ kind: "gate", node: slug, attempt, prompt: "", command: "" } as const);
+  const via = useContext(CardVia);
   const flow = useGateDecide({
+    ...(via === undefined ? {} : { via }),
     project,
     runId,
     slug,
@@ -245,6 +248,9 @@ const FILE_CHIPS = 4;
  * the run is now. `embedded`: opened in a list's row, without the header the row already has. `start`: the decision
  * the row's own button asked for, opened at once.
  */
+/** The `via` of the card being drawn: decisions made in it, or in a row opened in it, name it to the node. */
+export const CardVia = createContext<string | undefined>(undefined);
+
 export function GateBody(props: {
   snap: CardSnapshot<"show_gate">;
   data: NodeData;

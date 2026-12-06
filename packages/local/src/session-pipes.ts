@@ -15,12 +15,15 @@ import {
   type Attachable,
   type AttachStream,
   type ByeMessage,
+  type CardNote,
   type CardShow,
+  checkCardNote,
   checkCardShow,
   createFrameDecoder,
   DEFAULT_START_GRACE_MS,
   decodeEvents,
   deriveStatus,
+  encodeCardNote,
   encodeHello,
   encodeInterrupt,
   encodeNativeAsk,
@@ -1088,6 +1091,31 @@ export class PipesSessionAdapter implements SessionAdapter {
           return undefined;
         }
         return answer.type === FRAME.UI_SHOWN ? parseUiShown(answer.payload)?.seq : undefined;
+      },
+    );
+  }
+
+  /**
+   * What the person did through a card of an sdk session that runs (the node's facts): its holder gathers the notes
+   * and tells its agent (`docs/plans/agent_cards.md`). Checked here and again by the holder; `NOT_RUNNING` when no
+   * holder took it.
+   */
+  async noteCard(id: string, note: CardNote): Promise<void> {
+    const checked = checkCardNote(note);
+    if (!checked.ok)
+      throw new SessionError("SPEC_INVALID", `the note is refused: ${checked.message}`);
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeCardNote(checked.value));
+          return undefined;
+        }
+        return answer.type === FRAME.NOTED ? true : undefined;
       },
     );
   }

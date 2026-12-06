@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import { PROJECT_ID_PATTERN } from "./node/project-id";
+import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
 
 /** The window checks an id in an agent's text against it before it makes a link of it. */
@@ -400,4 +401,100 @@ export function checkCardShow(raw: unknown): CardCheck<CardShow> {
       at,
     },
   };
+}
+
+// ── notes to the agent ──────────────────────────────────────────────────────
+
+/**
+ * The mark a decision made from a card carries on the node's API (`via`): `card:` and the id of the `ui.show` event
+ * that drew the card. Only the node turns it into a note, and only for a card it finds in a manager's feed.
+ */
+export const CARD_VIA_PATTERN =
+  /^card:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export const cardVia = (eventId: string): string => `card:${eventId}`;
+
+/** The id of the `ui.show` event a `via` names, or nothing for one that is not a card's. */
+export const cardOfVia = (via: unknown): string | undefined =>
+  typeof via === "string" && CARD_VIA_PATTERN.test(via) ? via.slice("card:".length) : undefined;
+
+/** How long a holder gathers notes before it tells its agent: a row of decisions is one message. */
+export const CARD_NOTE_BATCH_MS = 3_000;
+/** The most notes one message carries; more are counted, not listed. */
+export const CARD_NOTE_LINES = 20;
+
+/**
+ * What the person did through a card, as the node recorded it (`docs/plans/agent_cards.md`, "Telling the agent what
+ * the person did"): ids, an outcome and counts, never a word of the person's or of the card. Strict.
+ */
+const cardNoteSchema = z
+  .object({
+    /** The `ui.show` event the decision came through. */
+    card: z.string().regex(UUID_PATTERN),
+    kind: z.enum(["gate", "pause"]),
+    outcome: z.enum(["approved", "sent_back", "resumed"]),
+    project: projectId,
+    run: runId,
+    task: taskKey.optional(),
+    /** The gate's or the paused step's slug. */
+    node: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/, "not a step's slug"),
+    /** The gate's comments that went to the run's agent with the decision. */
+    comments: z.number().int().nonnegative().max(100_000),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export type CardNote = z.infer<typeof cardNoteSchema>;
+
+export function checkCardNote(raw: unknown): CardCheck<CardNote> {
+  const parsed = cardNoteSchema.safeParse(raw);
+  return parsed.success ? { ok: true, value: parsed.data } : problemOf("note", parsed.error);
+}
+
+/** Whether a card (its arguments or its snapshot) names this run: a note goes only to the card the decision was about. */
+export function cardNamesRun(card: { args: unknown; snapshot: unknown }, run: string): boolean {
+  const seen = (value: unknown, depth: number): boolean => {
+    if (depth > 6 || typeof value !== "object" || value === null) return false;
+    if (Array.isArray(value)) return value.some((one) => seen(one, depth + 1));
+    const record = value as Record<string, unknown>;
+    if (record.run === run || record.run_id === run) return true;
+    return Object.values(record).some((one) => seen(one, depth + 1));
+  };
+  return seen(card.args, 0) || seen(card.snapshot, 0);
+}
+
+const timeOf = (at: number): string => `${new Date(at).toISOString().slice(11, 16)} UTC`;
+
+const noteLine = (note: CardNote): string => {
+  const verb =
+    note.outcome === "approved"
+      ? "approved"
+      : note.outcome === "sent_back"
+        ? "sent back"
+        : "resumed";
+  const where = note.task === undefined ? note.project : `${note.task}, ${note.project}`;
+  const comments =
+    note.comments === 0
+      ? ""
+      : `; ${note.comments} comment${note.comments === 1 ? "" : "s"} went to the run's agent`;
+  return `the person ${verb} ${note.node} of ${note.run} (${where}) at ${timeOf(note.at)}${comments}`;
+};
+
+/**
+ * The message kodel gives a manager for notes of its cards: one line per decision, built only from the node's
+ * facts. The words are kodel's; the agent reads the current state with its own tools.
+ */
+export function cardNotesText(notes: readonly CardNote[]): string {
+  const read = "Read manager_inbox before you act on anything else";
+  if (notes.length === 1) {
+    return `Kodel: from your card, ${noteLine(notes[0] as CardNote)}. ${read} it showed.`;
+  }
+  const listed = notes.slice(0, CARD_NOTE_LINES).map((note) => `- ${noteLine(note)}`);
+  const more = notes.length - listed.length;
+  return [
+    `Kodel: from your cards, ${notes.length} decisions:`,
+    ...listed,
+    ...(more > 0 ? [`- and ${more} more`] : []),
+    `${read} they showed.`,
+  ].join("\n");
 }

@@ -6,10 +6,15 @@
  * showed it, marks what became of it since from the node, and acts only on the live state, with the person's rights.
  * No text of the agent is ever drawn inside a card.
  */
-import type { CardShow, CardSnapshot, CardUri } from "@kodel-ai/pipeline-core/cards";
+import {
+  type CardShow,
+  type CardSnapshot,
+  type CardUri,
+  cardVia,
+} from "@kodel-ai/pipeline-core/cards";
 import type { ComponentType } from "preact";
 import { useMemo } from "preact/hooks";
-import { GateBody } from "./card-gate";
+import { CardVia, GateBody } from "./card-gate";
 import { RunBody, TaskBody } from "./card-items";
 import { InboxCard, TasksCard } from "./card-lists";
 import { cannotShowText, checkCardLine } from "./cards-model";
@@ -19,6 +24,8 @@ import type { NodeData } from "./node-data";
 export interface CardProps {
   show: CardShow;
   data: NodeData;
+  /** The id of the card's `ui.show` event: the decisions made from it carry it (`via`). */
+  id: string;
 }
 
 /** `ui://kodel/gate`: one gate, as `show_gate` took it. */
@@ -81,5 +88,9 @@ export function ChatCard(props: { line: CardLine; data: NodeData }) {
       </div>
     );
   }
-  return <Card show={checked.value} data={props.data} />;
+  return (
+    <CardVia.Provider value={cardVia(line.id)}>
+      <Card show={checked.value} data={props.data} id={line.id} />
+    </CardVia.Provider>
+  );
 }

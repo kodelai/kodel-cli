@@ -8,8 +8,10 @@ the inbox, tasks, run and task cards (`card-lists.tsx`, `card-items.tsx`; the ga
 card asks the node what this device may do in the card's own project (`me(project)`), not in the open one. The
 workspace has no Inbox screen of its own, so "Open inbox", "Open board" and "Show current" open the home board, which
 marks what waits. A task's approval has no call on the node's API (it is `kodel task approve`, a terminal command), so
-the task card names the command instead of an Approve button. The project manager's `show_*` tools and everything
-from PR 4 on are not built. The mockups
+the task card names the command instead of an Approve button. PR 4 built: links in text. PR 5 built: notes to the agent
+(`via: "card:<id>"` on the gate's decision calls, from a gate card or a gate opened in a list, the node's note, the
+holder's batching and delivery, `message.kodel` in the feed; `docs/daemon.md`, "Notes of cards"); task starts from a
+card carry no `via` yet. The project manager's `show_*` tools and PR 6 on are not built. The mockups
 of the cards (inbox, tasks, gate confirm, gate approved) were made with this design and are not kept in the repository.
 
 ## Goal
