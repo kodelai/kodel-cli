@@ -402,7 +402,7 @@ agent prints), and `event: node` with the projects when they change. `/v1/inbox`
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
-below). A project is added, removed or set up only by the eight calls below.
+below). A project is added, removed or set up only by the calls of "Projects of this machine" below.
 
 `/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
 `docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,
@@ -437,16 +437,17 @@ shell there.
 `GET /v1/projects/<project>/secrets` answers `{"ok":true,"secrets":[{"name","set","set_by"?,"set_at"?,"expires_at"?,"agents","used_by"}]}`:
 every secret of the project and every name a plugin of it reads that is not set yet (`set: false`), never a value.
 `used_by` says who reads it: `plugin:<id>`, and `agents` when the project's agents get it. `POST
-/v1/projects/<project>/secrets` takes `{"name","value"?,"expires_at"?,"agents"?}` (a new secret needs its value;
-without one only the expiry, `null` to take it away, or `agents` changes) and answers `{"ok":true,"secret"}`; `DELETE
+/v1/projects/<project>/secrets` takes `{"name","value"?,"from"?,"expires_at"?,"agents"?}` (a new secret needs its value;
+without one only the expiry, `null` to take it away, or `agents` changes; `"from":"github"` in place of `value` copies
+the node's GitHub token, `github_not_connected` 409 without one) and answers `{"ok":true,"secret"}`; `DELETE
 /v1/projects/<project>/secrets/<name>` answers `{"ok":true,"removed"}`. Any paired device may make them; the audit line
 names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
 is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
 
 ### Projects of this machine
 
-The desktop app's first start walks from the node to its engines, to a project, to its settings. Eight calls are for it;
-they are a person's commands like `kodel project add|rm|pause|resume`, never an agent's (no MCP tool has them, and a token
+The desktop app's first start walks from the node to its engines, to a project, to its settings. The calls below are for it,
+with the node's own settings (where a clone goes) and its sign-in to GitHub; they are a person's commands like `kodel project add|rm|pause|resume`, never an agent's (no MCP tool has them, and a token
 opens none of them). Each asks for a device like the paths above, and **a paired device has the rights of the node's
 socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a public address, on a node started with
 `--url` too (decision 8 of the concept note, TASK-PSBC). Every call is a line of the audit that says where it came from.
@@ -454,6 +455,12 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | Method | Path | What it does |
 | --- | --- | --- |
 | GET | `/v1/engines` | which of claude, codex and opencode the node can start |
+| GET | `/v1/node/settings` | the node's own settings: its projects folder and its GitHub sign-in (never the token) |
+| POST | `/v1/node/settings` | changes the projects folder |
+| GET | `/v1/node/github` | how the node's sign-in to GitHub stands, a sign-in under way included |
+| POST | `/v1/node/github/connect` | starts a GitHub device sign-in: a code for the person to type at GitHub |
+| POST | `/v1/node/github/disconnect` | forgets the node's GitHub token |
+| GET | `/v1/node/github/repos` | the repositories the node's GitHub account can read |
 | POST | `/v1/projects/check` | looks at a folder and says what adding it would do; changes nothing |
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
@@ -470,7 +477,30 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   `problem` says in kodel's words what is wrong (`codex is not on the PATH of the node`). It does not check that
   you are signed in to the engine, and it never reads the `engines` block of the project config. On Windows every
   engine is `found: false` (agents do not run there).
-- **`POST /v1/projects/check`** takes `{"path"}` (an absolute path; no `~`, at most 4096 characters) and answers
+- **`GET /v1/node/settings`** answers `{"ok":true,"settings":{"projects_folder","projects_folder_path","projects_folder_default","github"}}`:
+  `projects_folder` is where a clone goes by default as it is set (`~/Projects` unless the person changed it; `~` is the
+  home folder of the node's machine), `projects_folder_path` the same with `~` expanded there, and `github` as
+  `GET /v1/node/github` answers it. **`POST /v1/node/settings`** takes `{"projects_folder"}` (an absolute path or one
+  that starts with `~/`; `null` goes back to `~/Projects`), writes it into the registry (`docs/daemon.md`, "The
+  registry") and answers as the `GET` does. The folder need not exist: the first clone makes it. Codes: `bad_request`
+  400, `path_not_usable` 422, `registry_busy` and `registry_unreadable` 503.
+- **`GET /v1/node/github`** answers `{"ok":true,"github":{"available","connected","login"?,"connected_at"?,"flow"?}}`:
+  `available` says whether the node has the client id of a GitHub OAuth app (`docs/daemon.md`, "Connect GitHub");
+  `flow` is a sign-in under way, `{"state","user_code","verification_uri","expires_at","message"?}`, with `state`
+  `waiting`, `expired`, `denied` or `failed`. **`POST /v1/node/github/connect`** (body `{}`) asks GitHub for a device
+  code and answers `{"ok":true,"flow"}`; the person opens `verification_uri` and types `user_code`, and the node polls
+  GitHub itself until the person says yes or no or the code expires. The window asks `GET /v1/node/github` meanwhile.
+  A second call while a sign-in waits answers the same code. **`POST /v1/node/github/disconnect`** (body `{}`) stops a
+  sign-in under way and deletes the token; it answers `{"ok":true,"github"}`. Codes: `github_unavailable` 409 (no
+  client id), `github_device_flow_disabled` and `github_bad_client_id` 422, `github_unreachable` and `github_failed`
+  502.
+- **`GET /v1/node/github/repos`** answers `{"ok":true,"repos":[{"full_name","name","owner","private","description"?,"clone_url","updated_at"?}]}`:
+  the repositories the account owns, works on or sees through its organizations, the latest changed first, up to ten
+  pages of 100. `clone_url` is the https address. The node asks GitHub's API with its token and follows only pages on
+  that API. Codes: `github_not_connected` 409, `github_unauthorized` 401 (GitHub no longer takes the token: connect
+  again), `github_unreachable` and `github_failed` 502.
+- **`POST /v1/projects/check`** takes `{"path"}` (an absolute path, or one that starts with `~/`, the home folder of
+  the node's machine; at most 4096 characters) and answers
   `{"ok":true,"check":{"path","root"?,"git","kodel","pipelines","registered"?,"repo_root"?,"init"?,"problem"?}}`.
   `root` is the project root the way `kodel project add` finds it (the nearest folder above with
   `.kodel/config.yaml` inside the repository; the folder itself when there is none), `git` says whether the folder is
@@ -480,9 +510,13 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   that cannot be used is `200` with `problem` and no `root`; no `path` is `400 bad_request`. It writes nothing:
   not a `.git`, not a `.kodel`, not the registry. Example for an empty folder:
   `{"ok":true,"check":{"path":"/Users/me/new-app","root":"/Users/me/new-app","git":false,"kodel":false,"pipelines":[],"init":{"git":true,"kodel":true,"storage":"home"}}}`.
-- **`POST /v1/projects/clone`** takes `{"url","path","name"?}` and answers `{"ok":true,"path"}`: the node runs
-  `git clone` of `url` into the new folder `name` (by default the last part of the address, without `.git`, as git
-  names it) inside the folder `path`, and registers nothing; the window adds the folder with the next call. Only a
+- **`POST /v1/projects/clone`** takes `{"url","path","name"?,"token"?,"github"?}` and answers
+  `{"ok":true,"path","url","secret"?}`: the node runs `git clone` of `url` into the new folder `name` (by default the
+  last part of the address, without `.git`, as git names it) inside the folder `path`, and registers nothing; the
+  window adds the folder with the next call. `path` may start with `~/` and need not exist: the node makes it (never
+  inside its state base or a `.git`). The window has one field, the folder of the checkout, filled in as the projects
+  folder and the repository's name, and sends its parent as `path` and its last part as `name`. `url` in the answer
+  is the address git cloned; `secret` the name of the variable the checkout signs in with (below). Only a
   network address is taken (`https://`, `http://`, `ssh://`, `git://`, or `user@host:path`): no local path, no
   `file://`, no `ext::`. The node has no terminal, so git asks for nothing (`GIT_TERMINAL_PROMPT=0`, ssh in batch
   mode): a repository that needs a sign-in is cloned when git on the node's machine already has one (a credential
@@ -492,11 +526,21 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
     environment of that git command. It is in no argument, not in the address, not in `.git/config`, not in an
     answer and not in the audit. An address that carries a user or a token itself (`https://u:p@host/...`) is refused
     with a token beside it.
-  - `"token_env"` (for example `GITHUB_TOKEN`) records in the checkout's `.git/config`, for that host, a credential
-    helper that reads the variable of that name, and sets the machine's helpers aside for that host. The file holds
-    the name, never a value. The project's agents then push with the value the project passes them under that name
-    (`docs/plugins.md`, "Secrets"); where the variable is empty, git goes on as without the helper. The window
-    keeps the token as the project's secret of that name, given to its agents, right after it adds the project.
+  - With a token, an ssh address (`git@host:owner/repo.git`, `ssh://host/owner/repo`) is cloned over https
+    (`https://host/owner/repo.git`), since a token signs in only there; the answer's `url` says so, and the window
+    says it before the clone. The address never holds the token.
+  - The checkout's `.git/config` gets, for that host, a credential helper that reads a variable, and the machine's
+    helpers are set aside for that host. The variable is named by the host: `GITHUB_TOKEN` for github.com,
+    `GITLAB_TOKEN` for gitlab.com, `GIT_TOKEN` for any other (`"token_env"` names another). The file holds the name,
+    never a value. The project's agents then push with the value the project passes them under that name
+    (`docs/plugins.md`, "Secrets"); where the variable is empty, git goes on as without the helper. The window keeps
+    the token as the project's secret of that name (the answer's `secret`), given to its agents, right after it adds
+    the project: there is no field for it, and the person changes it in Project → Secrets.
+  - `"github": true` clones with the node's own GitHub sign-in in place of a token (`GET /v1/node/github/repos`
+    lists what it can clone), only from `https://github.com`. The window then sets the project's `GITHUB_TOKEN` with
+    `{"name":"GITHUB_TOKEN","from":"github","agents":true}` (`POST /v1/projects/<project>/secrets`): the node copies
+    its token into the project's secrets, and the window never sees it. Codes besides those below:
+    `github_not_connected` 409.
 
   It takes at most 110 seconds; a larger repository is cloned in a terminal and opened as a folder. Codes:
   `bad_request` 400, `bad_url`, `bad_token`, `bad_name`, `path_not_usable`, `git_missing`, `clone_auth`,
@@ -607,7 +651,7 @@ client of that socket (the desktop app, a script of yours) needs no pairing and 
 write is still JSON. Every path of the table above that asks for a device is open on it, the answers are the same
 and `GET /v1/projects/<project>/me` names the device `local`. `POST /v1/pair` and every MCP path answer 404 and
 401 there. What a client does over it is written as `local` in the audit, and in the history of the run. Whoever
-can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The eight
+can open the socket (your OS user, and only it) is the person: that is the accepted risk of `docs/daemon.md`. The
 calls of "Projects of this machine" are open on it, and it is the one way to them on a node started with `--url`.
 
 ## What protects it

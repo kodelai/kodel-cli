@@ -2460,12 +2460,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
             // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
             await refreshWithheldVariables(base, environment);
+            const { createGitHubAccount, githubClientId } = await import("./node/github");
+            // The node's sign-in to GitHub: its token is redacted like a project's secret from the moment it is kept.
+            const github = createGitHubAccount({
+              base,
+              clientId: async () =>
+                githubClientId(environment, await readRegistry(base).catch(() => undefined)),
+              changed: () => refreshWithheldVariables(base, environment),
+            });
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               admin: adminOnceReady(
-                createNodeAdmin({ base, platform, environment }),
+                createNodeAdmin({ base, platform, environment, github }),
                 () => node() !== undefined,
               ),
               readiness: createReadiness({
