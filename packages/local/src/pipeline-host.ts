@@ -1,11 +1,12 @@
 /**
- * The local `PipelineHost`: pipelines are the YAML files in `.kodel/pipelines`, runs are kept in
- * `.kodel/runs` (or under `~/.kodel/projects/<project_id>` with `storage: home`). A run keeps a copy
- * of the pipeline it started with, so editing a file never changes a run in flight.
+ * The local `PipelineHost`: pipelines are the YAML files of the project's pipeline folder (under the state base, or
+ * `.kodel/pipelines`: `pipeline-store.ts`), runs are kept in `.kodel/runs` (or under `~/.kodel/projects/<project_id>`
+ * with `storage: home`). A run keeps a copy of the pipeline it started with, so editing a file never changes a run in
+ * flight.
  */
 
 import { mkdir, readdir, readFile } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   type Caller,
   ChoiceNeeded,
@@ -62,6 +63,13 @@ import {
   normalizeTask,
 } from "./host";
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
+import {
+  type PipelinePlace,
+  pipelinePlace,
+  pipelineVersions,
+  recordPipelineVersion,
+  type VersionAuthor,
+} from "./pipeline-store";
 import { type StoragePlace, samePlace } from "./storage-paths";
 import {
   FileStore,
@@ -76,7 +84,7 @@ import { projectTaskMoves } from "./tasks/move-store";
 import { outsideSpans } from "./usage";
 
 export interface LocalPipelineHostOptions extends HostOptions {
-  /** Where the pipeline files are; defaults to `<root>/.kodel/pipelines`. */
+  /** Where the pipeline files are; found from the project's settings when absent (`pipeline-store.ts`). */
   pipelinesDir?: string;
   /** Instead of the `worktree` section of the project config; mostly for tests. */
   worktree?: WorktreeConfig;
@@ -165,6 +173,8 @@ interface Loaded {
   file: string;
   spec: PipelineSpec;
   source: string;
+  /** The folder it was read from. */
+  dir: string;
 }
 
 const isPipelineFile = (name: string) => name.endsWith(".yaml") || name.endsWith(".yml");
@@ -236,7 +246,6 @@ export class LocalPipelineHost implements PipelineHost {
   readonly attachments = true;
   /** The kinds of this host: the built-in ones and the `attachment` check, unless the caller gave its own. */
   readonly registry: Registry;
-  private readonly dir: string;
   private readonly store: FileStore;
   private readonly storeRoot: string;
   private readonly hosts = new Map<string, LocalHost>();
@@ -249,7 +258,6 @@ export class LocalPipelineHost implements PipelineHost {
 
   constructor(private readonly options: LocalPipelineHostOptions) {
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
-    this.dir = options.pipelinesDir ?? join(this.storeRoot, "pipelines");
     this.registry = options.engine?.registry ?? localRegistry();
     this.store = new FileStore({
       root: this.storeRoot,
@@ -351,10 +359,49 @@ export class LocalPipelineHost implements PipelineHost {
     }
   }
 
+  /**
+   * Where the pipelines are kept now: the folder given, else the place the project's settings name, read at each call so
+   * that a change of the settings applies to the next one. Settings that cannot be read leave the project's folder.
+   */
+  async pipelinePlace(): Promise<PipelinePlace> {
+    const given = this.options.pipelinesDir;
+    if (given !== undefined) {
+      return {
+        dir: given,
+        store: "project",
+        chosen: true,
+        homeDir: given,
+        projectDir: given,
+        folder: this.storeRoot,
+      };
+    }
+    try {
+      return await pipelinePlace(this.options.root, {
+        env: this.options.environment ?? process.env,
+        dataDir: this.storeRoot,
+      });
+    } catch {
+      const projectDir = join(this.storeRoot, "pipelines");
+      return {
+        dir: projectDir,
+        store: "project",
+        chosen: false,
+        homeDir: projectDir,
+        projectDir,
+        folder: this.storeRoot,
+      };
+    }
+  }
+
+  private async dir(): Promise<string> {
+    return (await this.pipelinePlace()).dir;
+  }
+
   private async load(): Promise<{ loaded: Loaded[]; problems: PipelineProblem[] }> {
+    const dir = await this.dir();
     let files: string[];
     try {
-      files = (await readdir(this.dir)).filter(isPipelineFile).sort();
+      files = (await readdir(dir)).filter(isPipelineFile).sort();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { loaded: [], problems: [] };
       throw error;
@@ -363,7 +410,7 @@ export class LocalPipelineHost implements PipelineHost {
     const problems: PipelineProblem[] = [];
     for (const file of files) {
       try {
-        const source = await readFile(join(this.dir, file), "utf8");
+        const source = await readFile(join(dir, file), "utf8");
         const spec = parsePipeline(source, { registry: this.registry });
         const clash = loaded.find((l) => l.spec.name === spec.name);
         if (clash) {
@@ -372,7 +419,7 @@ export class LocalPipelineHost implements PipelineHost {
             message: `the name "${spec.name}" is already used by ${clash.file}`,
           });
         } else {
-          loaded.push({ file, spec, source });
+          loaded.push({ file, spec, source, dir });
         }
       } catch (error) {
         if (!(error instanceof KodelError)) throw error;
@@ -516,7 +563,7 @@ export class LocalPipelineHost implements PipelineHost {
     const record = await this.store.readPipelineProposal(name);
     if (!record) return undefined;
     const { loaded, problems } = await this.load();
-    let path = join(this.dir, `${record.name}.yaml`);
+    let path = join(await this.dir(), `${record.name}.yaml`);
     // The record is a file that anything could have put there: it is looked at again, not trusted.
     let spec: PipelineSpec | undefined;
     let unusable: string | undefined = hiddenCharacterProblem(record.yaml);
@@ -546,7 +593,7 @@ export class LocalPipelineHost implements PipelineHost {
       } else if (hashSource(existing.source) !== record.base_hash) {
         refused = `the pipeline file ${existing.file} changed after this was proposed; ask the agent to propose again`;
       } else {
-        path = join(this.dir, existing.file);
+        path = join(existing.dir, existing.file);
       }
     } else {
       const taken =
@@ -592,7 +639,11 @@ export class LocalPipelineHost implements PipelineHost {
     // Before anything is written: a pipeline with an engine step this kodel cannot run is not put in place.
     const engineRefusal = view.spec === undefined ? undefined : this.engineRefusal(view.spec);
     if (engineRefusal) return { ok: false, message: engineRefusal.message };
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(dirname(view.path), { recursive: true });
+    const before =
+      view.record.kind === "change"
+        ? await readFile(view.path, "utf8").catch(() => undefined)
+        : undefined;
     if (view.record.kind === "new") {
       // Linked into place, so a file that appeared since the check is never replaced.
       if (!(await this.store.createFile(view.path, view.record.yaml))) {
@@ -610,6 +661,12 @@ export class LocalPipelineHost implements PipelineHost {
       await this.store.replaceFile(view.path, view.record.yaml);
     }
     await this.store.removePipelineProposal(name);
+    await this.keepVersion(name, {
+      text: view.record.yaml,
+      by: "agent",
+      summary: view.record.summary,
+      ...(before === undefined ? {} : { before }),
+    });
     return { ok: true, path: view.path, kind: view.record.kind };
   }
 
@@ -623,9 +680,127 @@ export class LocalPipelineHost implements PipelineHost {
     return this.store.removePipelineProposal(name);
   }
 
+  /** Keep a version of a pipeline just written; a failure to keep it does not undo the write. */
+  private async keepVersion(
+    name: string,
+    input: { text: string; by: VersionAuthor; summary?: string; before?: string },
+  ): Promise<void> {
+    const place = await this.pipelinePlace();
+    await recordPipelineVersion(place.folder, name, {
+      ...input,
+      at: (this.options.clock ?? Date.now)(),
+    }).catch(() => undefined);
+  }
+
+  /** The versions kept of a pipeline, oldest first. */
+  async pipelineVersions(name: string) {
+    return pipelineVersions((await this.pipelinePlace()).folder, name).catch(() => []);
+  }
+
+  /** One pipeline as it is now: its file, its text and what the engine reads of it. */
+  async pipelineFile(
+    name: string,
+  ): Promise<{ file: string; dir: string; source: string; spec: PipelineSpec } | undefined> {
+    return this.find(name);
+  }
+
+  /**
+   * A person saves a pipeline: the text is read by the engine's own parser first (a pipeline that does not parse, that
+   * hides characters, or that has a step this kodel cannot run is not written), it must still be what the person
+   * started from (`baseHash`; none for a new pipeline), and a version is kept. Called only by a person's door (the
+   * node's API); no agent tool reaches it.
+   */
+  async savePipeline(input: {
+    yaml: string;
+    /** The hash of the text the person edited (`hashSource`); absent for a new pipeline. */
+    baseHash?: string;
+    /** For a new pipeline: its name, which is also its file's. */
+    summary?: string;
+  }): Promise<
+    | { ok: true; name: string; file: string; kind: "new" | "change"; hash: string }
+    | { ok: false; code: "invalid" | "conflict" | "exists" | "refused"; message: string }
+  > {
+    const hidden = hiddenCharacterProblem(input.yaml);
+    if (hidden !== undefined) return { ok: false, code: "invalid", message: hidden };
+    let spec: PipelineSpec;
+    try {
+      spec = parsePipeline(input.yaml, { registry: this.registry });
+    } catch (error) {
+      if (!(error instanceof KodelError)) throw error;
+      return { ok: false, code: "invalid", message: error.message };
+    }
+    const named = proposalNameProblem(spec.name);
+    if (named !== undefined) return { ok: false, code: "invalid", message: named };
+    const engineRefusal = this.engineRefusal(spec);
+    if (engineRefusal) return { ok: false, code: "refused", message: engineRefusal.message };
+    const { loaded, problems } = await this.load();
+    const existing = loaded.find((l) => l.spec.name === spec.name);
+    const dir = await this.dir();
+    if (input.baseHash === undefined) {
+      const taken =
+        existing ??
+        loaded.find((l) => sameStem(l.file, spec.name)) ??
+        problems.find((p) => sameStem(p.file, spec.name));
+      if (taken) {
+        return {
+          ok: false,
+          code: "exists",
+          message: `a pipeline or a file named "${spec.name}" is already there; open it and change it instead`,
+        };
+      }
+      const file = `${spec.name}.yaml`;
+      await mkdir(dir, { recursive: true });
+      if (!(await this.store.createFile(join(dir, file), input.yaml))) {
+        return {
+          ok: false,
+          code: "exists",
+          message: `a file named ${file} appeared just now; nothing was written`,
+        };
+      }
+      await this.keepVersion(spec.name, {
+        text: input.yaml,
+        by: "person",
+        ...(input.summary === undefined ? {} : { summary: input.summary }),
+      });
+      return { ok: true, name: spec.name, file, kind: "new", hash: hashSource(input.yaml) };
+    }
+    if (!existing || hashSource(existing.source) !== input.baseHash) {
+      return {
+        ok: false,
+        code: "conflict",
+        message: existing
+          ? "the pipeline changed after you opened it (an agent's proposal accepted, or another window); nothing was written. Open it again"
+          : `there is no pipeline named "${spec.name}" here any more (a pipeline's name is kept: change it in a new one)`,
+      };
+    }
+    const path = join(existing.dir, existing.file);
+    const now = await readFile(path, "utf8").catch(() => undefined);
+    if (now === undefined || hashSource(now) !== input.baseHash) {
+      return {
+        ok: false,
+        code: "conflict",
+        message: "the pipeline file changed just now; nothing was written",
+      };
+    }
+    await this.store.replaceFile(path, input.yaml);
+    await this.keepVersion(spec.name, {
+      text: input.yaml,
+      by: "person",
+      before: now,
+      ...(input.summary === undefined ? {} : { summary: input.summary }),
+    });
+    return {
+      ok: true,
+      name: spec.name,
+      file: existing.file,
+      kind: "change",
+      hash: hashSource(input.yaml),
+    };
+  }
+
   /** The path of a pipeline file relative to the repository root, `/`-separated; none outside it. */
-  private pipelineFileOf(file: string): string | undefined {
-    const path = relative(this.options.root, join(this.dir, file));
+  private pipelineFileOf(found: Pick<Loaded, "dir" | "file">): string | undefined {
+    const path = relative(this.options.root, join(found.dir, found.file));
     if (path === "" || path.startsWith("..") || isAbsolute(path)) return undefined;
     return path.split(sep).join("/");
   }
@@ -640,8 +815,12 @@ export class LocalPipelineHost implements PipelineHost {
     });
   }
 
-  private hostFor(spec: PipelineSpec, source: string | undefined, file?: string): LocalHost {
-    const pipelineFile = file === undefined ? undefined : this.pipelineFileOf(file);
+  private hostFor(
+    spec: PipelineSpec,
+    source: string | undefined,
+    found?: Pick<Loaded, "dir" | "file">,
+  ): LocalHost {
+    const pipelineFile = found === undefined ? undefined : this.pipelineFileOf(found);
     const key = `${hashSpec(spec)}:${pipelineFile ?? ""}`;
     let host = this.hosts.get(key);
     if (!host) {
@@ -735,7 +914,7 @@ export class LocalPipelineHost implements PipelineHost {
     const history = this.options.history ?? (await projectConfig()).history;
     let pipelineCopy: { path: string; text: string } | undefined;
     let tellCopy = false;
-    const file = this.pipelineFileOf(found.file);
+    const file = this.pipelineFileOf(found);
     // Without a worktree the run works in the working copy, so a start nobody watches cannot get the
     // committed version either: a pipeline that differs from the last commit is refused in any mode.
     if (file !== undefined && input.committed_only === true && worktree.mode !== "auto") {
@@ -767,6 +946,7 @@ export class LocalPipelineHost implements PipelineHost {
           } else {
             found = {
               file: found.file,
+              dir: found.dir,
               spec: parsePipeline(dirt.committed, { registry: this.registry }),
               source: dirt.committed,
             };
@@ -777,7 +957,7 @@ export class LocalPipelineHost implements PipelineHost {
     const { run, reused, terminal, workdir } = await this.hostFor(
       found.spec,
       found.source,
-      found.file,
+      found,
     ).start(input.task, {
       restart,
       ...(prepared?.key === undefined ? {} : { taskKey: prepared.key }),

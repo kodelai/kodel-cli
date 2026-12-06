@@ -147,6 +147,7 @@ describe("the desktop window's path against a real node", () => {
           default_create: "local",
         },
         agents: { max_runs: 1, max_parallel: 8 },
+        pipelines: { store: "home", chosen: false },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
       const set = await node.setProjectSettings("app", {

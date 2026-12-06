@@ -16,6 +16,7 @@ const saved: ProjectSettings = {
     default_create: "local",
   },
   agents: { max_runs: 1, max_parallel: 8 },
+  pipelines: { store: "home" as const, chosen: false },
 };
 
 describe("ph1exec the limits on the settings screen", () => {

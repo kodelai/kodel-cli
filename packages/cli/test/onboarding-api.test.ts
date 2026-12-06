@@ -183,8 +183,10 @@ const SETTINGS_VIEW = {
       default_create: "local",
     },
     agents: { max_runs: 1, max_parallel: 8 },
+    pipelines: { store: "home" as const, chosen: false },
   },
   tasks_folder: "~/.kodel/checkouts/k/tasks",
+  pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
   adapters: ["local"],
 };
 

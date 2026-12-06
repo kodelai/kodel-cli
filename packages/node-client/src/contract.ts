@@ -720,6 +720,9 @@ export interface ProjectCheck {
 /** Where the files of the task tracker are kept: under the node's state base, or in the project's `.kodel`. */
 export type TaskStore = "home" | "project";
 
+/** Where a project's pipelines are kept: under the node's state base (no commit), or in `.kodel/pipelines`. */
+export type PipelineStore = "home" | "project";
+
 /**
  * The person's settings of a project, kept by the node under its state base, never in the repository
  * (`GET` and `POST /v1/projects/{id}/settings`, `docs/tasks.md`).
@@ -732,6 +735,11 @@ export interface ProjectSettings {
     /** The source a new task goes to when it names none. */
     default_create: string;
   };
+  /**
+   * Where the project's pipelines are kept (`docs/pipelines.md`): under the node's state base, or in the project's
+   * `.kodel/pipelines`; `chosen` false: the person has not chosen, and the node found the place.
+   */
+  pipelines: { store: PipelineStore; chosen: boolean };
   /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
   agents: {
     /** The cap of the project's agents at work at once; absent: only the executor's `max_agents` holds. */
@@ -876,6 +884,7 @@ export interface ProjectSettingsPatch {
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
   agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
+  pipelines?: { store: PipelineStore };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */
@@ -883,6 +892,8 @@ export interface ProjectSettingsView {
   settings: ProjectSettings;
   /** The folder the task files are in, with the home folder written `~`. */
   tasks_folder: string;
+  /** The folder the pipelines are read from, and the pipeline files of each of the two places. */
+  pipelines: { folder: string; in_project: string[]; on_machine: string[] };
   /** The kinds of source this node knows. */
   adapters: string[];
 }

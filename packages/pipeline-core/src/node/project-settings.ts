@@ -21,6 +21,13 @@ export const PROJECT_SETTINGS_FILE = "settings.yaml";
 export const TASK_STORES = ["home", "project"] as const;
 export type TaskStore = (typeof TASK_STORES)[number];
 
+/**
+ * Where the project's pipelines are kept: under the state base, with the settings (the node keeps their versions, no
+ * commit is needed), or in the project's `.kodel/pipelines`, with the repository.
+ */
+export const PIPELINE_STORES = ["home", "project"] as const;
+export type PipelineStore = (typeof PIPELINE_STORES)[number];
+
 /** The name of an adapter kind: the shape the registry of adapters takes. */
 export const TASK_ADAPTER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -93,12 +100,22 @@ export interface ProjectAgentLimits {
 
 export const DEFAULT_AGENT_LIMITS: Readonly<ProjectAgentLimits> = { max_runs: 1, max_parallel: 8 };
 
+export interface PipelineSettings {
+  /**
+   * Where the pipelines are kept, as the person chose; absent: not chosen, and the place is found (`docs/pipelines.md`,
+   * "Where pipelines are kept"): the project's `.kodel/pipelines` when it has pipelines and the state base has none,
+   * else the state base.
+   */
+  store?: PipelineStore;
+}
+
 export interface ProjectSettings {
   version: number;
   /** Who the project is; absent until the machine first needs it (`ensureProjectIdentity` of the adapter). */
   project?: ProjectIdentity;
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
+  pipelines: PipelineSettings;
 }
 
 export const defaultProjectSettings = (): ProjectSettings => ({
@@ -109,6 +126,7 @@ export const defaultProjectSettings = (): ProjectSettings => ({
     default_create: LOCAL_SOURCE,
   },
   agents: { ...DEFAULT_AGENT_LIMITS },
+  pipelines: {},
 });
 
 const localSource = (): TaskSourceSettings => ({
@@ -164,6 +182,10 @@ const settingsSchema = z
       .optional(),
     agents: z
       .object({ max: limit.optional(), max_runs: limit.optional(), max_parallel: limit.optional() })
+      .strict()
+      .optional(),
+    pipelines: z
+      .object({ store: z.enum(PIPELINE_STORES).optional() })
       .strict()
       .optional(),
   })
@@ -244,6 +266,8 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
       max_runs: agents?.max_runs ?? DEFAULT_AGENT_LIMITS.max_runs,
       max_parallel: agents?.max_parallel ?? DEFAULT_AGENT_LIMITS.max_parallel,
     },
+    pipelines:
+      parsed.data.pipelines?.store === undefined ? {} : { store: parsed.data.pipelines.store },
   };
 }
 
@@ -332,6 +356,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(settings.project === undefined ? {} : { project: settings.project }),
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
+    ...(settings.pipelines?.store === undefined ? {} : { pipelines: settings.pipelines }),
   });
   const agents = agentsText(checked.agents);
   return stringify({
@@ -353,6 +378,9 @@ export function projectSettingsText(settings: ProjectSettings): string {
       default_create: checked.tasks.default_create,
     },
     ...(agents === undefined ? {} : { agents }),
+    ...(checked.pipelines.store === undefined
+      ? {}
+      : { pipelines: { store: checked.pipelines.store } }),
   });
 }
 

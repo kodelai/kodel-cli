@@ -20,6 +20,7 @@ import {
   loadConfig,
   localRegistry,
   locateProject,
+  pipelinePlace,
   projectHome,
   readProjectSettings,
   readRegistry,
@@ -40,6 +41,7 @@ import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
 import {
   AGENT_LIMIT_MAX,
   defaultProjectId,
+  PIPELINE_STORES,
   PROJECT_ID_PATTERN,
   type ProjectSettings,
   parseProjectSettings,
@@ -241,6 +243,10 @@ const settingsPatchSchema = z
       })
       .strict()
       .refine((agents) => Object.keys(agents).length > 0)
+      .optional(),
+    pipelines: z
+      .object({ store: z.enum(PIPELINE_STORES) })
+      .strict()
       .optional(),
   })
   .strict()
@@ -986,7 +992,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       const found = await homeOf(id);
       if (!found.ok) return found;
       try {
-        return { ok: true, ...viewOfSettings(found.home, await readProjectSettings(found.home)) };
+        return {
+          ok: true,
+          ...(await viewOfSettings(found.home, await readProjectSettings(found.home))),
+        };
       } catch (error) {
         return settingsRefusal(error);
       }
@@ -998,7 +1007,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          "only tasks.store (home or project), tasks.sources, tasks.default_create and agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) can be set here",
+          "only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) and pipelines.store (home or project) can be set here",
         );
       }
       const found = await homeOf(id);
@@ -1023,6 +1032,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
             max_runs: limits.max_runs ?? current.agents.max_runs,
             max_parallel: limits.max_parallel ?? current.agents.max_parallel,
           },
+          ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
+            ? {}
+            : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
         });
         // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
         const kinds = createTaskRegistry(taskStoreRoot(home, next));
@@ -1042,7 +1054,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           }
         }
         const written = await writeProjectSettings(home, next);
-        return { ok: true, ...viewOfSettings(home, written) };
+        return { ok: true, ...(await viewOfSettings(home, written)) };
       } catch (error) {
         return settingsRefusal(error);
       }
@@ -1067,18 +1079,34 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     }
   }
 
-  function viewOfSettings(
+  async function viewOfSettings(
     home: Awaited<ReturnType<typeof projectHome>>,
     settings: ProjectSettings,
-  ): ProjectSettingsView {
+  ): Promise<ProjectSettingsView> {
     const folder = join(taskStoreRoot(home, settings), "tasks");
     const homeDir = options.home ?? homedir();
+    const tilde = (path: string) =>
+      homeDir !== "" && path.startsWith(`${homeDir}${paths.sep}`)
+        ? `~${path.slice(homeDir.length)}`
+        : path;
+    const place = await pipelinePlace(home.root, { home });
+    const stems = async (dir: string) =>
+      (await readdir(dir).catch(() => [] as string[]))
+        .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
+        .map((n) => n.replace(/\.ya?ml$/, ""))
+        .sort();
     return {
-      settings: { tasks: settings.tasks, agents: settings.agents },
-      tasks_folder:
-        homeDir !== "" && folder.startsWith(`${homeDir}${paths.sep}`)
-          ? `~${folder.slice(homeDir.length)}`
-          : folder,
+      settings: {
+        tasks: settings.tasks,
+        agents: settings.agents,
+        pipelines: { store: place.store, chosen: place.chosen },
+      },
+      tasks_folder: tilde(folder),
+      pipelines: {
+        folder: tilde(place.dir),
+        in_project: await stems(place.projectDir),
+        on_machine: await stems(place.homeDir),
+      },
       adapters: createTaskRegistry(home.folder).kinds(),
     };
   }
