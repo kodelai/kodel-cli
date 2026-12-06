@@ -237,9 +237,11 @@ describe("lsok the handler on the local socket", () => {
         delete (b.node as Record<string, unknown>).started;
       }
       if (key === "POST /v1/pair/code") {
-        // Each call issues a code of its own.
-        delete a.code;
-        delete b.code;
+        // Each call issues a code of its own, valid from its own millisecond.
+        for (const answer of [a, b]) {
+          delete answer.code;
+          delete answer.expires_at;
+        }
       }
       if (key === "GET /v1/projects/{id}/me") {
         expect(b.device).toEqual({ id: "local", name: "local", createdAt: 0 });
