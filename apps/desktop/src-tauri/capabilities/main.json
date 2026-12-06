@@ -18,6 +18,7 @@
     "allow-install-cli-command",
     "allow-notify",
     "allow-notify-listen",
+    "allow-open-external",
     "allow-pick-folder",
     "allow-tray-set-waiting",
     "core:window:allow-start-dragging",

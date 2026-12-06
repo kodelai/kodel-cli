@@ -70,6 +70,9 @@ describe("a remote node", () => {
     await expect($("#ws-add-project")).toHaveAttribute("data-remote", "true");
     await expect($("#ws-ap-clone")).toHaveText(expect.stringContaining("on the node's machine"));
     await $("#ws-ap-clone").click();
+    // The GitHub tab comes first where the node can sign in; an address is the other tab.
+    await expect($("#ws-gh-connect")).toBeDisplayed();
+    await $("#ws-ap-src-address").click();
     await expect($("#ws-ap-token")).toBeDisplayed();
   });
 

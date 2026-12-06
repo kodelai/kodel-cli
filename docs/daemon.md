@@ -311,10 +311,12 @@ the node its client id:
 
 To sign in:
 
-1. In the window open the node's settings (the node in the left column) and press **Connect GitHub**. The window shows
-   a code and a link to `github.com/login/device`: open it, type the code and authorize the app. The node waits for
-   GitHub and keeps the token. When `KODEL_GITHUB_CLIENT_ID` is set to something that is not a client id, the button is
-   shown disabled with one line that says why.
+1. In the window press **Connect GitHub**: in the node's settings (the node in the left column), or in the
+   **From GitHub** tab of the clone form, the first tab wherever the node can sign in. The window shows a code with a
+   **Copy** button and a link to `github.com/login/device`; **Open GitHub** copies the code and opens the page, so you
+   only paste it there and authorize the app. The node waits for GitHub and keeps the token; in the clone form the
+   repositories then appear in place. When `KODEL_GITHUB_CLIENT_ID` is set to something that is not a client id, one
+   line says why, and a clone by address still works.
 
 What the node does with it:
 

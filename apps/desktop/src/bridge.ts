@@ -251,6 +251,15 @@ export function pickFolder(title: string): Promise<{ path: string | null }> {
   return call<{ path: string | null }>("pick_folder", { title });
 }
 
+/**
+ * Opens a web address in the person's default browser (`src-tauri/src/commands/open_external.rs`). Rejects with
+ * `OPEN_INVALID` for anything but an `https:` or `http:` address with a host, `OPEN_FAILED` when the system could
+ * not open it.
+ */
+export function openExternal(url: string): Promise<void> {
+  return call<void>("open_external", { url });
+}
+
 /** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
 export function traySetWaiting(count: number): Promise<void> {
   return call<void>("tray_set_waiting", { count });

@@ -8,6 +8,7 @@
 import {
   folderFor,
   type GitHubRepo,
+  type GitHubView,
   type NodeSettingsView,
   type ProjectCheck,
   type ProjectView,
@@ -19,6 +20,7 @@ import {
 import { useEffect, useState } from "preact/hooks";
 import { filterRepos, preparationOf } from "./add-project-model";
 import { useClient, usePlatform } from "./context";
+import { GitHubSignIn, useGitHubSignIn } from "./github-sign-in";
 import { Icon } from "./icons";
 import { PLAIN_TEXT } from "./prompt";
 
@@ -36,6 +38,8 @@ function FolderField(props: {
   onPicked?: (path: string) => void;
   title: string;
   disabled?: boolean;
+  /** What the empty field shows. */
+  placeholder?: string;
 }) {
   const platform = usePlatform();
   // The chooser shows this computer's folders: of no use for a node on another machine.
@@ -51,7 +55,7 @@ function FolderField(props: {
           type="text"
           spellcheck={false}
           autocomplete="off"
-          placeholder="/Users/me/code/my-app"
+          placeholder={props.placeholder ?? "/Users/me/code/my-app"}
           value={props.value}
           disabled={props.disabled}
           onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
@@ -351,8 +355,9 @@ export function AddProject(props: AddProjectProps) {
 type Source = "github" | "address";
 
 /**
- * The form of a clone: a repository of the node's GitHub account, or any address with a token. The folder is the
- * node's projects folder and the repository's name, until the person changes it.
+ * The form of a clone: a repository of the node's GitHub account, or any address with a token. The GitHub tab is the
+ * first where the node can sign in to GitHub; until it has, the tab signs it in in place, and the repositories come
+ * when it is done. The folder is the node's projects folder and the repository's name, until the person changes it.
  */
 function CloneForm(props: {
   busy: boolean;
@@ -376,7 +381,7 @@ function CloneForm(props: {
       (s) => {
         if (!live) return;
         setSettings(s);
-        if (s.github.connected) setSource("github");
+        if (s.github.available) setSource("github");
       },
       // An older node has no settings: the folder is typed in full.
       () => undefined,
@@ -387,6 +392,10 @@ function CloneForm(props: {
   }, []);
 
   const connected = settings?.github.connected === true;
+  // An older node has no settings, and so no GitHub: only the address is asked for.
+  const offerGitHub = settings !== undefined;
+  const github: GitHubView = settings?.github ?? { available: false, connected: false };
+  const signIn = useGitHubSignIn(github, (g) => setSettings((s) => (s ? { ...s, github: g } : s)));
   useEffect(() => {
     if (!connected || source !== "github" || repos !== undefined) return;
     let live = true;
@@ -415,7 +424,8 @@ function CloneForm(props: {
     setFolderTouched(false);
   };
 
-  const fromGitHub = source === "github" && connected;
+  const fromGitHub = source === "github" && offerGitHub;
+  const pickRepo = fromGitHub && connected;
   const typedToken = fromGitHub ? "" : token.trim();
   const overHttps = typedToken === "" ? undefined : sshAsHttps(url);
   const ready = url.trim() !== "" && folder.trim() !== "" && !props.busy;
@@ -437,7 +447,7 @@ function CloneForm(props: {
         setToken("");
       }}
     >
-      {connected ? (
+      {offerGitHub ? (
         <fieldset class="ws-seg ws-ap-seg" aria-label="Where the repository comes from">
           <button
             type="button"
@@ -459,7 +469,15 @@ function CloneForm(props: {
           </button>
         </fieldset>
       ) : null}
-      {fromGitHub ? (
+      {fromGitHub && !connected ? (
+        <div class="ws-ap-field" id="ws-ap-github-sign">
+          <GitHubSignIn
+            github={github}
+            signIn={signIn}
+            intro="Connect the node to GitHub to pick one of your repositories."
+          />
+        </div>
+      ) : pickRepo ? (
         <div class="ws-ap-field">
           <span class="ws-ap-lbl">
             Repository of <b>{settings?.github.login}</b>
@@ -530,6 +548,14 @@ function CloneForm(props: {
           id="ws-ap-folder"
           label="Folder"
           value={folder}
+          {...(settings === undefined
+            ? {}
+            : {
+                placeholder: folderFor(
+                  settings.projects_folder,
+                  repositoryName(url) === "" ? "…" : repositoryName(url),
+                ),
+              })}
           title="Choose the folder to clone into"
           disabled={props.busy}
           onInput={(p) => {
@@ -555,34 +581,30 @@ function CloneForm(props: {
           />
         </label>
       )}
-      <p class="ws-faint" id="ws-ap-hint">
-        {fromGitHub ? (
-          url === "" ? (
-            "Pick a repository."
+      {fromGitHub && !connected ? null : (
+        <p class="ws-faint" id="ws-ap-hint">
+          {fromGitHub ? (
+            url === "" ? (
+              "Pick a repository."
+            ) : (
+              <>
+                Cloned with the node's GitHub sign-in. The project keeps that token as{" "}
+                <code>GITHUB_TOKEN</code> for its agents; change it in Project → Secrets.
+              </>
+            )
+          ) : typedToken === "" ? (
+            "Without a token the node's own git needs access to the repository."
           ) : (
             <>
-              Cloned with the node's GitHub sign-in. The project keeps that token as{" "}
-              <code>GITHUB_TOKEN</code> for its agents; change it in Project → Secrets.
+              The token is kept with the project as <code>{tokenSecretName(url)}</code> for its
+              agents; change it in Project → Secrets.
             </>
-          )
-        ) : typedToken === "" ? (
-          "Without a token the node's own git needs access to the repository."
-        ) : (
-          <>
-            The token is kept with the project as <code>{tokenSecretName(url)}</code> for its
-            agents; change it in Project → Secrets.
-          </>
-        )}
-      </p>
+          )}
+        </p>
+      )}
       {overHttps !== undefined ? (
         <p class="ws-faint" id="ws-ap-https">
           A token works over https only: the node clones <code>{overHttps}</code>.
-        </p>
-      ) : null}
-      {settings !== undefined && settings.github.available && !connected ? (
-        <p class="ws-faint" id="ws-ap-github-offer">
-          To pick from your GitHub repositories, <a href="#/readiness">connect GitHub</a> in the
-          node's settings.
         </p>
       ) : null}
       <div class="ws-ap-acts">

@@ -3190,7 +3190,7 @@ body:has(.ws) {
   font-size: 11px;
   font-weight: 400;
 }
-/* The node's settings (node-settings.tsx): the projects folder, the GitHub sign-in and its code. */
+/* The node's settings (node-settings.tsx): the projects folder; the GitHub sign-in and its code (github-sign-in.tsx). */
 .ws-ns-row {
   margin: 8px 0 4px;
 }
@@ -3211,11 +3211,22 @@ body:has(.ws) {
   display: flex;
   gap: 8px;
 }
+.ws-gh-sign {
+  display: grid;
+  gap: 8px;
+}
+.ws-gh-sign p {
+  margin: 0;
+}
+.ws-gh-coderow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .ws-gh-acts .ws-btn {
   text-decoration: none;
 }
-.ws-gh-flow p a,
-#ws-ap-github-offer a {
+.ws-gh-flow p a {
   color: var(--ws-ink);
   text-decoration: underline;
   text-underline-offset: 2px;
