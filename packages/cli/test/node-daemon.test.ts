@@ -624,3 +624,139 @@ describe("the node's loop", () => {
     }
   });
 });
+
+/** The node's own sleep: a timer, cut short by the signal. */
+const timerSleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+
+/** The loop as `kodel daemon run` runs it, with a look a minute apart: only `settle` makes it look sooner. */
+async function looping(w: ReturnType<typeof world>) {
+  w.deps.sleep = timerSleep;
+  w.deps.cycleMs = 60_000;
+  let ready!: () => void;
+  const first = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  w.deps.ready = () => ready();
+  const node = createNodeDaemon(w.deps);
+  const controller = new AbortController();
+  const ran = node.run(controller.signal);
+  await first;
+  return {
+    node,
+    stop: async () => {
+      controller.abort();
+      await ran;
+    },
+  };
+}
+
+describe("an add and a remove wait for the node", () => {
+  test("settle_add_answers_once_the_project_is_served", async () => {
+    const w = world([entry("etude")]);
+    const { node, stop } = await looping(w);
+    // The project opens slowly: the answer waits for it, not for the next look a minute away.
+    let open!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const opener = w.deps.open;
+    w.deps.open = async (e) => {
+      if (e.id === "app") await slow;
+      return opener(e);
+    };
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("etude"), entry("app")];
+    let answered: string | undefined;
+    const settled = node.settle("app", "open", 30_000).then((status) => {
+      answered = status;
+      return status;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBeUndefined();
+    expect(node.runtime("app")).toBeUndefined();
+    open();
+    expect(await settled).toBe("served");
+    expect(node.runtime("app")).toBeDefined();
+    expect(node.projects().map((p) => p.id)).toEqual(["etude", "app"]);
+    await stop();
+  });
+
+  test("settle_add_says_opening_when_the_wait_runs_out", async () => {
+    const w = world([]);
+    const { node, stop } = await looping(w);
+    let open!: () => void;
+    const never = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const opener = w.deps.open;
+    w.deps.open = async (e) => {
+      await never;
+      return opener(e);
+    };
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("app")];
+    const started = Date.now();
+    expect(await node.settle("app", "open", 50)).toBe("opening");
+    // Bounded: it did not hang on the open in hand.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(node.runtime("app")).toBeUndefined();
+    open();
+    await stop();
+  });
+
+  test("settle_add_says_error_when_the_project_cannot_be_opened", async () => {
+    const w = world([]);
+    const { node, stop } = await looping(w);
+    w.unreadable.add("app");
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("app")];
+    expect(await node.settle("app", "open", 30_000)).toBe("error");
+    expect(node.projects()[0]).toMatchObject({
+      id: "app",
+      state: "error",
+      reason: "the project cannot be opened; see kodel daemon status",
+    });
+    await stop();
+  });
+
+  test("settle_remove_answers_once_the_project_is_gone", async () => {
+    const w = world([entry("etude"), entry("app")]);
+    const { node, stop } = await looping(w);
+    expect(node.runtime("app")).toBeDefined();
+    w.registry.entries = [entry("etude")];
+    // Before the look the node still has it: the answer comes after one.
+    expect(await node.settle("app", "gone", 30_000)).toBe("gone");
+    expect(node.projects().map((p) => p.id)).toEqual(["etude"]);
+    expect(node.runtime("app")).toBeUndefined();
+    await stop();
+  });
+
+  test("settle_remove_says_removing_when_the_wait_runs_out", async () => {
+    // A node that never looks again (its look hangs on the registry): the remove still answers.
+    const w = world([entry("app")]);
+    const { node, stop } = await looping(w);
+    let read!: () => void;
+    const stuck = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    const reader = w.deps.readRegistry;
+    w.deps.readRegistry = async () => {
+      await stuck;
+      return reader();
+    };
+    w.registry.entries = [];
+    expect(await node.settle("app", "gone", 50)).toBe("removing");
+    read();
+    await stop();
+  });
+});

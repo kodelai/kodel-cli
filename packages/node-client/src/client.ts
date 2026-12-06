@@ -45,7 +45,9 @@ import type {
   PluginSummaryView,
   PluginsView,
   PluginView,
+  ProjectAdded,
   ProjectCheck,
+  ProjectRemoveStatus,
   ProjectSecretInput,
   ProjectSecretView,
   ProjectSettingsPatch,
@@ -112,6 +114,8 @@ export interface NodeClientOptions {
 export const WAIT_HEADER = "x-kodel-wait-ms";
 /** A clone is given two minutes, a little more than the node lets git take. */
 const CLONE_WAIT_MS = 120_000;
+/** An add or a remove waits about 15 seconds for the node to open the project or let it go. */
+const SETTLE_WAIT_MS = 30_000;
 /** The node reads up to ten pages of repositories from GitHub. */
 const GITHUB_WAIT_MS = 60_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
@@ -290,15 +294,25 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ repos: GitHubRepo[] }>("GET", "/v1/node/github/repos", undefined, GITHUB_WAIT_MS).then(
         (r) => r.repos,
       ),
-    /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
+    /**
+     * The node answers once it has opened the project (`status: "served"`: its pages answer), could not open it
+     * (`error`), or after about 15 seconds while it still opens it (`opening`).
+     */
     addProject: (path: string, id?: string) =>
-      call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(
+      call<ProjectAdded>(
         "POST",
         "/v1/projects",
         { path, ...(id === undefined ? {} : { id }) },
-      ).then((r) => ({ project: r.project, init: r.init })),
+        SETTLE_WAIT_MS,
+      ).then((r) => ({ project: r.project, init: r.init, status: r.status })),
+    /** The node answers once it no longer serves the project (`gone`), or after about 15 seconds (`removing`). */
     removeProject: (id: string) =>
-      call<{ ok: true }>("DELETE", `/v1/projects/${encodeURIComponent(id)}`),
+      call<{ status: ProjectRemoveStatus }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}`,
+        undefined,
+        SETTLE_WAIT_MS,
+      ).then((r) => ({ status: r.status })),
     /**
      * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
      * this machine or from afar. Only new starts stop; the node reads it at its next look.

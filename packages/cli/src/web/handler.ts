@@ -74,7 +74,7 @@ import {
   REF_NOTE_CHARS,
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
-import type { NodeWebSource } from "./node-web";
+import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
@@ -1717,6 +1717,17 @@ export function createHandler(options: HandlerOptions): Handler {
       : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
 
   /**
+   * Where the node stands with a project a person's command just added or removed: the node is waited for (it looks
+   * at its registry at once); a source of fixed projects has what it has.
+   */
+  const settleOf = (id: string, want: "open" | "gone"): Promise<SettleStatus> => {
+    const source = options.source;
+    if (source.settle) return source.settle(id, want);
+    if (want === "open") return Promise.resolve(source.project(id) ? "served" : "opening");
+    return Promise.resolve(source.projects().some((p) => p.id === id) ? "removing" : "gone");
+  };
+
+  /**
    * A person's command, once the device is known: the project, by the registry and not by the runtimes, so a
    * project the node has not opened (or cannot) is still removed, served or set.
    */
@@ -2114,14 +2125,19 @@ export function createHandler(options: HandlerOptions): Handler {
           const prepared = [r.init.git ? "git" : "", r.init.kodel ? "config" : ""].filter(
             (p) => p !== "",
           );
+          // The answer waits for the node to open the project, so a call about it that follows finds it.
+          const status = await settleOf(r.project.id, "open");
+          const seen = projectViews(options.source).find((p) => p.id === r.project.id);
           return done(
             `added project ${auditId(r.project.id)}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
-            { project: r.project, init: r.init },
+            { project: seen ?? r.project, init: r.init, status },
           );
         }
         case "DELETE /v1/projects/{id}": {
           const r = await admin.remove(id);
-          return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
+          if (!r.ok) return refused(r);
+          const status = await settleOf(id, "gone");
+          return done(`removed project ${auditId(id)}`, { status });
         }
         case "GET /v1/projects/{id}/settings": {
           const r = await admin.settings(id);

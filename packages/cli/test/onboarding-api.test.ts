@@ -557,9 +557,11 @@ describe("onboard what the calls answer and audit", () => {
         reason: "the node has not looked at it yet",
       },
       init: { git: true, kodel: true },
+      // A source of fixed projects never opens one added: the answer says it is still opening.
+      status: "opening",
     });
     expect(bodyOf(socket[3] as WebResponse)).toEqual({ ok: true, ...SETTINGS_VIEW });
-    expect(bodyOf(socket[5] as WebResponse)).toEqual({ ok: true });
+    expect(bodyOf(socket[5] as WebResponse)).toEqual({ ok: true, status: "gone" });
     await run({ cookie: n.cookie });
     const tcp = n.audit.splice(0);
     expect(tcp).toHaveLength(6);

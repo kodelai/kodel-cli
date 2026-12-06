@@ -7,7 +7,12 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { bindNodeSocket } from "@kodel-ai/local";
-import type { AutostartView, NodeReadiness } from "@kodel-ai/node-client";
+import type {
+  AutostartView,
+  NodeReadiness,
+  ProjectAddStatus,
+  ProjectRemoveStatus,
+} from "@kodel-ai/node-client";
 import {
   type InboxItem,
   type Repository as RepositoryView,
@@ -80,7 +85,15 @@ export interface NodeWebSource {
   node(): NodeInfo;
   /** The conversations with a manager of the node; absent where the node has none (a fixed source, a platform without sessions). */
   managers?(): ManagerService | undefined;
+  /**
+   * Has the node look at its registry now and waits, a bounded time, until the project is open or cannot be opened
+   * (`open`), or is no longer served (`gone`): what an add and a remove answer after. Absent in a fixed source.
+   */
+  settle?(id: string, want: "open" | "gone"): Promise<SettleStatus>;
 }
+
+/** Where a project stands once an add or a remove has waited for the node (`ProjectAddStatus`, `ProjectRemoveStatus`). */
+export type SettleStatus = ProjectAddStatus | ProjectRemoveStatus;
 
 export interface NodeWeb {
   /** The main address. */

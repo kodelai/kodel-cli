@@ -572,17 +572,21 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
   folder.
 - **`POST /v1/projects`** takes `{"path","id"?}` and answers `{"ok":true,"project":<the project as in
-  /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
+  /v1/projects>,"init":{"git","kodel"},"status"}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
   window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
   and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `registry_busy`,
-  `registry_unreadable` and `node_starting` 503. The node looks at the registry every 5 seconds, so the project is
-  `off` ("the node has not looked at it yet") and its pages answer `404 unknown_project` until the node has opened it.
-  `event: node` comes when the node lists the entry, which is before the project is open, and no second event says
-  when it is: a client asks the project's pages again until they answer.
-- **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
-  projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
-  An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
+  `registry_unreadable` and `node_starting` 503. Once the registry is written the node looks at it at once (not at
+  its next 5-second look) and the call waits for the project, about 15 seconds at most; `status` says how it stands:
+  `served` (it is open: its pages answer, so a call about it, its secret for one, can follow at once), `error` (the
+  node cannot open it: `project.state` is `error` or `missing` and `project.reason` says why; it can still be
+  removed), or `opening` (the wait ran out first: the project is registered and opens a moment later, and its pages
+  answer `404 unknown_project` until then; `event: node` comes when the node lists it).
+- **`DELETE /v1/projects/<project>`** answers `{"ok":true,"status"}` once the node has looked again: `gone` (it no
+  longer serves the project, and `/v1/projects` no longer lists it), or `removing` when the wait of about 15 seconds
+  ran out first. The id is looked up in the registry, not among the projects the node runs, so a project in `error`
+  or `missing`, or one the node has not seen yet, can be removed too. An id the registry does not hold is
+  `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
 - **`GET /v1/projects/<project>/settings`** answers
   `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are

@@ -564,8 +564,13 @@ describe("onboard the projects of the node's machine", () => {
     const answers: unknown[] = [
       { ok: true, engines: [{ name: "claude", found: true, version: "2.1.4", path: "/b/claude" }] },
       { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
-      { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
-      { ok: true },
+      {
+        ok: true,
+        project: { id: "app", state: "active" },
+        init: { git: true, kodel: true },
+        status: "served",
+      },
+      { ok: true, status: "gone" },
       { ok: true, paused: { by: "laptop", at: 5 } },
       { ok: true },
       {
@@ -612,11 +617,13 @@ describe("onboard the projects of the node's machine", () => {
       { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
     ]);
     expect((await client.checkProject("/p")).path).toBe("/p");
+    // The add and the remove answer once the node has opened the project, or let it go.
     expect(await client.addProject("/p", "app")).toEqual({
-      project: { id: "app", state: "off" },
+      project: { id: "app", state: "active" },
       init: { git: true, kodel: true },
+      status: "served",
     });
-    await client.removeProject("my app");
+    expect(await client.removeProject("my app")).toEqual({ status: "gone" });
     // TASK-ZDXQ: the queue of a project, then the node's; any paired device, a remote one's too.
     expect(await client.pauseQueue(true, "my app")).toEqual({ by: "laptop", at: 5 });
     expect(await client.pauseQueue(false)).toBeUndefined();

@@ -113,37 +113,16 @@ function CheckView(props: { check: ProjectCheck }) {
 }
 
 /**
- * The screen of adding a project. `onAdded` gets the id the node registered it under; the node opens it within a
- * few seconds, and its pages answer from then on.
+ * The screen of adding a project. `onAdded` gets the id the node registered it under; the node answers the add once
+ * it has opened the project (or could not, or after about 15 seconds while it still opens it).
  */
 type AddProjectProps = { onAdded?: (id: string) => void };
 
-/** How long a call about a project just added waits for the node to open it (it opens within a few seconds). */
-const SERVED_WAIT_MS = 30_000;
-
-/**
- * Runs a call about a project the node was just told to add: the node opens it a few seconds later, and until then
- * answers `unknown_project`, so the call is made again until it is open or the wait is over.
- */
-export async function whenServed<T>(
-  call: () => Promise<T>,
-  wait: number = SERVED_WAIT_MS,
-  pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
-): Promise<T> {
-  const until = Date.now() + wait;
-  for (;;) {
-    try {
-      return await call();
-    } catch (e) {
-      const code = (e as { code?: unknown } | undefined)?.code;
-      if (code !== "unknown_project" || Date.now() >= until) throw e;
-      await pause(1_000);
-    }
-  }
-}
-
 /** What the project keeps of the token a clone used: its value, or a copy of the node's GitHub token. */
 type CloneSecret = { name: string; value: string } | { name: string; from: "github" };
+
+/** A project added whose clone token could not be kept as its secret: why, and what the person does instead. */
+type Unkept = { id: string; secret: string; why: string };
 
 export function AddProject(props: AddProjectProps) {
   const api = useClient();
@@ -155,6 +134,12 @@ export function AddProject(props: AddProjectProps) {
   const [check, setCheck] = useState<ProjectCheck | undefined>(undefined);
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [unkept, setUnkept] = useState<Unkept | undefined>(undefined);
+
+  const opened = (id: string) => {
+    if (props.onAdded) props.onAdded(id);
+    else location.hash = "#/";
+  };
 
   const reset = (to: Mode) => {
     setMode(to);
@@ -177,23 +162,44 @@ export function AddProject(props: AddProjectProps) {
   };
 
   const add = async (folder: string, secret?: CloneSecret) => {
-    setBusy("Adding the project…");
+    setBusy("Adding the project… the node opens it");
     setError(undefined);
+    setUnkept(undefined);
+    let added: Awaited<ReturnType<typeof api.addProject>>;
     try {
-      const { project } = await api.addProject(folder);
-      // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC).
-      if (secret !== undefined) {
-        setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
-        await whenServed(() => api.setSecret(project.id, { ...secret, agents: true }));
-      }
-      // The board shows it once the node has opened it, within a few seconds.
-      setBusy(`Opening ${project.id}…`);
-      if (props.onAdded) props.onAdded(project.id);
-      else location.hash = "#/";
+      added = await api.addProject(folder);
     } catch (e) {
       setError(messageOf(e));
       setBusy(undefined);
+      return;
     }
+    const { project, status } = added;
+    // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC). The node answered
+    // the add once the project was open, so the secret follows at once; a project not open keeps no secret yet.
+    if (secret !== undefined) {
+      if (status !== "served") {
+        setBusy(undefined);
+        setUnkept({
+          id: project.id,
+          secret: secret.name,
+          why:
+            status === "error"
+              ? `the node cannot open the project: ${project.reason ?? "it is in error"}`
+              : "the node is still opening the project",
+        });
+        return;
+      }
+      setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
+      try {
+        await api.setSecret(project.id, { ...secret, agents: true });
+      } catch (e) {
+        setBusy(undefined);
+        setUnkept({ id: project.id, secret: secret.name, why: messageOf(e) });
+        return;
+      }
+    }
+    setBusy(`Opening ${project.id}…`);
+    opened(project.id);
   };
 
   const cloneAndAdd = async (input: {
@@ -367,6 +373,27 @@ export function AddProject(props: AddProjectProps) {
         />
       )}
       {busy !== undefined ? <p class="ws-faint ws-ap-status">{busy}</p> : null}
+      {unkept !== undefined ? (
+        <div class="ws-ap-status" id="ws-ap-unkept" data-project={unkept.id}>
+          <p class="ws-bad">
+            {unkept.id} is added, but {unkept.secret} was not kept as its secret: {unkept.why}.
+          </p>
+          <p class="ws-faint">
+            Once the project is open, add {unkept.secret} in Project → Secrets so its agents can
+            reach the repository.
+          </p>
+          <div class="ws-ap-acts">
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="ws-ap-unkept-go"
+              onClick={() => opened(unkept.id)}
+            >
+              Go to {unkept.id}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error !== undefined ? (
         <p class="ws-bad ws-ap-status" id="ws-ap-error">
           {error}

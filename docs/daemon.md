@@ -375,9 +375,13 @@ where it came from.
 - **Remove** (`DELETE /v1/projects/<project>`) takes the project out of the registry as `kodel project rm` does, with no
   confirmation (the window asks you; the API answers one request). Files, `.git`, `.kodel` and the history stay;
   the agents that work go on.
-- **The node sees it within 5 seconds.** The calls write the registry (or the settings) and do not make the node look;
-  the project's pages answer `404 unknown_project` until the node has opened it. The node announces the entry with
-  `event: node` when it lists it, before the project is open, and sends nothing when it is: a client asks again.
+- **An add and a remove answer once the node is done.** `POST /v1/projects` and `DELETE /v1/projects/<project>`
+  write the registry and make the node look at once, then wait, about 15 seconds at most, until it serves the project
+  (`status: served`), cannot open it (`error`, with its reason) or no longer has it (`gone`); when the wait runs out
+  they answer `opening` or `removing` and the node finishes on its own. A change of the settings does not wait: the
+  node picks it up at its next look (5 seconds). `kodel project add` and `kodel project rm` at the terminal write the
+  registry and do not wait either: a running node sees the change within 5 seconds, and the project's pages answer
+  `404 unknown_project` until it has opened it.
 
 ## Host and executor
 

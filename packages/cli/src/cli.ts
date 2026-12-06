@@ -2543,6 +2543,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ask: opts.ask === true,
                 }),
                 managers: () => managers,
+                // The add and the remove are refused until the node is made (`adminOnceReady`).
+                settle: (id, want) =>
+                  node()?.settle(id, want) ??
+                  Promise.resolve(want === "open" ? "opening" : "removing"),
               },
             });
             url = opened.url;

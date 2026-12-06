@@ -14,6 +14,7 @@ import type {
   ServeRecordHandle,
 } from "@kodel-ai/local";
 import { NodeRecordRefused, ServeRecordRefused } from "@kodel-ai/local";
+import type { ProjectAddStatus, ProjectRemoveStatus } from "@kodel-ai/node-client";
 import {
   type HostQueue,
   type ProjectIdentity,
@@ -34,6 +35,11 @@ type ProjectState = (typeof NODE_PROJECT_STATES)[number];
 export const NODE_CYCLE_MS = 5_000;
 /** A project's cycle that runs longer than this marks the project `error`; it is not run again while it hangs. */
 export const NODE_HANG_MS = 10 * 60_000;
+/**
+ * How long an add or a remove of a project waits for the node to open it or let it go (`settle`), before it answers
+ * that the node is still at it.
+ */
+export const NODE_SETTLE_MS = 15_000;
 /** How long a stop waits for the actions and calls in hand before it cuts them (AC-11). */
 export const NODE_DRAIN_MS = 10 * 60_000;
 
@@ -146,6 +152,13 @@ export interface NodeDaemonDeps {
   ready?(): void | Promise<void>;
 }
 
+/**
+ * Where a project stands after a look the caller asked for (`settle`): `served`, its pages answer; `error`, the node
+ * cannot open it (or its folder is gone), its view says why; `gone`, the node no longer has it; `opening` and
+ * `removing`, the wait ran out before the node was done.
+ */
+export type SettleStatus = ProjectAddStatus | ProjectRemoveStatus;
+
 export interface NodeDaemon {
   /**
    * Cycles until `signal` is aborted (0), the build on disk changed (75) or another node took the node
@@ -163,6 +176,12 @@ export interface NodeDaemon {
   projects(): NodeProjectView[];
   /** The runtime of a project, when it has one. */
   runtime(id: string): ProjectRuntime | undefined;
+  /**
+   * Looks at the registry now, not at the next cycle, and again until the project `id` is open or cannot be opened
+   * (`want: "open"`), or is no longer the node's (`want: "gone"`); at most `waitMs` (`NODE_SETTLE_MS`), measured
+   * with `sleep`. What `POST /v1/projects` and `DELETE /v1/projects/{id}` wait for before they answer.
+   */
+  settle(id: string, want: "open" | "gone", waitMs?: number): Promise<SettleStatus>;
   /** Waits for the cycles in hand (at most `drainMs`) and lets everything go; for tests and `run`. */
   stop(): Promise<void>;
 }
@@ -220,6 +239,11 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   /** Another node took the node record over: this one stops (one node per user and state base). */
   let takenOver: string | undefined;
   let recordProblem: string | undefined;
+  /** Looks begun so far; a waiter of `nextLook` waits for one that begins after it asked. */
+  let looks = 0;
+  const lookWaiters: { after: number; resolve: () => void }[] = [];
+  /** Aborted to cut the loop's sleep short: someone waits for a look. */
+  let wake = new AbortController();
   /** Old builds and removed projects being let go: they never hold up the cycles of the others (AC-7). */
   const pending = new Set<Promise<void>>();
   const later = (work: Promise<void>) => {
@@ -539,7 +563,60 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     recordProblem = why;
   };
 
+  /** Resolves once a look that began after this call is done; wakes the loop for it. */
+  const nextLook = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      lookWaiters.push({ after: looks, resolve });
+      wake.abort();
+    });
+
   const tick = async () => {
+    const mine = ++looks;
+    try {
+      await lookAll();
+    } finally {
+      for (let i = lookWaiters.length - 1; i >= 0; i--) {
+        const waiter = lookWaiters[i];
+        if (waiter === undefined || waiter.after >= mine) continue;
+        lookWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
+
+  /** Where the project stands for a caller of `settle`; `undefined` while the node is not done with it. */
+  const settled = (id: string, want: "open" | "gone"): SettleStatus | undefined => {
+    const slot = slots.get(id);
+    if (want === "gone") return slot === undefined ? "gone" : undefined;
+    if (slot === undefined) return undefined;
+    if (slot.runtime !== undefined) return "served";
+    return slot.state === "error" || slot.state === "missing" ? "error" : undefined;
+  };
+
+  const settle = async (
+    id: string,
+    want: "open" | "gone",
+    waitMs: number = NODE_SETTLE_MS,
+  ): Promise<SettleStatus> => {
+    const timer = new AbortController();
+    let over = false;
+    const limit = deps.sleep(waitMs, timer.signal).then(() => {
+      over = true;
+    });
+    try {
+      // The registry was just written: what the node had before says nothing, so the first answer comes after a look.
+      for (;;) {
+        await Promise.race([nextLook(), limit]);
+        const status = settled(id, want);
+        if (status !== undefined) return status;
+        if (over || stopping) return want === "open" ? "opening" : "removing";
+      }
+    } finally {
+      timer.abort();
+    }
+  };
+
+  const lookAll = async () => {
     // Reports older than a few looks no longer hold places: a project whose cycle stopped frees them.
     deps.queue?.look();
     let entries: RegistryEntry[] | undefined;
@@ -682,6 +759,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         ];
       }),
     runtime: (id) => slots.get(id)?.runtime,
+    settle,
     notePause(change) {
       if (change.project === undefined) {
         const { paused: _was, ...rest } = nodeAutostart;
@@ -721,7 +799,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
             return { exit: NODE_EXIT_RESTART, reason: changed };
           }
           if (signal.aborted) return { exit: 0 };
-          await deps.sleep(cycleMs, signal);
+          await deps.sleep(cycleMs, AbortSignal.any([signal, wake.signal]));
+          if (wake.signal.aborted) wake = new AbortController();
         }
       } finally {
         await stop();

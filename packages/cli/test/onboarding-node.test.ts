@@ -13,6 +13,10 @@ import { autostartOf, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { createNodeDaemon, type NodeDaemonDeps } from "../src/node/daemon";
 import { createNodeAdmin } from "../src/node/project-admin";
+import { demoApi } from "../src/web/command";
+import { DeviceStore } from "../src/web/devices";
+import { createHandler, type WebRequest } from "../src/web/handler";
+import type { NodePlugins } from "../src/web/plugins";
 
 const EMPTY: ServeMemory = { attempts: {}, mine: [], dead_in_a_row: 0, logged: [], unlaunched: [] };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -34,7 +38,7 @@ afterEach(async () => {
 });
 
 /** The node's loop over the real registry and the real config stamp, with the builds and cycles scripted. */
-function node() {
+function node(over: Partial<NodeDaemonDeps> = {}) {
   let clock = 1_000;
   const opened: string[] = [];
   const changed: string[] = [];
@@ -78,6 +82,7 @@ function node() {
     log: () => undefined,
     audit: () => undefined,
     changed: (id) => changed.push(id),
+    ...over,
   };
   return {
     daemon: createNodeDaemon(deps),
@@ -161,5 +166,87 @@ describe("the node meets the calls of the window", () => {
     await world.daemon.tick();
     await settle();
     expect(world.opened.length).toBe(2);
+  });
+
+  test("settle_a_secret_set_right_after_the_add_answer_is_kept (the real loop and the real registry)", async () => {
+    // The loop looks a minute apart: only the add's own look can open the project in time.
+    let ready!: () => void;
+    const first = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const world = node({
+      cycleMs: 60_000,
+      sleep: (ms, signal) =>
+        new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          const timer = setTimeout(done, ms);
+          function done() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          }
+          signal.addEventListener("abort", done, { once: true });
+        }),
+      ready: () => ready(),
+    });
+    const controller = new AbortController();
+    const ran = world.daemon.run(controller.signal);
+    await first;
+    const api = await demoApi(Date.now());
+    const kept: string[] = [];
+    const handler = createHandler({
+      source: {
+        projects: () => world.daemon.projects(),
+        project: (id) =>
+          world.daemon.runtime(id) === undefined
+            ? undefined
+            : { id, api, redact: (t) => t, inbox: async () => [] },
+        node: () => ({ pid: 1, started: 1, build: "test", url: "", mcp: false, ask: false }),
+        settle: (id, want) => world.daemon.settle(id, want),
+      },
+      devices: new DeviceStore(join(tmp, "web")),
+      assets: { html: "<html></html>", js: "app()", css: "body{}" },
+      secureCookie: false,
+      audit: () => undefined,
+      admin: createNodeAdmin({ base, home }),
+      plugins: {
+        setSecret: async (id: string, input: { name: string }) => {
+          kept.push(`${id} ${input.name}`);
+          return { ok: true, secret: { name: input.name, set: true, agents: true, used_by: [] } };
+        },
+      } as unknown as NodePlugins,
+    });
+    const call = (method: string, path: string, body?: unknown): WebRequest => ({
+      method,
+      path,
+      query: new URLSearchParams(),
+      headers: {
+        host: "127.0.0.1:4317",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ip: "",
+      local: true,
+    });
+    const added = await handler.handle(call("POST", "/v1/projects", { path: join(tmp, "app") }));
+    expect(added.status).toBe(200);
+    const answer = JSON.parse(String(added.body)) as {
+      project: { id: string; state: string };
+      status: string;
+    };
+    expect(answer.status).toBe("served");
+    expect(answer.project.id).toBe("app");
+    // Before the add waited for the node, this call answered 404 `unknown_project` until the node's next look.
+    const secret = await handler.handle(
+      call("POST", "/v1/projects/app/secrets", { name: "GITHUB_TOKEN", value: "x", agents: true }),
+    );
+    expect(secret.status).toBe(200);
+    expect(kept).toEqual(["app GITHUB_TOKEN"]);
+    // The remove answers once the node no longer serves it.
+    const removed = await handler.handle(call("DELETE", "/v1/projects/app"));
+    expect(JSON.parse(String(removed.body))).toMatchObject({ ok: true, status: "gone" });
+    expect(world.daemon.projects()).toEqual([]);
+    controller.abort();
+    await ran;
   });
 });
