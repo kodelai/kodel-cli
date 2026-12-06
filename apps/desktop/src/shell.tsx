@@ -11,7 +11,7 @@
  */
 
 import { createNodeClient, type Session } from "@kodel-ai/node-client";
-import { App, ClientContext, type Platform, PlatformContext } from "@kodel-ai/ui";
+import { App, ClientContext, type Platform, PlatformContext, ThemeButton } from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -514,7 +514,10 @@ export function Shell() {
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
         <>
-          <KodelStatus />
+          <div class="ws-footer-line">
+            <KodelStatus />
+            <ThemeButton />
+          </div>
           <CliCommand quiet />
         </>
       ),

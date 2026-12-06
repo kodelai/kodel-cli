@@ -23,27 +23,25 @@
   --tabbar: 56px;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e0e0f;
-    --band: #151517;
-    --bar: rgba(18, 18, 20, 0.92);
-    --raised: #18181b;
-    --line: #232326;
-    --text: #ededee;
-    --muted: #86868c;
-    --faint: #55555b;
-    --ink: #ededee;
-    --ink-text: #0e0e0f;
-    --ok: #4cc38a;
-    --bad: #ff6b5f;
-    --wait: #f0a04b;
-    --run: #6aa1ff;
-    --add-bg: #12291c;
-    --del-bg: #331816;
-    --hunk: #1a1c26;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  --bg: #0e0e0f;
+  --band: #151517;
+  --bar: rgba(18, 18, 20, 0.92);
+  --raised: #18181b;
+  --line: #232326;
+  --text: #ededee;
+  --muted: #86868c;
+  --faint: #55555b;
+  --ink: #ededee;
+  --ink-text: #0e0e0f;
+  --ok: #4cc38a;
+  --bad: #ff6b5f;
+  --wait: #f0a04b;
+  --run: #6aa1ff;
+  --add-bg: #12291c;
+  --del-bg: #331816;
+  --hunk: #1a1c26;
+  color-scheme: dark;
 }
 
 * {
@@ -800,26 +798,24 @@ h5 {
 .hl-deleted {
   color: var(--bad);
 }
-@media (prefers-color-scheme: dark) {
-  .hl-kwd {
-    color: #c792ea;
-  }
-  .hl-str {
-    color: #9ece6a;
-  }
-  .hl-num,
-  .hl-bool,
-  .hl-esc {
-    color: #e0af68;
-  }
-  .hl-func {
-    color: #7aa2f7;
-  }
-  .hl-class,
-  .hl-type,
-  .hl-var {
-    color: #7dcfff;
-  }
+:root[data-theme="dark"] .hl-kwd {
+  color: #c792ea;
+}
+:root[data-theme="dark"] .hl-str {
+  color: #9ece6a;
+}
+:root[data-theme="dark"] .hl-num,
+:root[data-theme="dark"] .hl-bool,
+:root[data-theme="dark"] .hl-esc {
+  color: #e0af68;
+}
+:root[data-theme="dark"] .hl-func {
+  color: #7aa2f7;
+}
+:root[data-theme="dark"] .hl-class,
+:root[data-theme="dark"] .hl-type,
+:root[data-theme="dark"] .hl-var {
+  color: #7dcfff;
 }
 .visit {
   border-bottom: 1px solid var(--line);
@@ -1662,26 +1658,24 @@ input.field {
   line-height: 1.5;
   position: relative;
 }
-@media (prefers-color-scheme: dark) {
-  .ws,
-  .ws-solo {
-    --ws-bg: #1a1b1e;
-    --ws-side: #151618;
-    --ws-sunk: #222327;
-    --ws-hover: #2a2b30;
-    --ws-line: #26272b;
-    --ws-line-2: #313238;
-    --ws-ink: #ececef;
-    --ws-muted: #9b9ea7;
-    --ws-faint: #6c6f78;
-    --ws-accent: #4fc2b4;
-    --ws-wait: #e3a64a;
-    --ws-run: #8aa6f2;
-    --ws-fail: #ef8a74;
-    --ws-done: #6fca96;
-    --ws-mgr: #b79cf0;
-    --ws-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.35);
-  }
+:root[data-theme="dark"] .ws,
+:root[data-theme="dark"] .ws-solo {
+  --ws-bg: #1a1b1e;
+  --ws-side: #151618;
+  --ws-sunk: #222327;
+  --ws-hover: #2a2b30;
+  --ws-line: #26272b;
+  --ws-line-2: #313238;
+  --ws-ink: #ececef;
+  --ws-muted: #9b9ea7;
+  --ws-faint: #6c6f78;
+  --ws-accent: #4fc2b4;
+  --ws-wait: #e3a64a;
+  --ws-run: #8aa6f2;
+  --ws-fail: #ef8a74;
+  --ws-done: #6fca96;
+  --ws-mgr: #b79cf0;
+  --ws-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.35);
 }
 .ws.no-right {
   grid-template-columns: var(--ws-left-w, 256px) minmax(0, 1fr);
@@ -2017,6 +2011,35 @@ button.ws-sproj:hover {
   min-height: 0;
   font-size: 12px;
 }
+.ws-footer-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-footer-line > p {
+  flex: 1;
+  min-width: 0;
+}
+.ws-theme {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ws-theme:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
 .ws-drag {
   flex: none;
   margin: -10px -8px 0;
@@ -2247,12 +2270,10 @@ body:has(.ws) {
   --ws-mgr-soft: #f1ebfb;
   --ws-wait-soft: #fbf1e1;
 }
-@media (prefers-color-scheme: dark) {
-  .ws {
-    --ws-run-soft: #1f2640;
-    --ws-mgr-soft: #2a2340;
-    --ws-wait-soft: #33281a;
-  }
+:root[data-theme="dark"] .ws {
+  --ws-run-soft: #1f2640;
+  --ws-mgr-soft: #2a2340;
+  --ws-wait-soft: #33281a;
 }
 .ws-home {
   display: flex;
@@ -3595,11 +3616,9 @@ body:has(.ws) {
   height: 100%;
   min-height: 0;
 }
-@media (prefers-color-scheme: dark) {
-  .tf {
-    --tf-done-soft: #1a2e22;
-    --tf-fail-soft: #3a211c;
-  }
+:root[data-theme="dark"] .tf {
+  --tf-done-soft: #1a2e22;
+  --tf-fail-soft: #3a211c;
 }
 .tf-head {
   flex: none;
