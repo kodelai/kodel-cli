@@ -2752,6 +2752,31 @@ body:has(.ws) {
   min-height: 100%;
   padding: 48px 24px;
 }
+/* The projects the node lists but cannot open, above adding one (add-project.tsx). */
+.ws-broken {
+  box-sizing: border-box;
+  width: min(600px, 100%);
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ws-broken-head {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.ws-broken ul {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+.ws-broken li {
+  overflow-wrap: anywhere;
+}
+.ws-broken p:last-child {
+  margin: 0;
+}
 /* The node of the window, top right of a screen with no left column (node-switch.tsx). */
 .ws-nodeswitch {
   position: fixed;
