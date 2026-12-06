@@ -138,6 +138,7 @@ import {
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
+import { registerPluginCommands } from "./plugin-commands";
 import { stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -2344,6 +2345,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
             const { createNodeAdmin } = await import("./node/project-admin");
             const { createReadiness } = await import("./node/readiness");
+            const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
+            // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
+            await refreshWithheldVariables(base, environment);
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
@@ -2356,6 +2360,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+              }),
+              plugins: nodePlugins({
+                base,
+                env: environment,
+                rootOf: async (id) =>
+                  (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (p) => p.id === id,
+                  )?.path,
               }),
               autostart: async (input) => {
                 const paused = await setAutostartPause(base, input);
@@ -3627,6 +3639,18 @@ Examples:
     ...(env.agent === undefined
       ? {}
       : (({ launcher: _launcher, engines: _engines, ...seams }) => seams)(env.agent)),
+  });
+
+  registerPluginCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+    requireHuman,
+    mustConfirm,
+    ...(env.readStdin ? { readStdin: env.readStdin } : {}),
   });
 
   const task = withPlural(program.command("task")).description(

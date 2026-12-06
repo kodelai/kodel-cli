@@ -28,6 +28,7 @@ import {
 } from "./command";
 import { DeviceStore } from "./devices";
 import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
+import type { NodePlugins } from "./plugins";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
 
@@ -129,9 +130,11 @@ export interface NodeWebOptions {
   localSignIn?: { platform?: NodeJS.Platform; uid?: number };
   /**
    * The person's commands about the projects of this machine (`GET /v1/engines`, `POST /v1/projects`, ...), answered
-   * to a call from this machine only. Absent for `--demo`: those routes are then not found.
+   * to the socket and to every paired device (TASK-PSBC). Absent for `--demo`: those routes are then not found.
    */
   admin?: NodeAdmin;
+  /** The plugins of the projects (TASK-PC62). Absent for `--demo`: those routes are then not found. */
+  plugins?: NodePlugins;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
@@ -252,6 +255,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     secureCookie: publicUrl?.protocol === "https:",
     audit,
     ...(options.admin === undefined ? {} : { admin: options.admin }),
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     remoteUrl: options.url !== undefined,

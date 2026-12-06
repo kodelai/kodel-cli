@@ -721,6 +721,103 @@ export interface TaskSourceSettings {
   create: TaskSourcePolicy;
   /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
   transition: TaskSourcePolicy;
+  /** For a plugin's source: where its code is, a folder or `git:<url>#<commit>`. */
+  from?: string;
+}
+
+/** What a person reads before trusting a plugin (TASK-PC62); the window sends `hashes` back with its trust. */
+export interface PluginSummaryView {
+  plugin: string;
+  version: string;
+  from: string;
+  surfaces: string[];
+  capabilities?: string[];
+  reads: string[];
+  talks_to: string[];
+  receives: string[];
+  options: Record<string, unknown>;
+  source: Record<string, unknown>;
+  hashes: { tree: string; manifest: string; config: string };
+  files: number;
+  bytes: number;
+}
+
+/** One plugin source of a project as the window shows it (`GET /v1/projects/{id}/plugins`). */
+export interface PluginView {
+  id: string;
+  source: string;
+  from: string;
+  state: "trusted" | "changed" | "untrusted" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: { code: string; message: string };
+  summary?: PluginSummaryView;
+  record?: { trusted_at: string; via: { kind: string; device?: string }; version: string };
+  /** For each variable the plugin reads: whether the node's secret store holds it. Never the values. */
+  secrets?: Record<string, boolean>;
+  /** The schema of its options from the manifest (a subset of JSON Schema), for the form. */
+  options_schema?: PluginOptionsSchema;
+  /** The options the settings hold now. */
+  options?: Record<string, unknown>;
+}
+
+/** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
+export interface PluginOptionsSchema {
+  type: "object";
+  description?: string;
+  properties: Record<
+    string,
+    {
+      type: "string" | "number" | "integer" | "boolean" | "array";
+      description?: string;
+      enum?: (string | number)[];
+      default?: unknown;
+      format?: string;
+      items?: { type: string; enum?: (string | number)[] };
+    }
+  >;
+  required?: string[];
+}
+
+export interface PluginsView {
+  plugins: PluginView[];
+}
+
+/** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
+export interface AddPluginInput {
+  git?: { url: string; ref?: string; path?: string };
+  folder?: string;
+  prefix: string;
+  name?: string;
+  options?: Record<string, unknown>;
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+}
+
+/**
+ * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
+ * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command
+ * steps of its runs get it.
+ */
+export interface ProjectSecretView {
+  name: string;
+  set: boolean;
+  /** `local` or `device <id>`. */
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+  /** When it stops working, where the person said so; milliseconds since the epoch. */
+  expires_at?: number;
+  agents: boolean;
+  used_by: string[];
+}
+
+/** A new value, or a change of what is known about a secret; a new secret needs its value. */
+export interface ProjectSecretInput {
+  name: string;
+  value?: string;
+  /** `null` takes the expiry away. */
+  expires_at?: number | null;
+  agents?: boolean;
 }
 
 /** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
@@ -737,6 +834,7 @@ export interface ProjectSettingsPatch {
       options?: Record<string, unknown>;
       create?: TaskSourcePolicy;
       transition?: TaskSourcePolicy;
+      from?: string;
     }[];
     default_create?: string;
   };

@@ -77,7 +77,11 @@ const web = (() => {
   }
 }
 
-for (const [entry, out, extra] of [["src/hook-bin.ts", "dist/kodel-hook.js", []]]) {
+for (const [entry, out, extra] of [
+  ["src/hook-bin.ts", "dist/kodel-hook.js", []],
+  // The process a plugin runs in: Node only, no Kodel code in it (TASK-PC62).
+  ["src/plugin-host.ts", "dist/kodel-plugin-host.js", []],
+]) {
   const built = spawnSync(
     "bun",
     [

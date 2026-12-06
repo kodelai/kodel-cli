@@ -229,10 +229,11 @@ until a person there runs `kodel web revoke <device>`, which the window names.
 - **TLS** is `reqwest` with rustls and the system's trust store (`rustls-platform-verifier`), so a certificate the
   system trusts (a company CA, Tailscale's) is trusted here; the crypto is `ring`. No redirect is followed: the
   credential never goes to another host.
-- **The same allow-list**, minus the person's local commands (`LOCAL_ONLY` in `routes.rs`, pinned to
-  `LOCAL_ONLY_ROUTES` of `scope.ts`: the engines, a folder's check, a clone, adding and removing a project, its serve
-  and its settings), which a remote node refuses (`403 local_only`) and the window never sends there; on a remote
-  node "Add project" says the projects are added on that machine (`Platform.remoteNode`). The answers, the streams and the errors are those of the socket; a 401 is
+- **The same allow-list**, the person's commands included (`ADMIN_ROUTES` of `scope.ts`: a folder's check, a clone,
+  adding a project and its settings, and a project's plugins): a paired device has the rights of the node's socket
+  (TASK-PSBC), so "Add project" on a remote node opens a folder or clones a repository on that machine, with a token
+  for a private one, and its folder field takes a path typed in (the folder chooser shows this computer's folders).
+  The node's settings make a pairing code for another device (`POST /v1/pair/code`). The answers, the streams and the errors are those of the socket; a 401 is
   passed through, and the window then says the device was revoked there. The errors of its own: `BAD_NODE_ADDRESS`,
   `NODE_PAIR_REFUSED` (a wrong, used or old code, or too many tries: the node's words), `NODE_UNKNOWN` (no node of
   that id), `NODE_NOT_PAIRED` (the keychain has no credential for it any more: pair it again), `NODES_STORE_FAILED`

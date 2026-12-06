@@ -1,7 +1,7 @@
 /**
  * What the node's page may ask of the node about the projects of this machine (TASK-WAMV's neighbour, the
  * desktop's onboarding): the person's `kodel project add|rm|pause|resume` and `kodel agent doctor` as calls. The
- * handler checks who asks (a local call only, `docs/web.md`) and audits; this port does the work and says
+ * handler checks who asks (a paired device or the socket, `docs/web.md`) and audits; this port does the work and says
  * why it refused, with the status and code the answer carries.
  */
 import type {
@@ -27,6 +27,10 @@ export interface NodeAdmin {
     url: string;
     path: string;
     name?: string;
+    /** Given to git for this clone only (over https), never kept, never in the address or a file. */
+    token?: string;
+    /** The variable the project's agents get the token in: the checkout's helper reads it (TASK-PSBC). */
+    token_env?: string;
   }): Promise<AdminResult<{ path: string }>>;
   remove(id: string): Promise<AdminResult<Record<never, never>>>;
   /** The person's settings of the project, kept under the node's state base. */

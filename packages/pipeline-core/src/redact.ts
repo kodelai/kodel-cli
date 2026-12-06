@@ -93,9 +93,35 @@ function looksRandom(word: string): boolean {
   return mixed && entropy(word) >= ENTROPY_BITS;
 }
 
+/** A known secret shorter than this is not redacted as a literal: it would eat ordinary words. */
+export const KNOWN_SECRET_MIN = 8;
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+let known: RedactRule[] = [];
+
+/**
+ * The values this process knows to be secrets (TASK-PSBC: the projects' secrets on a node, the passed-on ones in an
+ * agent's kodel): redacted as literals by every `redactText` from now on, before any other rule, in their plain
+ * and JSON-escaped forms. Replaces what was set before.
+ */
+export function setKnownSecrets(values: readonly string[]): void {
+  const rules: RedactRule[] = [];
+  const seen = new Set<string>();
+  // The longest first, so a secret that holds another is taken whole.
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
+    if (value.length < KNOWN_SECRET_MIN) continue;
+    const json = JSON.stringify(value).slice(1, -1);
+    for (const form of [value, json, json.replaceAll("/", "\\/")]) {
+      if (seen.has(form)) continue;
+      seen.add(form);
+      rules.push({ name: "secret", pattern: new RegExp(escapeRegExp(form), "g") });
+    }
+  }
+  known = rules;
+}
+
 export function redactText(text: string, extra: RedactRule[] = []): string {
   let out = text;
-  for (const rule of [...BUILTIN_RULES, ...extra]) {
+  for (const rule of [...known, ...BUILTIN_RULES, ...extra]) {
     out = out.replace(rule.pattern, (...args: unknown[]) => {
       const match = args[0] as string;
       if (rule.replace) {

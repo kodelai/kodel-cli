@@ -16,10 +16,11 @@
  * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
  * never local, and the marker is set by the server alone, never read from a header.
  *
- * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, a clone, adding and
- * removing a project, its settings) answer only a call from this machine: the socket, or a TCP call whose raw
- * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
- * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
+ * The person's commands as calls (`ADMIN_ROUTES`: the engines, a folder's check, a clone, adding and
+ * removing a project, its settings) answer every paired device, as they answer the socket
+ * (TASK-PSBC): a device is the person. Each call is audited with where it came from: the socket, this machine (a
+ * TCP call whose raw peer is the loopback, that no proxy forwarded, to a node opened at no outside address), or
+ * remote (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
 import type {
@@ -58,7 +59,7 @@ import type {
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
 import { LOOPBACK } from "./address";
-import type { AdminFailure, NodeAdmin } from "./admin";
+import type { AdminFailure, AdminResult, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -71,11 +72,13 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
+import type { AddPluginBody, NodePlugins } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
 import {
+  ADMIN_ROUTES,
   isMcpRoute,
-  LOCAL_ONLY_ROUTES,
   matchRoute,
+  PLUGIN_ROUTES,
   type RouteKey,
   routeKey,
   SCOPE,
@@ -226,7 +229,9 @@ export interface HandlerOptions {
   clock?: () => number;
   /** The person's commands about the projects of this machine; absent (the demo) those routes are not found. */
   admin?: NodeAdmin;
-  /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
+  /** The plugins of the projects (TASK-PC62); without it the plugin routes answer 404. */
+  plugins?: NodePlugins;
+  /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: { check(): Promise<NodeReadiness> };
@@ -377,10 +382,55 @@ const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 
 const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
-  .object({ url: z.string(), path: z.string(), name: z.string().optional() })
+  .object({
+    url: z.string(),
+    path: z.string(),
+    name: z.string().optional(),
+    token: z.string().optional(),
+    token_env: z.string().optional(),
+  })
   .strict();
 const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
 const autostartBody = z.object({ paused: z.boolean() }).strict();
+const policy = z.enum(["off", "person", "agent"]);
+const addPluginBody = z
+  .object({
+    git: z
+      .object({
+        url: z.string().min(1).max(2_000),
+        ref: z.string().min(1).max(200).optional(),
+        path: z.string().min(1).max(500).optional(),
+      })
+      .strict()
+      .optional(),
+    folder: z.string().min(1).max(2_000).optional(),
+    prefix: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/),
+    name: z
+      .string()
+      .regex(/^[a-z][a-z0-9_-]{0,31}$/)
+      .optional(),
+    options: z.record(z.unknown()).optional(),
+    create: policy.optional(),
+    transition: policy.optional(),
+  })
+  .strict();
+const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
+const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
+/** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
+const secretBody = z
+  .object({
+    name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
+    value: z.string().min(1).max(16_384).optional(),
+    expires_at: z.number().int().positive().nullable().optional(),
+    agents: z.boolean().optional(),
+  })
+  .strict();
+const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
+const trustBody = z
+  .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
+  .strict();
+const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({ tasks: z.record(z.unknown()).optional() })
@@ -1294,8 +1344,6 @@ const LOCAL_NO_TOKEN =
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
   "An MCP token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
-const LOCAL_ONLY =
-  "Projects of this machine are changed only from this machine: by the desktop app or the page opened at its own address (docs/web.md)";
 const NO_ADMIN = "This node does not change its projects.";
 const NO_PROJECT = "No project is registered under this id.";
 
@@ -1362,11 +1410,10 @@ export function createHandler(options: HandlerOptions): Handler {
       : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
 
   /**
-   * A person's command, once the device is known: refused to a call from elsewhere before anything is looked up,
-   * so a remote device learns nothing of the registry; then the project, by the registry and not by the runtimes,
-   * so a project the node has not opened (or cannot) is still removed, served or set.
+   * A person's command, once the device is known: the project, by the registry and not by the runtimes, so a
+   * project the node has not opened (or cannot) is still removed, served or set.
    */
-  const localOnly = async (
+  const personCommand = async (
     request: WebRequest,
     key: RouteKey,
     params: Record<string, string>,
@@ -1380,7 +1427,6 @@ export function createHandler(options: HandlerOptions): Handler {
       );
       return { ok: false, response: fail(status, code, redactText(message)) };
     };
-    if (!isLocalCall(request)) return refused(403, "local_only", LOCAL_ONLY);
     if (params.id !== undefined) {
       if (!PROJECT_ID_PATTERN.test(params.id)) return refused(404, "unknown_project", NO_PROJECT);
       const known = await admin.has(params.id);
@@ -1639,7 +1685,7 @@ export function createHandler(options: HandlerOptions): Handler {
     if (route.auth === "none") return { ok: true, key, params };
     const device = await authenticate(request.headers, local);
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
-    if (LOCAL_ONLY_ROUTES.has(key)) return await localOnly(request, key, params, device);
+    if (ADMIN_ROUTES.has(key)) return await personCommand(request, key, params, device);
     if (params.id === undefined) return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -1657,7 +1703,7 @@ export function createHandler(options: HandlerOptions): Handler {
     };
   };
 
-  /** A person's command, past `localOnly`: the admin does it, the answer and its line say what was done. */
+  /** A person's command, past `personCommand`: the admin does it, the answer and its line say what was done. */
   const command = async (
     key: RouteKey,
     request: WebRequest,
@@ -1703,6 +1749,8 @@ export function createHandler(options: HandlerOptions): Handler {
             url: body.url,
             path: body.path,
             ...(body.name === undefined ? {} : { name: body.name }),
+            ...(body.token === undefined ? {} : { token: body.token }),
+            ...(body.token_env === undefined ? {} : { token_env: body.token_env }),
           });
           // The line names neither the address nor the folder: an address may carry a secret.
           return r.ok ? done("cloned a repository", { path: r.path }) : refused(r);
@@ -1748,6 +1796,113 @@ export function createHandler(options: HandlerOptions): Handler {
       // Answered as any failure is (500, redacted); the line names no message, which may hold a path.
       options.audit(`${who} was refused: failed (${what})`);
       throw error;
+    }
+  };
+
+  /**
+   * The plugins of a project (TASK-PC62). Every step but trust changes data only; trust records whether the call
+   * came from this machine or which device made it. A secret's value is never echoed and never in the audit.
+   */
+  const pluginRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const plugins = options.plugins;
+    if (!plugins) return fail(404, "not_found", "This node does not manage plugins.");
+    const id = params.id ?? "";
+    const plugin = params.plugin ?? "";
+    if (!PROJECT_ID_PATTERN.test(id)) return fail(404, "unknown_project", NO_PROJECT);
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "plugin_not_found", "No such plugin.");
+    }
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (${plugin ? `plugin ${plugin}` : "the secrets"} of ${auditId(id)})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, id);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/projects/{id}/plugins":
+        return answer(await plugins.list(id));
+      case "POST /v1/projects/{id}/plugins": {
+        const body = parseStrict(addPluginBody, request.body);
+        if (!body || (body.git === undefined) === (body.folder === undefined)) return bad();
+        const r = await plugins.add(id, body as AddPluginBody);
+        return answer(
+          r,
+          r.ok
+            ? `added plugin ${r.plugin.id} (${r.plugin.from}) as a task source; not trusted`
+            : undefined,
+        );
+      }
+      case "DELETE /v1/projects/{id}/plugins/{plugin}":
+        return answer(await plugins.remove(id, plugin), `removed plugin ${plugin}`);
+      case "POST /v1/projects/{id}/plugins/{plugin}/update": {
+        const body = parseStrict(updatePluginBody, request.body ?? "{}");
+        if (!body) return bad();
+        const r = await plugins.update(id, plugin, body.ref);
+        return answer(r, r.ok ? `updated plugin ${plugin} to ${r.plugin.from}` : undefined);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/options": {
+        const body = parseStrict(optionsBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await plugins.options(id, plugin, body.options),
+          `changed the options of plugin ${plugin}`,
+        );
+      }
+      case "GET /v1/projects/{id}/secrets":
+        return answer(await plugins.secrets(id));
+      case "POST /v1/projects/{id}/secrets": {
+        const body = parseStrict(secretBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await plugins.setSecret(
+            id,
+            {
+              name: body.name,
+              ...(body.value === undefined ? {} : { value: body.value }),
+              ...(body.expires_at === undefined ? {} : { expires_at: body.expires_at }),
+              ...(body.agents === undefined ? {} : { agents: body.agents }),
+            },
+            by,
+          ),
+          `${body.value === undefined ? "changed" : "set"} the secret ${body.name}`,
+        );
+      }
+      case "DELETE /v1/projects/{id}/secrets/{name}": {
+        const name = params.name ?? "";
+        if (!SECRET_NAME.test(name)) return fail(404, "not_found", "No such secret.");
+        return answer(await plugins.removeSecret(id, name), `removed the secret ${name}`);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/trust": {
+        const body = parseStrict(trustBody, request.body);
+        if (!body) return bad();
+        const r = await plugins.trust(id, plugin, body.hashes, {
+          local: isLocalCall(request),
+          device: isLocal(device) ? "local" : device.id,
+        });
+        return answer(r, `trusted plugin ${plugin} (code ${body.hashes.tree.slice(0, 12)})`);
+      }
+      case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
+        return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+      default:
+        return fail(404, "not_found", "No such thing.");
     }
   };
 
@@ -1808,10 +1963,17 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/node/autostart":
         case "POST /v1/projects/{id}/autostart":
           return await pauseQueue(request, device, params.id);
+        case "POST /v1/pair/code": {
+          // A device brings another one in (TASK-PSBC): the code is shown once, and the line names who asked.
+          const issued = await devices.createPairing();
+          options.audit(`${callerOf(device, request)} issued a pairing code`);
+          return json(200, { ok: true, code: issued.code, expires_at: issued.expiresAt });
+        }
       }
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;
-      if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
+      if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
+      if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);

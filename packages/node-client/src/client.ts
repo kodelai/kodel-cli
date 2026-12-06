@@ -10,6 +10,7 @@
 import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
+  AddPluginInput,
   AgentView,
   AskRef,
   AskThread,
@@ -30,7 +31,12 @@ import type {
   Me,
   NewTaskInput,
   NodeReadiness,
+  PluginSummaryView,
+  PluginsView,
+  PluginView,
   ProjectCheck,
+  ProjectSecretInput,
+  ProjectSecretView,
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
@@ -210,7 +216,7 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
     /**
      * The person's commands about the projects of the node's machine (`kodel agent doctor`, `kodel project
-     * add|rm|serve`, the project's settings): answered to a call from that machine only, else `local_only` (403).
+     * add|rm|serve`, the project's settings): open to every paired device, as to the node's socket (TASK-PSBC).
      */
     engines: () => call<{ engines: EngineView[] }>("GET", "/v1/engines").then((r) => r.engines),
     /** What the folder is and what adding it would do; writes nothing. */
@@ -220,11 +226,23 @@ export function createNodeClient(options: NodeClientOptions) {
      * `git clone` of `url` into a new folder in `path` (`name`, or the repository's own name), on the node's machine;
      * answers the folder, which is not registered yet: add it with `addProject`. It may take up to two minutes.
      */
-    cloneProject: (url: string, path: string, name?: string) =>
+    cloneProject: (
+      url: string,
+      path: string,
+      name?: string,
+      access?: { token: string; tokenEnv?: string },
+    ) =>
       call<{ path: string }>(
         "POST",
         "/v1/projects/clone",
-        { url, path, ...(name === undefined ? {} : { name }) },
+        {
+          url,
+          path,
+          ...(name === undefined ? {} : { name }),
+          // Given to git for this clone only; `tokenEnv` names the variable the project's agents push with.
+          ...(access === undefined ? {} : { token: access.token }),
+          ...(access?.tokenEnv === undefined ? {} : { token_env: access.tokenEnv }),
+        },
         CLONE_WAIT_MS,
       ).then((r) => r.path),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
@@ -261,12 +279,81 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/settings`,
         patch,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
+    /** The plugin sources of a project (TASK-PC62): trusted or not, what changed, which secrets are set. */
+    plugins: (id: string) =>
+      call<PluginsView & { ok: true }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/plugins`,
+      ).then(({ ok: _ok, ...view }) => view as PluginsView),
+    /** Fetch and add a plugin as a task source; it does not run until it is trusted. */
+    addPlugin: (id: string, input: AddPluginInput) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins`,
+        input,
+      ).then((r) => r.plugin),
+    updatePlugin: (id: string, plugin: string, ref?: string) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/update`,
+        ref === undefined ? {} : { ref },
+      ).then((r) => r.plugin),
+    removePlugin: (id: string, plugin: string) =>
+      call<{ ok: true }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}`,
+      ),
+    /** Set the options of a plugin source; the node checks them against the plugin's manifest. */
+    setPluginOptions: (id: string, plugin: string, options: Record<string, unknown>) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/options`,
+        { options },
+      ).then((r) => r.plugin),
+    /** The secrets of a project, set or needed by a plugin; never a value (TASK-PSBC). */
+    secrets: (id: string) =>
+      call<{ secrets: ProjectSecretView[] }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/secrets`,
+      ).then((r) => r.secrets),
+    /** Set a secret of a project, or change what is known about it; the value is never sent back. */
+    setSecret: (id: string, input: ProjectSecretInput) =>
+      call<{ secret: ProjectSecretView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/secrets`,
+        input,
+      ).then((r) => r.secret),
+    removeSecret: (id: string, name: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`,
+        {},
+      ).then((r) => r.removed),
+    /** Trust exactly what was shown: the node refuses when the plugin changed since. */
+    trustPlugin: (id: string, plugin: string, hashes: PluginSummaryView["hashes"]) =>
+      call<{ plugin: PluginView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/trust`,
+        { hashes },
+      ).then((r) => r.plugin),
+    untrustPlugin: (id: string, plugin: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
+        {},
+      ),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */
     nodeEvents: (handlers: EventHandlers) => events("/v1/events", handlers),
     me: () => call<Me & { ok: true }>("GET", `${projectApi()}/me`),
     pair: (code: string, name: string) => call<{ ok: true }>("POST", "/v1/pair", { code, name }),
+    /** A one-time code that pairs another device with this node, for five minutes (TASK-PSBC). */
+    pairingCode: () =>
+      call<{ code: string; expires_at: number }>("POST", "/v1/pair/code", {}).then((r) => ({
+        code: r.code,
+        expiresAt: r.expires_at,
+      })),
     sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${projectApi()}/runs`),
     detail: (id: string, pick?: DecisionRef) => {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";

@@ -291,10 +291,10 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Projects from the window
 
 The desktop app adds a project without a terminal: it opens a folder (the system's folder chooser, or a path typed
-in) or clones a repository into one, checks it and adds it. Seven calls of the API (`docs/web.md`, "Projects of this machine")
-do it, and they are open only to a **local call**: the socket above, or the page opened at `127.0.0.1` on this
-machine. A phone or a browser that reaches the node over the network gets `403 local_only`; there the person
-adds a project with `kodel project add`, at the machine.
+in) or clones a repository into one, checks it and adds it. Eight calls of the API (`docs/web.md`, "Projects of this machine")
+do it. They are open to the socket above and to every paired device, from anywhere (TASK-PSBC): the desktop app paired
+with a node on a server adds, clones and sets up projects there as on this machine, and every call is audited with
+where it came from.
 
 - **Engines** (`GET /v1/engines`) lists claude, codex and opencode and says for each whether the node finds its
   program on the node's own `PATH`, with its version. Nothing is started but `<program> --version`, and the
@@ -305,7 +305,8 @@ adds a project with `kodel project add`, at the machine.
   that before it adds.
 - **Clone** (`POST /v1/projects/clone`) runs `git clone` of a network address into a new folder and registers
   nothing; the window then adds that folder. git asks for no password there: the clone needs access that git on
-  this machine already has.
+  the node's machine already has, or a token given with the call, which git gets for that clone only and which is
+  kept nowhere (`docs/web.md`).
 - **Add** (`POST /v1/projects`) does what `kodel project add` does, and first the basic setup of a folder that is
   not ready. The folder must exist; the call never creates it. If it is not in a git repository the node runs
   `git init` (an empty repository, no commit; a folder inside a repository, even a parent one, is not given another).
@@ -462,6 +463,9 @@ What a unit needs:
   pause its starts, as before.
 - **A terminal worker needs the built kodel on Node** with `@lydell/node-pty`.
 - **Linger** for a systemd user unit (`loginctl enable-linger $USER`).
+- **Secrets** (`docs/plugins.md`, "Secrets"): a project's, set from the window (Project → Settings → Secrets) or
+  with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
+  outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
 systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
 
