@@ -52,6 +52,13 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects"),
     // Taking a broken project off the node, from the list of the projects it cannot open.
     json("DELETE", "/v1/projects/{id}"),
+    // The node's own settings (the folder clones go into) and its sign-in to GitHub: a person's, like the above.
+    json("GET", "/v1/node/settings"),
+    json("POST", "/v1/node/settings"),
+    json("GET", "/v1/node/github"),
+    json("POST", "/v1/node/github/connect"),
+    json("POST", "/v1/node/github/disconnect"),
+    json("GET", "/v1/node/github/repos"),
     // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
     json("POST", "/v1/projects/{id}/settings"),
@@ -379,6 +386,9 @@ mod tests {
             ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
             ("POST", "/v1/projects/etude/plugins/github-issues/trust"),
             ("POST", "/v1/pair/code"),
+            ("GET", "/v1/node/settings"),
+            ("POST", "/v1/node/github/connect"),
+            ("GET", "/v1/node/github/repos"),
         ] {
             assert!(check(method, target).is_ok(), "{method} {target}");
         }

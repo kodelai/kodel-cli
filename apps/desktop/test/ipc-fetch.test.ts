@@ -254,14 +254,21 @@ test("the wait a client asks for goes to node_fetch as its timeout, not to the n
   const calls: Call[] = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args: args as Record<string, unknown> });
-    return { status: 200, headers: [], body: '{"ok":true,"path":"/Users/me/repo"}' };
+    return {
+      status: 200,
+      headers: [],
+      body: '{"ok":true,"path":"/Users/me/repo","url":"https://h/o/repo.git"}',
+    };
   });
   const client = createNodeClient({
     baseUrl: NODE_ORIGIN,
     auth: { kind: "transport" },
     fetch: ipcFetch(),
   });
-  expect(await client.cloneProject("https://h/o/repo.git", "/Users/me")).toBe("/Users/me/repo");
+  expect(await client.cloneProject({ url: "https://h/o/repo.git", path: "/Users/me" })).toEqual({
+    path: "/Users/me/repo",
+    url: "https://h/o/repo.git",
+  });
   const request = calls[0]?.args.request as {
     path: string;
     headers: [string, string][];

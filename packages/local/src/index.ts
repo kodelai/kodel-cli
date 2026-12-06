@@ -12,6 +12,7 @@ export * from "./event-hints";
 export * from "./event-source";
 export * from "./executor";
 export * from "./git";
+export * from "./github-credential";
 export * from "./host";
 export * from "./inbox-facts";
 export * from "./integrity";
