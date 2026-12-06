@@ -29,6 +29,7 @@ import {
   parseDescription,
   placeLabel,
   placeOf,
+  popupOf,
   QUOTE_MAX,
   quoteOf,
   type ReviewDraft,
@@ -116,6 +117,18 @@ describe("t_review a selection maps to the lines of the source", () => {
     expect(narrowSpan(lines, { from: 7, to: 9 }, "SAVE10 takes 10%")).toEqual({ from: 7, to: 7 });
     // A word on several of its lines stays the whole block.
     expect(narrowSpan(lines, { from: 7, to: 9 }, "The")).toEqual({ from: 7, to: 9 });
+  });
+
+  test("t_review_a_selection_made_as_soon_as_the_text_shows_keeps_its_comment_button", () => {
+    // The text drawn is the view's version (mode, read, lines). A popup is made over the version drawn at the
+    // selection and shows while it stays; nothing clears it after the paint, so a selection made right after the
+    // text shows keeps its button. A popup over a text no longer drawn shows no more.
+    const drawn = "diff:rows:11";
+    const button = { kind: "button", version: drawn };
+    expect(popupOf(button, drawn)).toBe(button);
+    expect(popupOf(button, "file:rows:11")).toBeUndefined();
+    expect(popupOf({ kind: "button", version: "diff::0" }, drawn)).toBeUndefined();
+    expect(popupOf(undefined, drawn)).toBeUndefined();
   });
 
   test("t_review_the_quote_is_the_selected_text_folded_and_cut", () => {

@@ -171,6 +171,15 @@ export function narrowSpan(
   return on.length === 1 && on[0] ? { from: on[0].n, to: on[0].n } : span;
 }
 
+/**
+ * The popup of a file's view (the Comment button by a selection, its editor, the comments of a mark) as it shows over
+ * the text drawn now (`version`): one made over another text (another mode, the file read again) shows no more.
+ */
+export const popupOf = <T extends { version: string }>(
+  held: T | undefined,
+  version: string,
+): T | undefined => (held?.version === version ? held : undefined);
+
 let made = 0;
 /** A fresh id for a comment: unique in the page, and across reloads by its time. */
 export const commentId = (now = Date.now()): string =>
