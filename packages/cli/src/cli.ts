@@ -756,6 +756,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       return { start, limits };
     };
     return {
+      /** The project's id on the node; absent outside a node. */
+      nodeId: node,
       project,
       resolvePlace,
       storagePlace,
@@ -1381,6 +1383,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
+      const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
       const { runAgentsOver } = await import("./agent-exited");
       const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
@@ -1392,6 +1395,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           args: [process.argv[1] ?? "kodel"],
         },
       });
+      // The run's feed: its journal, report and attachments, and every agent session of it (`@kodel-ai/run-feed`).
+      const feedDeps = {
+        open: (runId: string) => h.open(runId),
+        sessions: adapterSessions(adapter),
+        project: scope.nodeId ?? api.project,
+      };
       // A run whose agent ended outside a wait is read from the records as `kodel status` reads them.
       const agents = runAgentsOver(adapter, (text) => h.historyRedact(text));
       api = {
@@ -1405,6 +1414,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           adapter,
           redact: (text) => h.historyRedact(text),
         }),
+        runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };
     }
     // The sessions a person starts by hand, with no run (the Worker mode).

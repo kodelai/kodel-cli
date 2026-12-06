@@ -65,6 +65,9 @@ export const SCOPE = [
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
   { method: "GET", path: `${R}/diff`, auth: "device" },
+  // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
+  { method: "GET", path: `${R}/feed`, auth: "device" },
+  { method: "GET", path: `${R}/feed/events`, auth: "device" },
   { method: "GET", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/comments`, auth: "device" },
@@ -116,6 +119,7 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
   "GET /v1/managers/{manager}/events",
   `GET ${R}/agent/events`,
+  `GET ${R}/feed/events`,
   `GET ${W}/events`,
 ]);
 /** The person's commands as calls: answered to a call from this machine only (`handler.ts`, `local_only`). */

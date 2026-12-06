@@ -115,10 +115,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
   const keepAliveMs = options.keepAliveMs ?? 25_000;
   /** Each open stream of the node's events, with the headers that opened it and whether it came by the socket: the device is checked again at every tick. */
   const streams = new Map<ServerResponse, { headers: WebRequest["headers"]; local: boolean }>();
-  /** Each open stream of a run's agent, with the headers that opened it, its door and its project. */
+  /** Each open stream of a run's agent or of its feed, with the headers that opened it, its door and its project. */
   const agentStreams = new Map<
     ServerResponse,
-    { headers: WebRequest["headers"]; local: boolean; stream: AgentStream; project: string }
+    { headers: WebRequest["headers"]; local: boolean; stream: { close(): void }; project: string }
   >();
   /** The last list of runs each project's pages were sent, as sent. */
   const last = new Map<string, string>();
@@ -300,6 +300,48 @@ export function startWebServer(options: WebServerOptions): WebServer {
           })
         : Promise.resolve(undefined),
     );
+  };
+
+  /**
+   * The stream of a run's feed (`@kodel-ai/run-feed`): `RunFeedStreamEvent` frames, the SSE event name its `event`
+   * and only an `events` frame with an `id:` (the cursor). `Last-Event-ID` wins over `from`. A paired device only.
+   */
+  const feedEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (!passed.ok) {
+      res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
+      return;
+    }
+    const { project, params } = passed;
+    if (!project) {
+      refuse(res, 404, "unknown_project", "No project is served under this id.");
+      return;
+    }
+    const headers = headersOf(req);
+    const from = headers["last-event-id"] ?? url.searchParams.get("from") ?? undefined;
+    const open = project.api.runFeedEvents;
+    const stream = open ? await open(params.run ?? "", from).catch(() => undefined) : undefined;
+    if (stream === undefined) {
+      refuse(res, 404, "not_found", "This run has nothing to show.");
+      return;
+    }
+    res.writeHead(200, STREAM_HEADERS);
+    res.write("retry: 3000\n\n");
+    agentStreams.set(res, { headers, local, stream, project: project.id });
+    req.on("close", () => endAgent(res));
+    stream.onFrame((frame) => {
+      const id = frame.event === "events" ? `id: ${frame.id}\n` : "";
+      const data = JSON.stringify(redactAll(frame.data, project.redact));
+      res.write(`${id}event: ${frame.event}\ndata: ${data}\n\n`);
+    });
+    stream.onEnd(() => {
+      if (agentStreams.has(res)) endAgent(res);
+    });
   };
 
   /** The stream of a session started by hand: the same frames, found by its `wid`. */
@@ -504,6 +546,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       if (match.found && match.key === "GET /v1/managers/{manager}/events") {
         await managerEvents(req, res, url, local);
+        return;
+      }
+      if (match.found && match.key === "GET /v1/projects/{id}/runs/{run}/feed/events") {
+        await feedEvents(req, res, url, local);
         return;
       }
       if (match.found && STREAM_ROUTES.has(match.key)) {
