@@ -2481,7 +2481,21 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 uuid: randomUUID,
               });
             }
-            const { createNodeAdmin } = await import("./node/project-admin");
+            const { agentsAtWorkOf, createNodeAdmin } = await import("./node/project-admin");
+            /** The agents of a project at work, as `kodel agent ls` lists them: a delete of its files waits for none. */
+            const agentsAtWork = async (root: string) =>
+              platform === "win32"
+                ? { names: [], unreadable: 0 }
+                : agentsAtWorkOf(
+                    await pipesAdapter({
+                      root,
+                      environment,
+                      launcher: env.sessionLauncher ?? {
+                        exec: process.execPath,
+                        args: [process.argv[1] ?? "kodel"],
+                      },
+                    }).list(),
+                  );
             const { createReadiness } = await import("./node/readiness");
             const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
             // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
@@ -2499,7 +2513,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               admin: adminOnceReady(
-                createNodeAdmin({ base, platform, environment, github }),
+                createNodeAdmin({ base, platform, environment, github, agentsAtWork }),
                 () => node() !== undefined,
               ),
               readiness: createReadiness({

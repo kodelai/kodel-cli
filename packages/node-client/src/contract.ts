@@ -683,6 +683,15 @@ export type ProjectAddStatus = "served" | "opening" | "error";
 /** Where a project stands when `DELETE /v1/projects/{id}` answers: `gone`, or `removing` when the wait ran out first. */
 export type ProjectRemoveStatus = "gone" | "removing";
 
+/**
+ * The answer of `DELETE /v1/projects/{id}`. `deleted`, only with `?files=1`: the folders the node deleted from its disk,
+ * the worktrees of the project's runs and sessions outside its folder first, the folder last.
+ */
+export interface ProjectRemoved {
+  status: ProjectRemoveStatus;
+  deleted?: string[];
+}
+
 /** The answer of `POST /v1/projects`. */
 export interface ProjectAdded {
   project: ProjectView;
@@ -970,6 +979,8 @@ export interface ProjectSettingsPatch {
 /** The settings as the node read them, and what the screen needs to show them. */
 export interface ProjectSettingsView {
   settings: ProjectSettings;
+  /** The project's folder on the node's disk, with the home folder written `~`. */
+  folder: string;
   /** The folder the task files are in, with the home folder written `~`. */
   tasks_folder: string;
   /** The folder the pipelines are read from, and the pipeline files of each of the two places. */

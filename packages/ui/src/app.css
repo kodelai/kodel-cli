@@ -3317,6 +3317,26 @@ body:has(.ws) {
 .ws-set-confirm .ws-set-acts {
   justify-content: flex-end;
 }
+/* The files are deleted too: the box says so in the colour of a failure. */
+.ws-set-confirm.files {
+  border-color: var(--ws-fail);
+}
+.ws-set-files {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+.ws-set-files input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.ws-set-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+}
 .ws-set-acts {
   display: flex;
   align-items: center;
@@ -4191,6 +4211,13 @@ body:has(.ws) {
 }
 .ws-btn.danger {
   color: var(--ws-fail);
+}
+/* A step that cannot be undone (Remove and delete files): filled, not only coloured. */
+.ws-btn.danger.solid {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: var(--ws-bg);
+  font-weight: 600;
 }
 .ws-btn:disabled:hover {
   border-color: var(--ws-line-2);

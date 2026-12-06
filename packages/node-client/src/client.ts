@@ -47,7 +47,7 @@ import type {
   PluginView,
   ProjectAdded,
   ProjectCheck,
-  ProjectRemoveStatus,
+  ProjectRemoved,
   ProjectSecretInput,
   ProjectSecretView,
   ProjectSettingsPatch,
@@ -116,6 +116,8 @@ export const WAIT_HEADER = "x-kodel-wait-ms";
 const CLONE_WAIT_MS = 120_000;
 /** An add or a remove waits about 15 seconds for the node to open the project or let it go. */
 const SETTLE_WAIT_MS = 30_000;
+/** A remove that deletes the files waits as long, and then for the deleting of a large checkout. */
+const REMOVE_FILES_WAIT_MS = 120_000;
 /** The node reads up to ten pages of repositories from GitHub. */
 const GITHUB_WAIT_MS = 60_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
@@ -305,14 +307,23 @@ export function createNodeClient(options: NodeClientOptions) {
         { path, ...(id === undefined ? {} : { id }) },
         SETTLE_WAIT_MS,
       ).then((r) => ({ project: r.project, init: r.init, status: r.status })),
-    /** The node answers once it no longer serves the project (`gone`), or after about 15 seconds (`removing`). */
-    removeProject: (id: string) =>
-      call<{ status: ProjectRemoveStatus }>(
+    /**
+     * The node answers once it no longer serves the project (`gone`), or after about 15 seconds (`removing`). With
+     * `files`, it also deletes the project's folder and the worktrees of its runs from its disk, once it let the
+     * project go, and says what it deleted; it refuses, and removes nothing, when a guard does not pass.
+     */
+    removeProject: (id: string, options: { files?: boolean } = {}) =>
+      call<ProjectRemoved>(
         "DELETE",
-        `/v1/projects/${encodeURIComponent(id)}`,
+        `/v1/projects/${encodeURIComponent(id)}${options.files === true ? "?files=1" : ""}`,
         undefined,
-        SETTLE_WAIT_MS,
-      ).then((r) => ({ status: r.status })),
+        options.files === true ? REMOVE_FILES_WAIT_MS : SETTLE_WAIT_MS,
+      ).then(
+        (r): ProjectRemoved => ({
+          status: r.status,
+          ...(r.deleted === undefined ? {} : { deleted: r.deleted }),
+        }),
+      ),
     /**
      * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
      * this machine or from afar. Only new starts stop; the node reads it at its next look.

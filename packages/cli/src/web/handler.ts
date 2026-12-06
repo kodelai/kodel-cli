@@ -62,7 +62,7 @@ import type {
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, PublishedTask, TaskRow, TasksLoad } from "../tui/tasks-load";
 import { LOOPBACK } from "./address";
-import type { AdminFailure, AdminResult, NodeAdmin } from "./admin";
+import type { AdminFailure, AdminResult, FilesPlan, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -2134,10 +2134,37 @@ export function createHandler(options: HandlerOptions): Handler {
           );
         }
         case "DELETE /v1/projects/{id}": {
+          // `?files=1`: the folder and the worktrees of its runs go too, once the node let the project go.
+          const files = request.query.get("files");
+          if (files !== null && files !== "1") return bad();
+          let plan: FilesPlan | undefined;
+          if (files === "1") {
+            const planned = await admin.planDelete(id);
+            if (!planned.ok) return refused(planned);
+            plan = planned.plan;
+          }
           const r = await admin.remove(id);
           if (!r.ok) return refused(r);
           const status = await settleOf(id, "gone");
-          return done(`removed project ${auditId(id)}`, { status });
+          if (plan === undefined) return done(`removed project ${auditId(id)}`, { status });
+          const removedBut = "the project is removed from the node, but its files were not deleted";
+          // The remove is done whatever comes of the delete: its line is written before the delete is tried.
+          options.audit(`${who} removed project ${auditId(id)}`);
+          if (status !== "gone") {
+            return refused({
+              ok: false,
+              status: 409,
+              code: "files_not_deleted",
+              message: `${removedBut}: the node was not done with it in time; delete ${plan.root} by hand`,
+            });
+          }
+          const d = await admin.deleteFiles(plan);
+          if (!d.ok) return refused({ ...d, message: `${removedBut}: ${d.message}` });
+          const worktrees = d.deleted.length - 1;
+          return done(
+            `deleted the files of removed project ${auditId(id)} from the node's disk: its folder${worktrees > 0 ? ` and ${worktrees} worktree${worktrees === 1 ? "" : "s"}` : ""}`,
+            { status, deleted: d.deleted },
+          );
         }
         case "GET /v1/projects/{id}/settings": {
           const r = await admin.settings(id);
