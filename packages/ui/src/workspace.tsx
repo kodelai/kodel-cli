@@ -8,7 +8,7 @@
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AddProject } from "./add-project";
+import { AddProject, BrokenProjects } from "./add-project";
 import { usePlatform } from "./context";
 import { Home } from "./home";
 import { Icon } from "./icons";
@@ -596,6 +596,7 @@ function Center(props: {
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
+          <BrokenProjects projects={data.projects} />
           <AddProject />
         </div>
       );

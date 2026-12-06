@@ -5,11 +5,12 @@
  * repository) and adds it (`POST /v1/projects`); a paired device may do so on a node on another machine too
  * (TASK-PSBC, `docs/web.md`).
  */
-import type { ProjectCheck } from "@kodel-ai/node-client";
+import type { ProjectCheck, ProjectView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { cloneName, preparationOf } from "./add-project-model";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { brokenProjects } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
 
 type Mode = "choose" | "folder" | "clone";
@@ -438,6 +439,35 @@ export function AddProject(props: AddProjectProps) {
           {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The projects the node lists but cannot open, each with the node's reason: shown where the person adds a project,
+ * so a node whose only project broke (a settings file of an older format, a folder gone) says what is wrong.
+ */
+export function BrokenProjects(props: { projects: readonly ProjectView[] }) {
+  const broken = brokenProjects(props.projects);
+  if (broken.length === 0) return null;
+  return (
+    <div class="ws-broken" id="broken-projects">
+      <p class="ws-broken-head">
+        {broken.length === 1
+          ? "A project of this node cannot be opened:"
+          : "These projects of this node cannot be opened:"}
+      </p>
+      <ul>
+        {broken.map((p) => (
+          <li key={p.id} data-broken={p.id}>
+            <strong>{p.id}</strong>{" "}
+            <span class="ws-faint">
+              {p.state === "missing" ? "its folder is gone" : (p.reason ?? "error")}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p class="ws-faint">Fix it on the node, or add another project below.</p>
     </div>
   );
 }
