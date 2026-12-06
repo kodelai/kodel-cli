@@ -12,6 +12,7 @@ import { stringify } from "yaml";
 import { z } from "zod";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";
+import { TASK_SOURCE_POLICIES, type TaskSourcePolicy } from "../tasks";
 
 export const PROJECT_SETTINGS_VERSION = 3;
 export const PROJECT_SETTINGS_FILE = "settings.yaml";
@@ -35,6 +36,12 @@ export const TASK_SOURCE_PREFIX = /^[A-Z][A-Z0-9_]{0,31}$/;
 /** The source that is always there: the tracker kodel keeps itself. */
 export const LOCAL_SOURCE = "local";
 
+export { TASK_SOURCE_POLICIES, type TaskSourcePolicy };
+
+/** The policies of a source the person did not set: the local tracker lets the agent, another one only the person. */
+export const defaultSourcePolicy = (kind: string): TaskSourcePolicy =>
+  kind === LOCAL_SOURCE ? "agent" : "person";
+
 export interface TaskSourceSettings {
   /** The adapter that keeps the tasks of this source. */
   kind: string;
@@ -44,6 +51,10 @@ export interface TaskSourceSettings {
   prefix?: string;
   /** The block of the adapter, unchecked here: the adapter checks its own. */
   options: Record<string, unknown>;
+  /** Who may create tasks here; `agent` for the local source and `person` for another by default. */
+  create: TaskSourcePolicy;
+  /** Who may move the status of its tasks; the defaults of `create`. */
+  transition: TaskSourcePolicy;
 }
 
 export interface TaskSettings {
@@ -92,10 +103,18 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   version: PROJECT_SETTINGS_VERSION,
   tasks: {
     store: "home",
-    sources: [{ kind: LOCAL_SOURCE, name: LOCAL_SOURCE, options: {} }],
+    sources: [localSource()],
     default_create: LOCAL_SOURCE,
   },
   agents: { ...DEFAULT_AGENT_LIMITS },
+});
+
+const localSource = (): TaskSourceSettings => ({
+  kind: LOCAL_SOURCE,
+  name: LOCAL_SOURCE,
+  options: {},
+  create: "agent",
+  transition: "agent",
 });
 
 const limit = z.number().int().min(1).max(AGENT_LIMIT_MAX);
@@ -119,6 +138,8 @@ const sourceSchema = z
       )
       .optional(),
     options: blockSchema.optional(),
+    create: z.enum(TASK_SOURCE_POLICIES).optional(),
+    transition: z.enum(TASK_SOURCE_POLICIES).optional(),
   })
   .strict();
 
@@ -194,9 +215,15 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
   const defaults = defaultProjectSettings().tasks;
   const sources = taskSources(tasks?.sources);
   const defaultCreate = tasks?.default_create ?? defaults.default_create;
-  if (!sources.some((source) => source.name === defaultCreate)) {
+  const target = sources.find((source) => source.name === defaultCreate);
+  if (target === undefined) {
     throw invalid(
       `tasks.default_create: "${defaultCreate}" is not a source of tasks.sources (${sources.map((s) => s.name).join(", ")})`,
+    );
+  }
+  if (target.create === "off") {
+    throw invalid(
+      `tasks.default_create: nobody may create tasks in the source "${defaultCreate}" (its create is off); name another source or let it create`,
     );
   }
   return {
@@ -223,7 +250,14 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
  */
 function taskSources(
   raw:
-    | { kind: string; name?: string; prefix?: string; options?: Record<string, unknown> }[]
+    | {
+        kind: string;
+        name?: string;
+        prefix?: string;
+        options?: Record<string, unknown>;
+        create?: TaskSourcePolicy;
+        transition?: TaskSourcePolicy;
+      }[]
     | undefined,
 ): TaskSourceSettings[] {
   const listed: TaskSourceSettings[] = (raw ?? []).map((source) => ({
@@ -231,6 +265,8 @@ function taskSources(
     name: source.name ?? sourceNameOfKind(source.kind),
     ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
     options: source.options ?? {},
+    create: source.create ?? defaultSourcePolicy(source.kind),
+    transition: source.transition ?? defaultSourcePolicy(source.kind),
   }));
   const locals = listed.filter((source) => source.kind === LOCAL_SOURCE);
   if (locals.length > 1) {
@@ -240,10 +276,7 @@ function taskSources(
   if (local !== undefined && local.name !== LOCAL_SOURCE) {
     throw invalid(`tasks.sources: the local source is named "${local.name}"; it is always "local"`);
   }
-  const sources =
-    local === undefined
-      ? [{ kind: LOCAL_SOURCE, name: LOCAL_SOURCE, options: {} }, ...listed]
-      : listed;
+  const sources = local === undefined ? [localSource(), ...listed] : listed;
   for (const [n, source] of sources.entries()) {
     const twin = sources.slice(0, n).find((other) => other.name === source.name);
     if (twin !== undefined) {
@@ -298,6 +331,10 @@ export function projectSettingsText(settings: ProjectSettings): string {
         ...(source.name === sourceNameOfKind(source.kind) ? {} : { name: source.name }),
         ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
         ...(Object.keys(source.options).length === 0 ? {} : { options: source.options }),
+        ...(source.create === defaultSourcePolicy(source.kind) ? {} : { create: source.create }),
+        ...(source.transition === defaultSourcePolicy(source.kind)
+          ? {}
+          : { transition: source.transition }),
       })),
       default_create: checked.tasks.default_create,
     },

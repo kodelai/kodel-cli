@@ -138,7 +138,10 @@ other `todo` task, an agent's too, starts with `triage`. A key a rule does not k
 With several task sources (`docs/tasks.md`, "Several task sources") the daemon reads them all, and `match.source`
 keeps a rule to some of them: tasks of another tracker can be left to you to start by hand while approved local
 ones start on their own. A task of a source that cannot attach a run or cannot keep the mark of a task an agent
-made is never started by the daemon, whatever the rules say; you start it by hand. The priorities of a rule are
+made is never started by the daemon, whatever the rules say; you start it by hand. A source of `tasks.sources` whose
+tracker keeps no mark has kodel's own record of it (`docs/tasks.md`, "Who may create and move"), so an agent's task
+there waits for `kodel task approve` like a local one, and `approval: any` takes it too. Whether the run of such a task
+moves its status is the source's `transition`: only `agent` lets the engine close it. The priorities of a rule are
 compared within each source's own list: the order puts the sources' priorities one after another, in the order of
 the settings.
 

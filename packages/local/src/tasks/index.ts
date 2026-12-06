@@ -2,7 +2,8 @@
  * The tasks of a project on this machine: the `local` adapter, the registry the host fills, and
  * `openTaskService`, which reads the person's settings of the project (where the tasks are kept,
  * which sources, `tasks.sources`) and the project's config (the timeout, what a run does to its task)
- * and gives the service the tools and the CLI use, one adapter per source. Tasks are always on.
+ * and gives the service the tools and the CLI use, one adapter per source, with who may create and move tasks in
+ * each and kodel's record of provenance for a source that keeps none. Tasks are always on.
  */
 import { dirname, join } from "node:path";
 import {
@@ -22,8 +23,10 @@ import {
   taskStoreRoot,
 } from "../project-settings";
 import { DEFAULT_PREFIX, localTaskAdapter } from "./local-adapter";
+import { fileTaskProvenanceStore, provenanceFolder } from "./provenance-store";
 
 export * from "./local-adapter";
+export * from "./provenance-store";
 
 /** The adapters this host knows. A later one (a tracker) is registered here too. */
 export function createTaskRegistry(storeRoot: string): TaskAdapterRegistry {
@@ -88,12 +91,20 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     }
     // The local source routes the keys it makes even when the person kept its default prefix.
     const prefix = source.prefix ?? (source.kind === LOCAL_SOURCE ? DEFAULT_PREFIX : undefined);
-    sources.push({ name: source.name, adapter, ...(prefix === undefined ? {} : { prefix }) });
+    sources.push({
+      name: source.name,
+      adapter,
+      ...(prefix === undefined ? {} : { prefix }),
+      create: source.create,
+      transition: source.transition,
+    });
   }
   const service = new TaskService(sources, {
     timeoutMs: tasks.timeout_s * 1000,
     now: clock,
     defaultCreate: settings.default_create,
+    // Under the state base whatever tasks.store says: the record decides whether a task waits for an approval.
+    provenance: fileTaskProvenanceStore(provenanceFolder(home.folder), clock),
   });
   const linkable = tasks.on_run.mode !== "disabled" && service.capabilities.runs !== "none";
   return {
