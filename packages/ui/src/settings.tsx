@@ -331,7 +331,131 @@ export function ProjectSettingsScreen(props: { project: string }) {
           <PluginsSection project={project} />
         </div>
       ) : null}
+      <div class="ws-set">
+        <RemoveSection project={project} {...(view === undefined ? {} : { folder: view.folder })} />
+      </div>
     </div>
+  );
+}
+
+/**
+ * Takes the project off the node (`DELETE /v1/projects/{id}`, as `kodel project rm`): asked once more in place, since
+ * the API asks nothing. The folder, its git and its history stay on the node's disk; agents at work go on. With the
+ * box ticked (`?files=1`) the node also deletes the folder and the worktrees of its runs, and refuses, removing
+ * nothing, when an agent is at work or the folder is not one it deletes; its reason is shown as it gives it.
+ */
+function RemoveSection(props: { project: string; folder?: string }) {
+  const api = useClient();
+  const [asking, setAsking] = useState(false);
+  const [files, setFiles] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const remove = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.removeProject(props.project, files ? { files: true } : {});
+      location.hash = "#/";
+    } catch (e) {
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="ws-set-sec ws-set-remove" id="ws-set-remove">
+      <h2 class="ws-set-h">Remove from the node</h2>
+      {asking ? (
+        <div class={files ? "ws-set-confirm files" : "ws-set-confirm"}>
+          {files ? (
+            <p id="ws-set-remove-text">
+              Remove <b>{props.project}</b> from this node and delete its files?{" "}
+              {props.folder === undefined ? (
+                "Its folder"
+              ) : (
+                <>
+                  The folder <code class="ws-set-path">{props.folder}</code>
+                </>
+              )}
+              , its git and the worktrees of its runs are deleted from the node's disk and can't be
+              restored. The node refuses while an agent of the project is at work.
+            </p>
+          ) : (
+            <p id="ws-set-remove-text">
+              Remove <b>{props.project}</b> from this node? The node stops working on it. Its
+              folder, git and history stay on the node's disk, and agents at work go on; you can add
+              the folder again later.
+            </p>
+          )}
+          <label class="ws-set-files">
+            <input
+              type="checkbox"
+              id="ws-set-remove-files"
+              checked={files}
+              disabled={busy}
+              onChange={(e) => setFiles((e.target as HTMLInputElement).checked)}
+            />
+            <span>
+              Also delete the folder from the node's disk
+              {props.folder === undefined ? null : (
+                <span class="ws-faint">
+                  {" "}
+                  <code class="ws-set-path">{props.folder}</code>
+                </span>
+              )}
+            </span>
+          </label>
+          <div class="ws-set-acts">
+            <button
+              type="button"
+              class="ws-btn"
+              id="ws-set-remove-cancel"
+              disabled={busy}
+              onClick={() => {
+                setAsking(false);
+                setFiles(false);
+                setError(undefined);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class={files ? "ws-btn danger solid" : "ws-btn danger"}
+              id="ws-set-remove-confirm"
+              disabled={busy}
+              onClick={() => void remove()}
+            >
+              {busy
+                ? files
+                  ? "Removing and deleting…"
+                  : "Removing…"
+                : files
+                  ? "Remove and delete files"
+                  : "Remove"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div class="ws-set-remove-row">
+          <p class="ws-faint">
+            The node stops serving the project. Nothing is deleted unless you ask.
+          </p>
+          <button
+            type="button"
+            class="ws-btn danger"
+            id="ws-set-remove"
+            onClick={() => setAsking(true)}
+          >
+            Remove…
+          </button>
+        </div>
+      )}
+      {error !== undefined ? (
+        <p class="ws-bad" id="ws-set-remove-error">
+          {error}
+        </p>
+      ) : null}
+    </section>
   );
 }
 

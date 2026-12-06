@@ -7,6 +7,7 @@ import {
   type Fetch,
   fetchEvents,
   MIN_RETRY_MS,
+  WAIT_HEADER,
 } from "../src/index";
 
 interface Seen {
@@ -564,8 +565,13 @@ describe("onboard the projects of the node's machine", () => {
     const answers: unknown[] = [
       { ok: true, engines: [{ name: "claude", found: true, version: "2.1.4", path: "/b/claude" }] },
       { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
-      { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
-      { ok: true },
+      {
+        ok: true,
+        project: { id: "app", state: "active" },
+        init: { git: true, kodel: true },
+        status: "served",
+      },
+      { ok: true, status: "gone" },
       { ok: true, paused: { by: "laptop", at: 5 } },
       { ok: true },
       {
@@ -579,6 +585,7 @@ describe("onboard the projects of the node's machine", () => {
             default_create: "local",
           },
         },
+        folder: "~/k",
         tasks_folder: "~/.kodel/checkouts/k/tasks",
         pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
         adapters: ["local"],
@@ -596,6 +603,7 @@ describe("onboard the projects of the node's machine", () => {
           agents: { max_runs: 1, max_parallel: 8 },
           pipelines: { store: "home" as const, chosen: false },
         },
+        folder: "/p",
         tasks_folder: "/p/.kodel/tasks",
         pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
         adapters: ["local"],
@@ -612,11 +620,13 @@ describe("onboard the projects of the node's machine", () => {
       { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
     ]);
     expect((await client.checkProject("/p")).path).toBe("/p");
+    // The add and the remove answer once the node has opened the project, or let it go.
     expect(await client.addProject("/p", "app")).toEqual({
-      project: { id: "app", state: "off" },
+      project: { id: "app", state: "active" },
       init: { git: true, kodel: true },
+      status: "served",
     });
-    await client.removeProject("my app");
+    expect(await client.removeProject("my app")).toEqual({ status: "gone" });
     // TASK-ZDXQ: the queue of a project, then the node's; any paired device, a remote one's too.
     expect(await client.pauseQueue(true, "my app")).toEqual({ by: "laptop", at: 5 });
     expect(await client.pauseQueue(false)).toBeUndefined();
@@ -634,6 +644,7 @@ describe("onboard the projects of the node's machine", () => {
         agents: { max_runs: 1, max_parallel: 8 },
         pipelines: { store: "home" as const, chosen: false },
       },
+      folder: "/p",
       tasks_folder: "/p/.kodel/tasks",
       pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
       adapters: ["local"],
@@ -667,6 +678,23 @@ describe("onboard the projects of the node's machine", () => {
       fetch: bare.fetch,
     }).addProject("/q");
     expect(bare.seen[0]?.init?.body).toBe(JSON.stringify({ path: "/q" }));
+    // A remove with the files: the flag in the query, no body, a longer wait; the answer says what was deleted.
+    const files = recorder(() =>
+      Response.json({ ok: true, status: "gone", deleted: ["/wt/r_1", "/p"] }),
+    );
+    expect(
+      await createNodeClient({
+        baseUrl: "http://n",
+        auth: { kind: "cookie" },
+        fetch: files.fetch,
+      }).removeProject("my app", { files: true }),
+    ).toEqual({ status: "gone", deleted: ["/wt/r_1", "/p"] });
+    expect([files.seen[0]?.init?.method, files.seen[0]?.url, files.seen[0]?.init?.body]).toEqual([
+      "DELETE",
+      "http://n/v1/projects/my%20app?files=1",
+      undefined,
+    ]);
+    expect(headersOf(files.seen[0]).get(WAIT_HEADER)).toBe("120000");
     // A refusal is an ApiError with its code, as for every other call.
     const refusing = recorder(
       () =>

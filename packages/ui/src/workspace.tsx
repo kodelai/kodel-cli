@@ -40,6 +40,7 @@ import {
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
+import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
@@ -445,7 +446,14 @@ function Left(props: {
             <span class="ws-faint">{data?.live ? "live" : "offline"}</span>
           </div>
         )}
-        {platform.sideFooter ? <div class="ws-footer">{platform.sideFooter}</div> : null}
+        <div class="ws-footer">
+          {platform.sideFooter ?? (
+            <div class="ws-footer-line">
+              <span class="ws-sp" />
+              <ThemeButton />
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );

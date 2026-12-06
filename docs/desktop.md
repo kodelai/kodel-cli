@@ -409,6 +409,22 @@ The screens' `Platform` (`packages/ui`) is `DESKTOP_PLATFORM` from `src/platform
 command above (with no target: a click on it only brings the window back), `pickFolder` through `pick_folder` (below), and
 `openInTerminal` is not offered yet, so the screens show no control for it.
 
+**Web links.** The webview opens no window of its own: a link with `target="_blank"` and `window.open` do nothing
+there, and a plain link to another site would replace the app. The shared screens keep writing ordinary links (the
+web UI opens them as a browser does), and the shell sends them to the person's browser (`src/external-links.ts`,
+installed by `src/main.tsx`): a click listener in the capture phase on the whole document takes a click on an
+`<a href>` that opens a new window or goes to another origin, when the address is `https:` or `http:`, and
+`window.open` of such an address is replaced the same way. Links within the app (`#/run/…`) stay in it. Done once in
+the shell rather than as a `Platform` call, so every link of every screen (Markdown in a feed included) is covered
+without a screen knowing it runs in the app.
+
+- **`open_external(url)`**: opens the address in the default browser through the system's own opener, given the
+  address as one argument with no shell (`/usr/bin/open` on macOS, `xdg-open` on Linux, `rundll32
+  url.dll,FileProtocolHandler` on Windows). It opens only an `https:` or `http:` address with a host and no user name
+  or password, at most 8 KiB, parsed with the `url` crate (`tauri::Url`); anything else (`file:`, a custom scheme, no
+  host) is `OPEN_INVALID`, and an opener that cannot start or fails within five seconds is `OPEN_FAILED`. No
+  dependency is added (not `tauri-plugin-opener`, whose window permissions this command does not need).
+
 ## Adding a project
 
 The window adds a project from the project menu (`+ Add project`, `#/onboarding`), and on a node with none yet in

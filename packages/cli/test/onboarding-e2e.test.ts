@@ -161,23 +161,16 @@ describe("onboard the desktop's first steps against a real node", () => {
       const added = await call(socket, "POST", "/v1/projects", { path: folder });
       expect(added.status).toBe(200);
       expect((added.json.project as { id: string }).id).toBe("app");
+      // The add answers once the node has opened the project: it is served from this answer on.
+      expect(added.json.status).toBe("served");
       expect(existsSync(join(folder, ".git"))).toBe(true);
       expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
 
-      // The node looks within its cycle: the project is listed, with no pipelines, and its tasks are on (TASK-SCVH).
-      await until("the project is listed", async () => {
-        const listed = await call(socket, "GET", "/v1/projects");
-        const projects = (listed.json.projects ?? []) as { id: string; state: string }[];
-        const mine = projects.find((p) => p.id === "app");
-        return mine !== undefined && mine.state !== "error";
-      });
-      // The entry is listed before the project is open, and no second event says when it is: the pages answer
-      // `unknown_project` until then, so the client asks again.
-      let off = await call(socket, "GET", "/v1/projects/app/tasks");
-      await until("the project's pages answer", async () => {
-        off = await call(socket, "GET", "/v1/projects/app/tasks");
-        return off.json.code !== "unknown_project";
-      });
+      // The project is listed, with no pipelines, and its pages answer at once; its tasks are on (TASK-SCVH).
+      const listed = await call(socket, "GET", "/v1/projects");
+      const projects = (listed.json.projects ?? []) as { id: string; state: string }[];
+      expect(projects.find((p) => p.id === "app")?.state).not.toBe("error");
+      const off = await call(socket, "GET", "/v1/projects/app/tasks");
       expect([off.status, (off.json.tasks as { status?: string } | undefined)?.status]).toEqual([
         200,
         "ready",
@@ -221,6 +214,7 @@ describe("onboard the desktop's first steps against a real node", () => {
             default_create: "local",
           },
           agents: { max_runs: 1, max_parallel: 8 },
+          pipelines: { store: "home", chosen: false },
         },
       ]);
       const set = await call(socket, "POST", "/v1/projects/app/settings", {
@@ -242,10 +236,12 @@ describe("onboard the desktop's first steps against a real node", () => {
 
       const removed = await call(socket, "DELETE", "/v1/projects/app");
       expect(removed.status).toBe(200);
-      await until("the project is gone", async () => {
-        const listed = await call(socket, "GET", "/v1/projects");
-        return !((listed.json.projects ?? []) as { id: string }[]).some((p) => p.id === "app");
-      });
+      // The remove answers once the node no longer serves the project.
+      expect(removed.json.status).toBe("gone");
+      const after = await call(socket, "GET", "/v1/projects");
+      expect(((after.json.projects ?? []) as { id: string }[]).some((p) => p.id === "app")).toBe(
+        false,
+      );
       // The files stay.
       expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
     },

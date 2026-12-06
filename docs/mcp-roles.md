@@ -528,6 +528,12 @@ differences are meant:
   are off there); `task_list` without `project` lists the tasks of every such project. They are registered with the
   parameters of every tracker, and a call is checked against its project's own tracker, which refuses what it lacks.
   As for any agent, a task made or changed here is not started by `kodel daemon` until the person approves it;
+- the `show_*` tools (`show_inbox`, `show_gate`, `show_run`, `show_task`, `show_tasks`) show the person a card
+  (`docs/plans/agent_cards.md`): they take ids and a query only (strict), resolve them through the reads above (an unknown
+  run, a gate the run does not wait at (`NOT_AT_GATE`), an unknown task or a status the tracker lacks: refused, nothing
+  is shown), take a bounded, redacted snapshot and hand it to the holder of the session over its socket (`UI_SHOW`),
+  which checks it again and keeps it in the feed as `ui.show`; the model is told a short summary, never the snapshot.
+  They are read-only and need no key of `decisions.agent`;
 - the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) are **not served** here in
   this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting session tools.
 

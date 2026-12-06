@@ -17,6 +17,7 @@ fn main() {
             "install_cli_command",
             "notify",
             "notify_listen",
+            "open_external",
             "pick_folder",
             "tray_set_waiting",
         ]),

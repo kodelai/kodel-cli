@@ -15,6 +15,8 @@ import {
   type Attachable,
   type AttachStream,
   type ByeMessage,
+  type CardShow,
+  checkCardShow,
   createFrameDecoder,
   DEFAULT_START_GRACE_MS,
   decodeEvents,
@@ -26,6 +28,7 @@ import {
   encodeSdkHello,
   encodeSend,
   encodeSetModel,
+  encodeUiShow,
   FIRST_EPOCH,
   FRAME,
   type Frame,
@@ -39,6 +42,7 @@ import {
   parseNative,
   parseSdkWelcome,
   parseSent,
+  parseUiShown,
   planSend,
   type RedactRule,
   redactText,
@@ -1059,6 +1063,31 @@ export class PipesSessionAdapter implements SessionAdapter {
         if (answer.type !== FRAME.WELCOME) return undefined;
         write(encodeSetModel(model));
         return true;
+      },
+    );
+  }
+
+  /**
+   * A card for an sdk session that runs to keep in its feed (`ui.show`): the server of a manager hands it to its own
+   * holder. Checked here and again by the holder; a refusal is `NOT_RUNNING` with the holder's words, and nothing is
+   * kept. Resolves to the `seq` the card took.
+   */
+  async showCard(id: string, card: CardShow): Promise<number> {
+    const checked = checkCardShow(card);
+    if (!checked.ok)
+      throw new SessionError("SPEC_INVALID", `the card is refused: ${checked.message}`);
+    this.sdkRecord(id);
+    return this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeUiShow(checked.value));
+          return undefined;
+        }
+        return answer.type === FRAME.UI_SHOWN ? parseUiShown(answer.payload)?.seq : undefined;
       },
     );
   }

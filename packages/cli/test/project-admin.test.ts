@@ -18,6 +18,7 @@ import { addProject, readProjectIdentity, readRegistry } from "@kodel-ai/local";
 import {
   type AdminFs,
   type AdminOptions,
+  agentsAtWorkOf,
   cloneFailure,
   cloneFolderName,
   createNodeAdmin,
@@ -693,6 +694,185 @@ describe("remove", () => {
     expect(await a.add({ path: empty })).toMatchObject({ code: "registry_unreadable" });
     const answer = await a.check(empty);
     expect(!answer.ok && answer.message).not.toContain(base);
+  });
+});
+
+describe("remove with the files", () => {
+  const none = async () => ({ names: [], unreadable: 0 });
+  const exists = (path: string) =>
+    lstat(path).then(
+      () => true,
+      () => false,
+    );
+  /** A registry written by hand: paths `addProject` would not take (the root, the home folder, a link). */
+  const registryOf = async (entries: [string, string][], at = base) => {
+    const lines = entries.map(
+      ([id, path], i) =>
+        `  - id: ${id}\n    uuid: 00000000-0000-7000-8000-${String(i + 1).padStart(12, "0")}\n    path: ${path}\n`,
+    );
+    await mkdir(at, { recursive: true });
+    await writeFile(join(at, "projects.yaml"), `version: 3\nprojects:\n${lines.join("")}`);
+  };
+  const checkout = async (name: string) => {
+    const root = join(work, name);
+    await mkdir(root, { recursive: true });
+    git(root, "init", "-q");
+    return root;
+  };
+
+  test("rmfiles_deletes_the_folder_and_the_worktrees_of_its_runs_outside_it", async () => {
+    const root = await project("app");
+    git(root, "init", "-q");
+    commit(root);
+    const outside = join(tmp, "worktrees");
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_1", join(outside, "r_1"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/kx-w1", join(outside, "kx-w1"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_2", join(root, ".kodel", "worktrees", "r_2"));
+    // The person's own worktree, and one on a kodel branch in a folder of another name: not the node's to delete.
+    git(root, "worktree", "add", "-q", "-b", "feature", join(outside, "feature"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_3", join(outside, "mine"));
+    await addProject(base, { root, id: "app" });
+    const a = admin({ agentsAtWork: none });
+    const planned = await a.planDelete("app");
+    expect(planned).toEqual({
+      ok: true,
+      plan: { id: "app", root, worktrees: [join(outside, "kx-w1"), join(outside, "r_1")] },
+    });
+    // A plan deletes nothing, and leaves the project registered.
+    expect(await exists(join(outside, "r_1"))).toBe(true);
+    expect(await a.has("app")).toEqual({ ok: true, known: true });
+    if (!planned.ok) return;
+    expect(await a.remove("app")).toEqual({ ok: true });
+    expect(await a.deleteFiles(planned.plan)).toEqual({
+      ok: true,
+      deleted: [join(outside, "kx-w1"), join(outside, "r_1"), root],
+    });
+    expect(await exists(root)).toBe(false);
+    expect(await exists(join(outside, "r_1"))).toBe(false);
+    expect(await exists(join(outside, "kx-w1"))).toBe(false);
+    expect(await exists(join(outside, "feature"))).toBe(true);
+    expect(await exists(join(outside, "mine"))).toBe(true);
+    // The node's own state, the settings of the project with it, stays.
+    expect(await exists(join(base, "projects.yaml"))).toBe(true);
+  });
+
+  test("rmfiles_a_linked_worktree_project_deletes_only_its_own_folder", async () => {
+    const main = await project("main");
+    git(main, "init", "-q");
+    commit(main);
+    const linked = join(work, "linked");
+    git(main, "worktree", "add", "-q", "-b", "side", linked);
+    git(main, "worktree", "add", "-q", "-b", "kodel/r_9", join(tmp, "r_9"));
+    await registryOf([["linked", linked]]);
+    const planned = await admin({ agentsAtWork: none }).planDelete("linked");
+    expect(planned).toEqual({ ok: true, plan: { id: "linked", root: linked, worktrees: [] } });
+  });
+
+  test("rmfiles_each_guard_refuses_and_deletes_nothing", async () => {
+    await mkdir(join(home, ".git"));
+    await checkout("real");
+    await symlink(join(work, "real"), join(work, "link"));
+    await mkdir(join(work, "nogit"));
+    await checkout("outer");
+    await checkout("outer/inner");
+    await checkout("../state/inside");
+    await registryOf([
+      ["root", "/"],
+      ["home", home],
+      ["above", tmp],
+      ["state", join(base, "inside")],
+      ["link", join(work, "link")],
+      ["nogit", join(work, "nogit")],
+      ["outer", join(work, "outer")],
+      ["inner", join(work, "outer", "inner")],
+      ["missing", join(work, "missing")],
+      ["under-link", join(work, "link", ".git")],
+    ]);
+    const before = await tree(tmp);
+    const registry = await registryText();
+    const a = admin({ agentsAtWork: none });
+    const refusals: Record<string, [number, string]> = {
+      root: [422, "path_protected"],
+      home: [422, "path_protected"],
+      above: [422, "path_protected"],
+      state: [422, "path_in_state_base"],
+      link: [422, "path_is_symlink"],
+      nogit: [422, "not_a_checkout"],
+      outer: [409, "holds_project"],
+      inner: [409, "holds_project"],
+      missing: [409, "folder_missing"],
+      "under-link": [422, "path_is_symlink"],
+    };
+    for (const [id, [status, code]] of Object.entries(refusals)) {
+      const answer = await a.planDelete(id);
+      expect([id, answer.ok ? "ok" : `${answer.status} ${answer.code}`]).toEqual([
+        id,
+        `${status} ${code}`,
+      ]);
+    }
+    expect(await a.planDelete("nope")).toMatchObject({ status: 404, code: "unknown_project" });
+    // The same guards hold at the delete itself, for a plan that no longer holds.
+    expect(await a.deleteFiles({ id: "gone", root: home, worktrees: [] })).toMatchObject({
+      ok: false,
+      code: "path_protected",
+    });
+    expect(await tree(tmp)).toEqual(before);
+    expect(await registryText()).toBe(registry);
+  });
+
+  test("rmfiles_a_folder_that_holds_the_state_base_is_never_deleted", async () => {
+    const root = await checkout("holds");
+    const inner = join(root, "node-state");
+    await registryOf([["holds", root]], inner);
+    const answer = await admin({ base: inner, agentsAtWork: none }).planDelete("holds");
+    expect(answer).toMatchObject({ ok: false, status: 422, code: "path_in_state_base" });
+  });
+
+  test("rmfiles_refuses_while_an_agent_of_the_project_is_at_work", async () => {
+    const root = await checkout("busy");
+    await registryOf([["busy", root]]);
+    const at = (found: { names: string[]; unreadable: number }) => async (given: string) => {
+      expect(given).toBe(root);
+      return found;
+    };
+    const busy = admin({ agentsAtWork: at({ names: ["kw-r_1", "kx-w2"], unreadable: 0 }) });
+    const answer = await busy.planDelete("busy");
+    expect(answer).toMatchObject({ ok: false, status: 409, code: "agents_at_work" });
+    expect(!answer.ok && answer.message).toContain("kw-r_1, kx-w2");
+    // An agent that started between the plan and the delete stops the delete too.
+    expect(await busy.remove("busy")).toEqual({ ok: true });
+    expect(await busy.deleteFiles({ id: "busy", root, worktrees: [] })).toMatchObject({
+      code: "agents_at_work",
+    });
+    // When the node cannot tell, it deletes nothing: no port, a port that fails, a record it cannot read.
+    for (const a of [
+      admin(),
+      admin({ agentsAtWork: () => Promise.reject(new Error("no")) }),
+      admin({ agentsAtWork: at({ names: [], unreadable: 1 }) }),
+    ]) {
+      expect(await a.deleteFiles({ id: "busy", root, worktrees: [] })).toMatchObject({
+        status: 409,
+        code: "agents_unknown",
+      });
+    }
+    expect(await exists(join(root, ".git"))).toBe(true);
+  });
+
+  test("rmfiles_agents_at_work_are_the_records_that_have_not_ended", () => {
+    const entry = (
+      id: string,
+      state: "running" | "starting" | "exited" | "killed",
+      extra: Record<string, unknown> = {},
+    ) => ({ id, name: `k-${id}`, status: { state, ...extra }, ...extra });
+    expect(
+      agentsAtWorkOf([
+        entry("a", "running"),
+        entry("b", "starting"),
+        entry("c", "exited"),
+        { ...entry("d", "exited"), status: { state: "exited", childAlive: true } },
+        { ...entry("e", "running"), problem: "CANNOT_READ" },
+      ] as Parameters<typeof agentsAtWorkOf>[0]),
+    ).toEqual({ names: ["k-a", "k-b", "k-d"], unreadable: 1 });
   });
 });
 

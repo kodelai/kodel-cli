@@ -673,6 +673,33 @@ export interface ProjectView {
   counts?: { runs?: number; waiting?: number; agents?: number };
 }
 
+/**
+ * Where a project stands when `POST /v1/projects` answers: the node looks at once and waits, about 15 seconds, for it.
+ * `served`: it is open, its pages answer (a secret can be set). `error`: the node cannot open it; `project.state` and
+ * `project.reason` say why, and it can still be removed. `opening`: the wait ran out first; it opens a moment later.
+ */
+export type ProjectAddStatus = "served" | "opening" | "error";
+
+/** Where a project stands when `DELETE /v1/projects/{id}` answers: `gone`, or `removing` when the wait ran out first. */
+export type ProjectRemoveStatus = "gone" | "removing";
+
+/**
+ * The answer of `DELETE /v1/projects/{id}`. `deleted`, only with `?files=1`: the folders the node deleted from its disk,
+ * the worktrees of the project's runs and sessions outside its folder first, the folder last.
+ */
+export interface ProjectRemoved {
+  status: ProjectRemoveStatus;
+  deleted?: string[];
+}
+
+/** The answer of `POST /v1/projects`. */
+export interface ProjectAdded {
+  project: ProjectView;
+  /** What the add set up in the folder: `git init`, and `.kodel/config.yaml`. */
+  init: { git: boolean; kodel: boolean };
+  status: ProjectAddStatus;
+}
+
 /** Who paused a queue (a paired device's name, `local`, or `terminal`) and when (milliseconds). */
 export interface AutostartPause {
   by: string;
@@ -952,6 +979,8 @@ export interface ProjectSettingsPatch {
 /** The settings as the node read them, and what the screen needs to show them. */
 export interface ProjectSettingsView {
   settings: ProjectSettings;
+  /** The project's folder on the node's disk, with the home folder written `~`. */
+  folder: string;
   /** The folder the task files are in, with the home folder written `~`. */
   tasks_folder: string;
   /** The folder the pipelines are read from, and the pipeline files of each of the two places. */

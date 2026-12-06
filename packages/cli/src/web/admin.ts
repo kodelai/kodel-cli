@@ -19,6 +19,17 @@ import type {
 export type AdminFailure = { ok: false; status: number; code: string; message: string };
 export type AdminResult<T> = ({ ok: true } & T) | AdminFailure;
 
+/**
+ * What `DELETE /v1/projects/{id}?files=1` deletes from the node's disk: the project's folder and the worktrees the
+ * node made for its runs and sessions outside it (those inside go with the folder).
+ */
+export interface FilesPlan {
+  id: string;
+  /** The project's folder, at its real path. */
+  root: string;
+  worktrees: string[];
+}
+
 export interface NodeAdmin {
   engines(): Promise<AdminResult<{ engines: EngineView[] }>>;
   check(path: string): Promise<AdminResult<{ check: ProjectCheck }>>;
@@ -53,6 +64,13 @@ export interface NodeAdmin {
   disconnectGitHub(): Promise<AdminResult<{ github: GitHubView }>>;
   githubRepos(): Promise<AdminResult<{ repos: GitHubRepo[] }>>;
   remove(id: string): Promise<AdminResult<Record<never, never>>>;
+  /**
+   * Whether the files of a registered project may be deleted, and which: refused, with what holds, when a guard does
+   * not pass (`docs/web.md`, "Remove a project and its files"). Deletes nothing.
+   */
+  planDelete(id: string): Promise<AdminResult<{ plan: FilesPlan }>>;
+  /** Checks the plan again, now that the node let the project go, and deletes; says what was deleted. */
+  deleteFiles(plan: FilesPlan): Promise<AdminResult<{ deleted: string[] }>>;
   /** The person's settings of the project, kept under the node's state base. */
   settings(id: string): Promise<AdminResult<ProjectSettingsView>>;
   /** Change them: the result is checked as the tracker would read it before it is written. */

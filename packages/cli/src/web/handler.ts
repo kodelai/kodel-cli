@@ -62,7 +62,7 @@ import type {
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, PublishedTask, TaskRow, TasksLoad } from "../tui/tasks-load";
 import { LOOPBACK } from "./address";
-import type { AdminFailure, AdminResult, NodeAdmin } from "./admin";
+import type { AdminFailure, AdminResult, FilesPlan, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
 import {
   AskError,
@@ -74,7 +74,7 @@ import {
   REF_NOTE_CHARS,
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
-import type { NodeWebSource } from "./node-web";
+import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
@@ -1717,6 +1717,17 @@ export function createHandler(options: HandlerOptions): Handler {
       : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
 
   /**
+   * Where the node stands with a project a person's command just added or removed: the node is waited for (it looks
+   * at its registry at once); a source of fixed projects has what it has.
+   */
+  const settleOf = (id: string, want: "open" | "gone"): Promise<SettleStatus> => {
+    const source = options.source;
+    if (source.settle) return source.settle(id, want);
+    if (want === "open") return Promise.resolve(source.project(id) ? "served" : "opening");
+    return Promise.resolve(source.projects().some((p) => p.id === id) ? "removing" : "gone");
+  };
+
+  /**
    * A person's command, once the device is known: the project, by the registry and not by the runtimes, so a
    * project the node has not opened (or cannot) is still removed, served or set.
    */
@@ -2114,14 +2125,46 @@ export function createHandler(options: HandlerOptions): Handler {
           const prepared = [r.init.git ? "git" : "", r.init.kodel ? "config" : ""].filter(
             (p) => p !== "",
           );
+          // The answer waits for the node to open the project, so a call about it that follows finds it.
+          const status = await settleOf(r.project.id, "open");
+          const seen = projectViews(options.source).find((p) => p.id === r.project.id);
           return done(
             `added project ${auditId(r.project.id)}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
-            { project: r.project, init: r.init },
+            { project: seen ?? r.project, init: r.init, status },
           );
         }
         case "DELETE /v1/projects/{id}": {
+          // `?files=1`: the folder and the worktrees of its runs go too, once the node let the project go.
+          const files = request.query.get("files");
+          if (files !== null && files !== "1") return bad();
+          let plan: FilesPlan | undefined;
+          if (files === "1") {
+            const planned = await admin.planDelete(id);
+            if (!planned.ok) return refused(planned);
+            plan = planned.plan;
+          }
           const r = await admin.remove(id);
-          return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
+          if (!r.ok) return refused(r);
+          const status = await settleOf(id, "gone");
+          if (plan === undefined) return done(`removed project ${auditId(id)}`, { status });
+          const removedBut = "the project is removed from the node, but its files were not deleted";
+          // The remove is done whatever comes of the delete: its line is written before the delete is tried.
+          options.audit(`${who} removed project ${auditId(id)}`);
+          if (status !== "gone") {
+            return refused({
+              ok: false,
+              status: 409,
+              code: "files_not_deleted",
+              message: `${removedBut}: the node was not done with it in time; delete ${plan.root} by hand`,
+            });
+          }
+          const d = await admin.deleteFiles(plan);
+          if (!d.ok) return refused({ ...d, message: `${removedBut}: ${d.message}` });
+          const worktrees = d.deleted.length - 1;
+          return done(
+            `deleted the files of removed project ${auditId(id)} from the node's disk: its folder${worktrees > 0 ? ` and ${worktrees} worktree${worktrees === 1 ? "" : "s"}` : ""}`,
+            { status, deleted: d.deleted },
+          );
         }
         case "GET /v1/projects/{id}/settings": {
           const r = await admin.settings(id);

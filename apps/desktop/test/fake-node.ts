@@ -18,7 +18,9 @@
  *   (`decisions/check`, then `decisions`); what was sent is kept in order (`received`, `GET /__test/received`).
  * - the node's settings (`/v1/node/settings`, a projects folder of `~/Projects`) and its GitHub sign-in
  *   (`/v1/node/github…`): a sign-in waits for its code until `POST /__test` says `github: "connected"`; a clone
- *   (`/v1/projects/clone`) makes no folder and answers where it would be; adding it and its secret are taken.
+ *   (`/v1/projects/clone`) makes no folder and answers where it would be; adding it (`POST /v1/projects`, served at
+ *   once, `status: "served"`) and its secret are taken, and `DELETE /v1/projects/{id}` takes a project away (with
+ *   `?files=1` it answers `deleted: ["/work/<id>"]`, and refuses `agents_at_work` for an `active` project).
  *
  * With `remote`, it also listens on a loopback TCP port as a node on another machine does (`address`): there
  * `POST /v1/pair` takes the given code from the node's own origin and sets the device's credential as its cookie,
@@ -685,6 +687,77 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         ...(secret === undefined ? {} : { secret }),
       });
     }
+    // An add answers once the node serves the project, as the node does: here at once.
+    if (path === "/v1/projects" && req.method === "POST") {
+      const body = (await readBody(req)) as { path?: string; id?: string } | undefined;
+      const id =
+        body?.id ??
+        String(body?.path ?? "")
+          .split("/")
+          .pop() ??
+        "";
+      if (id === "" || state.projects.some((p) => p.id === id)) {
+        return fail(409, "id_taken", `the id ${id} is taken; give another with id`);
+      }
+      const project: FakeProject = {
+        id,
+        state: "active",
+        autostart: { on: true, setting: true },
+      };
+      state.projects.push(project);
+      for (const s of streams) send(s, "node", { projects: state.projects });
+      return json(200, {
+        ok: true,
+        project,
+        init: { git: false, kodel: false },
+        status: "served",
+      });
+    }
+    // A remove answers once the node no longer serves the project.
+    const removing = /^\/v1\/projects\/([^/]+)$/.exec(path);
+    if (removing?.[1] && req.method === "DELETE") {
+      const id = decodeURIComponent(removing[1]);
+      const found = state.projects.find((p) => p.id === id);
+      if (found === undefined) {
+        return fail(404, "unknown_project", "No project is registered under this id.");
+      }
+      // `?files=1`: the folder goes too, refused (and nothing removed) while the project's agents are at work.
+      const files = url.searchParams.get("files");
+      if (files !== null && files !== "1")
+        return fail(400, "bad_request", "The request is not understood.");
+      if (files === "1" && found.state === "active") {
+        return fail(
+          409,
+          "agents_at_work",
+          `agents of the project are at work (kw-r-feed); stop them or let them finish, then try again`,
+        );
+      }
+      state.projects = state.projects.filter((p) => p.id !== id);
+      for (const s of streams) send(s, "node", { projects: state.projects });
+      return json(200, {
+        ok: true,
+        status: "gone",
+        ...(files === "1" ? { deleted: [`/work/${id}`] } : {}),
+      });
+    }
+    // The secret a clone's token becomes: taken, never kept.
+    const secret = /^\/v1\/projects\/([^/]+)\/secrets$/.exec(path);
+    if (secret?.[1] && req.method === "POST") {
+      const id = decodeURIComponent(secret[1]);
+      if (!state.projects.some((p) => p.id === id)) {
+        return fail(404, "unknown_project", "No project is served under this id.");
+      }
+      const body = (await readBody(req)) as { name?: string; agents?: boolean } | undefined;
+      return json(200, {
+        ok: true,
+        secret: {
+          name: String(body?.name ?? ""),
+          set: true,
+          agents: body?.agents === true,
+          used_by: [],
+        },
+      });
+    }
     // The pause of a queue (TASK-ZDXQ): the node's, or one project's; the fake device is the one that paused it.
     const queue = /^\/v1\/(?:node|projects\/([^/]+))\/autostart$/.exec(path);
     if (queue && req.method === "POST") {
@@ -844,6 +917,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           return {
             ok: true,
             settings: { tasks, agents },
+            folder: `/work/${id}`,
             tasks_folder:
               tasks.store === "home"
                 ? `~/.kodel/checkouts/${id}/tasks`

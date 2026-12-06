@@ -7,12 +7,10 @@
 import type { GitHubView, NodeSettingsView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { GitHubSignIn, stateOf, useGitHubSignIn } from "./github-sign-in";
 import { PLAIN_TEXT } from "./prompt";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** How often the window asks how a GitHub sign-in stands while it waits. */
-const GITHUB_POLL_MS = 2_000;
 
 export function NodeSettingsSections() {
   const api = useClient();
@@ -113,44 +111,8 @@ function ProjectsFolder(props: {
 }
 
 function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) => void }) {
-  const api = useClient();
   const { github } = props;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const waiting = github.flow?.state === "waiting";
-
-  // While GitHub waits for the code, the window asks the node how it stands.
-  useEffect(() => {
-    if (!waiting) return;
-    let live = true;
-    const timer = setInterval(() => {
-      api.github().then(
-        (g) => live && props.onChange(g),
-        () => undefined,
-      );
-    }, GITHUB_POLL_MS);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [waiting]);
-
-  const act = async (work: () => Promise<GitHubView>) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      props.onChange(await work());
-    } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const connect = () =>
-    act(async () => {
-      await api.connectGitHub();
-      return api.github();
-    });
+  const signIn = useGitHubSignIn(github, props.onChange);
   const disconnect = () => {
     if (
       !confirm(
@@ -158,24 +120,13 @@ function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) =>
       )
     )
       return;
-    void act(() => api.disconnectGitHub());
+    void signIn.disconnect();
   };
 
   return (
     <section class="ws-set-sec" id="ws-node-github" data-state={stateOf(github)}>
       <h2 class="ws-set-h">GitHub</h2>
-      {!github.available ? (
-        <>
-          <p class="ws-faint" id="ws-gh-unavailable">
-            Needs a GitHub app: set <code>KODEL_GITHUB_CLIENT_ID</code> on the node.
-          </p>
-          <div>
-            <button type="button" class="ws-btn" disabled>
-              Connect GitHub
-            </button>
-          </div>
-        </>
-      ) : github.connected ? (
+      {github.connected ? (
         <>
           <p>
             Connected as <b id="ws-gh-login">{github.login}</b>. Clones from GitHub use this
@@ -186,77 +137,21 @@ function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) =>
               type="button"
               class="ws-btn"
               id="ws-gh-disconnect"
-              disabled={busy}
+              disabled={signIn.busy}
               onClick={disconnect}
             >
               Disconnect GitHub
             </button>
           </div>
+          {signIn.error !== undefined ? <p class="ws-bad">{signIn.error}</p> : null}
         </>
-      ) : waiting && github.flow ? (
-        <div class="ws-gh-flow" id="ws-gh-flow">
-          <p>
-            Open{" "}
-            <a href={github.flow.verification_uri} target="_blank" rel="noopener noreferrer">
-              {github.flow.verification_uri.replace(/^https:\/\//, "")}
-            </a>{" "}
-            and enter this code:
-          </p>
-          <code class="ws-gh-code ws-mono" id="ws-gh-code">
-            {github.flow.user_code}
-          </code>
-          <p class="ws-faint">
-            Waiting for GitHub… The code works until{" "}
-            {new Date(github.flow.expires_at).toLocaleTimeString([], { timeStyle: "short" })}.
-          </p>
-          <div class="ws-gh-acts">
-            <a
-              class="ws-btn primary"
-              href={github.flow.verification_uri}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Open GitHub
-            </a>
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy}
-              onClick={() => void act(() => api.disconnectGitHub())}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
       ) : (
-        <>
-          <p class="ws-faint">
-            {github.flow?.message !== undefined
-              ? `${capital(github.flow.message)}.`
-              : "Sign in once, then pick a repository when you clone."}
-          </p>
-          <div>
-            <button
-              type="button"
-              class="ws-btn"
-              id="ws-gh-connect"
-              disabled={busy}
-              onClick={() => void connect()}
-            >
-              Connect GitHub
-            </button>
-          </div>
-        </>
+        <GitHubSignIn
+          github={github}
+          signIn={signIn}
+          intro="Sign in once, then pick a repository when you clone."
+        />
       )}
-      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
     </section>
   );
-}
-
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-
-function stateOf(github: GitHubView): string {
-  if (!github.available) return "unavailable";
-  if (github.connected) return "connected";
-  return github.flow?.state ?? "none";
 }

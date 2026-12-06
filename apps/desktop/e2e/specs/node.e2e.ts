@@ -9,6 +9,7 @@ import {
   type FakeProject,
   setFakeNode,
 } from "../../test/fake-node.ts";
+import { reloadPage } from "../page.ts";
 
 const socket = () => {
   const path = process.env.KODEL_DESKTOP_NODE_SOCKET;
@@ -52,7 +53,7 @@ describe("the node over its socket", () => {
 
   it("shows the first project added to a node that had none, without a reload", async () => {
     await setNode({ projects: [] });
-    await browser.refresh();
+    await reloadPage();
     // The left column stays; the middle adds a project.
     await expect($("#ws-onboarding #ws-ap-open")).toBeDisplayed();
     await setNode({ projects: FAKE_PROJECTS });
@@ -75,7 +76,7 @@ describe("the node over its socket", () => {
   it("says the node is not running when nothing answers on its socket at start", async () => {
     await setNode({ mode: "down" });
     // A new start of the window: the shell checks the node again.
-    await browser.refresh();
+    await reloadPage();
     await expect(nodeState()).toHaveAttribute("data-state", "unreachable");
     await expect(nodeState()).toHaveText(expect.stringContaining("node.sock"));
     await setNode({ mode: "ok" });
@@ -85,7 +86,7 @@ describe("the node over its socket", () => {
 
   it("says the node speaks another API version", async () => {
     await setNode({ mode: "other-version" });
-    await browser.refresh();
+    await reloadPage();
     await expect(nodeState()).toHaveAttribute("data-state", "api_mismatch");
     await expect($("#node-api-detail")).toHaveText(expect.stringContaining("version 2"));
     await setNode({ mode: "no-header" });

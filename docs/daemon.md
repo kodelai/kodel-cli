@@ -28,7 +28,7 @@ executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
 projects_folder: ~/Projects    # optional, default ~/Projects: where a clone from the window goes; ~ is the home folder
 github:
-  client_id: Ov23liExample0000 # optional: the GitHub OAuth app the node signs in with (Connect GitHub, below)
+  client_id: Ov23liExample0000 # optional: a GitHub OAuth app of your own in place of Kodel's (Connect GitHub, below)
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
     uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b  # the project's global id, the same as in its settings
@@ -294,19 +294,29 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Connect GitHub
 
 The node can sign in to GitHub once, so a clone from the window is a pick from your repositories, with no token to
-copy. It is the OAuth **device flow** of a GitHub OAuth app that you register yourself; kodel ships no app of its own.
+copy. It is the OAuth **device flow** of Kodel's own GitHub OAuth app (registered by kodelai, client id
+`Ov23liEXrPgNv90S0mcc`): every node signs in with it, each with its person's own account, and nothing has to be set.
 
-1. On GitHub, open Settings → Developer settings → OAuth Apps → New OAuth App (for an organization: the organization's
-   settings, Developer settings). Any name and homepage will do; the callback URL is not used (give the homepage).
+An organization that wants its own app (one whose OAuth app policy does not allow Kodel's, say) registers one and gives
+the node its client id:
+
+1. On GitHub, open the organization's Settings → Developer settings → OAuth Apps → New OAuth App. Any name and
+   homepage will do; the callback URL is not used (give the homepage).
 2. In the app's settings tick **Enable Device Flow** and save. Without it GitHub refuses the sign-in, and the window
    says so.
 3. Copy the app's **Client ID** (it is not a secret; the app needs no client secret for this flow) and give it to the
    node, either as `KODEL_GITHUB_CLIENT_ID` in the node's environment (on a server, the unit's `EnvironmentFile=`) or
-   as `github.client_id` in `projects.yaml` (the registry, above). The environment wins when both are set; the node
-   reads the registry's at the next call.
-4. In the window open the node's settings (the node in the left column) and press **Connect GitHub**. The window shows
-   a code and a link to `github.com/login/device`: open it, type the code and authorize the app. The node waits for
-   GitHub and keeps the token. Until a client id is set, the button is shown disabled with one line that says why.
+   as `github.client_id` in `projects.yaml` (the registry, above). The environment wins over the registry, and the
+   registry over Kodel's app; the node reads the registry's at the next call.
+
+To sign in:
+
+1. In the window press **Connect GitHub**: in the node's settings (the node in the left column), or in the
+   **From GitHub** tab of the clone form, the first tab wherever the node can sign in. The window shows a code with a
+   **Copy** button and a link to `github.com/login/device`; **Open GitHub** copies the code and opens the page, so you
+   only paste it there and authorize the app. The node waits for GitHub and keeps the token; in the clone form the
+   repositories then appear in place. When `KODEL_GITHUB_CLIENT_ID` is set to something that is not a client id, one
+   line says why, and a clone by address still works.
 
 What the node does with it:
 
@@ -365,9 +375,19 @@ where it came from.
 - **Remove** (`DELETE /v1/projects/<project>`) takes the project out of the registry as `kodel project rm` does, with no
   confirmation (the window asks you; the API answers one request). Files, `.git`, `.kodel` and the history stay;
   the agents that work go on.
-- **The node sees it within 5 seconds.** The calls write the registry (or the settings) and do not make the node look;
-  the project's pages answer `404 unknown_project` until the node has opened it. The node announces the entry with
-  `event: node` when it lists it, before the project is open, and sends nothing when it is: a client asks again.
+- **Remove and delete the files** (`DELETE /v1/projects/<project>?files=1`, the box "Also delete the folder from the
+  node's disk" in Project settings): the node also deletes the project's folder and the worktrees it made for the
+  project's runs and sessions outside it, once it no longer serves the project. It refuses, and removes nothing, while
+  an agent of the project is at work, and for a folder it never deletes: the root, your home folder or one above it,
+  its state base, a link, a folder with no `.git`, or one that holds another registered project (`docs/web.md`,
+  "Remove a project and its files"). What it deleted cannot be restored.
+- **An add and a remove answer once the node is done.** `POST /v1/projects` and `DELETE /v1/projects/<project>`
+  write the registry and make the node look at once, then wait, about 15 seconds at most, until it serves the project
+  (`status: served`), cannot open it (`error`, with its reason) or no longer has it (`gone`); when the wait runs out
+  they answer `opening` or `removing` and the node finishes on its own. A change of the settings does not wait: the
+  node picks it up at its next look (5 seconds). `kodel project add` and `kodel project rm` at the terminal write the
+  registry and do not wait either: a running node sees the change within 5 seconds, and the project's pages answer
+  `404 unknown_project` until it has opened it.
 
 ## Host and executor
 

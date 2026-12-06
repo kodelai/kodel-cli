@@ -572,21 +572,54 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
   folder.
 - **`POST /v1/projects`** takes `{"path","id"?}` and answers `{"ok":true,"project":<the project as in
-  /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
+  /v1/projects>,"init":{"git","kodel"},"status"}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
   window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
   and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `registry_busy`,
-  `registry_unreadable` and `node_starting` 503. The node looks at the registry every 5 seconds, so the project is
-  `off` ("the node has not looked at it yet") and its pages answer `404 unknown_project` until the node has opened it.
-  `event: node` comes when the node lists the entry, which is before the project is open, and no second event says
-  when it is: a client asks the project's pages again until they answer.
-- **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
-  projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
-  An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
+  `registry_unreadable` and `node_starting` 503. Once the registry is written the node looks at it at once (not at
+  its next 5-second look) and the call waits for the project, about 15 seconds at most; `status` says how it stands:
+  `served` (it is open: its pages answer, so a call about it, its secret for one, can follow at once), `error` (the
+  node cannot open it: `project.state` is `error` or `missing` and `project.reason` says why; it can still be
+  removed), or `opening` (the wait ran out first: the project is registered and opens a moment later, and its pages
+  answer `404 unknown_project` until then; `event: node` comes when the node lists it).
+- **`DELETE /v1/projects/<project>`** answers `{"ok":true,"status"}` once the node has looked again: `gone` (it no
+  longer serves the project, and `/v1/projects` no longer lists it), or `removing` when the wait of about 15 seconds
+  ran out first. The id is looked up in the registry, not among the projects the node runs, so a project in `error`
+  or `missing`, or one the node has not seen yet, can be removed too. An id the registry does not hold is
+  `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
+- **Remove a project and its files: `DELETE /v1/projects/<project>?files=1`.** The call still has no body; any other
+  value of `files` is `400 bad_request`. Before it removes anything the node checks that it may delete the project's
+  folder, and refuses the whole call, removing and deleting nothing, when:
+  - the folder is the root of the file system, your home folder or a folder above it (`path_protected` 422);
+  - the folder is the node's state base or inside it, or holds it (`path_in_state_base` 422);
+  - the folder, or a folder above it, is a symbolic link (`path_is_symlink` 422), or it is not a folder
+    (`not_a_folder` 422);
+  - it has no `.git`: only a git checkout is deleted (`not_a_checkout` 422);
+  - it holds another registered project, or lies inside one (`holds_project` 409);
+  - an agent of the project is at work: a record in `kodel agent ls` that has not ended, or whose process still runs
+    (`agents_at_work` 409, naming them), or the node cannot tell (a record it cannot read, or the records cannot be
+    listed: `agents_unknown` 409);
+  - the folder is not there (`folder_missing` 409: remove the project without `files`), or cannot be read
+    (`path_unreadable` 422), or git cannot list its worktrees (`worktrees_unknown` 422).
+
+  The same checks hold for each worktree the node made for the project's runs and sessions outside its folder (a
+  linked worktree of its repository on a branch `kodel/<id>`, in a folder named `<id>`, as `worktree.dir` puts them):
+  those are deleted with it. The ones inside the folder (`.kodel/worktrees`, the default) go with the folder; a
+  worktree of yours, on another branch or in a folder of another name, stays. When the project is itself a linked
+  worktree of another checkout, only its folder is deleted. Then the node removes the project as without `files`,
+  waits until it no longer serves it, checks everything again (an agent may have started) and deletes the worktrees,
+  then the folder. The answer is `{"ok":true,"status":"gone","deleted":[...]}`, the folders deleted, the folder last.
+  If the node was not done with the project in time (`files_not_deleted` 409), or a check or the delete failed after
+  the remove (its code, `delete_failed` 500 for a folder it could not delete, perhaps in part), the project is removed
+  and the message says, first, that its files were not deleted. History kept in the project's `.kodel` goes with the
+  folder; history under the state base (`storage: home`) and the project's settings there stay. Two audit lines say
+  who removed the project and that its files were deleted (`... deleted the files of removed project <id> from the
+  node's disk: its folder and 2 worktrees`), with no path. `kodel project rm` has no such flag: delete the folder
+  yourself after it.
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"folder","tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
-  kept"; the defaults when there is no file), the folder the task files are in (the home folder written `~`), and the
+  kept"; the defaults when there is no file), the project's folder and the folder the task files are in (the home folder written `~`), and the
   kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
 - **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`

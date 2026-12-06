@@ -74,6 +74,16 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/secrets"),
     json("POST", "/v1/projects/{id}/secrets"),
     json("DELETE", "/v1/projects/{id}/secrets/{name}"),
+    // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
+    // proposals accepted or dropped by the person.
+    json("GET", "/v1/projects/{id}/pipelines"),
+    json("POST", "/v1/projects/{id}/pipelines"),
+    json("POST", "/v1/projects/{id}/pipelines/check"),
+    json("GET", "/v1/projects/{id}/pipelines/{name}"),
+    json("GET", "/v1/projects/{id}/pipelines/{name}/versions/{n}"),
+    json("GET", "/v1/projects/{id}/proposals/{name}"),
+    json("POST", "/v1/projects/{id}/proposals/{name}/accept"),
+    json("POST", "/v1/projects/{id}/proposals/{name}/discard"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),

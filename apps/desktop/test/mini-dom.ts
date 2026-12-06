@@ -100,6 +100,23 @@ export class MiniElement extends MiniNode {
   removeEventListener(type: string, listener: Listener): void {
     this.listeners.get(type)?.delete(listener);
   }
+  /**
+   * Calls the listeners of `type` on this element alone, as Preact's own proxy expects them to be called. An element
+   * here has no `onclick` property, so Preact listens under the prop's own case (`Click`): that name is called too.
+   */
+  fire(type: string): void {
+    const cased = `${type.charAt(0).toUpperCase()}${type.slice(1)}`;
+    for (const name of [type, cased]) {
+      const event = {
+        type: name,
+        target: this,
+        currentTarget: this,
+        preventDefault: () => undefined,
+        stopPropagation: () => undefined,
+      };
+      for (const l of [...(this.listeners.get(name) ?? [])]) l.call(this, event);
+    }
+  }
   getBoundingClientRect() {
     return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   }

@@ -71,3 +71,7 @@ pub const TRAY_FAILED: &str = "TRAY_FAILED";
 pub const PICK_INVALID: &str = "PICK_INVALID";
 /// The system's folder chooser could not be shown, or gave no usable path.
 pub const PICK_FAILED: &str = "PICK_FAILED";
+/// `open_external` was given an address it does not open (not `https:` or `http:`, no host, credentials in it).
+pub const OPEN_INVALID: &str = "OPEN_INVALID";
+/// The system could not open the address in a browser.
+pub const OPEN_FAILED: &str = "OPEN_FAILED";

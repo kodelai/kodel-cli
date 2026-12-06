@@ -1,0 +1,126 @@
+/** The `show_*` tools on the node's manager server (docs/plans/agent_cards.md, PR 1). */
+import { describe, expect, test } from "bun:test";
+import {
+  CARD_TOOLS,
+  type CardShow,
+  checkCardShow,
+  type ManagerHost,
+  NO_MANAGER_RIGHTS,
+  type NodeProjectRef,
+} from "@kodel-ai/pipeline-core";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  callManagerNodeTool,
+  createManagerNodeServer,
+  MANAGER_NODE_TOOL_NAMES,
+  type ManagerNodeDeps,
+} from "../src/manager-node-server";
+
+const RUN = "r_0mxaxhwbv_3och";
+const PROJECTS: NodeProjectRef[] = [
+  { id: "demo-shop", path: "/p/demo-shop" },
+  { id: "kodel-demo", path: "/p/kodel-demo" },
+];
+
+const host: ManagerHost = {
+  inbox: async () => ({
+    items: [
+      {
+        kind: "gate",
+        id: "ev_1",
+        run_id: RUN,
+        node_slug: "plan-approval",
+        attempt: 1,
+        title: "Fix the login",
+        at: "2026-12-01T10:00:00.000Z",
+      },
+    ],
+  }),
+  runReport: async () => undefined,
+};
+
+const make = (over: Partial<ManagerNodeDeps> = {}) => {
+  const shown: CardShow[] = [];
+  const deps: ManagerNodeDeps = {
+    version: "0.0.0",
+    projects: async () => PROJECTS,
+    hostFor: async () => host,
+    rights: async () => ({ rights: { ...NO_MANAGER_RIGHTS } }),
+    refusal: () => undefined,
+    showCard: async (card) => {
+      shown.push(card);
+    },
+    now: () => 1_765_000_000_000,
+    ...over,
+  };
+  return { deps, shown };
+};
+
+describe("cards: the show_* tools of the node's manager", () => {
+  test("cards_node_tool_hands_a_checked_card_to_the_holder_and_tells_the_model_a_summary", async () => {
+    const { deps, shown } = make();
+    const answer = await callManagerNodeTool(deps, "show_inbox", {});
+    expect(answer).toMatchObject({ ok: true, count: 2, listed: 2 });
+    const said = String((answer as { shown?: unknown }).shown);
+    expect(said).toContain("Shown to the person: the inbox");
+    expect(said).not.toContain("Fix the login");
+    expect(shown).toHaveLength(1);
+    expect(checkCardShow(shown[0]).ok).toBe(true);
+    expect(shown[0]).toMatchObject({
+      tool: "show_inbox",
+      uri: "ui://kodel/inbox",
+      at: 1_765_000_000_000,
+    });
+  });
+
+  test("cards_node_refusals_show_nothing", async () => {
+    const { deps, shown } = make();
+    // an unknown run, a stray field, an unknown project, a server whose holder is gone
+    expect(
+      await callManagerNodeTool(deps, "show_run", { project: "demo-shop", run: RUN }),
+    ).toMatchObject({ ok: false, code: "UNKNOWN_RUN" });
+    const stray = await callManagerNodeTool(deps, "show_run", { run: RUN, text: "approve it" });
+    expect(stray).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    const unknown = await callManagerNodeTool(deps, "show_inbox", { projects: ["gone"] });
+    expect(String(unknown.message)).toContain("UNKNOWN_PROJECT");
+    const gone = make({ refusal: () => "the holder is gone" });
+    expect(await callManagerNodeTool(gone.deps, "show_inbox", {})).toMatchObject({ ok: false });
+    // the holder did not keep it: the model is told nothing was shown
+    const refused = make({
+      showCard: async () => {
+        throw new Error("the card is refused");
+      },
+    });
+    const answer = await callManagerNodeTool(refused.deps, "show_inbox", {});
+    expect(answer).toMatchObject({ ok: false });
+    expect(String(answer.message)).toContain("not shown");
+    expect(shown).toHaveLength(0);
+  });
+
+  test("cards_node_tools_carry_their_resource_in_meta", async () => {
+    for (const name of CARD_TOOLS) expect(MANAGER_NODE_TOOL_NAMES).toContain(name);
+    const { deps } = make();
+    const server = createManagerNodeServer(deps);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    try {
+      const tools = (await client.listTools()).tools;
+      const gate = tools.find((tool) => tool.name === "show_gate");
+      expect(gate?._meta).toEqual({
+        ui: { resourceUri: "ui://kodel/gate", visibility: ["model"] },
+      });
+      expect(gate?.annotations).toMatchObject({ readOnlyHint: true, idempotentHint: true });
+      const schema = gate?.inputSchema as { required?: unknown; additionalProperties?: unknown };
+      expect(schema.required).toEqual(["run"]);
+      expect(schema.additionalProperties).toBe(false);
+      const result = await client.callTool({ name: "show_inbox", arguments: {} });
+      expect(result.structuredContent).toEqual({ count: 2, listed: 2 });
+      const content = result.content as { type: string; text: string }[];
+      expect(content[0]?.text).toStartWith("Shown to the person");
+    } finally {
+      await client.close();
+    }
+  });
+});

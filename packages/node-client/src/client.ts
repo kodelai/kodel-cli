@@ -45,7 +45,9 @@ import type {
   PluginSummaryView,
   PluginsView,
   PluginView,
+  ProjectAdded,
   ProjectCheck,
+  ProjectRemoved,
   ProjectSecretInput,
   ProjectSecretView,
   ProjectSettingsPatch,
@@ -112,6 +114,10 @@ export interface NodeClientOptions {
 export const WAIT_HEADER = "x-kodel-wait-ms";
 /** A clone is given two minutes, a little more than the node lets git take. */
 const CLONE_WAIT_MS = 120_000;
+/** An add or a remove waits about 15 seconds for the node to open the project or let it go. */
+const SETTLE_WAIT_MS = 30_000;
+/** A remove that deletes the files waits as long, and then for the deleting of a large checkout. */
+const REMOVE_FILES_WAIT_MS = 120_000;
 /** The node reads up to ten pages of repositories from GitHub. */
 const GITHUB_WAIT_MS = 60_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
@@ -290,15 +296,34 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ repos: GitHubRepo[] }>("GET", "/v1/node/github/repos", undefined, GITHUB_WAIT_MS).then(
         (r) => r.repos,
       ),
-    /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
+    /**
+     * The node answers once it has opened the project (`status: "served"`: its pages answer), could not open it
+     * (`error`), or after about 15 seconds while it still opens it (`opening`).
+     */
     addProject: (path: string, id?: string) =>
-      call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(
+      call<ProjectAdded>(
         "POST",
         "/v1/projects",
         { path, ...(id === undefined ? {} : { id }) },
-      ).then((r) => ({ project: r.project, init: r.init })),
-    removeProject: (id: string) =>
-      call<{ ok: true }>("DELETE", `/v1/projects/${encodeURIComponent(id)}`),
+        SETTLE_WAIT_MS,
+      ).then((r) => ({ project: r.project, init: r.init, status: r.status })),
+    /**
+     * The node answers once it no longer serves the project (`gone`), or after about 15 seconds (`removing`). With
+     * `files`, it also deletes the project's folder and the worktrees of its runs from its disk, once it let the
+     * project go, and says what it deleted; it refuses, and removes nothing, when a guard does not pass.
+     */
+    removeProject: (id: string, options: { files?: boolean } = {}) =>
+      call<ProjectRemoved>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}${options.files === true ? "?files=1" : ""}`,
+        undefined,
+        options.files === true ? REMOVE_FILES_WAIT_MS : SETTLE_WAIT_MS,
+      ).then(
+        (r): ProjectRemoved => ({
+          status: r.status,
+          ...(r.deleted === undefined ? {} : { deleted: r.deleted }),
+        }),
+      ),
     /**
      * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
      * this machine or from afar. Only new starts stop; the node reads it at its next look.
@@ -454,9 +479,10 @@ export function createNodeClient(options: NodeClientOptions) {
         expiresAt: r.expires_at,
       })),
     sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${projectApi()}/runs`),
-    detail: (id: string, pick?: DecisionRef) => {
+    /** `project`: the run's, when it is not the open one (a card in a manager's conversation). */
+    detail: (id: string, pick?: DecisionRef, project?: string) => {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
-      return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
+      return call<{ detail: GateDetail }>("GET", `${run(id, project)}${q}`).then((r) => r.detail);
     },
     /**
      * A file's diff from the run's start, or from where the run reached the gate `since` (what changed after the
@@ -472,8 +498,8 @@ export function createNodeClient(options: NodeClientOptions) {
       if (options.full) q.set("full", "1");
       return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
     },
-    addComment: (id: string, node: string, attempt: number, c: Comment) =>
-      call<{ ok: true }>("POST", `${run(id)}/comments`, { node, attempt, ...c }),
+    addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
+      call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number) =>
       call<{ ok: true }>("DELETE", `${run(id)}/comments`, { node, attempt, index }),
     check: (
@@ -483,8 +509,9 @@ export function createNodeClient(options: NodeClientOptions) {
       reason?: string,
       /** What an approval does with the comments recorded at the gate; needed when it has some. */
       comments?: CommentsChoice,
+      project?: string,
     ) =>
-      call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/decisions/check`, {
+      call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
         decision,
         ...(reason === undefined ? {} : { reason }),
@@ -649,8 +676,8 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
-    decide: (id: string, flow: number) =>
-      call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decisions`, { flow }).then(
+    decide: (id: string, flow: number, project?: string) =>
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, { flow }).then(
         (r) => r.outcome,
       ),
   };

@@ -381,3 +381,29 @@ fn pick_folder_refuses_a_title_it_does_not_show() {
         invoke_with(&app, "main", "pick_folder", json!({ "title": "a\nb" })).expect_err("refused");
     assert_eq!(err["code"], "PICK_INVALID", "{err}");
 }
+
+#[test]
+fn a_window_without_a_capability_cannot_open_an_address() {
+    let app = quiet_app();
+    let err = invoke_with(
+        &app,
+        "other",
+        "open_external",
+        json!({ "url": "https://github.com/login/device" }),
+    )
+    .expect_err("refused");
+    assert!(
+        err.as_str().unwrap_or_default().contains("not allowed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn open_external_refuses_what_is_not_a_web_address() {
+    let app = quiet_app();
+    for url in ["file:///etc/passwd", "vscode://file/x", "https://"] {
+        let err =
+            invoke_with(&app, "main", "open_external", json!({ "url": url })).expect_err("refused");
+        assert_eq!(err["code"], "OPEN_INVALID", "{url}: {err}");
+    }
+}

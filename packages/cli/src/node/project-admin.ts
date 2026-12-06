@@ -14,6 +14,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
@@ -52,7 +53,13 @@ import {
   sshAsHttps,
   tokenSecretName,
 } from "@kodel-ai/node-client";
-import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
+import {
+  isTerminalState,
+  KodelError,
+  parsePipeline,
+  redactText,
+  type SessionListEntry,
+} from "@kodel-ai/pipeline-core";
 import {
   AGENT_LIMIT_MAX,
   defaultProjectId,
@@ -68,7 +75,7 @@ import {
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
-import type { AdminFailure, NodeAdmin } from "../web/admin";
+import type { AdminFailure, FilesPlan, NodeAdmin } from "../web/admin";
 import type { GitHubAccount } from "./github";
 
 /** What git answered: its exit, or that it could not be started or did not answer in time. */
@@ -112,6 +119,30 @@ export interface AdminFs {
   chmod(path: string, mode: number): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
+  /** Deletes a folder and everything in it. */
+  removeTree(path: string): Promise<void>;
+}
+
+/** The agents of a project that are at work (their records' names), and the records that cannot be read. */
+export interface AgentsAtWork {
+  names: string[];
+  unreadable: number;
+}
+
+/**
+ * The agents at work among the session records of a project (`kodel agent ls`): a record that has not ended, or whose
+ * process still runs. A record that cannot be read is counted apart: it may be either.
+ */
+export function agentsAtWorkOf(entries: readonly SessionListEntry[]): AgentsAtWork {
+  const names: string[] = [];
+  let unreadable = 0;
+  for (const entry of entries) {
+    if (entry.problem !== undefined) unreadable += 1;
+    else if (!isTerminalState(entry.status.state) || entry.status.childAlive === true) {
+      names.push(entry.name ?? entry.id);
+    }
+  }
+  return { names, unreadable };
 }
 
 export interface AdminOptions {
@@ -133,9 +164,16 @@ export interface AdminOptions {
   now?: () => number;
   /** The node's sign-in to GitHub: a clone with `github`, the settings' GitHub section. */
   github?: GitHubAccount;
+  /**
+   * The agents of the project at `root` at work now (`kodel agent ls`): its files are deleted only when there is
+   * none. Absent: the node cannot tell, and deletes nothing.
+   */
+  agentsAtWork?: (root: string) => Promise<AgentsAtWork>;
 }
 
 const MAX_PATH = 4096;
+/** The branch of a worktree kodel made for a run or a session: `kodel/<run or session id>`. */
+const KODEL_BRANCH = "refs/heads/kodel/";
 const GIT_TIMEOUT_MS = 10_000;
 const CLONE_TIMEOUT_MS = 110_000;
 const MAX_URL = 2048;
@@ -228,6 +266,7 @@ const realFs: AdminFs = {
   chmod: (path, mode) => chmod(path, mode),
   rename: (from, to) => rename(from, to),
   unlink: (path) => unlink(path),
+  removeTree: (path) => rm(path, { recursive: true }),
 };
 
 const errorCode = (error: unknown): string | undefined =>
@@ -1093,6 +1132,38 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       return { ok: true };
     },
 
+    async planDelete(id) {
+      const read = await registry();
+      if (!read.ok) return read;
+      const entry = read.registry.projects.find((project) => project.id === id);
+      if (entry === undefined) return unknownProject();
+      const others = read.registry.projects.filter((project) => project.id !== id);
+      return planFor(id, entry.path, others);
+    },
+
+    async deleteFiles(plan) {
+      // The project left the registry by now: every project still in it, one added again under this id too, is another.
+      const read = await registry();
+      if (!read.ok) return read;
+      const again = await planFor(plan.id, plan.root, read.registry.projects);
+      if (!again.ok) return again;
+      const deleted: string[] = [];
+      for (const path of [...again.plan.worktrees, again.plan.root]) {
+        try {
+          await fs.removeTree(path);
+        } catch {
+          const done = deleted.length === 0 ? "nothing was" : `${deleted.join(", ")} were`;
+          return fail(
+            500,
+            "delete_failed",
+            `${path} could not be deleted, or only in part (the node may not write there); ${done} deleted before it`,
+          );
+        }
+        deleted.push(path);
+      }
+      return { ok: true, deleted };
+    },
+
     async has(id) {
       const read = await registry();
       if (!read.ok) return read;
@@ -1172,6 +1243,179 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     },
   };
 
+  type Planned = { ok: true; plan: FilesPlan } | AdminFailure;
+
+  /** The guards of a delete (`docs/web.md`, "Remove a project and its files"), on the folder and on each worktree. */
+  async function planFor(id: string, root: string, others: RegistryEntry[]): Promise<Planned> {
+    const folder = await deleteProblem(root, others, "folder");
+    if (folder !== undefined) return folder;
+    const real = await realOrSelf(root);
+    const listed = await outsideWorktrees(real);
+    if (!listed.ok) return listed;
+    for (const worktree of listed.worktrees) {
+      const problem = await deleteProblem(worktree, others, "worktree");
+      if (problem !== undefined) return problem;
+    }
+    const agents = await agentsOf(real);
+    if (agents !== undefined) return agents;
+    return { ok: true, plan: { id, root: real, worktrees: listed.worktrees } };
+  }
+
+  /** Why the folder at `path` may not be deleted, if it may not. `others`: the registered projects it must not touch. */
+  async function deleteProblem(
+    path: string,
+    others: RegistryEntry[],
+    what: "folder" | "worktree",
+  ): Promise<AdminFailure | undefined> {
+    const named = what === "folder" ? `the project's folder ${path}` : `the worktree ${path}`;
+    let info: FileInfo | undefined;
+    try {
+      info = await exists(path);
+    } catch (error) {
+      return fail(422, "path_unreadable", unreadable(error) ?? `${named} cannot be read`);
+    }
+    if (info === undefined) {
+      return fail(
+        409,
+        "folder_missing",
+        `${named} is not there; remove the project without deleting files`,
+      );
+    }
+    if (info.isSymbolicLink()) {
+      return fail(
+        422,
+        "path_is_symlink",
+        `${named} is a symbolic link; only a real folder is deleted`,
+      );
+    }
+    if (!info.isDirectory()) return fail(422, "not_a_folder", `${named} is not a folder`);
+    const real = await realOrSelf(path);
+    if (real !== paths.resolve(path)) {
+      return fail(
+        422,
+        "path_is_symlink",
+        `a folder above ${named} is a symbolic link; only a folder at its real path is deleted`,
+      );
+    }
+    const homeReal = await realOrSelf(home());
+    if (paths.dirname(real) === real || isInside(real, homeReal)) {
+      return fail(
+        422,
+        "path_protected",
+        `${named} is the root of the file system, the home folder or a folder above it; it is never deleted`,
+      );
+    }
+    for (const base of await stateBases()) {
+      if (isInside(base, real) || isInside(real, base)) {
+        return fail(
+          422,
+          "path_in_state_base",
+          `${named} is where the node keeps its own state, or holds it; it is never deleted`,
+        );
+      }
+    }
+    try {
+      if ((await exists(join(real, ".git"))) === undefined) {
+        return fail(422, "not_a_checkout", `${named} has no .git; only a git checkout is deleted`);
+      }
+    } catch (error) {
+      return fail(422, "path_unreadable", unreadable(error) ?? `${named} cannot be read`);
+    }
+    for (const other of others) {
+      const theirs = await realOrSelf(other.path);
+      if (isInside(real, theirs)) {
+        return fail(
+          409,
+          "holds_project",
+          `${named} holds the registered project ${other.id}; remove that one first`,
+        );
+      }
+      if (isInside(theirs, real)) {
+        return fail(
+          409,
+          "holds_project",
+          `${named} is inside the registered project ${other.id}; it is not deleted`,
+        );
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The worktrees kodel made for the runs and sessions of the repository at `root` that lie outside it: linked ones on
+   * a branch `kodel/<name>` in a folder `<name>`. None when `root` is itself a linked worktree (its `.git` is a file):
+   * the repository, and the worktrees made from it, are another checkout's.
+   */
+  async function outsideWorktrees(
+    root: string,
+  ): Promise<{ ok: true; worktrees: string[] } | AdminFailure> {
+    const unknown = fail(
+      422,
+      "worktrees_unknown",
+      "git could not list the worktrees of the project, so the node cannot tell what to delete with it",
+    );
+    let own: FileInfo | undefined;
+    try {
+      own = await exists(join(root, ".git"));
+    } catch {
+      return unknown;
+    }
+    if (own === undefined || !own.isDirectory()) return { ok: true, worktrees: [] };
+    const answer = await runGit(["worktree", "list", "--porcelain"], root, gitTimeoutMs);
+    if (answer.kind !== "exit" || answer.code !== 0) return unknown;
+    const worktrees: string[] = [];
+    // The first block is the main checkout, the folder itself.
+    for (const block of answer.stdout.split(/\n\s*\n/).slice(1)) {
+      const lines = block.split("\n");
+      const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+      const branch = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length);
+      if (path === undefined || branch === undefined || !paths.isAbsolute(path)) continue;
+      if (!branch.startsWith(KODEL_BRANCH)) continue;
+      const name = branch.slice(KODEL_BRANCH.length);
+      if (name === "" || paths.basename(path) !== name) continue;
+      if (isInside(root, await realOrSelf(path))) continue;
+      try {
+        // A worktree whose folder is already gone has nothing to delete.
+        if ((await exists(path)) === undefined) continue;
+      } catch {
+        return unknown;
+      }
+      if (!worktrees.includes(path)) worktrees.push(path);
+    }
+    return { ok: true, worktrees };
+  }
+
+  /** A refusal while an agent of the project is at work, or while the node cannot tell. */
+  async function agentsOf(root: string): Promise<AdminFailure | undefined> {
+    const cannot = fail(
+      409,
+      "agents_unknown",
+      "the node cannot tell whether agents of the project are at work, so it deletes nothing",
+    );
+    if (options.agentsAtWork === undefined) return cannot;
+    let found: AgentsAtWork;
+    try {
+      found = await options.agentsAtWork(root);
+    } catch {
+      return cannot;
+    }
+    if (found.names.length > 0) {
+      return fail(
+        409,
+        "agents_at_work",
+        `agents of the project are at work (${found.names.join(", ")}); stop them or let them finish, then try again`,
+      );
+    }
+    if (found.unreadable > 0) {
+      return fail(
+        409,
+        "agents_unknown",
+        "a record of the project's agents cannot be read (kodel agent ls), so the node cannot tell that none is at work",
+      );
+    }
+    return undefined;
+  }
+
   type HomeFound = { ok: true; home: Awaited<ReturnType<typeof projectHome>> } | AdminFailure;
 
   /** The folder of a registered project's settings, under the node's own state base. */
@@ -1212,6 +1456,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
       },
+      folder: tilde(home.root),
       tasks_folder: tilde(folder),
       pipelines: {
         folder: tilde(place.dir),
