@@ -42,7 +42,7 @@ import { WaitNotes } from "./node/notes.ts";
 import { openTarget } from "./node/open.ts";
 import { NodeForget, NodePicker, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
-import { type NodeWatch, teeHandlers, watchedClient } from "./node/watch.ts";
+import { type NodeWatch, teeHandlers, watchedClient, watchedFetch } from "./node/watch.ts";
 import { DESKTOP_PLATFORM, tell } from "./platform.ts";
 
 /** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
@@ -522,7 +522,8 @@ export function Shell() {
     [picker, remote, current, forget, paired],
   );
 
-  // One client for the open node, its calls over the IPC: the screens pick the project themselves.
+  // One client for the open node, its calls over the IPC: the screens pick the project themselves. A call or the stream
+  // that finds the node gone makes the shell check it again (`node/watch.ts`).
   const client = useMemo(
     () =>
       fetchNode === undefined
@@ -531,7 +532,7 @@ export function Shell() {
             createNodeClient({
               baseUrl: NODE_ORIGIN,
               auth: { kind: "transport" },
-              fetch: fetchNode,
+              fetch: watchedFetch(fetchNode, watch),
             }),
             watch,
           ),
