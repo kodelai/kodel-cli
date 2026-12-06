@@ -316,3 +316,17 @@ export async function setAutostartPause(
   });
   return pause;
 }
+
+/**
+ * Set where a clone from the window goes by default (`projects_folder`), or go back to `~/Projects` with
+ * `undefined`. Returns the registry as written.
+ */
+export async function setProjectsFolder(
+  base: string,
+  folder: string | undefined,
+): Promise<Registry> {
+  return updateRegistry(base, (registry) => {
+    const { projects_folder: _was, ...rest } = registry;
+    return folder === undefined ? rest : { ...rest, projects_folder: folder };
+  });
+}

@@ -717,6 +717,61 @@ export interface ProjectCheck {
   problem?: string;
 }
 
+/** What a clone did (`POST /v1/projects/clone`). */
+export interface CloneResult {
+  /** The folder of the new checkout: add it with `POST /v1/projects`. */
+  path: string;
+  /** The address git cloned: an ssh address given with a token is cloned over https. Never holds a token. */
+  url: string;
+  /** The variable the checkout's git signs in with: keep the token as the project's secret of that name. */
+  secret?: string;
+}
+
+/** The node's own settings (`GET` and `POST /v1/node/settings`, `docs/daemon.md`). */
+export interface NodeSettingsView {
+  /** Where a clone goes by default, as set (`~` is the home folder of the node's machine). */
+  projects_folder: string;
+  /** The same folder with `~` expanded on the node's machine. */
+  projects_folder_path: string;
+  /** Whether it is the default (`~/Projects`): nothing set in the registry. */
+  projects_folder_default: boolean;
+  github: GitHubView;
+}
+
+/** The node's sign-in to GitHub: never the token itself. */
+export interface GitHubView {
+  /** Whether the node knows the client id of a GitHub OAuth app; without one it cannot connect. */
+  available: boolean;
+  connected: boolean;
+  /** The account the node is signed in as. */
+  login?: string;
+  connected_at?: number;
+  /** A sign-in under way, or how the last one ended. */
+  flow?: GitHubFlowView;
+}
+
+/** A GitHub device sign-in: the code the person types at `verification_uri`. */
+export interface GitHubFlowView {
+  state: "waiting" | "expired" | "denied" | "failed";
+  user_code: string;
+  verification_uri: string;
+  expires_at: number;
+  /** Why it failed, in kodel's words. */
+  message?: string;
+}
+
+/** A repository the node's GitHub account can read (`GET /v1/node/github/repos`). */
+export interface GitHubRepo {
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  description?: string;
+  /** Its https address: what a clone takes. */
+  clone_url: string;
+  updated_at?: string;
+}
+
 /** Where the files of the task tracker are kept: under the node's state base, or in the project's `.kodel`. */
 export type TaskStore = "home" | "project";
 
@@ -851,6 +906,8 @@ export interface ProjectSecretView {
 export interface ProjectSecretInput {
   name: string;
   value?: string;
+  /** In place of `value`: a copy of the node's GitHub token, which the client never sees. */
+  from?: "github";
   /** `null` takes the expiry away. */
   expires_at?: number | null;
   agents?: boolean;

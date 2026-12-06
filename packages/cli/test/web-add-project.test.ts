@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { cloneName, preparationOf } from "../../ui/src/add-project-model";
+import { repositoryName as cloneName } from "@kodel-ai/node-client";
+import { preparationOf } from "../../ui/src/add-project-model";
 import { sendsOn } from "../../ui/src/prompt-keys";
 
 describe("the prompt's keys", () => {
