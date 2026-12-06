@@ -3293,6 +3293,30 @@ body:has(.ws) {
   margin: 0;
   font-size: 12.5px;
 }
+/* Remove from the node: a quiet row, then the question in place. */
+.ws-set-remove-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.ws-set-remove-row p,
+.ws-set-confirm p {
+  margin: 0;
+}
+.ws-set-confirm {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ws-set-confirm .ws-set-acts {
+  justify-content: flex-end;
+}
 .ws-set-acts {
   display: flex;
   align-items: center;

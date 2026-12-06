@@ -331,7 +331,79 @@ export function ProjectSettingsScreen(props: { project: string }) {
           <PluginsSection project={project} />
         </div>
       ) : null}
+      <div class="ws-set">
+        <RemoveSection project={project} />
+      </div>
     </div>
+  );
+}
+
+/**
+ * Takes the project off the node (`DELETE /v1/projects/{id}`, as `kodel project rm`): asked once more in place, since
+ * the API asks nothing. The folder, its git and its history stay on the node's disk; agents at work go on.
+ */
+function RemoveSection(props: { project: string }) {
+  const api = useClient();
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const remove = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api.removeProject(props.project);
+      location.hash = "#/";
+    } catch (e) {
+      setError(messageOf(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="ws-set-sec ws-set-remove" id="ws-set-remove">
+      <h2 class="ws-set-h">Remove from the node</h2>
+      {asking ? (
+        <div class="ws-set-confirm">
+          <p>
+            Remove <b>{props.project}</b> from this node? The node stops working on it. Its folder,
+            git and history stay on the node's disk, and agents at work go on; you can add the
+            folder again later.
+          </p>
+          <div class="ws-set-acts">
+            <button
+              type="button"
+              class="ws-btn"
+              id="ws-set-remove-cancel"
+              disabled={busy}
+              onClick={() => setAsking(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="ws-btn danger"
+              id="ws-set-remove-confirm"
+              disabled={busy}
+              onClick={() => void remove()}
+            >
+              {busy ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div class="ws-set-remove-row">
+          <p class="ws-faint">The node stops serving the project. Nothing is deleted.</p>
+          <button
+            type="button"
+            class="ws-btn danger"
+            id="ws-set-remove"
+            onClick={() => setAsking(true)}
+          >
+            Remove…
+          </button>
+        </div>
+      )}
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    </section>
   );
 }
 
