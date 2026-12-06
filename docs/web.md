@@ -277,6 +277,8 @@ no ceiling on how many a person has alive.
 | `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
 | `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
 | `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
+| `GET /v1/projects/<project>/workers/<wid>/task/draft` | `{"ok":true,"draft":{title, body}}`: a task drafted from what the person asked in the session (TS5) |
+| `POST /v1/projects/<project>/workers/<wid>/task` `{key}` or `{create:{title, body?, priority?}}` | `{"ok":true,"result":{status: linked\|already, key, warning?}\|{status: refused, code, reason}, created?}`: the session tied to a task afterwards, made first from the draft with `create` (`docs/tasks.md`) |
 
 `WorkerView` is the agent's view (`id` is the record, `name` is `kx-<wid>`) with `wid`, `task`, `title` (the first line of
 the first message, redacted, 80 characters), `branch` (read at the start and kept in the record), `shared`, `started_at`
@@ -377,11 +379,11 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
-| `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
-| `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
+| `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
 A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is

@@ -1034,6 +1034,14 @@ export type RunEvent =
       restarting?: true;
     }
   /**
+   * Ties a run that was started without a task to one afterwards (TS5): by a person (`kodel run link`, the node's
+   * API) or by the agent that works the run, on the person's word (`task_link_run`). The key is the one the tracker
+   * resolved. The run's `taskKey` becomes it from here on, so the history, the reports and the end of the run go by
+   * it; the earlier records are not rewritten. A run tied to another task is refused; the same key is a repeat.
+   * Allowed in every status: a finished run is linked as well.
+   */
+  | { type: "task_linked"; task: string; by: "person" | "agent"; source?: DecidedVia }
+  /**
    * A background worker of the run is gone (TASK-G8KM, T-44): written by the daemon that started it, a
    * fact about the run's agent and nothing else, so only journaled. The engine checks the shape only;
    * whether `worker` belongs to the run is the host's convention.
@@ -2191,6 +2199,7 @@ class Machine {
       });
       return;
     }
+    if (event.type === "task_linked") return this.taskLinked(event);
     if (event.type === "feedback") {
       if (event.node !== undefined) this.node(event.node);
       // A note is about the pipeline as it was when it was written, and the pipeline may change
@@ -2928,6 +2937,25 @@ class Machine {
    * whatever does not hold is a quiet no-op, and so is a format that has no place for it: a refusal
    * would offer an upgrade nobody asked for. Nothing in the state changes.
    */
+  private taskLinked(event: Extract<RunEvent, { type: "task_linked" }>) {
+    const key = event.task.trim();
+    if (key === "" || key.length > 100)
+      throw fail("INVALID_ARGUMENTS", "task_linked needs a task key");
+    if (this.s.taskKey === key) throw new Repeat();
+    if (this.s.taskKey !== undefined) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `run ${this.s.runId} is already tied to task ${this.s.taskKey}; a run belongs to one task`,
+      );
+    }
+    this.s.taskKey = key;
+    this.log("task_linked", {
+      task: key,
+      by: event.by,
+      ...(event.by === "person" ? sourceMark(event.source, this.caps) : {}),
+    });
+  }
+
   private workerNote(event: Extract<RunEvent, { type: "worker_note" }>) {
     if (this.ended || !this.caps.workerNotes) throw new Repeat();
     const name = (value: unknown) => typeof value === "string" && WORKER_NAME.test(value);

@@ -22,7 +22,7 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 `pipeline_report_result`, `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
-attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`. It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
+attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_link_run` where runs can be tied to tasks (it links only a run this server works, on the person's word; `docs/tasks.md`). It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
 for the person, whatever `decisions.agent` says. When a run tied to a task ends and the engine does not close the
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).

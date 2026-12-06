@@ -31,8 +31,10 @@ import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
  * 10: the manager's tools of the sessions started by hand: `manager_sessions` and `manager_session_log` read,
  * `manager_session_start` and `manager_session_send` (under `start_task`) and `manager_session_stop` (under
  * `stop_agent`) act.
+ * 11: `task_link_run` (TS5, TASK-FGVA): the agent ties its own run, started without a task, to a task afterwards,
+ * on the person's word; served where runs can be tied to tasks.
  */
-export const CONTRACT_VERSION = 10;
+export const CONTRACT_VERSION = 11;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -890,6 +892,33 @@ export const ATTACHMENT_TOOLS: ToolDescriptor[] = [
 ];
 
 /**
+ * Ties the agent's own run, made without a task, to a task afterwards (TS5): served only where runs can be tied to
+ * tasks (as `task_key` of pipeline_start), and only to a server that works runs.
+ */
+export const TASK_LINK_TOOLS: ToolDescriptor[] = [
+  {
+    name: "task_link_run",
+    title: "Link your run to a task",
+    description:
+      "Tie a run you work here, started without a task, to a task afterwards: from then on its history and reports " +
+      "go by the task, the task lists the run, and a run that still goes moves the task as if it had been started " +
+      "for it. Call it only when the person asks you to link the run (or agrees when you offer it), never on your " +
+      "own. A run already tied to another task is refused; a run you do not work here is linked by the person.",
+    shape: {
+      run_id: runId,
+      task_key: z
+        .string()
+        .min(1)
+        .max(300)
+        .describe("The key of the task, as the person says it (for example KDL-7K3Q)."),
+    },
+    readOnly: false,
+    idempotent: true,
+    run: (service, input) => service.linkTask(input as Parameters<PipelineService["linkTask"]>[0]),
+  },
+];
+
+/**
  * The pipeline tools as one server shows them. The variants are derived here, never copied:
  * `pipeline_start` takes the key of a task only on a server whose runs can be tied to tasks (tasks on,
  * an adapter that attaches runs, the mode not `disabled`); on the manager `pipeline_propose_change` is
@@ -908,7 +937,11 @@ export function toolsFor(
   const proposes = served === undefined || served.has("pipeline_propose_change");
   const manager = options.role === "manager";
   const starts = served === undefined || served.has("pipeline_start");
-  const all = options.attachments === true ? [...TOOLS, ...ATTACHMENT_TOOLS] : TOOLS;
+  const all = [
+    ...TOOLS,
+    ...(options.attachments === true ? ATTACHMENT_TOOLS : []),
+    ...(options.taskLink === true && !manager ? TASK_LINK_TOOLS : []),
+  ];
   if (options.taskLink !== true && !manager && proposes && starts) return all;
   return all
     .map((tool) => variant(tool))

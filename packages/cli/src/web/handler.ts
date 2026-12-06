@@ -26,7 +26,9 @@ import { createHash } from "node:crypto";
 import type {
   NodeReadiness,
   ProjectSettingsPatch,
+  RunLinkView,
   RunStopView,
+  TaskDraftView,
   WebDiff,
   WebDiffRow,
 } from "@kodel-ai/node-client";
@@ -176,6 +178,13 @@ export interface WebApi {
   };
   /** Stop a run after its current step (`kodel run stop`); absent where nothing can be written. */
   stopRun?(runId: string, source?: DecidedVia): Promise<RunStopView>;
+  /**
+   * Ties a run started without a task to one afterwards (TS5, `kodel run link`); absent where nothing can be written
+   * or tasks cannot be read.
+   */
+  linkTask?(runId: string, key: string, source?: DecidedVia): Promise<RunLinkView>;
+  /** A task drafted from a run's history (its goal, the files it changed, how it ended); absent with `linkTask`. */
+  runTaskDraft?(runId: string): Promise<TaskDraftView | undefined>;
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
   stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
   /**
@@ -356,6 +365,11 @@ const startBody = z.object({
   flow: z.number().int().min(1).optional(),
 });
 const stopBody = z.object({ flow: z.number().int().min(1).optional() });
+/** A link of a run or a session to a task (TS5): an existing key, or a task made from the draft the person edited. */
+const linkBody = z.union([
+  z.object({ key: z.string().trim().min(1).max(300) }).strict(),
+  z.object({ create: newTaskBody.omit({ parent: true }) }).strict(),
+]);
 const managerRefs = z
   .array(z.object({ project: z.string().min(1).max(100), task: z.string().min(1).max(100) }))
   .max(20)
@@ -815,6 +829,56 @@ function projectRoutes(
   /** The door a person's action came through, for the history that keeps it. */
   const doorOf = (device: Device): WebVia => (isLocal(device) ? "local" : "web");
 
+  /**
+   * A link to a task (TS5): to the key the person gave, or to a task made first from the draft they edited (in the
+   * project's `default_create` source). A task made and then refused for the link stays, and the answer names it.
+   */
+  const linked = async (
+    request: WebRequest,
+    device: Device,
+    what: string,
+    link: (key: string) => Promise<RunLinkView>,
+  ) => {
+    const body = parse(linkBody, request.body);
+    if (!body) return fail(400, "bad_request", "The link is not understood.");
+    let key: string;
+    let made = false;
+    if ("key" in body) {
+      key = cleanLine(body.key);
+      if (key === "") return fail(400, "bad_request", "Which task?");
+    } else {
+      if (!api.tasks || !api.task) return noTasks();
+      if (!api.createTask) return fail(403, "read_only", "Tasks cannot be created here.");
+      const title = cleanLine(body.create.title);
+      const text = body.create.body === undefined ? "" : cleanText(body.create.body).trim();
+      if (title === "") return fail(400, "bad_request", "A task needs a title.");
+      key = (
+        await api.createTask({
+          title,
+          ...(text === "" ? {} : { body: text }),
+          ...(body.create.priority === undefined ? {} : { priority: body.create.priority }),
+        })
+      ).key;
+      made = true;
+      audit(`${whoOf(device)} created task ${key}`);
+    }
+    const result = await link(key);
+    audit(
+      result.status === "refused"
+        ? `${whoOf(device)} tried to link ${what} to task ${key}: refused (${result.code})`
+        : `${whoOf(device)} linked ${what} to task ${result.key}`,
+    );
+    const shown: RunLinkView =
+      result.status === "refused"
+        ? { ...result, reason: redact(result.reason) }
+        : {
+            ...result,
+            key: redact(result.key),
+            ...(result.warning === undefined ? {} : { warning: redact(result.warning) }),
+          };
+    return json(200, { ok: true, result: shown, ...(made ? { created: redact(key) } : {}) });
+  };
+
   const startTask = async (request: WebRequest, device: Device, key: string) => {
     const start = api.startTask;
     if (!start) return fail(403, "read_only", "Tasks cannot be started here.");
@@ -900,6 +964,7 @@ function projectRoutes(
           canStopAgent: api.stopAgent !== undefined,
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
+          canLinkTask: api.linkTask !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
         });
@@ -1149,6 +1214,42 @@ function projectRoutes(
             result.status === "refused"
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
+        });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/task/draft": {
+        if (!api.runTaskDraft)
+          return fail(403, "read_only", "Runs cannot be linked to tasks here.");
+        const draft = await api.runTaskDraft(runId);
+        return draft
+          ? json(200, { ok: true, draft: { title: redact(draft.title), body: redact(draft.body) } })
+          : fail(404, "not_found", "There is no such run.");
+      }
+      case "POST /v1/projects/{id}/runs/{run}/task": {
+        const linkTask = api.linkTask;
+        if (!linkTask) return fail(403, "read_only", "Runs cannot be linked to tasks here.");
+        return await linked(request, device, `run ${runId}`, (key) =>
+          linkTask(runId, key, isLocal(device) ? "local" : undefined),
+        );
+      }
+      case "GET /v1/projects/{id}/workers/{wid}/task/draft": {
+        if (!api.workers) return fail(403, "read_only", "Sessions cannot be linked to tasks here.");
+        const draft = await api.workers.taskDraft(wid);
+        return draft
+          ? json(200, { ok: true, draft: { title: redact(draft.title), body: redact(draft.body) } })
+          : fail(404, "not_found", "There is no such session.");
+      }
+      case "POST /v1/projects/{id}/workers/{wid}/task": {
+        const workers = api.workers;
+        if (!workers) return fail(403, "read_only", "Sessions cannot be linked to tasks here.");
+        return await linked(request, device, `the session ${wid}`, async (key) => {
+          const done = await workers.linkTask(wid, key);
+          return done.ok
+            ? {
+                status: done.already ? "already" : "linked",
+                key: done.key,
+                ...(done.warning === undefined ? {} : { warning: done.warning }),
+              }
+            : { status: "refused", code: done.code, reason: done.reason };
         });
       }
       case "GET /v1/projects/{id}/runs/{run}/feed": {

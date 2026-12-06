@@ -42,12 +42,15 @@ import type {
   ProjectView,
   PublishedTask,
   RestartResultView,
+  RunLinkView,
   RunStopView,
   Session,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
   StopResultView,
+  TaskDraftView,
+  TaskLinkInput,
   TasksLoad,
   WebDiff,
   WorkerEngine,
@@ -434,6 +437,20 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id)}/stop`,
         flow === undefined ? {} : { flow },
       ),
+    /** A task drafted from the run's history, for the person to edit before "Create task from this". */
+    runTaskDraft: (id: string) =>
+      call<{ draft: TaskDraftView }>("GET", `${run(id)}/task/draft`).then((r) => r.draft),
+    /** Ties a run made without a task to one: an existing key, or a task made from the edited draft (TS5). */
+    linkRunTask: (id: string, link: TaskLinkInput) =>
+      call<{ result: RunLinkView; created?: string }>("POST", `${run(id)}/task`, link),
+    /** As `runTaskDraft`, for a session started by hand. */
+    workerTaskDraft: (wid: string, project?: string) =>
+      call<{ draft: TaskDraftView }>("GET", `${worker(wid, project)}/task/draft`).then(
+        (r) => r.draft,
+      ),
+    /** As `linkRunTask`, for a session started by hand. */
+    linkWorkerTask: (wid: string, link: TaskLinkInput, project?: string) =>
+      call<{ result: RunLinkView; created?: string }>("POST", `${worker(wid, project)}/task`, link),
     stopAgent: (id: string, flow?: number) =>
       call<ActionAnswer<StopResultView>>(
         "POST",

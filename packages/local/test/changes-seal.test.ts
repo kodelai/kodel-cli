@@ -115,6 +115,8 @@ describe("the seal of a finished run", () => {
       mode: "auto",
       prepare: async (typed) => ({ key: typed, restarting: false }),
       begin: async () => ({}),
+      resolve: async (typed) => typed,
+      attach: async () => ({}),
       end: async () => ({ what: "closed" }),
     };
     for (let i = 0; i < 12; i++) {
@@ -310,6 +312,8 @@ describe("the start of the run", () => {
       mode: "auto",
       prepare: async (typed) => ({ key: typed, restarting: false }),
       begin: async () => ({}),
+      resolve: async (typed) => typed,
+      attach: async () => ({}),
       end: async () => {
         told += 1;
         return { what: "closed" };

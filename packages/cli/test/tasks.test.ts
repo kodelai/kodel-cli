@@ -502,6 +502,7 @@ describe("tasks over MCP", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).filter((n) => n.startsWith("task_"))).toEqual([
+      "task_link_run",
       "task_schema",
       "task_create",
       "task_list",

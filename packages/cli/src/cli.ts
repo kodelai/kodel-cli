@@ -62,6 +62,7 @@ import {
   redactText,
   runSlug,
   runStands,
+  runTaskDraft,
   type ServerRole,
   type SessionAdapter,
   SessionError,
@@ -1015,6 +1016,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (read.status === "failed") throw new Error(read.message);
         return "found";
       },
+      ...(tasks === undefined
+        ? {}
+        : {
+            tasks: {
+              resolve: async (typed: string) => (await tasks.taskForRun(typed)).key,
+              note: async (key: string, text: string) => {
+                try {
+                  await tasks.advanceForRun(await tasks.taskForRun(key), undefined, {
+                    comment: text,
+                  });
+                  return undefined;
+                } catch (error) {
+                  return `the task was not updated: ${error instanceof Error ? error.message : String(error)}`;
+                }
+              },
+            },
+          }),
       engines: () => enginesAgainstHead({ root, storeRoot: dataDir }),
       installed: async () => {
         const { probeEngines } = await import("./engine-probe");
@@ -1405,6 +1423,57 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         return stopRunAfterStep(run, source === undefined ? {} : { source });
       },
     };
+    // A run made without a task, tied to one afterwards: the same engine call as `kodel run link` (TS5).
+    if (opened !== undefined) {
+      api = {
+        ...api,
+        linkTask: async (runId, key, source) => {
+          const run = await h.open(runId).catch(() => undefined);
+          if (!run)
+            return { status: "refused", code: "unknown_run", reason: "There is no such run." };
+          try {
+            const out = await run.linkTask(key, {
+              by: "person",
+              ...(source === undefined ? {} : { source }),
+            });
+            if (!out.decision.ok) {
+              return {
+                status: "refused",
+                code: out.decision.error.code,
+                reason: out.decision.error.message,
+              };
+            }
+            return {
+              status: out.decision.noop === true ? "already" : "linked",
+              key: out.key ?? key,
+              ...(out.warning === undefined ? {} : { warning: out.warning }),
+            };
+          } catch (error) {
+            if (error instanceof KodelError) {
+              return { status: "refused", code: error.code, reason: error.message };
+            }
+            throw error;
+          }
+        },
+        runTaskDraft: async (runId) => {
+          const run = await h.open(runId).catch(() => undefined);
+          if (!run) return undefined;
+          const state = await run.state();
+          const journal = await run.journal().catch(() => []);
+          const found = await run.changesSinceStart().catch(() => undefined);
+          const reason = journal.findLast((r) => r.event === "run_finished")?.reason;
+          return runTaskDraft({
+            runId,
+            task: state.task,
+            ...(state.slug === undefined ? {} : { slug: state.slug }),
+            status: state.status,
+            ...(typeof reason === "string" ? { reason } : {}),
+            journal,
+            files: found?.kind === "changes" ? Object.keys(found.files) : [],
+          });
+        },
+      };
+    }
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
@@ -3464,7 +3533,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   // ── run cancel (NE3N) ───────────────────────────────────────────────────────
 
   const runGroup = withPlural(program.command("run")).description(
-    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on)",
+    "A run as a whole (stop holds one after its current step, cancel ends one that will not go on, link ties one to a task)",
   );
 
   runGroup
@@ -3497,6 +3566,45 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (!decision.ok)
         throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
       env.out(`${runId}: ${stopLine(decision.state)}\n`);
+    });
+
+  runGroup
+    .command("link <run> <key>")
+    .description(
+      "Tie a run started without a task to a task afterwards: its history and reports go by the task, and the task lists the run (a person's command)",
+    )
+    .action(async (runId: string, typed: string) => {
+      requireHuman();
+      const run = await openRun(await host(), runId);
+      const owner = await run.foreignRoot().catch(() => undefined);
+      if (owner !== undefined) {
+        throw new UserError(
+          `run ${plain(runId)} belongs to the checkout at ${plain(owner)}; it is linked from there`,
+        );
+      }
+      const seen = await run.state();
+      if (seen.taskKey !== undefined) {
+        if (seen.taskKey.toUpperCase() === typed.trim().toUpperCase()) {
+          env.out(`${runId}: already tied to task ${plain(seen.taskKey)}\n`);
+          return;
+        }
+        throw new UserError(
+          `run ${plain(runId)} is already tied to task ${plain(seen.taskKey)}; a run belongs to one task`,
+        );
+      }
+      const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
+      await mustConfirm(
+        `Link run ${plain(runId)}${named} to task ${plain(typed)}? From now on its history and reports go by the task, and the task lists the run; a run belongs to one task, so this is not undone.`,
+      );
+      const out = await run.linkTask(typed, { by: "person" });
+      if (!out.decision.ok) {
+        throw new UserError(`${out.decision.error.code}: ${plain(out.decision.error.message)}`);
+      }
+      const key = plain(out.key ?? typed);
+      env.out(
+        `${runId}: ${out.decision.noop === true ? "already tied to" : "linked to"} task ${key}\n`,
+      );
+      if (out.warning !== undefined) env.out(`warning: ${plain(out.warning)}\n`);
     });
 
   runGroup

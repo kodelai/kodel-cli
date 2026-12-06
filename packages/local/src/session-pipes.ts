@@ -51,6 +51,7 @@ import {
   type SessionListEntry,
   type SessionSpec,
   type SessionStatus,
+  type SessionWorker,
   type StartResult,
   type StopAsker,
   type StopVia,
@@ -101,11 +102,13 @@ import {
   readStatus,
   readWorker,
   removeDir,
+  replaceRecord,
   type SessionRecord,
   type SessionWorkerRecord,
   STATUS_FILE,
   type StatusRecord,
   snapshotOf,
+  WORKER_FILE,
   writeStop,
 } from "./session-records";
 import { FEED_FILE } from "./session-sdk";
@@ -1171,6 +1174,34 @@ export class PipesSessionAdapter implements SessionAdapter {
     const read = decodeEvents(text);
     if (!read.ok) throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
     return read.events.filter((event) => event.seq > from);
+  }
+
+  async linkTask(id: string, task: string, by: "person" | "agent"): Promise<SessionWorker> {
+    const dir = sessionDirOf(this.place, id);
+    if (!isLocalSessionId(id) || !existsSync(dir)) {
+      throw new SessionError("NOT_FOUND", `no session ${id}`);
+    }
+    const stored = readWorker(dir);
+    if (typeof stored === "string") {
+      throw new SessionError(
+        stored === "newer" ? "NEWER_FORMAT" : "NOT_FOUND",
+        `session ${id} is not one started by hand`,
+      );
+    }
+    if (stored.task === task) {
+      const { v: _v, ...same } = stored;
+      return same;
+    }
+    if (stored.task !== undefined) {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} is already tied to task ${stored.task}; a session belongs to one task`,
+      );
+    }
+    const next: SessionWorkerRecord = { ...stored, task, linked: { by, at: this.now() } };
+    replaceRecord(join(dir, WORKER_FILE), encodeRecord("worker", next));
+    const { v: _v, ...worker } = next;
+    return worker;
   }
 
   /** The folder of an sdk session; refuses any other. */

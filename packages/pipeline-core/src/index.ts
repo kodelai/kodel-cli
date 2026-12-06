@@ -49,6 +49,7 @@ export * from "./session-terminal";
 export * from "./sessions/events";
 export * from "./sessions/records";
 export * from "./slug";
+export * from "./task-draft";
 export * from "./task-service";
 export * from "./task-size";
 export * from "./tasks";

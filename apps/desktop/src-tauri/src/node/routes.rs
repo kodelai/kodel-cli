@@ -83,6 +83,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
+    json("GET", "/v1/projects/{id}/runs/{run}/task/draft"),
+    json("POST", "/v1/projects/{id}/runs/{run}/task"),
     // A run as a person follows it (`@kodel-ai/run-feed`): the task screen.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
     stream("/v1/projects/{id}/runs/{run}/feed/events"),
@@ -100,12 +102,16 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
     json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
+    json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),
     json("POST", "/v1/projects/{id}/tasks/{key}/comments"),
     json("POST", "/v1/projects/{id}/tasks/{key}/start"),
+    // Publishing a local task to another source, from its card (TS3).
+    json("POST", "/v1/projects/{id}/tasks/{key}/publish"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
     json("GET", "/v1/managers"),

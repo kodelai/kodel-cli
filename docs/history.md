@@ -388,6 +388,16 @@ When a manager runs a command in a run's worktree (`manager_run_command`, `manag
 journal gets `manager_command` with `by: agent`, `via: manager`, the command's name or its line (redacted), its exit code
 and how long it ran; never its output.
 
+## A run linked to a task afterwards (`task_linked`)
+
+A run started without a task can be tied to one later (`docs/tasks.md`, "A run or a session linked to a task
+afterwards"): by the person (`kodel run link`, the run's screen) or by the agent that works the run, on the person's
+word (`task_link_run`). The journal gets one `task_linked` record: `task` (the key as the tracker resolved it), `by`
+(`person` or `agent`) and, for a person's link over the node's socket, `decided_via: local`; its time is the record's
+`ts`. Nothing before it is rewritten. The run's state takes the key (`taskKey`), so every reader that goes by a run's
+task (`kodel report`, `history_runs`, `history_run_details`, the `manager_*` tools, the inbox) goes by it from then on.
+A run has one task: a second key is refused, and the record is written once.
+
 ## A worker that is gone (`worker_note`)
 
 `kodel daemon` (`docs/serve.md`) journals `worker_note` when a background worker of a run is gone: `what` (`gone`),

@@ -119,6 +119,8 @@ export interface SessionWorker {
   title: string;
   branch: string;
   shared: boolean;
+  /** `task` was given afterwards (TS5): who tied the session to it, and when. A continuation keeps it. */
+  linked?: { by: "person" | "agent"; at: number };
 }
 
 /** Why a `worker` is refused, or `undefined`. */
@@ -126,7 +128,7 @@ export const workerProblem = (worker: unknown): string | undefined => {
   if (typeof worker !== "object" || worker === null || Array.isArray(worker)) {
     return "worker is not an object";
   }
-  const { task, title, branch, shared, ...rest } = worker as Record<string, unknown>;
+  const { task, title, branch, shared, linked, ...rest } = worker as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `worker.${unknown} is not known`;
   if (task !== undefined && (typeof task !== "string" || task === "" || task.length > 100)) {
@@ -137,6 +139,21 @@ export const workerProblem = (worker: unknown): string | undefined => {
     return "worker.branch is not valid";
   }
   if (typeof shared !== "boolean") return "worker.shared is not a boolean";
+  if (linked !== undefined) {
+    const { by, at, ...more } = (linked ?? {}) as Record<string, unknown>;
+    if (
+      typeof linked !== "object" ||
+      linked === null ||
+      Object.keys(more).length > 0 ||
+      (by !== "person" && by !== "agent") ||
+      typeof at !== "number" ||
+      !Number.isInteger(at) ||
+      at < 0 ||
+      task === undefined
+    ) {
+      return "worker.linked is not valid";
+    }
+  }
   return undefined;
 };
 
@@ -714,6 +731,11 @@ export interface SessionAdapter {
    * program of the engine joins it beside the holder (`NativeLaunch`); `NOT_ATTACHABLE` when the holder refuses.
    */
   nativeLaunch?(id: string): Promise<{ argv: string[]; env: Record<string, string> }>;
+  /**
+   * Ties a session started by hand with no task (its `worker` record) to a task afterwards (TS5): the record gets the
+   * key and who linked it. `NOT_FOUND` for a session without such a record; `UNSUPPORTED` for one tied to another task.
+   */
+  linkTask?(id: string, task: string, by: "person" | "agent"): Promise<SessionWorker>;
 }
 
 /** A reader of the live stream of an sdk session. */

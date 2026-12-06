@@ -121,6 +121,8 @@ describe("session record codec (format v1)", () => {
     };
     for (const file of files) walk(load(file), `${kindOf(file)}:`);
     const notInAnyFixture = new Set([
+      // TASK-FGVA: written only when a session is linked to a task afterwards.
+      "worker:linked",
       "session:machine",
       "session:spec.command",
       "session:spec.inheritEnv",

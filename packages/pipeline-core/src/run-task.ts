@@ -54,6 +54,18 @@ export interface RunTaskLink {
   /** The run exists: attach it and move the task to `progress`. Never throws. */
   begin(key: string, runId: string, restarting: boolean): Promise<{ note?: string; failed?: true }>;
   /**
+   * A run made without a task is tied to one afterwards (TS5): the key as the tracker resolves it. Throws
+   * `TASK_NOT_FOUND`, `INVALID_TASK`, or why the tracker could not be asked: nothing is linked to a key
+   * nobody could look up.
+   */
+  resolve(typed: string): Promise<string>;
+  /**
+   * The run is now tied to the task: attach it (`add_run`) and say so in a comment. A run that still goes moves
+   * the task to `progress`, as a run started for it would (not with mode `disabled`); a finished run moves
+   * nothing, its end was before the link. Never throws.
+   */
+  attach(key: string, runId: string, live: boolean): Promise<{ note?: string; failed?: true }>;
+  /**
    * Who may move the status of the task with this key (its source's `transition`); `agent` when the tracker cannot
    * be asked. Absent in a link that does not know the sources (a fake).
    */
@@ -118,6 +130,21 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
         const task = await service.taskForRun(key);
         await service.advanceForRun(task, "progress", {
           comment: restarting ? `restarted by run ${runId}` : `started by run ${runId}`,
+          ...(supported ? { add_run: runId } : {}),
+        });
+        return {};
+      } catch (error) {
+        return { note: `the task was not updated: ${reason(error)}`, failed: true };
+      }
+    },
+    async resolve(typed) {
+      return (await service.taskForRun(typed)).key;
+    },
+    async attach(key, runId, live) {
+      try {
+        const task = await service.taskForRun(key);
+        await service.advanceForRun(task, live && mode !== "disabled" ? "progress" : undefined, {
+          comment: `run ${runId} was linked to this task`,
           ...(supported ? { add_run: runId } : {}),
         });
         return {};

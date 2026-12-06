@@ -20,7 +20,7 @@ import {
   type WebDiff,
   type WebDiffRow,
 } from "@kodel-ai/node-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AskNoteSheet, AskPanel } from "./ask";
 import { agentExitedText } from "./board-model";
 import { ChatPanel } from "./chat";
@@ -29,6 +29,7 @@ import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
 import { commentsQuestion } from "./review-model";
 import { RestartButton } from "./start";
+import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
 
@@ -1046,6 +1047,13 @@ export function RunScreen(props: {
     }
   };
 
+  const [linking, setLinking] = useState<"link" | "create" | undefined>();
+  const linkOps = useMemo<TaskLinkOps>(
+    () => ({ draft: () => api.runTaskDraft(id), link: (input) => api.linkRunTask(id, input) }),
+    [api, id],
+  );
+  const linkable = me.canLinkTask === true && session !== undefined && !session.taskKey;
+
   const waiting = session?.status === "waiting";
   const holdable =
     me.canStopRun === true &&
@@ -1090,6 +1098,28 @@ export function RunScreen(props: {
             >
               <Icon name="tasks" />
             </a>
+          ) : null}
+          {linkable ? (
+            <>
+              <button
+                type="button"
+                class="text-btn"
+                id="run-link-task"
+                onClick={() => setLinking("link")}
+                title="Tie this run, started without a task, to a task"
+              >
+                Link to task
+              </button>
+              <button
+                type="button"
+                class="text-btn"
+                id="run-create-task"
+                onClick={() => setLinking("create")}
+                title="Make a task from what this run did, and tie the run to it"
+              >
+                Create task from this
+              </button>
+            </>
           ) : null}
           {holdable ? (
             <button
@@ -1143,6 +1173,19 @@ export function RunScreen(props: {
             is closed with it. The daemon does not start the agent again.
           </p>
         </Modal>
+      ) : null}
+
+      {linking !== undefined ? (
+        <TaskLinkDialog
+          what={`run ${nameOf(session) ?? id}`}
+          mode={linking}
+          ops={linkOps}
+          onClose={() => setLinking(undefined)}
+          onDone={(notice) => {
+            setLinking(undefined);
+            props.notify(notice.text, notice.ok);
+          }}
+        />
       ) : null}
 
       {holding !== undefined ? (
