@@ -92,7 +92,9 @@ function contentOf(f: Flow, inner: number): string[] {
       ];
     case "comments":
       return hardWrap(
-        `${f.commentCount ?? 0} comment(s) on this gate. What to do with them? Send them to the agent of the next step, or delete them.`,
+        (f.commentCount ?? 0) === 1
+          ? "1 comment on this gate. What to do with it? Send it to the agent of the next step, or delete it."
+          : `${f.commentCount ?? 0} comments on this gate. What to do with them? Send them to the agent of the next step, or delete them.`,
         inner,
       );
     case "confirm":

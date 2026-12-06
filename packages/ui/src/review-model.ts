@@ -203,7 +203,9 @@ export const approvalComments = (recorded: number, draft: ReviewDraft | undefine
 
 /** The question an Approve asks when the gate has comments, recorded or drafted. */
 export const commentsQuestion = (count: number): string =>
-  `${count} ${count === 1 ? "comment" : "comments"} on this gate. What to do with them?`;
+  count === 1
+    ? "1 comment on this gate. What to do with it?"
+    : `${count} comments on this gate. What to do with them?`;
 
 // What to review.
 

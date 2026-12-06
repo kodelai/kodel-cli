@@ -326,7 +326,7 @@ describe("t_approve_comments approve from the TUI at a gate with comments", () =
     expect(m.flow?.phase).toBe("comments");
     expect(m.flow?.commentCount).toBe(1);
     const screen = render(m, { cols: 100, rows: 30 }).map(stripAnsi).join("\n");
-    expect(screen).toContain("1 comment(s) on this gate. What to do with them?");
+    expect(screen).toContain("1 comment on this gate. What to do with it?");
     expect(screen).toContain("[s Send to the agent]");
     expect(screen).toContain("[d Delete]");
     m = await press(m, tools, "escape");

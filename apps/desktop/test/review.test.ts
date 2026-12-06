@@ -167,7 +167,7 @@ describe("t_approve_comments what an Approve asks about the gate's comments", ()
   });
 
   test("t_approve_comments_the_question_names_how_many", () => {
-    expect(commentsQuestion(1)).toBe("1 comment on this gate. What to do with them?");
+    expect(commentsQuestion(1)).toBe("1 comment on this gate. What to do with it?");
     expect(commentsQuestion(3)).toBe("3 comments on this gate. What to do with them?");
   });
 });
