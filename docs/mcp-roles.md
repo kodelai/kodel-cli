@@ -534,7 +534,11 @@ differences are meant:
   is shown), take a bounded, redacted snapshot and hand it to the holder of the session over its socket (`UI_SHOW`),
   which checks it again and keeps it in the feed as `ui.show`; the model is told a short summary, never the snapshot.
   They are read-only and need no key of `decisions.agent`. When the person decides a gate through such a card, the
-  conversation is told in kodel's words, from the node's record (`docs/daemon.md`, "Notes of cards");
+  conversation is told in kodel's words, from the node's record (`docs/daemon.md`, "Notes of cards"). The server's
+  instructions always tell the manager to show what the person acts on with these tools instead of listing it with
+  its commands (the conversation is drawn in kodel's window), to say what matters in a sentence or two before the card,
+  and to fall back to text with the commands only when a `show_*` tool refuses; `manager_inbox` and `task_list` say in
+  their descriptions here which card shows the same;
 - the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) are **not served** here in
   this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting session tools.
 

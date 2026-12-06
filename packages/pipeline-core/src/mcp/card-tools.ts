@@ -35,33 +35,33 @@ export interface CardToolSpec {
 }
 
 const AFTER =
-  "It shows; it decides nothing. Give ids and the query only: the card reads everything else from the node. The answer is a short summary; you are not told what the person does in the card unless they say so.";
+  "It shows; it decides nothing. Give ids and the query only: the card reads everything else from the node. Say before it what matters in a sentence or two; do not repeat its rows or tell the person a command for what it has a button for. The answer is a short summary; when the person decides in the card, kodel sends you a note that starts with `Kodel: from your card`.";
 
 export const CARD_TOOL_SPECS: readonly CardToolSpec[] = [
   {
     name: "show_gate",
     title: "Show the person a gate",
-    description: `Show the person one gate of a run as a card they decide in (the step, its instructions, what to look at, Approve and Send back). Refused when the run does not wait at a gate. ${AFTER}`,
+    description: `Use it when the person should decide one gate (they ask about it, or it is the one that matters), instead of telling them a \`kodel gate\` command. Shows one gate of a run as a card they decide in (the step, its instructions, what to look at, Approve and Send back). Refused when the run does not wait at a gate. ${AFTER}`,
   },
   {
     name: "show_run",
     title: "Show the person a run",
-    description: `Show the person one run as a card: its state, its steps, the task, what waits. ${AFTER}`,
+    description: `Use it when the person asks about one run (how it stands, what it did, what waits in it). Shows the run as a card: its state, its steps, the task, what waits. ${AFTER}`,
   },
   {
     name: "show_task",
     title: "Show the person a task",
-    description: `Show the person one task as a card: key, title, status, priority, its runs. ${AFTER}`,
+    description: `Use it when the person asks about one task. Shows the task as a card: key, title, status, priority, its runs. ${AFTER}`,
   },
   {
     name: "show_tasks",
     title: "Show the person a list of tasks",
-    description: `Show the person a list of tasks as a card, by a query (\`status\`, \`priority\`, \`source\`, \`parent\`, \`projects\`) or by \`keys\` (not both). Status and priority are exact names of the project's tracker. ${AFTER}`,
+    description: `Use it when the person asks for tasks (by status, priority, source, parent, or a few keys), instead of listing them in text. Shows a list of tasks as a card, by a query (\`status\`, \`priority\`, \`source\`, \`parent\`, \`projects\`) or by \`keys\` (not both). Status and priority are exact names of the project's tracker. ${AFTER}`,
   },
   {
     name: "show_inbox",
     title: "Show the person what waits for them",
-    description: `Show the person what waits for them as a card (gates, pauses, changes, tasks to approve, failed runs), oldest first, grouped by project; \`kinds\` and \`projects\` narrow it. ${AFTER}`,
+    description: `Use it when the person asks what waits for them (or what they should look at), instead of listing gates, pauses and approvals with their commands in text. Shows what waits as a card (gates, pauses, changes, tasks to approve, failed runs), oldest first, grouped by project; \`kinds\` and \`projects\` narrow it. ${AFTER}`,
   },
 ];
 
@@ -91,7 +91,7 @@ type Obj = Record<string, unknown>;
 type Answer = { ok: true; resolved: CardResolved } | { ok: false; failure: ToolFailure };
 
 const NOT_TOLD =
-  "They act in the card; you are not told what they decide unless they say so or you read";
+  "They act in the card; kodel sends you a note when they decide there; to see how it stands otherwise, read";
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a name is one printable line
 const CONTROL = /[\u0000-\u001f\u007f]/;

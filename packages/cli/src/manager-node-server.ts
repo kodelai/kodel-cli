@@ -112,11 +112,25 @@ const EVERY_CAPABILITY: TaskAdapterCapabilities = {
 /** The task tools as registered: the parameters of every tracker. */
 const NODE_TASK_TOOLS = buildTaskTools(EVERY_CAPABILITY, MANAGER_NODE_TOOL_NAMES);
 
+/** Reads whose answer the person is better shown in a card: the node's descriptions point at the card. */
+const CARD_OF_READ: Readonly<Record<string, string>> = {
+  manager_inbox: " This list is for you: to show the person what waits, call show_inbox.",
+  task_list: " This list is for you: to show the person tasks, call show_tasks.",
+};
+
 /** The task tools that read and, without a `project`, answer for every project whose tasks are on. */
 const TASK_FAN_OUT = new Set(["task_list"]);
 
+/**
+ * How the node's manager shows the person what they act on (`docs/plans/agent_cards.md`). Always served: this
+ * conversation is shown in kodel's window, which draws the cards; the engine, not the window, is the MCP client, so
+ * there is no capability to ask.
+ */
+export const CARDS_INSTRUCTIONS =
+  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
+
 export const managerNodeInstructions = (): string =>
-  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project. The \`show_*\` tools (\`show_inbox\`, \`show_gate\`, \`show_run\`, \`show_task\`, \`show_tasks\`) show the person a card they act in; give them ids and a query only.\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
+  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
 
 /** One call, whole: the answer the model reads. Never throws for a bad call. */
 export async function callManagerNodeTool(
@@ -305,7 +319,7 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
       tool.name,
       {
         title: tool.title,
-        description: `${tool.description} Takes \`project\`.`,
+        description: `${tool.description} Takes \`project\`.${CARD_OF_READ[tool.name] ?? ""}`,
         inputSchema: z
           .object({
             project: z.string().describe("The id of a project of the node.").optional(),
@@ -342,7 +356,7 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
       tool.name,
       {
         title: tool.title,
-        description: `${tool.description} Takes \`project\`${TASK_FAN_OUT.has(tool.name) ? " (without it: every project whose tasks are on)" : ""}.`,
+        description: `${tool.description} Takes \`project\`${TASK_FAN_OUT.has(tool.name) ? " (without it: every project whose tasks are on)" : ""}.${CARD_OF_READ[tool.name] ?? ""}`,
         inputSchema: z
           .object({
             project: z.string().describe("The id of a project of the node.").optional(),

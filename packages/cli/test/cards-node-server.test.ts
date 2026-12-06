@@ -8,13 +8,16 @@ import {
   NO_MANAGER_RIGHTS,
   type NodeProjectRef,
 } from "@kodel-ai/pipeline-core";
+import { CARD_TOOL_SPECS } from "@kodel-ai/pipeline-core/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  CARDS_INSTRUCTIONS,
   callManagerNodeTool,
   createManagerNodeServer,
   MANAGER_NODE_TOOL_NAMES,
   type ManagerNodeDeps,
+  managerNodeInstructions,
 } from "../src/manager-node-server";
 
 const RUN = "r_0mxaxhwbv_3och";
@@ -119,6 +122,41 @@ describe("cards: the show_* tools of the node's manager", () => {
       expect(result.structuredContent).toEqual({ count: 2, listed: 2 });
       const content = result.content as { type: string; text: string }[];
       expect(content[0]?.text).toStartWith("Shown to the person");
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("cards: what the node's manager is told (PR 6)", () => {
+  test("cards_instructions_name_every_show_tool_and_tell_no_gate_command", () => {
+    const text = managerNodeInstructions();
+    expect(text).toContain(CARDS_INSTRUCTIONS);
+    for (const name of CARD_TOOLS) expect(CARDS_INSTRUCTIONS).toContain(`\`${name}\``);
+    // the card has the buttons: no gate command is spelled for the agent to repeat
+    expect(text).not.toMatch(/kodel gate (approve|reject|send)/);
+    expect(CARDS_INSTRUCTIONS).toContain("instead of listing it in text");
+    expect(CARDS_INSTRUCTIONS).toContain("do not tell the person a command");
+    // the note of PR 5 is named as it starts
+    expect(CARDS_INSTRUCTIONS).toContain("`Kodel: from your card`");
+    // text with commands only when a card cannot be shown
+    expect(CARDS_INSTRUCTIONS).toContain("Only when a `show_*` tool refuses");
+  });
+
+  test("cards_instructions_each_show_tool_says_when_to_use_it", async () => {
+    for (const spec of CARD_TOOL_SPECS) expect(spec.description).toStartWith("Use it when");
+    const { deps } = make();
+    const server = createManagerNodeServer(deps);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    try {
+      const tools = (await client.listTools()).tools;
+      const described = (name: string) => tools.find((tool) => tool.name === name)?.description;
+      expect(described("show_gate")).toContain("instead of telling them a `kodel gate` command");
+      // the reads the person is better shown point at their card
+      expect(described("manager_inbox")).toContain("call show_inbox");
+      expect(described("task_list")).toContain("call show_tasks");
     } finally {
       await client.close();
     }

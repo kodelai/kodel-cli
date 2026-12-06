@@ -11,7 +11,11 @@ marks what waits. A task's approval has no call on the node's API (it is `kodel 
 the task card names the command instead of an Approve button. PR 4 built: links in text. PR 5 built: notes to the agent
 (`via: "card:<id>"` on the gate's decision calls, from a gate card or a gate opened in a list, the node's note, the
 holder's batching and delivery, `message.kodel` in the feed; `docs/daemon.md`, "Notes of cards"); task starts from a
-card carry no `via` yet. The project manager's `show_*` tools and PR 6 on are not built. The mockups
+card carry no `via` yet. PR 6 built: the node's manager is always given the paragraph of "Instructions for the
+manager" (`CARDS_INSTRUCTIONS` in `manager-node-server.ts`), each `show_*` description starts with when to use it, the
+node's `manager_inbox` and `task_list` point at their card, and a real-agent scenario
+(`tests/agents/claude-code-manager-cards.test.ts`) asks a node manager "what waits for me?" and expects a `ui.show`, not
+a `kodel gate approve`. The project manager's `show_*` tools and their capability check are not built; PR 7 waits. The mockups
 of the cards (inbox, tasks, gate confirm, gate approved) were made with this design and are not kept in the repository.
 
 ## Goal
@@ -79,7 +83,7 @@ Rules, checked by the server (zod, `strict`), fail closed:
 The answer (what the model sees) is a short summary, never the card's data beyond what the agent could read anyway:
 
 ```json
-{ "content": [{ "type": "text", "text": "Shown to the person: the inbox, 20 waiting (5 shown, 15 more) in demo-shop and kodel-demo-shop. They act in the card; you are not told what they decide unless they say so or you read manager_inbox." }],
+{ "content": [{ "type": "text", "text": "Shown to the person: the inbox, 20 waiting (5 shown, 15 more) in demo-shop and kodel-demo-shop. They act in the card; kodel sends you a note when they decide there; to see how it stands otherwise, read manager_inbox." }],
   "structuredContent": { "count": 20, "listed": 5 } }
 ```
 
