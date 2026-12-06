@@ -4,7 +4,7 @@
  * plan approved, implemented, failed its tests and implements again (`running`), and the same run later, its tests
  * passed and the final approval waiting for the person (`gate`). A decision of the gate closes it (`decideFakeGate`).
  */
-import type { GateDetail } from "@kodel-ai/node-client";
+import type { GateDetail, WebDiff, WebDiffRow } from "@kodel-ai/node-client";
 import type { FeedEvent, FeedTurn, RunFeedAnswer, RunStep, RunView } from "@kodel-ai/run-feed";
 
 export type FakeFeedStage = "running" | "gate";
@@ -135,7 +135,7 @@ export function fakeRunFeed(
           holder: { kind: "this_session" },
           startedAt: iso(at(9, 22)),
           endedAt: iso(at(11, 25)),
-          summary: "Rounded the total to cents; the four tests pass.",
+          summary: GATE_NOTE,
           metrics: {
             durationMs: 123_000,
             tokens: 27_100,
@@ -169,6 +169,8 @@ export function fakeRunFeed(
     prompt: "Check the change and the tests. Approve to finish.",
     ...(stage === "gate" ? { startedAt: iso(at(11, 30)) } : {}),
   });
+
+  for (const s of steps) s.inputs = FAKE_INPUTS[s.slug] ?? [];
 
   const run: RunView = {
     runId,
@@ -375,6 +377,7 @@ export function decideFakeGate(
       attempts: impl.length + 1,
       holder: { kind: "this_session" },
       startedAt: iso(now + 1000),
+      inputs: FAKE_INPUTS.implement ?? [],
     });
   }
   const seq = feed.answer.events.length + 1;
@@ -458,6 +461,7 @@ export function fakeRunDetail(feed: FakeFeed): GateDetail {
     attempt: gate?.attempt ?? 1,
     position: `step ${started.length} of ${run.steps.length}`,
     prompt: gate?.prompt ?? "",
+    ...(gate ? { report: { text: GATE_WORDS, ts: Date.now(), from: "log" as const } } : {}),
     visits: started.map((s) => {
       const span = ms(s);
       return {
@@ -479,7 +483,12 @@ export function fakeRunDetail(feed: FakeFeed): GateDetail {
       };
     }),
     checks: [],
-    changes: { kind: "none" },
+    changes: {
+      kind: "files",
+      files: FAKE_CHANGES.map((f): [string, number] => [f.path, f.lines]),
+      totalFiles: FAKE_CHANGES.length,
+      totalLines: FAKE_CHANGES.reduce((n, f) => n + f.lines, 0),
+    },
     changedAfterChecks: [],
     comments: [],
     metrics: {
@@ -493,4 +502,137 @@ export function fakeRunDetail(feed: FakeFeed): GateDetail {
     },
     journal: [],
   };
+}
+
+/** The plan the run wrote, a new file: the gate's review opens it as it reads. */
+export const FAKE_PLAN = `# Discount codes
+
+Add \`applyDiscount(cart, code)\` to \`src/cart.js\`.
+
+## What changes
+
+- The codes live in the module: \`SAVE10\` takes 10% off the total.
+- An unknown code throws \`Error("unknown code")\`.
+- The total is rounded to cents.
+
+## Tests
+
+1. SAVE10 on a cart of 11 gives 9.9.
+2. An unknown code throws.
+
+## Out of scope
+
+Codes from a file or a server; several codes on one cart.`;
+
+/** The fake pipeline's graph: the steps with an edge into each (a rejected plan and failed tests lead back). */
+const FAKE_INPUTS: Record<string, string[]> = {
+  plan: ["plan-approval"],
+  "plan-approval": ["plan"],
+  implement: ["plan-approval", "tests"],
+  tests: ["implement"],
+  review: ["tests"],
+};
+
+/**
+ * The note the last implementation handed in (its summary): what was done, what to decide, what to check. It ends
+ * with the command that decides the gate, as an agent may write it; the window does not show that.
+ */
+export const GATE_NOTE = `Rounded the total to cents; the four tests pass.
+
+**What to decide:** whether \`applyDiscount\` may round the total itself, or the caller should.
+
+**What to check:** \`src/cart.js\`, the rounding in \`applyDiscount\`.
+
+\`\`\`sh
+kodel gate approve r-gate --reason "ok"
+\`\`\``;
+
+/** What the agent said last before the gate, as the node's detail reads it: shown only with no note. */
+export const GATE_WORDS = `The change is done and the four tests pass.
+
+**What to decide:** whether \`applyDiscount\` may round the total to cents itself, or the caller should.
+
+What I did:
+
+- \`applyDiscount(cart, code)\` in \`src/cart.js\`, the codes kept in the module as the plan says;
+- two tests in \`test/cart.test.js\`;
+- the first run of the tests failed on 9.900000000000002, so the total is rounded with \`Math.round(x * 100) / 100\`.
+
+The plan is in \`docs/plans/discount-code.md\`.`;
+
+/** The files the fake run changed, as the node's detail counts them. */
+const FAKE_CHANGES = [
+  { path: "docs/plans/discount-code.md", lines: FAKE_PLAN.split("\n").length },
+  { path: "src/cart.js", lines: 8 },
+  { path: "test/cart.test.js", lines: 6 },
+];
+
+const row = (kind: WebDiffRow["kind"], text: string, old?: number, now?: number): WebDiffRow => ({
+  kind,
+  ...(old === undefined ? {} : { old }),
+  ...(now === undefined ? {} : { new: now }),
+  segs: [{ text }],
+});
+
+const CART_BEFORE = [
+  "export function total(cart) {",
+  "  return cart.items.reduce((s, i) => s + i.price, 0);",
+  "}",
+];
+
+const CART_ADDED = [
+  "",
+  "const CODES = { SAVE10: 0.1 };",
+  "",
+  "export function applyDiscount(cart, code) {",
+  "  const off = CODES[code];",
+  '  if (off === undefined) throw new Error("unknown code");',
+  "  return Math.round(total(cart) * (1 - off) * 100) / 100;",
+  "}",
+];
+
+const TEST_ADDED = [
+  'import { test } from "node:test";',
+  'import assert from "node:assert";',
+  'test("SAVE10 takes 10% off", () => {',
+  '  assert.equal(applyDiscount({ items: [{ price: 11 }] }, "SAVE10"), 9.9);',
+  "});",
+];
+
+/** The diff of a file the fake run changed (`GET …/runs/{run}/diff?path=`): a new file only adds lines. */
+export function fakeRunDiff(path: string): WebDiff {
+  switch (path) {
+    case "docs/plans/discount-code.md":
+      return {
+        kind: "rows",
+        truncated: false,
+        rows: [
+          row("hunk", "@@ -0,0 +1 @@"),
+          ...FAKE_PLAN.split("\n").map((l, i) => row("add", l, undefined, i + 1)),
+        ],
+      };
+    case "src/cart.js":
+      return {
+        kind: "rows",
+        truncated: false,
+        rows: [
+          row("hunk", "@@ -1,3 +1,11 @@"),
+          ...CART_BEFORE.map((l, i) => row("ctx", l, i + 1, i + 1)),
+          ...CART_ADDED.map((l, i) => row("add", l, undefined, i + 4)),
+        ],
+      };
+    case "test/cart.test.js":
+      return {
+        kind: "rows",
+        truncated: false,
+        rows: [
+          row("hunk", "@@ -1,2 +1,6 @@"),
+          row("ctx", 'import { total } from "../src/cart.js";', 1, 1),
+          row("del", 'import { test } from "node:test";', 2),
+          ...TEST_ADDED.map((l, i) => row("add", l, undefined, i + 2)),
+        ],
+      };
+    default:
+      return { kind: "missing" };
+  }
 }

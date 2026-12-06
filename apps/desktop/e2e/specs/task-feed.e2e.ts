@@ -72,7 +72,7 @@ describe("the task screen", () => {
     await expect($("#tf-run-state")).toHaveText("running");
   });
 
-  it("opens a done card to its summary, numbers, log and links, and folds it again", async () => {
+  it("opens a done card to its numbers, files, log and result, and folds it again", async () => {
     const plan = card("plan:1");
     await plan.$(".tf-ch").click();
     await expect(plan).toHaveElementClass("open");
@@ -81,12 +81,22 @@ describe("the task screen", () => {
       expect.stringContaining("docs/plans/discount-code.md"),
     );
     await expect(plan.$(".tf-art")).toHaveText("plan.md");
+    // The files the attempt changed, from the node, open in place: the new plan reads as Markdown.
+    const chip = plan.$('[data-files="attempt"] button=discount-code.md');
+    await chip.click();
+    await expect(plan.$('.tf-file[data-path="docs/plans/discount-code.md"] .md h1')).toHaveText(
+      "Discount codes",
+    );
+    await chip.click();
+    await expect(plan.$(".tf-file")).not.toBeExisting();
     // A tool reads in words; its raw name stays in the tooltip.
     const kodel = plan.$('.tf-log .t[title="mcp__kodel__pipeline_complete_step"]');
     await expect(kodel).toHaveText("kodel · complete step");
     await expect(plan.$(".tf-log")).toHaveText(expect.stringContaining("load tools"));
-    await expect(plan.$("a*=raw agent session")).toHaveAttribute("href", "#/run/r-feed");
-    await expect(plan.$("a*=step details")).toHaveAttribute("href", "#/run/r-feed/step/0");
+    // The step's note to the person closes the card, as Markdown; no links lead away to the old screens.
+    await expect(plan.$(".tf-result")).toHaveText(expect.stringContaining("applyDiscount in"));
+    await expect(plan.$("a*=raw agent session")).not.toBeExisting();
+    await expect(plan.$("a*=step details")).not.toBeExisting();
     await plan.$(".tf-ch").click();
     await expect(plan).not.toHaveElementClass("open");
   });
@@ -99,7 +109,13 @@ describe("the task screen", () => {
     await expect(tests).toHaveElementClass("open");
     await expect(tests).toBeDisplayedInViewport();
     await expect(tests.$(".tf-out")).toHaveText(expect.stringContaining("Expected: 9.9"));
+    // The run's changes come from the node, the plan written in the first step among them.
     await expect($("#tf-files")).toHaveText(expect.stringContaining("src/cart.js"));
+    await expect($("#tf-files")).toHaveText(expect.stringContaining("discount-code.md"));
+    const cart = $('#tf-files .tf-file[data-path="src/cart.js"]');
+    await cart.$(".tf-fh").click();
+    await expect(cart.$(".diff")).toHaveText(expect.stringContaining("applyDiscount"));
+    await cart.$(".tf-fh").click();
   });
 
   it("shows the technical details on demand, in the feed and the run's window", async () => {
@@ -145,6 +161,24 @@ describe("the task screen", () => {
     await expect(pin).toHaveText(expect.stringContaining("Waiting for you: Final approval"));
     await expect(card("review:1")).toHaveAttribute("data-status", "waiting");
     await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("waiting for you");
+    // What to decide: the agent's last words; what to review: the run's changed files, each opening in place.
+    const review = pin.$('[data-review="gate"]');
+    // The note of the step that leads into the gate by the graph; the command that decides it is not shown.
+    await expect(review.$('[data-note="implement:2"] .tf-words')).toHaveText(
+      expect.stringContaining("What to decide:"),
+    );
+    await expect(review).not.toHaveText(expect.stringContaining("kodel gate"));
+    const plan = review.$('.tf-file[data-path="docs/plans/discount-code.md"]');
+    await expect(plan.$(".tf-fh")).toHaveText(expect.stringContaining("discount-code.md"));
+    await plan.$(".tf-fh").click();
+    await expect(plan.$(".tf-fbody .md h1")).toHaveText("Discount codes");
+    await expect(plan.$(".tf-fh")).toHaveText(expect.stringContaining("new"));
+    await plan.$(".tf-fh").click();
+    // The gate's card in the feed, opened, shows the same review.
+    await card("review:1").$(".tf-ch").click();
+    await expect(card("review:1").$('[data-review="gate"] .tf-words')).toHaveText(
+      expect.stringContaining("What to decide:"),
+    );
     // The buttons are pills on one line: none is taller than one line of text.
     const reject = await $("#tf-gate-reject").getSize();
     expect(reject.height).toBeLessThan(40);

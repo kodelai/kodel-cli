@@ -4,6 +4,7 @@
  * the screen: which card goes where, what its collapsed row says, the rail, the changes and the time. Pure, so a test
  * reads it without a browser.
  */
+import type { GateDetail, WebDiffRow } from "@kodel-ai/node-client";
 import {
   baseEntry,
   currentStep,
@@ -409,31 +410,246 @@ export function railOf(run: RunView, now: number): RailItem[] {
   });
 }
 
-/** A file the run changed, from the agent's edits in the feed. */
+/** A file the run changed, as the node reads it from the working copy: the path and the lines it changed. */
 export interface ChangedFile {
   path: string;
-  added: number;
-  removed: number;
-  deleted?: boolean;
+  lines: number;
 }
 
-/** Every edit of the feed, the main one, the steps' logs and the subagents', summed by file in the order they came. */
-export function changesOf(view: FeedView): ChangedFile[] {
-  const files = new Map<string, ChangedFile>();
-  const take = (e: FeedEntry) => {
-    if (e.kind !== "tool_call" || !e.file_path || (!e.edit && !e.change_kind)) return;
-    if (e.status === "error") return;
-    const f = files.get(e.file_path) ?? { path: e.file_path, added: 0, removed: 0 };
-    f.added += e.lines_added ?? 0;
-    f.removed += e.lines_removed ?? 0;
-    if (e.change_kind === "delete") f.deleted = true;
-    else if (e.change_kind) delete f.deleted;
-    files.set(e.file_path, f);
+/** The run's changed files as the node gives them, or why it gives none (`note`). */
+export interface RunChanges {
+  files: ChangedFile[];
+  /** Files the node counted but did not list. */
+  more: number;
+  note?: string;
+}
+
+/**
+ * The files the run changed, from the node (its detail's `changes`, read from the working copy), not from the agent's
+ * calls in the feed: a file written by a shell command or a tool the feed does not read as an edit is still there.
+ * Nothing while the detail is not read.
+ */
+export function runChangesOf(detail: GateDetail | undefined): RunChanges | undefined {
+  const c = detail?.changes;
+  if (!c) return undefined;
+  switch (c.kind) {
+    case "files":
+      return {
+        files: c.files.map(([path, lines]) => ({ path, lines })),
+        more: Math.max(0, c.totalFiles - c.files.length),
+      };
+    case "none":
+      return { files: [], more: 0 };
+    case "no_repo":
+      return { files: [], more: 0, note: "This project is not a git repository." };
+    default:
+      return { files: [], more: 0, note: `Changes can't be read: ${c.reason}` };
+  }
+}
+
+/** A shell line that only decides a gate (`kodel gate approve <run> …`): the window has the buttons for that. */
+const DECISION_HINT =
+  /^(?:(?:node|bun|bunx|npx)\s+)?\S*kodel(?:\.js)?\s+(?:--?[\w-]+(?:[ =]\S+)?\s+)*gate\s+(?:approve|reject)\b/;
+
+const isDecisionHint = (line: string): boolean =>
+  DECISION_HINT.test(
+    line
+      .trim()
+      .replace(/^(?:[-*+]\s+|>\s*)/, "")
+      .replace(/^`+|`+$/g, "")
+      .replace(/^\$\s*/, "")
+      .trim(),
+  );
+
+/**
+ * The agent's text without the commands that decide a gate: a code block of nothing else, or a line that is only
+ * one. The person decides with the buttons of the window, not in a terminal.
+ */
+export function withoutDecisionHints(text: string): string {
+  const out: string[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const fence = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (fence) {
+      let end = i + 1;
+      while (end < lines.length && !(lines[end] ?? "").trim().startsWith(fence)) end++;
+      const body = lines.slice(i + 1, end).filter((l) => l.trim() !== "");
+      if (!(body.length > 0 && body.every(isDecisionHint))) out.push(...lines.slice(i, end + 1));
+      i = end;
+      continue;
+    }
+    if (line.trim() !== "" && isDecisionHint(line)) continue;
+    out.push(line);
+  }
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** The agent's note of one attempt that leads into a gate. */
+export interface GateNote {
+  /** The card of the attempt. */
+  key: string;
+  step: RunStep;
+  text: string;
+  /** The step's summary (its note to the person), or, with none, the agent's last words in the attempt. */
+  from: "summary" | "log";
+}
+
+/** What a gate asks the person to look at: the notes of the steps that lead into it, and the files the run changed. */
+export interface GateReview {
+  notes: GateNote[];
+  /** Nothing while the node's detail is not read. */
+  changes: RunChanges | undefined;
+}
+
+const closedBy = (s: RunStep, until: number) =>
+  s.endedAt !== undefined && !isActive(s) && !(parseTs(s.endedAt) > until);
+
+/** The last attempt of `slug` that closed by `until`. */
+function lastClosed(run: RunView, slug: string, until: number): RunStep | undefined {
+  return run.steps
+    .filter((s) => s.slug === slug && closedBy(s, until))
+    .sort((a, b) => a.attempt - b.attempt)
+    .at(-1);
+}
+
+/**
+ * The agent attempts that lead into a gate by the pipeline's graph: back along the incoming edges, through the steps
+ * no agent works (a command, a join), never past another gate; one per branch, in the order they closed. A step not
+ * run on this way (an edge not taken) leads nowhere. With no graph from the source, the last agent attempt before it.
+ */
+export function leadsOf(run: RunView, gate: RunStep): RunStep[] {
+  const at = parseTs(gate.startedAt);
+  const until = Number.isFinite(at) ? at : Number.POSITIVE_INFINITY;
+  const byEnd = (a: RunStep, b: RunStep) => parseTs(a.endedAt) - parseTs(b.endedAt);
+  if (gate.inputs === undefined) {
+    const last = run.steps
+      .filter((s) => isAgentStep(s) && closedBy(s, until))
+      .sort(byEnd)
+      .at(-1);
+    return last ? [last] : [];
+  }
+  const out: RunStep[] = [];
+  const seen = new Set<string>([gate.slug]);
+  const walk = (slugs: string[]) => {
+    for (const slug of slugs) {
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      const step = lastClosed(run, slug, until);
+      if (!step) continue;
+      if (isAgentStep(step)) out.push(step);
+      else if (holderLabel(step) !== "you") walk(step.inputs ?? []);
+    }
   };
-  view.entries.forEach(take);
-  for (const chunks of Object.values(view.stepLogs)) for (const c of chunks) c?.forEach(take);
-  for (const s of Object.values(view.subagents)) s.log.forEach(take);
-  return [...files.values()];
+  walk(gate.inputs);
+  return out.sort(byEnd);
+}
+
+/** The agent's last words in an attempt, from its log in the feed. */
+function lastWords(run: RunView, view: FeedView, step: RunStep): string {
+  const said = cardLog(run, view, step).filter((e) => e.kind === "response" && e.text?.trim());
+  return said.at(-1)?.text ?? "";
+}
+
+/**
+ * The review of the gate that waits: the note of each attempt that leads into it (its summary, else its last words;
+ * the commands that decide a gate taken out), and the run's changed files from the node. With no note at all, the
+ * agent's last message the node read before the gate.
+ */
+export function gateReviewOf(
+  run: RunView,
+  view: FeedView,
+  gate: { slug: string } | null,
+  detail: GateDetail | undefined,
+): GateReview | undefined {
+  if (!gate) return undefined;
+  const step = run.steps.findLast((s) => s.slug === gate.slug && s.status === "waiting");
+  if (!step) return undefined;
+  const notes: GateNote[] = [];
+  for (const lead of leadsOf(run, step)) {
+    const summary = withoutDecisionHints(lead.summary ?? "");
+    const text = summary || withoutDecisionHints(lastWords(run, view, lead));
+    if (!text) continue;
+    notes.push({
+      key: cardIdOf(run.runId, lead),
+      step: lead,
+      text,
+      from: summary ? "summary" : "log",
+    });
+  }
+  const report =
+    detail?.kind === "gate" && detail.node === gate.slug ? detail.report?.text : undefined;
+  const fallback = report ? withoutDecisionHints(report) : "";
+  if (notes.length === 0 && fallback) {
+    notes.push({ key: cardIdOf(run.runId, step), step, text: fallback, from: "log" });
+  }
+  return { notes, changes: runChangesOf(detail) };
+}
+
+const sameFile = (called: string, changed: string) =>
+  called === changed || called.endsWith(`/${changed}`);
+
+const isWrite = (e: FeedEntry) =>
+  e.kind === "tool_call" &&
+  e.status !== "error" &&
+  e.file_path !== undefined &&
+  (e.edit === true ||
+    e.change_kind !== undefined ||
+    e.lines_added !== undefined ||
+    e.lines_removed !== undefined);
+
+/**
+ * The changed files each finished agent attempt shows, by card id. The node says which files the run changed, not which
+ * attempt changed them: an attempt gets the files its own edits name, and a file no edit names (written by a command)
+ * goes to the last finished agent attempt.
+ */
+export function filesOfAttempts(
+  run: RunView,
+  view: FeedView,
+  changes: RunChanges | undefined,
+): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (!changes || changes.files.length === 0) return out;
+  const done = run.steps.filter(
+    (s) => isAgentStep(s) && s.endedAt !== undefined && !isActive(s) && s.status !== "pending",
+  );
+  const named = new Set<string>();
+  for (const step of done) {
+    const written = cardLog(run, view, step).filter(isWrite);
+    const mine = changes.files
+      .map((f) => f.path)
+      .filter((p) => written.some((e) => e.file_path !== undefined && sameFile(e.file_path, p)));
+    for (const p of mine) named.add(p);
+    if (mine.length > 0) out.set(cardIdOf(run.runId, step), mine);
+  }
+  const last = done.at(-1);
+  const rest = changes.files.map((f) => f.path).filter((p) => !named.has(p));
+  if (last && rest.length > 0) {
+    const id = cardIdOf(run.runId, last);
+    out.set(id, [...(out.get(id) ?? []), ...rest]);
+  }
+  return out;
+}
+
+/** The lines a file's diff adds and removes. */
+export function diffStat(rows: WebDiffRow[]): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const r of rows) {
+    if (r.kind === "add") added++;
+    else if (r.kind === "del") removed++;
+  }
+  return { added, removed };
+}
+
+/** The file is new: its diff only adds lines. Its text then, to show as it reads rather than as a diff. */
+export function newFileText(rows: WebDiffRow[]): string | undefined {
+  const lines = rows.filter((r) => r.kind !== "hunk" && r.kind !== "note");
+  if (lines.length === 0 || lines.some((r) => r.kind !== "add")) return undefined;
+  return lines.map((r) => r.segs.map((x) => x.text).join("")).join("\n");
 }
 
 /** What the steps of the run left, each name once. */

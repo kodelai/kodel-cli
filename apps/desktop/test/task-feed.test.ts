@@ -14,22 +14,36 @@ import {
   type RunStep,
 } from "@kodel-ai/run-feed";
 import {
+  cardIdOf,
   cardLog,
   cardMeta,
-  changesOf,
+  diffStat,
   type FeedItem,
   feedItems,
+  filesOfAttempts,
   frameOf,
+  gateReviewOf,
   holderLabel,
+  newFileText,
   railOf,
+  runChangesOf,
   spanText,
   stoppedAgentStep,
   tail,
   timeOf,
   toolLabel,
+  withoutDecisionHints,
 } from "@kodel-ai/ui/task-feed-model";
 import { hashOf, runWindowHash, targetOf, windowOf, workHash } from "@kodel-ai/ui/workspace-model";
-import { decideFakeGate, fakeRunFeed } from "./fake-feed.ts";
+import {
+  decideFakeGate,
+  FAKE_PLAN,
+  fakeRunDetail,
+  fakeRunDiff,
+  fakeRunFeed,
+  GATE_NOTE,
+  GATE_WORDS,
+} from "./fake-feed.ts";
 import { type FakeNode, setFakeNode, startFakeNode } from "./fake-node.ts";
 
 const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
@@ -186,13 +200,196 @@ describe("a card's row and the run's panel", () => {
     ]);
   });
 
-  test("run_feed_the_changes_sum_every_edit_of_the_feed_by_file", () => {
-    const { answer } = fakeRunFeed("r-feed", "running", NOW);
-    expect(changesOf(viewOf(answer))).toEqual([
-      { path: "docs/plans/discount-code.md", added: 28, removed: 0 },
-      { path: "src/cart.js", added: 25, removed: 2 },
-      { path: "test/cart.test.js", added: 12, removed: 1 },
+  test("run_feed_the_changes_come_from_the_node_not_from_the_feeds_calls", () => {
+    const feed = fakeRunFeed("r-feed", "running", NOW);
+    // The node reads the working copy: a file written by a command is there too.
+    expect(runChangesOf(fakeRunDetail(feed))?.files.map((f) => f.path)).toEqual([
+      "docs/plans/discount-code.md",
+      "src/cart.js",
+      "test/cart.test.js",
     ]);
+    expect(runChangesOf(undefined)).toBeUndefined();
+    const detail = fakeRunDetail(feed);
+    expect(runChangesOf({ ...detail, changes: { kind: "none" } })).toEqual({ files: [], more: 0 });
+    expect(runChangesOf({ ...detail, changes: { kind: "no_repo" } })?.note).toBe(
+      "This project is not a git repository.",
+    );
+    expect(
+      runChangesOf({
+        ...detail,
+        changes: { kind: "files", files: [["a.ts", 3]], totalFiles: 4, totalLines: 9 },
+      }),
+    ).toEqual({ files: [{ path: "a.ts", lines: 3 }], more: 3 });
+  });
+
+  test("run_feed_a_gate_shows_the_note_of_the_step_that_leads_into_it_and_the_changed_files", () => {
+    const feed = fakeRunFeed("r-gate", "gate", NOW);
+    const { run } = feed.answer;
+    const view = viewOf(feed.answer);
+    const gate = pendingGate(run);
+    const detail = fakeRunDetail(feed);
+    const review = gateReviewOf(run, view, gate, detail);
+    // review <- tests (a command) <- implement: its last attempt's note, the command that decides the gate taken out.
+    expect(review?.notes.map((n) => [n.key, n.from])).toEqual([
+      [cardIdOf(run.runId, stepOf(feed.answer, "implement", 2)), "summary"],
+    ]);
+    expect(review?.notes[0]?.text).toContain("**What to decide:**");
+    expect(review?.notes[0]?.text).not.toContain("kodel gate");
+    expect(GATE_NOTE).toContain("kodel gate approve");
+    expect(review?.changes?.files[0]).toEqual({
+      path: "docs/plans/discount-code.md",
+      lines: FAKE_PLAN.split("\n").length,
+    });
+    expect(gateReviewOf(run, view, null, detail)).toBeUndefined();
+    // No detail yet: the notes show, the files are still being read.
+    expect(gateReviewOf(run, view, gate, undefined)?.changes).toBeUndefined();
+  });
+
+  test("run_feed_a_note_falls_back_to_the_agents_last_words_then_to_the_nodes_report", () => {
+    const feed = fakeRunFeed("r-gate", "gate", NOW);
+    const { run } = feed.answer;
+    const gate = pendingGate(run);
+    const detail = fakeRunDetail(feed);
+    for (const s of run.steps) if (s.slug === "implement") delete s.summary;
+    const words = gateReviewOf(run, viewOf(feed.answer), gate, detail);
+    expect(words?.notes.map((n) => [n.from, n.text])).toEqual([
+      ["log", "All tests pass. Handing the step in."],
+    ]);
+    // Nothing said in the feed either: the agent's last message the node read before the gate.
+    const quiet = gateReviewOf(run, viewOf({ ...feed.answer, events: [] }), gate, detail);
+    expect(quiet?.notes.map((n) => n.text)).toEqual([GATE_WORDS]);
+  });
+
+  test("run_feed_after_a_join_a_gate_shows_one_note_per_branch_by_the_graph_not_the_feed", () => {
+    const at = (min: number) => new Date(NOW + min * 60_000).toISOString();
+    const agent = (slug: string, from: number, to: number, inputs: string[]): RunStep => ({
+      slug,
+      name: slug,
+      status: "passed",
+      attempt: 1,
+      holder: { kind: "this_session" },
+      startedAt: at(from),
+      endedAt: at(to),
+      summary: `note of ${slug}`,
+      inputs,
+    });
+    const run = {
+      runId: "r-join",
+      pipelineName: "fork",
+      status: "running" as const,
+      steps: [
+        agent("plan", 0, 1, []),
+        {
+          slug: "plan-ok",
+          name: "Plan approval",
+          status: "approved" as const,
+          attempt: 1,
+          holder: { kind: "human" as const, roles: [] },
+          startedAt: at(1),
+          endedAt: at(2),
+          inputs: ["plan"],
+        },
+        // Two branches, interleaved in time; the docs branch closed last, outside the graph of the gate.
+        agent("api", 2, 6, ["plan-ok"]),
+        agent("ui", 2, 4, ["plan-ok"]),
+        agent("docs", 2, 8, ["plan-ok"]),
+        {
+          slug: "join",
+          name: "Join",
+          status: "passed" as const,
+          attempt: 1,
+          holder: { kind: "platform" as const },
+          startedAt: at(6),
+          endedAt: at(6),
+          inputs: ["api", "ui"],
+        },
+        {
+          slug: "review",
+          name: "Review",
+          status: "waiting" as const,
+          attempt: 1,
+          holder: { kind: "human" as const, roles: [] },
+          startedAt: at(9),
+          inputs: ["join"],
+        },
+      ],
+    };
+    const review = gateReviewOf(
+      run,
+      viewOf({ ...fakeRunFeed("r-join", "gate", NOW).answer, events: [] }),
+      { slug: "review" },
+      undefined,
+    );
+    expect(review?.notes.map((n) => n.text)).toEqual(["note of ui", "note of api"]);
+    // With no graph from the source, only the last agent attempt before the gate.
+    const flat = { ...run, steps: run.steps.map(({ inputs: _, ...s }) => s) };
+    const last = gateReviewOf(
+      flat,
+      viewOf({ ...fakeRunFeed("r-join", "gate", NOW).answer, events: [] }),
+      { slug: "review" },
+      undefined,
+    );
+    expect(last?.notes.map((n) => n.text)).toEqual(["note of docs"]);
+  });
+
+  test("run_feed_the_commands_that_decide_a_gate_are_taken_out_of_the_agents_text", () => {
+    expect(
+      withoutDecisionHints(
+        [
+          "Done.",
+          "",
+          "```bash",
+          'kodel gate approve r_1 --reason "looks good"',
+          'kodel gate reject r_1 --reason "…"',
+          "```",
+          "",
+          "- `kodel gate approve r_1`",
+          "$ node /x/kodel.js --root /p gate approve r_1",
+          "Run `kodel gate approve` when you are happy.",
+          "```ts",
+          "const x = 1;",
+          "```",
+        ].join("\n"),
+      ),
+    ).toBe(
+      [
+        "Done.",
+        "",
+        "Run `kodel gate approve` when you are happy.",
+        "```ts",
+        "const x = 1;",
+        "```",
+      ].join("\n"),
+    );
+  });
+
+  test("run_feed_a_new_file_opens_as_its_text_and_a_changed_one_as_its_diff", () => {
+    const plan = fakeRunDiff("docs/plans/discount-code.md");
+    const cart = fakeRunDiff("src/cart.js");
+    const tests = fakeRunDiff("test/cart.test.js");
+    if (plan.kind !== "rows" || cart.kind !== "rows" || tests.kind !== "rows") {
+      throw new Error("no rows");
+    }
+    expect(newFileText(plan.rows)).toBe(FAKE_PLAN);
+    expect(newFileText(cart.rows)).toBeUndefined();
+    expect(diffStat(cart.rows)).toEqual({ added: 8, removed: 0 });
+    expect(diffStat(tests.rows)).toEqual({ added: 5, removed: 1 });
+  });
+
+  test("run_feed_a_finished_attempt_lists_the_changed_files_its_edits_name", () => {
+    const feed = fakeRunFeed("r-gate", "gate", NOW);
+    const { run } = feed.answer;
+    const files = filesOfAttempts(run, viewOf(feed.answer), runChangesOf(fakeRunDetail(feed)));
+    const id = (slug: string, attempt: number) =>
+      cardIdOf(run.runId, stepOf(feed.answer, slug, attempt));
+    expect(files.get(id("plan", 1))).toEqual(["docs/plans/discount-code.md"]);
+    expect(files.get(id("implement", 1))).toEqual(["src/cart.js", "test/cart.test.js"]);
+    expect(files.get(id("implement", 2))).toEqual(["src/cart.js"]);
+    // With no edit in the feed (written by a command), the files go to the last finished agent attempt.
+    const quiet = { ...feed.answer, events: [] };
+    const fallback = filesOfAttempts(run, viewOf(quiet), runChangesOf(fakeRunDetail(feed)));
+    expect([...fallback.keys()]).toEqual([id("implement", 2)]);
+    expect(fallback.get(id("implement", 2))).toHaveLength(3);
   });
 
   test("run_feed_the_time_is_split_by_step_with_the_wait_for_the_person_last", () => {
@@ -287,6 +484,17 @@ describe("the fake node's feed, through the client", () => {
     const api = client();
     const answer = await api.runFeed("r-gate");
     expect(pendingGate(answer.run)?.slug).toBe("review");
+    // The gate's review: the detail names the changed files, and a file's diff is served by path.
+    const review = gateReviewOf(
+      answer.run,
+      viewOf(answer),
+      pendingGate(answer.run),
+      await api.detail("r-gate"),
+    );
+    expect(review?.notes).toHaveLength(1);
+    expect(review?.changes?.files.map((f) => f.path)).toContain("docs/plans/discount-code.md");
+    const plan = await api.diff("r-gate", "docs/plans/discount-code.md");
+    expect(plan.kind === "rows" ? newFileText(plan.rows) : undefined).toBe(FAKE_PLAN);
     expect(answer.cursor).toBe(`kw-r-gate:${answer.events.length}`);
     const frames: string[] = [];
     const stream = api.runFeedEvents("r-gate", answer.cursor, {

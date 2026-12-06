@@ -75,8 +75,13 @@ export interface RunStep {
   prompt?: string;
   /** The output of a platform check, when the source gave it. */
   output?: string;
-  /** The step's result in the words of whoever did it. */
+  /** The step's result in the words of whoever did it: for an agent, its note to the person (Markdown). */
   summary?: string;
+  /**
+   * The steps with an edge into this one in the pipeline (its incoming edges), by slug; absent when the source does
+   * not know the graph. A gate shows the notes of the steps that lead into it by these, not by the order of the feed.
+   */
+  inputs?: string[];
   metrics?: StepMetrics;
   artifacts?: StepArtifact[];
   /** What the step ran with: model, context, autonomy, runner. */
