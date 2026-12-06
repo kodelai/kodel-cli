@@ -2820,6 +2820,7 @@ body:has(.ws) {
   display: grid;
   gap: 2px;
   max-width: 980px;
+  container: ws-list / inline-size;
 }
 .ws-lgrp {
   font-size: 12.5px;
@@ -2851,6 +2852,48 @@ body:has(.ws) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The key and the project keep their words whole; the title gives way first. */
+.ws-lrow .ws-cmain > .ws-mono,
+.ws-lrow .ws-cmain > .ws-faint {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+/* The row's own dot says the state: the pill keeps its words, not a second dot. */
+.ws-lrow .ws-pill {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.ws-lrow .ws-pill::before {
+  display: none;
+}
+/* A narrow centre (a window open beside it): the state goes under the title, the project goes. */
+@container ws-list (max-width: 520px) {
+  .ws-lrow {
+    grid-template-columns: 7px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+  .ws-lrow .ws-dot {
+    grid-row: 1 / span 2;
+    align-self: start;
+    margin-top: 6px;
+  }
+  .ws-lrow .ws-pill {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .ws-lrow > :last-child {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+  .ws-lrow .ws-cmain > .ws-faint:not(.ws-mono) {
+    display: none;
+  }
 }
 .ws-lrow .ws-cacts {
   padding: 0;
