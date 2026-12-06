@@ -237,10 +237,29 @@ function Board(props: {
       </div>
     );
   }
+  // The Queue keeps its width while its head says why it stops or offers Start/Stop.
+  const narrow = (id: Column) =>
+    board.cards[id].length === 0 &&
+    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined));
   return (
-    <div class="ws-board" id="ws-board" data-view="kanban">
+    <div
+      class="ws-board"
+      id="ws-board"
+      data-view="kanban"
+      // An empty column shrinks to a strip: the columns with cards get the room.
+      style={{
+        gridTemplateColumns: COLUMNS.map((c) =>
+          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
+        ).join(" "),
+      }}
+    >
       {COLUMNS.map((c) => (
-        <section key={c.id} class="ws-col" data-column={c.id}>
+        <section
+          key={c.id}
+          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
+          data-column={c.id}
+          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
+        >
           <h4>
             <span>{c.title}</span>
             <span class="ws-faint">{board.cards[c.id].length}</span>
