@@ -316,6 +316,76 @@ describe("task_dxn6 approve and reject from the TUI", () => {
   });
 });
 
+describe("t_approve_comments approve from the TUI at a gate with comments", () => {
+  test("t_approve_comments_tui_asks_what_becomes_of_them_and_esc_writes_nothing", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a");
+    expect(m.flow?.phase).toBe("comments");
+    expect(m.flow?.commentCount).toBe(1);
+    const screen = render(m, { cols: 100, rows: 30 }).map(stripAnsi).join("\n");
+    expect(screen).toContain("1 comment(s) on this gate. What to do with them?");
+    expect(screen).toContain("[s Send to the agent]");
+    expect(screen).toContain("[d Delete]");
+    m = await press(m, tools, "escape");
+    expect(m.flow).toBeNull();
+    expect((await run.state()).active.map((v) => v.phase)).toEqual(["human"]);
+  });
+
+  test("t_approve_comments_tui_send_shows_them_then_carries_them", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a", "s");
+    expect(m.flow?.phase).toBe("confirm");
+    expect(m.flow?.questions[0]).toContain("will go to the next step with the approval");
+    m = await press(m, tools, "y");
+    expect(m.notice).toBe("Approved «approve».");
+    expect((await record(run, "gate_decided"))[0]?.comments).toEqual({
+      count: 1,
+      choice: "carried",
+      to: [],
+    });
+  });
+
+  test("t_approve_comments_tui_delete_drops_them", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a", "d");
+    expect(m.flow?.questions[0]).toContain("will be dropped");
+    m = await press(m, tools, "y");
+    expect(m.notice).toBe("Approved «approve».");
+    expect((await record(run, "gate_decided"))[0]?.comments).toEqual({
+      count: 1,
+      choice: "dropped",
+    });
+  });
+
+  test("t_approve_comments_the_command_asks_or_takes_a_flag", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const both = await cli("gate", "approve", run.runId, "--with-comments", "--drop-comments");
+    expect(both.code).not.toBe(0);
+    expect(both.err).toContain("do not go together");
+    // no flag: the person is asked, and says yes
+    const asked = await cli("gate", "approve", run.runId);
+    expect(asked.code).toBe(0);
+    expect((await record(run, "gate_decided"))[0]?.comments).toMatchObject({ choice: "carried" });
+    const other = await atGate(h, "u");
+    await other.reportResult("approve", 1, { rows: [{ place: "b.ts", problem: "nit" }] });
+    expect((await cli("gate", "approve", other.runId, "--drop-comments")).code).toBe(0);
+    expect((await record(other, "gate_decided"))[0]?.comments).toMatchObject({
+      choice: "dropped",
+    });
+  });
+});
+
 describe("task_dxn6 refusals", () => {
   const edit = (name: string) =>
     writeFile(

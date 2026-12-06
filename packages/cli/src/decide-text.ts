@@ -135,7 +135,16 @@ export function gateAttachmentsText(
 export const ATTACHMENTS_MOVED = "an attachment was written while you were reading; look again";
 
 /** The comments the agent recorded as the person's: they go back with a rejection, in the agent's wording. */
-export function gateCommentsText(comments: { csv: string; count: number }): string {
+export function gateCommentsText(
+  comments: { csv: string; count: number },
+  fate: "reject" | "carry" | "either" = "reject",
+): string {
   const lines = comments.csv.split("\n").map((line) => `  ${plain(line)}`);
-  return `${comments.count} comment(s) recorded at this step will go back with the rejection:\n${lines.join("\n")}`;
+  const where =
+    fate === "reject"
+      ? "will go back with the rejection"
+      : fate === "carry"
+        ? "will go to the next step with the approval"
+        : "go back with a rejection; an approval sends them to the next step or deletes them, as you choose";
+  return `${comments.count} comment(s) recorded at this step ${where}:\n${lines.join("\n")}`;
 }

@@ -330,6 +330,7 @@ const checkBody = z.object({
   ref: refSchema,
   decision: z.enum(["approve", "reject", "resume"]),
   reason: z.string().trim().max(10_000).optional(),
+  comments: z.enum(["carry", "drop"]).optional(),
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1) });
@@ -979,6 +980,7 @@ function projectRoutes(
           ref: body.ref as DecisionRef,
           decision: body.decision,
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
+          ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);

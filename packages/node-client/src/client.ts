@@ -18,6 +18,7 @@ import type {
   CardSlot,
   CheckResult,
   Comment,
+  CommentsChoice,
   DecisionOutcome,
   DecisionRef,
   EngineView,
@@ -294,11 +295,14 @@ export function createNodeClient(options: NodeClientOptions) {
       ref: DecisionRef,
       decision: "approve" | "reject" | "resume",
       reason?: string,
+      /** What an approval does with the comments recorded at the gate; needed when it has some. */
+      comments?: CommentsChoice,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/decisions/check`, {
         ref,
         decision,
         ...(reason === undefined ? {} : { reason }),
+        ...(comments === undefined ? {} : { comments }),
       }),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>

@@ -56,10 +56,23 @@ export interface DecisionRef {
   command: string;
 }
 
-/** What the checks said before anything is written: the questions to ask, or why not. */
+/** What an approval does with the comments recorded at a gate: on to the next step, or dropped. */
+export type CommentsChoice = "carry" | "drop";
+
+/**
+ * What the checks said before anything is written: the questions to ask, or why not. `code`
+ * `GATE_COMMENTS_UNDECIDED`: an approval of a gate with comments (`comments` of them) that did not
+ * say what becomes of them; ask the person and check again with the choice.
+ */
 export type CheckResult =
   | { ok: true; questions: string[] }
-  | { ok: false; message: string; needsReason?: true };
+  | {
+      ok: false;
+      message: string;
+      needsReason?: true;
+      code?: "GATE_COMMENTS_UNDECIDED";
+      comments?: number;
+    };
 
 /** What came of a write: the notice for the person. */
 export interface DecisionOutcome {
