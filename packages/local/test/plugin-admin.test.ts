@@ -11,7 +11,7 @@ import {
   pluginStatuses,
   readProjectSettings,
   removePluginSource,
-  setPluginSecret,
+  secretValuesOf,
   suppliedValuesOf,
   trustPluginSource,
   withheldRulesOf,
@@ -71,11 +71,9 @@ describe("plugins from the window", () => {
     });
   });
 
-  test("pc62_secret_names_limited_to_the_manifest", async () => {
-    expect(await setPluginSecret(place, "acme", "ACME_TOKEN", "tok")).toEqual({ ACME_TOKEN: true });
-    await expect(setPluginSecret(place, "acme", "OTHER", "x")).rejects.toThrow(
-      /does not read OTHER/,
-    );
+  test("psbc_a_plugin_reads_its_variables_from_the_project_secrets", async () => {
+    await place.secrets.set("ACME_TOKEN", { value: "tok", by: "local", at: 1 });
+    expect((await pluginStatuses(place))[0]?.secrets).toEqual({ ACME_TOKEN: true });
   });
 
   test("pc62_trust_then_change_of_policy_needs_trust_again", async () => {
@@ -96,36 +94,23 @@ describe("plugins from the window", () => {
     expect(await withheldRulesOf([place])).toEqual([{ name: "ACME_TOKEN", passUnder: [] }]);
   });
 
-  test("psbc_pass_env_takes_its_value_from_the_secret_store_of_a_trusted_plugin", async () => {
-    // Not trusted (its policy changed above): nothing is given to an agent.
-    expect(await suppliedValuesOf([place], { ACME_TOKEN: "from-env" })).toEqual([]);
-    await addPluginSource(place, {
-      git: { url: repo, ref: "main", subdir: "plugins/tracker" },
-      prefix: "ACM",
-      create: "person",
-      pass_env: ["ACME_TOKEN"],
-    });
-    const shown = (await pluginStatuses(place))[0]?.summary?.hashes;
-    await trustPluginSource(place, "acme", { kind: "device", device: "d1" }, new Date(), shown);
-    // The store first: what the person typed in the window, without touching the node's environment.
-    expect(await suppliedValuesOf([place], { ACME_TOKEN: "from-env" })).toEqual([
+  test("psbc_agents_get_only_the_secrets_marked_for_them_under_their_project", async () => {
+    // Set, but not for the agents: withheld, and nothing is given.
+    expect(await suppliedValuesOf([place])).toEqual([]);
+    await place.secrets.set("ACME_TOKEN", { agents: true, by: "local", at: 2 });
+    expect(await suppliedValuesOf([place])).toEqual([
       { name: "ACME_TOKEN", root: place.root, value: "tok" },
     ]);
-    // Cleared there: the node's environment, as before.
-    await setPluginSecret(place, "acme", "ACME_TOKEN", undefined);
-    expect(await suppliedValuesOf([place], { ACME_TOKEN: "from-env" })).toEqual([
-      { name: "ACME_TOKEN", root: place.root, value: "from-env" },
-    ]);
-    expect(await suppliedValuesOf([place], {})).toEqual([]);
     expect(await withheldRulesOf([place])).toEqual([
       { name: "ACME_TOKEN", passUnder: [place.root] },
     ]);
+    expect(await secretValuesOf([place])).toEqual(["tok"]);
   });
 
-  test("pc62_remove_drops_source_trust_and_secrets", async () => {
+  test("psbc_remove_drops_source_and_trust_and_keeps_the_project_secrets", async () => {
     await removePluginSource(place, "acme");
     expect(await pluginStatuses(place)).toEqual([]);
     expect(await place.store.readTrust(place.project, "acme")).toBeUndefined();
-    expect(await place.secrets.status("acme", ["ACME_TOKEN"])).toEqual({ ACME_TOKEN: false });
+    expect(await place.secrets.status(["ACME_TOKEN"])).toEqual({ ACME_TOKEN: true });
   });
 });

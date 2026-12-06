@@ -61,7 +61,8 @@ describe("kodel plugin", () => {
     for (const args of [
       ["plugin", "add", plugin, "--prefix", "ACM"],
       ["plugin", "trust", "acme"],
-      ["plugin", "secret", "set", "acme", "ACME_TOKEN"],
+      ["secret", "set", "ACME_TOKEN"],
+      ["secret", "rm", "ACME_TOKEN"],
       ["plugin", "rm", "acme"],
     ]) {
       const r = await cli(args);
@@ -88,9 +89,9 @@ describe("kodel plugin", () => {
     expect(listed.out).toContain("acme  0.1.0  untrusted  secrets not set: ACME_TOKEN");
     expect(
       (
-        await cli(["plugin", "secret", "set", "acme", "ACME_TOKEN"], {
+        await cli(["secret", "set", "ACME_TOKEN", "--agents", "--expires", "2099-01-31"], {
           interactive: true,
-          stdin: "tok\n",
+          stdin: "tok-value-1\n",
         })
       ).code,
     ).toBe(0);
@@ -99,5 +100,14 @@ describe("kodel plugin", () => {
     expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted\n");
     const doctor = await cli(["plugin", "doctor"]);
     expect(doctor.out).toContain("verify: ok");
+    // psbc: the secret is the project's; ls names it, never its value.
+    const secrets = await cli(["secret", "ls"]);
+    expect(secrets.out).toMatch(
+      /^ACME_TOKEN {2}set by local on \d{4}-\d{2}-\d{2} {2}expires 2099-01-31 {2}agents\n$/,
+    );
+    expect(secrets.out).not.toContain("tok-value-1");
+    expect((await cli(["secret", "rm", "ACME_TOKEN"], { interactive: true })).out).toContain(
+      "ACME_TOKEN is removed",
+    );
   });
 });

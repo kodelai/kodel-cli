@@ -65,7 +65,6 @@ describe("plugins in the window", () => {
             create: "off",
             transition: "off",
             from: "git:x#y",
-            pass_env: ["GITHUB_TOKEN"],
           },
         ],
         default_create: "local",
@@ -73,9 +72,6 @@ describe("plugins in the window", () => {
       agents: { max_runs: 1, max_parallel: 8 },
     };
     const patch = patchOf(saved, { ...draftOf(saved), prefix: "KDL" });
-    expect(patch.tasks?.sources?.[1]).toMatchObject({
-      from: "git:x#y",
-      pass_env: ["GITHUB_TOKEN"],
-    });
+    expect(patch.tasks?.sources?.[1]).toMatchObject({ from: "git:x#y" });
   });
 });

@@ -7,7 +7,7 @@
  *   <base>/plugins/storage/<id>/          each plugin's own writable folder
  *   <base>/trust/<project>/<id>.json      a person's trust, per project and plugin
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
- *   <base>/secrets/plugins/<id>.json      the node's secret store (secrets.ts)
+ *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
  *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */

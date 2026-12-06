@@ -17,7 +17,7 @@ const WINDOW_VARS = [
 /**
  * The variables of trusted plugins (TASK-PC62, docs/plans/plugin_design.md, decision 3): only a plugin's
  * process gets them, never an agent this process starts. A name is passed on only under a folder whose
- * source lists it in `pass_env` (the project's root); anywhere else, or where the folder is not known,
+ * project gives its agents (a secret marked `agents`, TASK-PSBC) under the project's root; anywhere else, or where the folder is not known,
  * it is withheld. The node fills this as it opens its projects; nothing else does.
  */
 const withheld = new Map<string, string[]>();
@@ -47,11 +47,14 @@ export function withheldIn(cwd: string | undefined): Set<string> {
 }
 
 /**
- * The values of the names a project passes on (`pass_env` of a plugin source, TASK-PSBC): the plugin's secret
- * store, else the node's environment, given to an agent that works under that project's root and to no other. A
- * value set in the window reaches the agents without touching the node's environment, and an agent started with an
- * environment of its own (a worker) gets it too. The node fills this with the withheld names; nothing else does.
+ * The secrets a project gives its agents (marked `agents` in its store, TASK-PSBC), to an agent that works under that
+ * project's root and to no other. A value set in the window reaches the agents without touching the node's
+ * environment, and an agent started with an environment of its own (a worker) gets it too. The names (never the
+ * values) go along in `KODEL_SECRET_NAMES`, so a kodel the agent runs (its MCP server) redacts those values too.
+ * The node fills this; nothing else does.
  */
+export const SECRET_NAMES_ENV = "KODEL_SECRET_NAMES";
+
 const supplied = new Map<string, { root: string; value: string }[]>();
 
 export function setSuppliedVariables(
@@ -94,10 +97,13 @@ export function sessionEnv(
       env[key] = value;
     }
   }
-  Object.assign(env, suppliedIn(cwd));
+  const passed = suppliedIn(cwd);
+  Object.assign(env, passed);
   for (const [key, value] of Object.entries(specEnv ?? {})) {
     if (!key.startsWith("KODEL_")) env[key] = value;
   }
+  const names = Object.keys(passed).filter((n) => env[n] === passed[n]);
+  if (names.length > 0) env[SECRET_NAMES_ENV] = names.join(",");
   env.KODEL_ENGINE = "1";
   return env;
 }

@@ -4,19 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError, TaskAdapter } from "@kodel-ai/pipeline-core";
 import { taskAdapterContract } from "../../testkit/src/task-adapter-contract";
-import { PluginSecrets, PluginStore, pluginTracker } from "../src/plugins";
+import { PluginStore, pluginTracker } from "../src/plugins";
+import { ProjectSecrets } from "../src/project-secrets";
 import { HOST_SCRIPT, writeMemoryTracker } from "./helpers/plugins";
 
 const PROJECT = "projects/p1";
 let base: string;
 let store: PluginStore;
-let secrets: PluginSecrets;
+let secrets: ProjectSecrets;
 let source: string;
 
 beforeAll(async () => {
   base = mkdtempSync(join(tmpdir(), "kodel-tracker-"));
   store = new PluginStore(base);
-  secrets = new PluginSecrets(base);
+  secrets = new ProjectSecrets(base, PROJECT);
   source = await writeMemoryTracker(store.localDir("mem-tracker"), "mem-tracker", {
     env: ["MEM_TOKEN"],
   });
@@ -120,7 +121,7 @@ describe("a plugin source", () => {
     const without = (await open()) as TaskAdapter & { close(): Promise<void> };
     expect((await without.verify?.(o()))?.[0]?.message).toBe("MEM_TOKEN is not accepted");
     await without.close();
-    await secrets.set(id, "MEM_TOKEN", "good");
+    await secrets.set("MEM_TOKEN", { value: "good", by: "local", at: 1 });
     const withToken = (await open()) as TaskAdapter & { close(): Promise<void> };
     expect(await withToken.verify?.(o())).toEqual([]);
     await withToken.close();

@@ -41,10 +41,10 @@ This repository adds these rules:
   project's folder under `~/.kodel`; do not edit it) until the person accepts it.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`,
   `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`,
-  `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|secret|trust|untrust` or
+  `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or
   `agent stop|rm|exec|forget-name|attach|start|prune`: they
   refuse to run without a terminal; the web UI's pairing and token commands, `project add` without `--serve`,
-  `project serve off` and `plugin add|update|secret` ask for no confirmation, and of the
+  `project serve off`, `plugin add|update` and `secret set|rm` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
   exec`, which starts a command as an agent, and `agent attach`, which connects a person's terminal to an agent that
   runs in one of its own, ask for none; `agent start`, which starts the coding agent in a terminal of its own, asks
@@ -53,7 +53,8 @@ This repository adds these rules:
   `agent ls`, `agent logs` and `agent doctor` (whether a background agent can start here) only read and are yours,
   and so are `plugin ls` and `plugin doctor` (`docs/plugins.md`): they run only plugins the person trusted.
 - A plugin (`docs/plugins.md`) runs only after the person trusted it; never write its trust records, its verified
-  copies or the node's secret store (`trust/`, `verified/`, `secrets/` in the state base), and never put a plugin's
+  copies or the projects' secrets (`trust/`, `verified/`, `secrets/` in the state base; `kodel secret ls` only
+  names them and is yours), and never put a plugin's
   source into the person's settings yourself: you may write a plugin's folder when asked, then tell the person the
   command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings.
 - Do not run `kodel daemon run` (it refuses under `KODEL_ENGINE` and inside a kodel agent session, but not in your
@@ -200,7 +201,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`), and the bind of the node's unix socket (`node-socket.ts`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|secret|trust|untrust`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.

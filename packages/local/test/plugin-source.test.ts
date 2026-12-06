@@ -37,14 +37,19 @@ const sources = () => [
 ];
 
 describe("a plugin source beside the local tracker", () => {
-  test("pc62_settings_take_from_and_pass_env_for_plugins_only", () => {
+  test("psbc_settings_take_from_for_plugins_only_and_no_pass_env", () => {
     const parse = (s: unknown) => () =>
       parseProjectSettings({ version: PROJECT_SETTINGS_VERSION, tasks: { sources: s } });
     expect(parse([{ kind: "local", from: "/x" }])).toThrow(/for a plugin's source/);
+    expect(parse([{ kind: "plugin:x", prefix: "X", from: "/x" }])().tasks.sources[1]).toMatchObject(
+      {
+        from: "/x",
+      },
+    );
+    // What the agents get is the project's secrets now (TASK-PSBC), not a list on a source.
     expect(
-      parse([{ kind: "plugin:x", prefix: "X", from: "/x", pass_env: ["GITHUB_TOKEN"] }])().tasks
-        .sources[1],
-    ).toMatchObject({ from: "/x", pass_env: ["GITHUB_TOKEN"] });
+      parse([{ kind: "plugin:x", prefix: "X", from: "/x", pass_env: ["GITHUB_TOKEN"] }]),
+    ).toThrow();
   });
 
   test("pc62_untrusted_source_leaves_other_sources_working", async () => {

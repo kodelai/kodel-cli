@@ -17,9 +17,9 @@ import {
 import { LOCAL_SOURCE, type TaskSettings } from "@kodel-ai/pipeline-core/node";
 import { loadConfig, type TasksConfig } from "../config";
 import { defaultPluginHost } from "../plugins/host-script";
-import { PluginSecrets } from "../plugins/secrets";
 import { PluginStore } from "../plugins/store";
 import { pluginTracker } from "../plugins/tracker";
+import { ProjectSecrets } from "../project-secrets";
 import {
   type ProjectHome,
   projectHome,
@@ -142,7 +142,7 @@ async function openPluginSource(
     project,
     entry: { ...source, from: source.from ?? "" },
     store: new PluginStore(base),
-    secrets: new PluginSecrets(base),
+    secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),
     ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
   });

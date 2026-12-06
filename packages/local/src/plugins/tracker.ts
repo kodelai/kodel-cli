@@ -27,8 +27,8 @@ import {
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
 import { pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import type { ProjectSecrets } from "../project-secrets";
 import { PluginProcess } from "./process";
-import type { PluginSecrets } from "./secrets";
 import type { PluginEntry, PluginStore } from "./store";
 
 /** What a source allows of creating tasks and moving their status (`off` refuses before any call). */
@@ -40,7 +40,8 @@ export interface PluginTrackerOptions {
   project: string;
   entry: PluginEntry;
   store: PluginStore;
-  secrets: PluginSecrets;
+  /** The project's secrets: the plugin reads the names of its manifest's `env` from there (TASK-PSBC). */
+  secrets: ProjectSecrets;
   hostScript: string;
   /** The hard deadline of one call: past it the process is killed. */
   timeoutMs?: number;
@@ -185,7 +186,7 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.proc?.alive) return this.proc;
     if (this.starting) return this.starting;
     this.starting = (async () => {
-      const env = await this.o.secrets.valuesFor(this.o.id, this.p.manifest.env, this.o.env);
+      const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
       this.secretValues = Object.values(env);
       const proc = new PluginProcess({
         plugin: this.o.id,

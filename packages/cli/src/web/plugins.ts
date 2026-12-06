@@ -15,8 +15,10 @@ import {
   pluginStatuses,
   readRegistry,
   removePluginSource,
+  type SecretView,
+  secretNameProblem,
+  secretValuesOf,
   setPluginOptions,
-  setPluginSecret,
   setSuppliedVariables,
   setWithheldVariables,
   suppliedValuesOf,
@@ -24,7 +26,7 @@ import {
   untrustPluginSource,
   withheldRulesOf,
 } from "@kodel-ai/local";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { KodelError, setKnownSecrets } from "@kodel-ai/pipeline-core";
 import type { TaskSourcePolicy } from "@kodel-ai/pipeline-core/node";
 import type { TrustHashes, TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
@@ -41,7 +43,26 @@ export interface AddPluginBody {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
-  pass_env?: string[];
+}
+
+/** A secret of a project as the window shows it (TASK-PSBC): never its value. */
+export interface ProjectSecretView {
+  name: string;
+  set: boolean;
+  set_by?: string;
+  set_at?: number;
+  expires_at?: number;
+  /** Given to the project's agents and to the command steps of its runs. */
+  agents: boolean;
+  /** Who uses it, by its name: `plugin:<id>` for a plugin that reads it, `agents`. */
+  used_by: string[];
+}
+
+export interface SecretInput {
+  name: string;
+  value?: string;
+  expires_at?: number | null;
+  agents?: boolean;
 }
 
 export interface NodePlugins {
@@ -58,12 +79,15 @@ export interface NodePlugins {
     plugin: string,
     options: Record<string, unknown>,
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
-  secret(
+  /** The project's secrets, set or needed by a plugin, without their values. */
+  secrets(project: string): Promise<AdminResult<{ secrets: ProjectSecretView[] }>>;
+  /** `by`: who sets it, `local` or `device <id>`. */
+  setSecret(
     project: string,
-    plugin: string,
-    name: string,
-    value: string | null,
-  ): Promise<AdminResult<{ secrets: Record<string, boolean> }>>;
+    input: SecretInput,
+    by: string,
+  ): Promise<AdminResult<{ secret: ProjectSecretView }>>;
+  removeSecret(project: string, name: string): Promise<AdminResult<{ removed: boolean }>>;
   /** `local`: the call comes from this machine. */
   trust(
     project: string,
@@ -104,8 +128,9 @@ export interface NodePluginsOptions {
 }
 
 /**
- * The variables of the trusted plugins of every project of the node, withheld from every agent it
- * starts (decision 3). Called when the node starts and after every change of a plugin.
+ * The variables of the trusted plugins of every project of the node, withheld from every agent it starts (decision
+ * 3); the secrets each project gives its agents; and every secret value, which the node redacts from all it writes
+ * (TASK-PSBC). Called when the node starts and after every change of a plugin or a secret.
  */
 export async function refreshWithheldVariables(
   base: string,
@@ -121,7 +146,34 @@ export async function refreshWithheldVariables(
     }
   }
   setWithheldVariables(await withheldRulesOf(places));
-  setSuppliedVariables(await suppliedValuesOf(places, env));
+  setSuppliedVariables(await suppliedValuesOf(places));
+  setKnownSecrets(await secretValuesOf(places));
+}
+
+/** The secrets of a project with who uses each: set ones, and names a plugin reads that are not set. */
+async function secretViews(p: PluginPlace): Promise<ProjectSecretView[]> {
+  const stored = await p.secrets.list();
+  const readers = new Map<string, string[]>();
+  for (const s of await pluginStatuses(p)) {
+    for (const name of Object.keys(s.secrets ?? {})) {
+      readers.set(name, [...(readers.get(name) ?? []), `plugin:${s.id}`]);
+    }
+  }
+  const views: ProjectSecretView[] = stored.map((s: SecretView) => ({
+    name: s.name,
+    set: true,
+    set_by: s.set_by,
+    set_at: s.set_at,
+    ...(s.expires_at === undefined ? {} : { expires_at: s.expires_at }),
+    agents: s.agents,
+    used_by: [...(readers.get(s.name) ?? []), ...(s.agents ? ["agents"] : [])],
+  }));
+  for (const [name, by] of readers) {
+    if (!stored.some((s) => s.name === name)) {
+      views.push({ name, set: false, agents: false, used_by: by });
+    }
+  }
+  return views.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function nodePlugins(o: NodePluginsOptions): NodePlugins {
@@ -178,7 +230,6 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
           ...(body.options ? { options: body.options } : {}),
           ...(body.create ? { create: body.create } : {}),
           ...(body.transition ? { transition: body.transition } : {}),
-          ...(body.pass_env ? { pass_env: body.pass_env } : {}),
         });
         await changed();
         return { ok: true, plugin };
@@ -219,12 +270,30 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         await changed();
         return { ok: true, plugin };
       }),
-    secret: (project, id, name, value) =>
+    secrets: (project) =>
+      guarded(project, async (p) => ({ ok: true, secrets: await secretViews(p) })),
+    setSecret: (project, input, by) =>
       guarded(project, async (p) => {
-        const secrets = await setPluginSecret(p, id, name, value ?? undefined);
-        // A value the project passes on reaches its next agent (TASK-PSBC).
+        const problem = secretNameProblem(input.name);
+        if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
+        await p.secrets.set(input.name, {
+          ...(input.value === undefined ? {} : { value: input.value }),
+          ...(input.expires_at === undefined ? {} : { expires_at: input.expires_at }),
+          ...(input.agents === undefined ? {} : { agents: input.agents }),
+          by,
+          at: (o.now?.() ?? new Date()).getTime(),
+        });
+        // A plugin, the next agent and the node's redaction take it at once.
         await changed();
-        return { ok: true, secrets };
+        const secret = (await secretViews(p)).find((v) => v.name === input.name);
+        if (!secret) throw new KodelError("INVALID_ARGUMENTS", `${input.name} was not kept`);
+        return { ok: true, secret };
+      }),
+    removeSecret: (project, name) =>
+      guarded(project, async (p) => {
+        const removed = await p.secrets.remove(name);
+        await changed();
+        return { ok: true, removed };
       }),
     trust: (project, id, hashes, caller) =>
       guarded(project, async (p) => {

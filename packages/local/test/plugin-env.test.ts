@@ -55,6 +55,17 @@ describe("plugin variables and agents", () => {
     expect(sessionEnv({ GITHUB_TOKEN: "spec" }, true, base, "/work/p1").GITHUB_TOKEN).toBe("spec");
   });
 
+  test("psbc_an_agent_is_told_the_names_of_its_secrets_never_their_values", () => {
+    setSuppliedVariables([{ name: "GITHUB_TOKEN", root: "/work/p1", value: "stored-value" }]);
+    const env = sessionEnv(undefined, false, base, "/work/p1");
+    expect(env.KODEL_SECRET_NAMES).toBe("GITHUB_TOKEN");
+    // A name the spec sets itself is not the project's secret.
+    expect(sessionEnv({ GITHUB_TOKEN: "own" }, false, base, "/work/p1").KODEL_SECRET_NAMES).toBe(
+      undefined,
+    );
+    expect(sessionEnv(undefined, true, base, "/elsewhere").KODEL_SECRET_NAMES).toBeUndefined();
+  });
+
   test("psbc_the_deepest_project_passes_its_own_value_and_kodel_names_never", () => {
     setSuppliedVariables([
       { name: "GITHUB_TOKEN", root: "/work", value: "outer" },

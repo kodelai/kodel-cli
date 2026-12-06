@@ -56,9 +56,12 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/projects/{id}/plugins/{plugin}"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/update"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
-    json("POST", "/v1/projects/{id}/plugins/{plugin}/secrets"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
+    json("GET", "/v1/projects/{id}/secrets"),
+    json("POST", "/v1/projects/{id}/secrets"),
+    json("DELETE", "/v1/projects/{id}/secrets/{name}"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
@@ -348,7 +351,8 @@ mod tests {
             ("POST", "/v1/projects/clone"),
             ("POST", "/v1/projects"),
             ("POST", "/v1/projects/etude/settings"),
-            ("POST", "/v1/projects/etude/plugins/github-issues/secrets"),
+            ("POST", "/v1/projects/etude/secrets"),
+            ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
             ("POST", "/v1/projects/etude/plugins/github-issues/trust"),
             ("POST", "/v1/pair/code"),
         ] {

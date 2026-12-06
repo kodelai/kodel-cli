@@ -12,7 +12,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
-import { fetchGitSource, PluginSecrets, PluginStore, pluginEntriesOf } from "../src/plugins";
+import { fetchGitSource, PluginStore, pluginEntriesOf } from "../src/plugins";
+import { ProjectSecrets } from "../src/project-secrets";
 import { trackerSource, writePlugin } from "./helpers/plugins";
 
 const dirs: string[] = [];
@@ -110,7 +111,6 @@ describe("trust", () => {
     for (const change of [
       { create: "agent" },
       { transition: "agent" },
-      { pass_env: ["ACME_TOKEN"] },
       { prefix: "X" },
     ]) {
       const e = await failure(store.prepare(PROJECT, "acme", { ...entry, ...change }));
@@ -211,35 +211,62 @@ describe("trust", () => {
 });
 
 describe("secrets", () => {
-  test("pc62_secret_store_write_only_and_outside_history_base", async () => {
+  const by = { by: "device d1", at: 1_000 };
+
+  test("psbc_secret_store_write_only_outside_history_base_and_per_project", async () => {
     const base = tmp();
-    const s = new PluginSecrets(base);
-    await s.set("acme", "ACME_TOKEN", "tok-1");
-    expect(await s.status("acme", ["ACME_TOKEN", "OTHER"])).toEqual({
-      ACME_TOKEN: true,
-      OTHER: false,
-    });
-    expect(statSync(s.file("acme")).mode & 0o777).toBe(0o600);
-    expect(s.file("acme").startsWith(join(base, "secrets"))).toBe(true);
-    await s.set("acme", "ACME_TOKEN", undefined);
-    expect(await s.status("acme", ["ACME_TOKEN"])).toEqual({ ACME_TOKEN: false });
+    const s = new ProjectSecrets(base, "projects/p1");
+    await s.set("ACME_TOKEN", { value: "tok-1", ...by });
+    expect(await s.status(["ACME_TOKEN", "OTHER"])).toEqual({ ACME_TOKEN: true, OTHER: false });
+    expect(statSync(s.file).mode & 0o777).toBe(0o600);
+    expect(s.file.startsWith(join(base, "secrets", "projects"))).toBe(true);
+    expect(s.file.startsWith(join(base, "projects"))).toBe(false);
+    // The list says who set it and when, never the value.
+    expect(await s.list()).toEqual([
+      { name: "ACME_TOKEN", set_by: "device d1", set_at: 1_000, agents: false },
+    ]);
+    expect(JSON.stringify(await s.list())).not.toContain("tok-1");
+    // Another project of the same node sees none of it.
+    const other = new ProjectSecrets(base, "projects/p2");
+    expect(await other.status(["ACME_TOKEN"])).toEqual({ ACME_TOKEN: false });
+    expect(await other.valuesFor(["ACME_TOKEN"], {})).toEqual({});
+    expect(await s.remove("ACME_TOKEN")).toBe(true);
+    expect(await s.status(["ACME_TOKEN"])).toEqual({ ACME_TOKEN: false });
   });
 
-  test("pc62_store_value_wins_over_node_environment", async () => {
-    const s = new PluginSecrets(tmp());
-    await s.set("acme", "ACME_TOKEN", "from-store");
-    expect(
-      await s.valuesFor("acme", ["ACME_TOKEN", "B"], { ACME_TOKEN: "env", B: "b", C: "c" }),
-    ).toEqual({
+  test("psbc_a_change_of_expiry_or_agents_keeps_the_value_and_who_set_it", async () => {
+    const s = new ProjectSecrets(tmp(), "projects/p1");
+    await s.set("GITHUB_TOKEN", { value: "tok-1", expires_at: 9_000, ...by });
+    await s.set("GITHUB_TOKEN", { agents: true, by: "local", at: 2_000 });
+    expect(await s.list()).toEqual([
+      { name: "GITHUB_TOKEN", set_by: "device d1", set_at: 1_000, expires_at: 9_000, agents: true },
+    ]);
+    expect(await s.forAgents()).toEqual({ GITHUB_TOKEN: "tok-1" });
+    await s.set("GITHUB_TOKEN", { expires_at: null, by: "local", at: 3_000 });
+    expect((await s.list())[0]?.expires_at).toBeUndefined();
+    // A new value is a new secret: who and when change.
+    await s.set("GITHUB_TOKEN", { value: "tok-2", by: "local", at: 4_000 });
+    expect((await s.list())[0]).toMatchObject({ set_by: "local", set_at: 4_000, agents: true });
+  });
+
+  test("psbc_store_value_wins_over_node_environment", async () => {
+    const s = new ProjectSecrets(tmp(), "projects/p1");
+    await s.set("ACME_TOKEN", { value: "from-store", ...by });
+    expect(await s.valuesFor(["ACME_TOKEN", "B"], { ACME_TOKEN: "env", B: "b", C: "c" })).toEqual({
       ACME_TOKEN: "from-store",
       B: "b",
     });
   });
 
-  test("pc62_secret_names_and_values_checked", async () => {
-    const s = new PluginSecrets(tmp());
-    expect((await failure(s.set("acme", "lower", "x"))).code).toBe("INVALID_ARGUMENTS");
-    expect((await failure(s.set("acme", "A", "two\nlines"))).code).toBe("INVALID_ARGUMENTS");
+  test("psbc_secret_names_and_values_checked", async () => {
+    const s = new ProjectSecrets(tmp(), "projects/p1");
+    expect((await failure(s.set("lower", { value: "x", ...by }))).code).toBe("INVALID_ARGUMENTS");
+    expect((await failure(s.set("KODEL_X", { value: "x", ...by }))).code).toBe("INVALID_ARGUMENTS");
+    expect((await failure(s.set("A", { value: "two\nlines", ...by }))).code).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    // A new secret needs a value.
+    expect((await failure(s.set("NEW", { agents: true, ...by }))).code).toBe("INVALID_ARGUMENTS");
   });
 });
 

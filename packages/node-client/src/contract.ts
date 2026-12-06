@@ -660,8 +660,6 @@ export interface TaskSourceSettings {
   transition: TaskSourcePolicy;
   /** For a plugin's source: where its code is, a folder or `git:<url>#<commit>`. */
   from?: string;
-  /** For a plugin's source: its variables the project's agents may still see. */
-  pass_env?: string[];
 }
 
 /** What a person reads before trusting a plugin (TASK-PC62); the window sends `hashes` back with its trust. */
@@ -730,7 +728,33 @@ export interface AddPluginInput {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
-  pass_env?: string[];
+}
+
+/**
+ * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
+ * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command
+ * steps of its runs get it.
+ */
+export interface ProjectSecretView {
+  name: string;
+  set: boolean;
+  /** `local` or `device <id>`. */
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+  /** When it stops working, where the person said so; milliseconds since the epoch. */
+  expires_at?: number;
+  agents: boolean;
+  used_by: string[];
+}
+
+/** A new value, or a change of what is known about a secret; a new secret needs its value. */
+export interface ProjectSecretInput {
+  name: string;
+  value?: string;
+  /** `null` takes the expiry away. */
+  expires_at?: number | null;
+  agents?: boolean;
 }
 
 /** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
@@ -748,7 +772,6 @@ export interface ProjectSettingsPatch {
       create?: TaskSourcePolicy;
       transition?: TaskSourcePolicy;
       from?: string;
-      pass_env?: string[];
     }[];
     default_create?: string;
   };

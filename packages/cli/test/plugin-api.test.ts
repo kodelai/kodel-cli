@@ -87,11 +87,11 @@ describe("plugins from the window", () => {
     );
     expect(added.ok).toBe(true);
     const shown = (added.plugin as { summary: { hashes: unknown } }).summary.hashes;
-    const secret = await call("POST", "/v1/projects/a/plugins/acme/secrets", {
+    const secret = await call("POST", "/v1/projects/a/secrets", {
       name: "ACME_TOKEN",
       value: "s3cr3t-value",
     });
-    expect(bodyOf(secret).secrets).toEqual({ ACME_TOKEN: true });
+    expect(bodyOf(secret).secret).toMatchObject({ name: "ACME_TOKEN", set: true });
     expect(audit.join("\n")).not.toContain("s3cr3t-value");
 
     const trusted = await call("POST", "/v1/projects/a/plugins/acme/trust", { hashes: shown });
@@ -151,5 +151,52 @@ describe("plugins from the window", () => {
       ).status,
     ).toBe(400);
     expect((await call("GET", "/v1/projects/zz/plugins")).status).toBe(404);
+  });
+
+  test("psbc_project_secrets_screen_lists_sets_and_removes_by_name_never_the_value", async () => {
+    const { call, audit, deviceId } = await setup();
+    await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" });
+    // A name the plugin reads is listed before it is set, with who uses it.
+    const before = bodyOf(await call("GET", "/v1/projects/a/secrets")).secrets;
+    expect(before).toEqual([
+      { name: "ACME_TOKEN", set: false, agents: false, used_by: ["plugin:acme"] },
+    ]);
+    const value = "github_pat_UNIQUE0123456789abcdef";
+    const set = await call("POST", "/v1/projects/a/secrets", {
+      name: "ACME_TOKEN",
+      value,
+      expires_at: 4_102_444_800_000,
+      agents: true,
+    });
+    expect(set.status).toBe(200);
+    const listed = bodyOf(await call("GET", "/v1/projects/a/secrets"));
+    expect(listed.secrets).toEqual([
+      {
+        name: "ACME_TOKEN",
+        set: true,
+        set_by: `device ${deviceId}`,
+        set_at: expect.any(Number),
+        expires_at: 4_102_444_800_000,
+        agents: true,
+        used_by: ["plugin:acme", "agents"],
+      },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(value);
+    expect(audit.join("\n")).not.toContain(value);
+    expect(audit).toContain(`device ${deviceId} (remote) set the secret ACME_TOKEN`);
+    // Only what is known about it changes; the value stays.
+    const off = await call("POST", "/v1/projects/a/secrets", { name: "ACME_TOKEN", agents: false });
+    expect(bodyOf(off).secret).toMatchObject({ agents: false, set_by: `device ${deviceId}` });
+    // A new one needs a value; a bad name is refused.
+    expect(
+      (await call("POST", "/v1/projects/a/secrets", { name: "NEW", agents: true })).status,
+    ).toBe(400);
+    expect((await call("POST", "/v1/projects/a/secrets", { name: "x", value: "v" })).status).toBe(
+      400,
+    );
+    const removed = await call("DELETE", "/v1/projects/a/secrets/ACME_TOKEN", {});
+    expect(bodyOf(removed).removed).toBe(true);
+    expect(bodyOf(await call("GET", "/v1/projects/a/secrets")).secrets).toEqual(before);
+    expect(audit).toContain(`device ${deviceId} (remote) removed the secret ACME_TOKEN`);
   });
 });

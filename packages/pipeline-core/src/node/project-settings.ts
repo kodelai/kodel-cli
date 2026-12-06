@@ -57,8 +57,6 @@ export interface TaskSourceSettings {
   transition: TaskSourcePolicy;
   /** For a `plugin:<id>` source: where its code is, a folder or `git:<url>#<commit>` (TASK-PC62). */
   from?: string;
-  /** For a `plugin:<id>` source: the plugin's variables the agents of this project may still see. */
-  pass_env?: string[];
 }
 
 export interface TaskSettings {
@@ -145,10 +143,6 @@ const sourceSchema = z
     create: z.enum(TASK_SOURCE_POLICIES).optional(),
     transition: z.enum(TASK_SOURCE_POLICIES).optional(),
     from: z.string().min(1).max(2_000).optional(),
-    pass_env: z
-      .array(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/, "must be the name of a variable"))
-      .max(20)
-      .optional(),
   })
   .strict();
 
@@ -267,15 +261,14 @@ function taskSources(
         create?: TaskSourcePolicy;
         transition?: TaskSourcePolicy;
         from?: string;
-        pass_env?: string[];
       }[]
     | undefined,
 ): TaskSourceSettings[] {
   const listed: TaskSourceSettings[] = (raw ?? []).map((source) => {
     const plugin = source.kind.startsWith("plugin:");
-    if (!plugin && (source.from !== undefined || source.pass_env !== undefined)) {
+    if (!plugin && source.from !== undefined) {
       throw invalid(
-        `tasks.sources: from and pass_env are for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
+        `tasks.sources: from is for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
       );
     }
     return {
@@ -286,9 +279,6 @@ function taskSources(
       create: source.create ?? defaultSourcePolicy(source.kind),
       transition: source.transition ?? defaultSourcePolicy(source.kind),
       ...(source.from === undefined ? {} : { from: source.from }),
-      ...(source.pass_env === undefined || source.pass_env.length === 0
-        ? {}
-        : { pass_env: source.pass_env }),
     };
   });
   const locals = listed.filter((source) => source.kind === LOCAL_SOURCE);
@@ -359,7 +349,6 @@ export function projectSettingsText(settings: ProjectSettings): string {
           ? {}
           : { transition: source.transition }),
         ...(source.from === undefined ? {} : { from: source.from }),
-        ...(source.pass_env === undefined ? {} : { pass_env: source.pass_env }),
       })),
       default_create: checked.tasks.default_create,
     },

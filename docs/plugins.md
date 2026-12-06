@@ -28,7 +28,6 @@ tasks:
         space: ENG
       create: person                    # off | person | agent: who may create tasks there
       transition: off                   # off | person | agent: who may move their status
-      pass_env: []                      # plugin variables the project's agents may see too
   default_create: local
 ```
 
@@ -47,8 +46,8 @@ The project's settings in the desktop app or the page have a **Plugins** section
    node. The node fetches it with its own git credentials (no hooks, no submodules), keeps the commit, reads the
    manifest, and adds the source. Nothing runs.
 2. **Options**: a form drawn from the manifest's schema. Options that do not fit keep the plugin off.
-3. **Secrets**: a password field for each variable the manifest reads. The value goes to the node's secret store
-   and is never shown again; the window only sees whether it is set.
+3. **Secrets**: the section lists the variables the manifest reads and whether each is set. They are the project's
+   secrets, set on its Secrets screen (below), by name; a plugin keeps none of its own.
 4. **Review and turn on**: what it reads, the hosts it talks to, what it receives, its source settings, its options
    and the hash of its code. Turning it on is trust (below).
 
@@ -56,18 +55,18 @@ The same from a shell on the node:
 
 ```bash
 kodel plugin add git@git.example.com:tools/acme-tracker.git --ref main --prefix ENG --option space=ENG
-kodel plugin secret set acme-tracker ACME_TRACKER_TOKEN      # type the value, then Ctrl-D
+kodel secret set ACME_TRACKER_TOKEN                          # type the value, then Ctrl-D
 kodel plugin trust acme-tracker
 kodel plugin doctor
 ```
 
-`kodel plugin update <id>` fetches the latest of the ref (or `--ref`), `kodel plugin rm <id>` removes the source,
-its trust and its secrets, `kodel plugin ls` and `kodel plugin doctor` only read.
+`kodel plugin update <id>` fetches the latest of the ref (or `--ref`), `kodel plugin rm <id>` removes the source and
+its trust (the project's secrets stay), `kodel plugin ls` and `kodel plugin doctor` only read.
 
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`,
-`create`, `transition`, `pass_env`). Any change of any of them turns it off until it is trusted again; `trust` then
+`create`, `transition`). Any change of any of them turns it off until it is trusted again; `trust` then
 shows what changed, and the files that changed.
 
 - From a terminal on the node's machine: `kodel plugin trust <id>`. From the window: the button, on this machine's
@@ -84,35 +83,40 @@ history folder (your settings included). It does not hold against an agent with 
 
 ## Secrets
 
-A plugin gets only the variables its manifest declares in `env`, from the node's secret store
-(`<state base>/secrets/plugins/<id>.json`, mode 0600), else from the node's environment. On a server the environment
-of a systemd unit is the other way (`docs/daemon.md`, "Running it as a service"):
+A project's secrets (TASK-PSBC) are one store and one screen for everything of the project that needs a token or a
+password: the window's **Project → Settings → Secrets**, or `kodel secret ls|set|rm` in a terminal on the node.
 
-```ini
-EnvironmentFile=%h/.config/kodel/plugins.env     # mode 0600, outside the state base and every repository
-```
+- **Kept by the node, for one project.** `<state base>/secrets/projects/<project>.json`, mode 0600, beside and never
+  inside the history base and every repository. Another project of the same node, and its agents, never see it.
+- **Written, never read back.** A secret has a name (`GITHUB_TOKEN`), a value that is never shown again, who set it
+  (`local`, or the device) and when, and its expiry where you give one. The window sees only that; the audit line
+  names the device and the secret, never the value. Any paired device may set one (`docs/web.md`); revoking the device
+  takes that away.
+- **Used by name, never copied:**
+  - a plugin reads the variables its manifest declares in `env` from the project's secrets, else from the node's
+    environment (on a server, the unit's `EnvironmentFile=` of mode 0600 is the other way: `docs/daemon.md`);
+  - the project's agents, and the command steps of its runs, get the secrets marked **the agents get it** (`--agents`
+    in the terminal), and only those, only when they work under the project's root (its runs' worktrees too);
+  - a clone with a token from the window keeps that token as such a secret (`docs/web.md`, `POST /v1/projects/clone`).
+- **Redacted everywhere.** The node redacts every value it keeps, as a literal, from everything it writes: the
+  history, the audit, the answers, the agents' sessions. An agent is told the names of the secrets it got
+  (`KODEL_SECRET_NAMES`, never a value), so the kodel it runs (its MCP server) redacts those values too, the results
+  of its steps included.
+- **Expiry.** Give the date a token stops working (a GitHub token shows it where it is made); the screen warns seven
+  days before and after, and the node's readiness has a row for each such secret.
+- **At once.** A change from the window reaches the plugins, the next agent and the redaction at once; one made with
+  `kodel secret set` in a terminal at the node's next change of a plugin or a secret, or its next start.
 
-The node drops every variable of a trusted plugin from the environment of every agent it starts. An interactive agent
-you start yourself has whatever your shell has: keep a tracker's token in the node's store, not in your shell.
+The node drops every variable a trusted plugin reads from the environment of every agent it starts, unless it is a
+secret the project gives its agents. An interactive agent you start yourself has whatever your shell has: keep a
+token in the project's secrets, not in your shell.
 
-### Secrets for the agents
+For `git push`, the checkout needs a credential helper that reads the variable: clone the repository from the window
+with a token (`docs/web.md`), or add one yourself: `git config credential.https://github.com.helper '!f() { test
+"$1" = get && test -n "$GITHUB_TOKEN" && echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f'`.
 
-A variable the agents need as well (`GITHUB_TOKEN` for `git push` and `gh pr create`) goes into the source's
-`pass_env`, which trust pins. Each such name of a trusted plugin is given to the agents **of that project only** (an
-agent whose folder is under the project's root: its runs' worktrees too), with the value of the plugin's secret store,
-else of the node's environment (TASK-PSBC). So a token typed in the window (Settings → Plugins → the secret) reaches
-the agents without a file on the server and without a restart of the node: the node takes a change of a secret, a
-source or a trust at once; one made with `kodel plugin secret set` in a terminal reaches the agents at the node's next
-start or next change of a plugin.
-
-- An agent started with an environment of its own (a worker of `kodel daemon`, `worker: sdk` or in a terminal) gets
-  the value too; what a profile sets itself (`env:` of an engine profile) wins.
-- The value is redacted, as a literal, from everything the agent's session writes (its output, its feed, its
-  records), besides the built-in rules (a GitHub token is caught by them anyway). It is never written to the history.
-- For `git push`, the checkout needs a credential helper that reads the variable: clone the repository from the
-  window with a token and "Agents push with the variable" set (`docs/web.md`, `POST /v1/projects/clone`), or add one
-  yourself: `git config credential.https://github.com.helper '!f() { test "$1" = get && test -n "$GITHUB_TOKEN" &&
-  echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f'`.
+Later, not now: a "Connect GitHub" button (an OAuth device flow or a GitHub App), references to an outside vault
+(`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
 
 ## Writing a plugin
 

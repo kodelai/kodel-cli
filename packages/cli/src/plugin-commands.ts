@@ -15,7 +15,6 @@ import {
   pluginTracker,
   readProjectSettings,
   removePluginSource,
-  setPluginSecret,
   trustPluginSource,
   untrustPluginSource,
 } from "@kodel-ai/local";
@@ -28,7 +27,8 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin add",
   "plugin update",
   "plugin rm",
-  "plugin secret",
+  "secret set",
+  "secret rm",
   "plugin trust",
   "plugin untrust",
 ] as const;
@@ -242,11 +242,6 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       "--transition <policy>",
       "who may move their status: off, person or agent (off without it)",
     )
-    .option(
-      "--pass-env <NAME>",
-      "a variable of the plugin the project's agents may see too; repeat for more",
-      collect,
-    )
     .action(async (source: string, opts: Record<string, string | string[] | undefined>) => {
       ctx.requireHuman();
       const fail = ctx.fail;
@@ -275,7 +270,6 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           const t = policy(opts.transition, fail);
           return t ? { transition: t } : {};
         })(),
-        ...(Array.isArray(opts.passEnv) ? { pass_env: opts.passEnv } : {}),
       });
       if (status.summary) ctx.out(summaryText(status.summary));
       const missing = Object.entries(status.secrets ?? {})
@@ -284,8 +278,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       ctx.out(
         `added as a task source; nothing of it runs until you trust it: kodel plugin trust ${status.id}\n`,
       );
-      if (missing.length > 0)
-        ctx.out(`set its secrets first: kodel plugin secret set ${status.id} ${missing[0]}\n`);
+      if (missing.length > 0) ctx.out(`set its secrets first: kodel secret set ${missing[0]}\n`);
     });
 
   plugin
@@ -316,39 +309,12 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
 
   plugin
     .command("rm <id>")
-    .description("Remove a plugin source with its trust and its secrets")
+    .description("Remove a plugin source with its trust (the project's secrets stay)")
     .action(async (id: string) => {
       ctx.requireHuman();
-      await ctx.mustConfirm(`Remove the task source of plugin "${id}", its trust and its secrets?`);
+      await ctx.mustConfirm(`Remove the task source of plugin "${id}" and its trust?`);
       await removePluginSource(await place(), id);
       ctx.out(`removed ${id}\n`);
-    });
-
-  const secret = plugin
-    .command("secret")
-    .description("The node's secret store of a plugin (values are never shown)");
-  secret
-    .command("set <id> <NAME>")
-    .description(
-      "Set a variable the plugin reads; the value is read from stdin (type it, then Ctrl-D), never from an argument",
-    )
-    .action(async (id: string, name: string) => {
-      ctx.requireHuman();
-      if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
-      const value = (await ctx.readStdin()).replace(/\r?\n$/, "");
-      if (value === "") ctx.fail("no value was given");
-      const status = await setPluginSecret(await place(), id, name, value);
-      ctx.out(
-        `${name} is set for ${id}${Object.values(status).every(Boolean) ? "" : " (others are still not set)"}\n`,
-      );
-    });
-  secret
-    .command("clear <id> <NAME>")
-    .description("Remove a variable from the node's secret store")
-    .action(async (id: string, name: string) => {
-      ctx.requireHuman();
-      await setPluginSecret(await place(), id, name, undefined);
-      ctx.out(`${name} is cleared for ${id}\n`);
     });
 
   plugin
@@ -397,5 +363,69 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
       const removed = await untrustPluginSource(await place(), id);
       ctx.out(removed ? `${id} is no longer trusted\n` : `${id} was not trusted\n`);
+    });
+
+  const secret = program
+    .command("secret")
+    .description(
+      "The project's secrets, kept by the node (values are never shown; docs/plugins.md)",
+    );
+  secret
+    .command("ls")
+    .description(
+      "The project's secrets: name, who set it and when, its expiry, whether agents get it",
+    )
+    .action(async () => {
+      const list = await (await place()).secrets.list();
+      if (list.length === 0) ctx.out("no secret\n");
+      for (const s of list) {
+        const when = new Date(s.set_at).toISOString().slice(0, 10);
+        const expires =
+          s.expires_at === undefined
+            ? ""
+            : `  expires ${new Date(s.expires_at).toISOString().slice(0, 10)}`;
+        ctx.out(
+          `${s.name}  set by ${s.set_by} on ${when}${expires}${s.agents ? "  agents" : ""}\n`,
+        );
+      }
+    });
+  secret
+    .command("set <NAME>")
+    .description(
+      "Set a secret of the project; the value is read from stdin (type it, then Ctrl-D), never from an argument",
+    )
+    .option("--agents", "give it to the project's agents and to the command steps of its runs")
+    .option("--no-agents", "keep it from them")
+    .option("--expires <date>", "when it stops working (YYYY-MM-DD), for the window's warning")
+    .action(async (name: string, opts: { agents?: boolean; expires?: string }) => {
+      ctx.requireHuman();
+      if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
+      const value = (await ctx.readStdin()).replace(/\r?\n$/, "");
+      if (value === "") ctx.fail("no value was given");
+      let expires: number | undefined;
+      if (opts.expires !== undefined) {
+        expires = Date.parse(`${opts.expires}T00:00:00Z`);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(opts.expires) || Number.isNaN(expires)) {
+          ctx.fail(`--expires takes a date as YYYY-MM-DD, not "${opts.expires}"`);
+        }
+      }
+      const shown = await (await place()).secrets.set(name, {
+        value,
+        ...(expires === undefined ? {} : { expires_at: expires }),
+        ...(opts.agents === undefined ? {} : { agents: opts.agents }),
+        by: "local",
+        at: (ctx.now?.() ?? new Date()).getTime(),
+      });
+      ctx.out(
+        `${name} is set${shown.agents ? "; the project's agents get it" : ""}. A running node takes it at its next change of a plugin or a secret, or its next start.\n`,
+      );
+    });
+  secret
+    .command("rm <NAME>")
+    .description("Remove a secret of the project")
+    .action(async (name: string) => {
+      ctx.requireHuman();
+      const removed = await (await place()).secrets.remove(name);
+      ctx.out(removed ? `${name} is removed\n` : `${name} was not set\n`);
     });
 }

@@ -8,6 +8,7 @@ import {
   redactText,
   STREAM_HOLD_LIMIT,
   STREAM_MIN_MARGIN,
+  setKnownSecrets,
   streamMargin,
   streamRedactor,
 } from "../src";
@@ -364,5 +365,27 @@ describe("streamed text: one rule for every sink (TASK-FHXB)", () => {
     const done = released(deltas(closed, 100));
     expect(done.join("")).toBe(redactText(closed));
     expect(done.join("")).not.toContain("MIIEow");
+  });
+});
+
+describe("known secrets (TASK-PSBC)", () => {
+  test("psbc_a_known_secret_is_redacted_everywhere_as_a_literal", () => {
+    setKnownSecrets(["plain-value/with+signs-1", "short"]);
+    try {
+      expect(redactText("value plain-value/with+signs-1 end")).toBe("value [REDACTED:secret] end");
+      // As a JSON writer escapes it.
+      expect(redactText(JSON.stringify({ v: "plain-value/with+signs-1" }))).not.toContain(
+        "with+signs",
+      );
+      expect(redactText('"plain-value\\/with+signs-1"')).not.toContain("with+signs");
+      // A value too short to be told from a word is left to the other rules.
+      expect(redactText("short words")).toBe("short words");
+      expect(redactDeep({ a: ["x plain-value/with+signs-1"] })).toEqual({
+        a: ["x [REDACTED:secret]"],
+      });
+    } finally {
+      setKnownSecrets([]);
+    }
+    expect(redactText("plain-value/with+signs-1")).toBe("plain-value/with+signs-1");
   });
 });

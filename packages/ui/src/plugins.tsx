@@ -1,9 +1,9 @@
 /** @jsxImportSource preact */
 /**
  * The plugins of a project in its settings (TASK-PC62, docs/plans/plugin_design.md, "Installing from the window"):
- * add a tracker plugin from a git repository or a folder on the node, set its secrets, read what it reads and where
- * it talks, and trust it. Adding, options and secrets change data on the node only; trust is the one step that lets
- * its code run, and the node decides whether this window may give it.
+ * add a tracker plugin from a git repository or a folder on the node, see which secrets of the project it reads (set on
+ * the Secrets screen, TASK-PSBC), read where it talks, and trust it. Adding and options change data on the node only;
+ * trust is the one step that lets its code run.
  */
 import type {
   PluginOptionsSchema,
@@ -92,9 +92,6 @@ export function PluginsSection(props: { project: string }) {
                   key={p.id}
                   plugin={p}
                   busy={busy}
-                  onSecret={(name, value) =>
-                    act(() => api.setPluginSecret(project, p.id, name, value))
-                  }
                   onOptions={(options) => act(() => api.setPluginOptions(project, p.id, options))}
                   onTrust={(hashes) => act(() => api.trustPlugin(project, p.id, hashes))}
                   onUntrust={() => act(() => api.untrustPlugin(project, p.id))}
@@ -114,7 +111,6 @@ export function PluginsSection(props: { project: string }) {
 function PluginItem(props: {
   plugin: PluginView;
   busy: boolean;
-  onSecret(name: string, value: string | null): void;
   onOptions(options: Record<string, unknown>): void;
   onTrust(hashes: PluginSummaryView["hashes"]): void;
   onUntrust(): void;
@@ -123,7 +119,6 @@ function PluginItem(props: {
 }) {
   const p = props.plugin;
   const [reading, setReading] = useState(false);
-  const [values, setValues] = useState<Record<string, string>>({});
   const git = p.from.startsWith("git:");
   return (
     <li class="ws-plugin" data-plugin={p.id} data-state={p.state}>
@@ -147,44 +142,28 @@ function PluginItem(props: {
           onSave={props.onOptions}
         />
       ) : null}
-      {Object.entries(p.secrets ?? {}).map(([name, set]) => (
-        <div class="ws-plugin-secret" key={name} data-secret={name}>
-          <span>
-            {name} <span class="ws-faint">{set ? "set" : "not set"}</span>
-          </span>
-          <input
-            type="password"
-            class="ws-ap-input"
-            autoComplete="new-password"
-            aria-label={`Value of ${name}`}
-            placeholder={set ? "replace the value" : "the value"}
-            value={values[name] ?? ""}
-            {...PLAIN_TEXT}
-            onInput={(e) => setValues({ ...values, [name]: (e.target as HTMLInputElement).value })}
-          />
-          <button
-            type="button"
-            class="ws-btn"
-            disabled={props.busy || !(values[name] ?? "").trim()}
-            onClick={() => {
-              props.onSecret(name, (values[name] ?? "").trim());
-              setValues({ ...values, [name]: "" });
-            }}
-          >
-            Set
-          </button>
-          {set ? (
+      {Object.keys(p.secrets ?? {}).length > 0 ? (
+        <div class="ws-plugin-secrets" data-plugin-secrets={p.id}>
+          <span class="ws-faint">Reads the secrets </span>
+          {Object.entries(p.secrets ?? {}).map(([name, set]) => (
+            <span key={name} data-secret={name} data-set={set}>
+              <code>{name}</code>{" "}
+              <span class={set ? "ws-faint" : "ws-bad"}>{set ? "set" : "not set"}</span>{" "}
+            </span>
+          ))}
+          {Object.values(p.secrets ?? {}).some((set) => !set) ? (
             <button
               type="button"
               class="ws-btn"
-              disabled={props.busy}
-              onClick={() => props.onSecret(name, null)}
+              onClick={() =>
+                globalThis.document?.getElementById("ws-set-secrets")?.scrollIntoView()
+              }
             >
-              Clear
+              Set them in Secrets
             </button>
           ) : null}
         </div>
-      ))}
+      ) : null}
       <div class="ws-plugin-acts">
         {(p.state === "untrusted" || p.state === "changed") && p.summary ? (
           <button
@@ -211,10 +190,7 @@ function PluginItem(props: {
           class="ws-btn"
           disabled={props.busy}
           onClick={() => {
-            if (
-              globalThis.confirm?.(`Remove the plugin ${p.id}, its trust and its secrets?`) ??
-              true
-            )
+            if (globalThis.confirm?.(`Remove the plugin ${p.id} and its trust?`) ?? true)
               props.onRemove();
           }}
         >

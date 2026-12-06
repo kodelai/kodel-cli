@@ -49,7 +49,8 @@ const ARGS: Record<string, string[]> = {
   "plugin add": ["plugin", "add", "/nowhere", "--prefix", "ACM"],
   "plugin update": ["plugin", "update", "none"],
   "plugin rm": ["plugin", "rm", "none"],
-  "plugin secret": ["plugin", "secret", "set", "none", "TOKEN"],
+  "secret set": ["secret", "set", "TOKEN"],
+  "secret rm": ["secret", "rm", "TOKEN"],
   "plugin trust": ["plugin", "trust", "none"],
   "plugin untrust": ["plugin", "untrust", "none"],
   "agent stop": ["agent", "stop", SESSION],
@@ -129,9 +130,9 @@ describe("t47 a person's commands inside an agent session", () => {
     expect(source("cli.ts").match(/^\s+requireHuman\(\);$/gm)?.length).toBe(
       HUMAN_ONLY_COMMANDS.length - AGENT_HUMAN_COMMANDS.length - PLUGIN_HUMAN_COMMANDS.length + 1,
     );
-    // One call per command of `kodel plugin`, and two for `secret` (set and clear).
+    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them).
     expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
-      PLUGIN_HUMAN_COMMANDS.length + 1,
+      PLUGIN_HUMAN_COMMANDS.length,
     );
     expect(source("agent-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,

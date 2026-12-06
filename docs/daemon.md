@@ -443,10 +443,9 @@ What a unit needs:
   pause its starts, as before.
 - **A terminal worker needs the built kodel on Node** with `@lydell/node-pty`.
 - **Linger** for a systemd user unit (`loginctl enable-linger $USER`).
-- **Secrets of plugins** (`docs/plugins.md`): in the node's secret store (the Plugins section of a project's
-  settings, or `kodel plugin secret set`), or in the unit's environment, `EnvironmentFile=` with a file of mode 0600
-  outside the state base and every repository. Only the plugin's process gets them; the node drops them from every
-  agent it starts.
+- **Secrets** (`docs/plugins.md`, "Secrets"): a project's, set from the window (Project → Settings → Secrets) or
+  with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
+  outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
 systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
 

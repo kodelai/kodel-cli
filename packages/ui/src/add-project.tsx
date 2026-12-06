@@ -148,11 +148,16 @@ export function AddProject(props: AddProjectProps) {
     }
   };
 
-  const add = async (folder: string) => {
+  const add = async (folder: string, secret?: { name: string; value: string }) => {
     setBusy("Adding the project…");
     setError(undefined);
     try {
       const { project } = await api.addProject(folder);
+      // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC).
+      if (secret !== undefined) {
+        setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
+        await api.setSecret(project.id, { name: secret.name, value: secret.value, agents: true });
+      }
       // The board shows it once the node has opened it, within a few seconds.
       setBusy(`Opening ${project.id}…`);
       if (props.onAdded) props.onAdded(project.id);
@@ -167,18 +172,14 @@ export function AddProject(props: AddProjectProps) {
     setBusy("Cloning the repository… (up to two minutes)");
     setError(undefined);
     let folder: string;
+    const secret = token.trim();
+    const secretName = tokenEnv.trim() || DEFAULT_TOKEN_ENV;
     try {
-      const secret = token.trim();
       folder = await api.cloneProject(
         url.trim(),
         parent.trim(),
         name.trim() === "" ? undefined : name.trim(),
-        secret === ""
-          ? undefined
-          : {
-              token: secret,
-              ...(tokenEnv.trim() === "" ? {} : { tokenEnv: tokenEnv.trim() }),
-            },
+        secret === "" ? undefined : { token: secret, tokenEnv: secretName },
       );
       // The token is the node's from here: the form keeps no copy.
       setToken("");
@@ -188,7 +189,7 @@ export function AddProject(props: AddProjectProps) {
       return;
     }
     setPath(folder);
-    await add(folder);
+    await add(folder, secret === "" ? undefined : { name: secretName, value: secret });
   };
 
   return (
@@ -384,7 +385,7 @@ export function AddProject(props: AddProjectProps) {
           </label>
           {token.trim() !== "" ? (
             <label class="ws-ap-field">
-              <span class="ws-ap-lbl">Agents push with the variable</span>
+              <span class="ws-ap-lbl">Keep it as the secret</span>
               <input
                 {...PLAIN_TEXT}
                 id="ws-ap-token-env"
@@ -405,9 +406,10 @@ export function AddProject(props: AddProjectProps) {
                 "The node's git needs access to the repository: it asks for no password."
               ) : (
                 <>
-                  The token is given to git for this clone only and kept nowhere. The agents push
-                  with <code>{tokenEnv.trim() || DEFAULT_TOKEN_ENV}</code>: set it as a secret of a
-                  plugin of the project that passes it on (Settings → Plugins).
+                  The token is kept as the project's secret{" "}
+                  <code>{tokenEnv.trim() || DEFAULT_TOKEN_ENV}</code>, given to its agents, so they
+                  push with it; a plugin that reads that name uses it too. It is in no file of the
+                  repository.
                 </>
               )}
             </p>

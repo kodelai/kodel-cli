@@ -68,9 +68,12 @@ export const SCOPE = [
   { method: "DELETE", path: `${P}/plugins/{plugin}`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/update`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
-  { method: "POST", path: `${P}/plugins/{plugin}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
+  { method: "GET", path: `${P}/secrets`, auth: "device" },
+  { method: "POST", path: `${P}/secrets`, auth: "device" },
+  { method: "DELETE", path: `${P}/secrets/{name}`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
@@ -138,16 +141,18 @@ export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/settings`,
   `POST ${P}/settings`,
 ]);
-/** The routes of a project's plugins: answered by the node's plugins port, `web/plugins.ts`. */
+/** The routes of a project's plugins and its secrets: answered by the node's plugins port, `web/plugins.ts`. */
 export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/plugins`,
   `POST ${P}/plugins`,
   `DELETE ${P}/plugins/{plugin}`,
   `POST ${P}/plugins/{plugin}/update`,
   `POST ${P}/plugins/{plugin}/options`,
-  `POST ${P}/plugins/{plugin}/secrets`,
   `POST ${P}/plugins/{plugin}/trust`,
   `POST ${P}/plugins/{plugin}/untrust`,
+  `GET ${P}/secrets`,
+  `POST ${P}/secrets`,
+  `DELETE ${P}/secrets/{name}`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

@@ -21,10 +21,10 @@ import {
   type TrustSummary,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
+import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource } from "./git-source";
-import { PluginSecrets } from "./secrets";
 import { type PluginEntry, PluginStore } from "./store";
 import { inspectPlugin } from "./tree";
 
@@ -43,7 +43,8 @@ const exists = async (path: string): Promise<boolean> => {
 export interface PluginPlace {
   base: string;
   store: PluginStore;
-  secrets: PluginSecrets;
+  /** The project's secrets (TASK-PSBC): the plugins read their variables from there. */
+  secrets: ProjectSecrets;
   /** The project's folder relative to the base: the key of its trust records. */
   project: string;
   root: string;
@@ -57,11 +58,12 @@ export async function pluginPlace(
 ): Promise<PluginPlace> {
   const base = resolveBase(env);
   const home = await projectHome(root, env);
+  const project = relative(base, home.folder).split(sep).join("/");
   return {
     base,
     store: new PluginStore(base),
-    secrets: new PluginSecrets(base),
-    project: relative(base, home.folder).split(sep).join("/"),
+    secrets: new ProjectSecrets(base, project),
+    project,
     root: home.root,
     home,
   };
@@ -135,7 +137,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const from = parseFrom(source.from ?? "");
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       if (manifest.options) status.options_schema = manifest.options;
-      status.secrets = await place.secrets.status(id, manifest.env);
+      status.secrets = await place.secrets.status(manifest.env);
     } catch {
       // said below, by the full inspection
     }
@@ -145,7 +147,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       if (c.record) status.record = c.record;
       status.state = !c.record ? "untrusted" : c.changed.length > 0 ? "changed" : "trusted";
       if (c.record && c.changed.length > 0) status.changed = c.changed;
-      status.secrets = await place.secrets.status(id, c.manifest.env);
+      status.secrets = await place.secrets.status(c.manifest.env);
     } catch (e) {
       if (!(e instanceof KodelError)) throw e;
       status.problem = { code: e.code, message: e.message };
@@ -165,7 +167,6 @@ export interface AddPlugin {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
-  pass_env?: string[];
 }
 
 /**
@@ -213,7 +214,6 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     create: input.create ?? previous?.create ?? "off",
     transition: input.transition ?? previous?.transition ?? "off",
     from: formatFrom(from),
-    ...(input.pass_env?.length ? { pass_env: input.pass_env } : {}),
   };
   // Check the plugin before anything is written; options that do not fit yet are written all the same, so the
   // window can draw their form from the manifest, and the plugin cannot be trusted until they fit.
@@ -258,7 +258,7 @@ export async function setPluginOptions(
   return status;
 }
 
-/** Remove the plugin's source, its trust record and its secrets. */
+/** Remove the plugin's source and its trust record; the project's secrets stay, they may serve others. */
 export async function removePluginSource(place: PluginPlace, id: string): Promise<void> {
   const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
@@ -276,7 +276,6 @@ export async function removePluginSource(place: PluginPlace, id: string): Promis
     tasks: { ...settings.tasks, sources, default_create: defaultCreate },
   });
   await place.store.removeTrust(place.project, id);
-  await place.secrets.remove(id);
 }
 
 /** Trust the plugin as it is now (or exactly as it was shown: `shown`). */
@@ -295,28 +294,10 @@ export async function untrustPluginSource(place: PluginPlace, id: string): Promi
   return place.store.removeTrust(place.project, id);
 }
 
-/** Set or clear one secret of a plugin source; the name must be one its manifest declares. */
-export async function setPluginSecret(
-  place: PluginPlace,
-  id: string,
-  name: string,
-  value: string | undefined,
-): Promise<Record<string, boolean>> {
-  const source = await sourceOf(place, id);
-  const c = await place.store.inspect(place.project, id, entryOf(source));
-  if (!c.manifest.env.includes(name)) {
-    throw new KodelError(
-      "INVALID_ARGUMENTS",
-      `plugin "${id}" does not read ${name}; it reads ${c.manifest.env.join(", ") || "no variable"}`,
-    );
-  }
-  await place.secrets.set(id, name, value);
-  return place.secrets.status(id, c.manifest.env);
-}
-
 /**
- * The variables of the trusted plugins of these projects and where each is passed on (`pass_env`):
- * what the node withholds from every agent it starts (`setWithheldVariables`).
+ * The variables of the trusted plugins of these projects and where each is passed on: what the node withholds from
+ * every agent it starts (`setWithheldVariables`). A name the project gives its agents (a secret marked `agents`,
+ * TASK-PSBC) is passed under the project's root.
  */
 export async function withheldRulesOf(
   places: PluginPlace[],
@@ -329,11 +310,10 @@ export async function withheldRulesOf(
     } catch {
       continue;
     }
-    const sources = await pluginSources(place).catch(() => []);
+    const passed = await place.secrets.forAgents().catch(() => ({}) as Record<string, string>);
     for (const s of statuses) {
       for (const name of s.summary?.reads ?? []) {
-        const pass = sources.find((x) => x.kind === pluginKind(s.id))?.pass_env ?? [];
-        rules.push({ name, passUnder: pass.includes(name) ? [place.root] : [] });
+        rules.push({ name, passUnder: name in passed ? [place.root] : [] });
       }
     }
   }
@@ -341,35 +321,24 @@ export async function withheldRulesOf(
 }
 
 /**
- * The values the agents of these projects get for the names their plugin sources pass on (`pass_env`,
- * TASK-PSBC): for each trusted plugin, the names it reads that its source passes, from its secret store, else
- * from the node's environment. Only for the agents under the project's root (`setSuppliedVariables`).
+ * What the agents of these projects get (TASK-PSBC): each project's secrets marked `agents`, under its root only
+ * (`setSuppliedVariables`).
  */
 export async function suppliedValuesOf(
   places: PluginPlace[],
-  env: Record<string, string | undefined>,
 ): Promise<{ name: string; root: string; value: string }[]> {
   const out: { name: string; root: string; value: string }[] = [];
   for (const place of places) {
-    let statuses: PluginStatus[];
-    try {
-      statuses = await pluginStatuses(place);
-    } catch {
-      continue;
-    }
-    const sources = await pluginSources(place).catch(() => []);
-    for (const s of statuses) {
-      if (s.state !== "trusted") continue;
-      const pass = sources.find((x) => x.kind === pluginKind(s.id))?.pass_env ?? [];
-      const names = (s.summary?.reads ?? []).filter((n) => pass.includes(n));
-      if (names.length === 0) continue;
-      const values = await place.secrets
-        .valuesFor(s.id, names, env as NodeJS.ProcessEnv)
-        .catch(() => ({}) as Record<string, string>);
-      for (const [name, value] of Object.entries(values))
-        out.push({ name, root: place.root, value });
-    }
+    const passed = await place.secrets.forAgents().catch(() => ({}) as Record<string, string>);
+    for (const [name, value] of Object.entries(passed)) out.push({ name, root: place.root, value });
   }
+  return out;
+}
+
+/** Every secret value these projects keep: what the node redacts, as literals, from all it writes. */
+export async function secretValuesOf(places: PluginPlace[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const place of places) out.push(...(await place.secrets.values().catch(() => [])));
   return out;
 }
 

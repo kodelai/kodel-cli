@@ -48,7 +48,6 @@ tasks:
       create: person     # who may create tasks here: off | person | agent; agent for local, person otherwise
       transition: off    # who may move their status: off | person | agent; the same defaults
       from: git:<url>#<commit>   # a plugin's code: a git commit or a folder on the node (docs/plugins.md)
-      pass_env: []       # a plugin's variables the project's agents may see too; none by default
   default_create: local  # where task_create and kodel task add put a task that names no source; default local
 ```
 

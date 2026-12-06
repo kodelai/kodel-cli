@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pluginPlace } from "@kodel-ai/local";
 import type { EngineView, NodeReadiness, ReadinessItem } from "@kodel-ai/node-client";
 import type { Exec } from "../src/claude-worker";
 import type { GitAnswer, GitRun } from "../src/node/project-admin";
@@ -232,6 +233,59 @@ describe("the readiness of a node", () => {
       value: "the folder /srv/gone is gone",
     });
     expect(byId(r, "start:app")?.state).toBe("ok");
+  });
+
+  test("psbc_a_secret_near_or_past_its_end_is_a_row_of_its_project", async () => {
+    const state = await mkdtemp(join(tmpdir(), "kodel-ready-secrets-"));
+    const root = await mkdtemp(join(tmpdir(), "kodel-ready-root-"));
+    try {
+      const environment = { HOME, PATH: "/usr/bin", KODEL_STATE_DIR: state };
+      const place = await pluginPlace(root, environment);
+      const day = 24 * 60 * 60 * 1000;
+      const now = 100 * day;
+      await place.secrets.set("OLD_TOKEN", {
+        value: "v1-old-value",
+        expires_at: now - day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("SOON_TOKEN", {
+        value: "v2-soon-value",
+        expires_at: now + 3 * day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("FAR_TOKEN", {
+        value: "v3-far-value",
+        expires_at: now + 90 * day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("NO_END", { value: "v4-no-end-value", by: "local", at: 1 });
+      const open: ReadinessProject = {
+        id: "app",
+        open: async () => ({
+          root,
+          worktreesDir: join(root, ".kodel/worktrees"),
+          preflight: async () => ({ ok: true }),
+        }),
+      };
+      const r = await checkReadiness(
+        options({ environment, now: () => now, projects: async () => [open] }),
+      );
+      expect(byId(r, "secret:app:OLD_TOKEN")).toMatchObject({ state: "problem" });
+      expect(byId(r, "secret:app:OLD_TOKEN")?.value).toContain("expired on");
+      expect(byId(r, "secret:app:SOON_TOKEN")).toMatchObject({ state: "unknown" });
+      expect(byId(r, "secret:app:FAR_TOKEN")).toBeUndefined();
+      expect(byId(r, "secret:app:NO_END")).toBeUndefined();
+      for (const v of ["v1-old-value", "v2-soon-value", "v3-far-value", "v4-no-end-value"]) {
+        expect(JSON.stringify(r)).not.toContain(v);
+      }
+      expect(r.ready).toBe(false);
+    } finally {
+      await rm(state, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("server_node_windows_runs_no_agents", async () => {

@@ -384,20 +384,20 @@ const addPluginBody = z
     options: z.record(z.unknown()).optional(),
     create: policy.optional(),
     transition: policy.optional(),
-    pass_env: z
-      .array(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/))
-      .max(20)
-      .optional(),
   })
   .strict();
 const updatePluginBody = z.object({ ref: z.string().min(1).max(200).optional() }).strict();
 const optionsBody = z.object({ options: z.record(z.unknown()) }).strict();
+/** A secret of a project (TASK-PSBC): a new value, or what is known about it; the value is never sent back. */
 const secretBody = z
   .object({
     name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
-    value: z.string().min(1).max(16_384).nullable(),
+    value: z.string().min(1).max(16_384).optional(),
+    expires_at: z.number().int().positive().nullable().optional(),
+    agents: z.boolean().optional(),
   })
   .strict();
+const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const hash64 = z.string().regex(/^[0-9a-f]{64}$/);
 const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
@@ -1760,7 +1760,9 @@ export function createHandler(options: HandlerOptions): Handler {
       );
     const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
       if (!r.ok) {
-        options.audit(`${who} was refused: ${r.code} (plugin ${plugin || "?"} of ${auditId(id)})`);
+        options.audit(
+          `${who} was refused: ${r.code} (${plugin ? `plugin ${plugin}` : "the secrets"} of ${auditId(id)})`,
+        );
         return fail(r.status, r.code, redactText(r.message));
       }
       if (line) options.audit(`${who} ${line}`, id);
@@ -1797,13 +1799,30 @@ export function createHandler(options: HandlerOptions): Handler {
           `changed the options of plugin ${plugin}`,
         );
       }
-      case "POST /v1/projects/{id}/plugins/{plugin}/secrets": {
+      case "GET /v1/projects/{id}/secrets":
+        return answer(await plugins.secrets(id));
+      case "POST /v1/projects/{id}/secrets": {
         const body = parseStrict(secretBody, request.body);
         if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
         return answer(
-          await plugins.secret(id, plugin, body.name, body.value),
-          `${body.value === null ? "cleared" : "set"} the secret ${body.name} of plugin ${plugin}`,
+          await plugins.setSecret(
+            id,
+            {
+              name: body.name,
+              ...(body.value === undefined ? {} : { value: body.value }),
+              ...(body.expires_at === undefined ? {} : { expires_at: body.expires_at }),
+              ...(body.agents === undefined ? {} : { agents: body.agents }),
+            },
+            by,
+          ),
+          `${body.value === undefined ? "changed" : "set"} the secret ${body.name}`,
         );
+      }
+      case "DELETE /v1/projects/{id}/secrets/{name}": {
+        const name = params.name ?? "";
+        if (!SECRET_NAME.test(name)) return fail(404, "not_found", "No such secret.");
+        return answer(await plugins.removeSecret(id, name), `removed the secret ${name}`);
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/trust": {
         const body = parseStrict(trustBody, request.body);

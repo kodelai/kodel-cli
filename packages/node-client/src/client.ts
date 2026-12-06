@@ -32,6 +32,8 @@ import type {
   PluginsView,
   PluginView,
   ProjectCheck,
+  ProjectSecretInput,
+  ProjectSecretView,
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
@@ -299,13 +301,25 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/options`,
         { options },
       ).then((r) => r.plugin),
-    /** Set (or clear, with null) one secret of a plugin in the node's store; the answer says only which are set. */
-    setPluginSecret: (id: string, plugin: string, name: string, value: string | null) =>
-      call<{ secrets: Record<string, boolean> }>(
-        "POST",
-        `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/secrets`,
-        { name, value },
+    /** The secrets of a project, set or needed by a plugin; never a value (TASK-PSBC). */
+    secrets: (id: string) =>
+      call<{ secrets: ProjectSecretView[] }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/secrets`,
       ).then((r) => r.secrets),
+    /** Set a secret of a project, or change what is known about it; the value is never sent back. */
+    setSecret: (id: string, input: ProjectSecretInput) =>
+      call<{ secret: ProjectSecretView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/secrets`,
+        input,
+      ).then((r) => r.secret),
+    removeSecret: (id: string, name: string) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`,
+        {},
+      ).then((r) => r.removed),
     /** Trust exactly what was shown: the node refuses when the plugin changed since. */
     trustPlugin: (id: string, plugin: string, hashes: PluginSummaryView["hashes"]) =>
       call<{ plugin: PluginView }>(

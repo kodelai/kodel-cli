@@ -377,6 +377,17 @@ may not. The code is shown once and kept only as a hash; the audit line is `devi
 code`, without the code. This is how a person who installed a node on a server brings in a second device without a
 shell there.
 
+### Secrets of a project
+
+`GET /v1/projects/<project>/secrets` answers `{"ok":true,"secrets":[{"name","set","set_by"?,"set_at"?,"expires_at"?,"agents","used_by"}]}`:
+every secret of the project and every name a plugin of it reads that is not set yet (`set: false`), never a value.
+`used_by` says who reads it: `plugin:<id>`, and `agents` when the project's agents get it. `POST
+/v1/projects/<project>/secrets` takes `{"name","value"?,"expires_at"?,"agents"?}` (a new secret needs its value;
+without one only the expiry, `null` to take it away, or `agents` changes) and answers `{"ok":true,"secret"}`; `DELETE
+/v1/projects/<project>/secrets/<name>` answers `{"ok":true,"removed"}`. Any paired device may make them; the audit line
+names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
+is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
+
 ### Projects of this machine
 
 The desktop app's first start walks from the node to its engines, to a project, to its settings. Eight calls are for it;
@@ -430,7 +441,8 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   - `"token_env"` (for example `GITHUB_TOKEN`) records in the checkout's `.git/config`, for that host, a credential
     helper that reads the variable of that name, and sets the machine's helpers aside for that host. The file holds
     the name, never a value. The project's agents then push with the value the project passes them under that name
-    (`docs/plugins.md`, "Secrets for the agents"); where the variable is empty, git goes on as without the helper.
+    (`docs/plugins.md`, "Secrets"); where the variable is empty, git goes on as without the helper. The window
+    keeps the token as the project's secret of that name, given to its agents, right after it adds the project.
 
   It takes at most 110 seconds; a larger repository is cloned in a terminal and opened as a folder. Codes:
   `bad_request` 400, `bad_url`, `bad_token`, `bad_name`, `path_not_usable`, `git_missing`, `clone_auth`,

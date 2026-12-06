@@ -10,6 +10,7 @@
  * hold an address with a credential in it).
  */
 import { readFile } from "node:fs/promises";
+import { pluginPlace, type SecretView } from "@kodel-ai/local";
 import type {
   EngineView,
   NodeReadiness,
@@ -253,6 +254,39 @@ async function repositoryItem(
   });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A secret that runs out within this many days is said to (the window's Secrets screen warns from the same day). */
+const SECRET_WARN_DAYS = 7;
+
+/** The secrets of a project whose end is known and near or past (TASK-PSBC): one row each, none for the rest. */
+async function secretItems(
+  id: string,
+  root: string,
+  options: ReadinessOptions,
+): Promise<ReadinessItem[]> {
+  const now = (options.now ?? Date.now)();
+  let list: SecretView[];
+  try {
+    list = await (await pluginPlace(root, options.environment)).secrets.list();
+  } catch {
+    return [];
+  }
+  return list.flatMap((s): ReadinessItem[] => {
+    if (s.expires_at === undefined || s.expires_at - now > SECRET_WARN_DAYS * DAY_MS) return [];
+    const day = new Date(s.expires_at).toISOString().slice(0, 10);
+    const expired = s.expires_at <= now;
+    return [
+      item({
+        id: `secret:${id}:${s.name}`,
+        label: `Secret ${s.name}`,
+        state: expired ? "problem" : "unknown",
+        value: expired ? `expired on ${day}` : `runs out on ${day}`,
+        fix: "in the window: the project's settings, Secrets, give it a new value",
+      }),
+    ];
+  });
+}
+
 async function projectGroup(
   project: ReadinessProject,
   git: GitRun,
@@ -301,6 +335,7 @@ async function projectGroup(
       }),
     );
   }
+  items.push(...(await secretItems(project.id, facts.root, options)));
   if (options.platform !== "win32") {
     const verdict = await facts
       .preflight()
