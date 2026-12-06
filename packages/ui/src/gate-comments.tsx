@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * What an Approve asks when the gate has comments, recorded or drafted: send them on to the agent of the next step,
  * or delete them. The node refuses an approval that does not say (`GATE_COMMENTS_UNDECIDED`), so nothing chooses for
