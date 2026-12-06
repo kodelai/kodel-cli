@@ -51,8 +51,16 @@ A Kodel node serves it (`packages/cli/src/web/run-feed.ts`, `docs/web.md`, "The 
   turns: FeedTurn[],          // the messages of the run's sessions
   cursor: string,             // opaque: where the stream goes on from
   truncated?: true,           // older events were dropped
+  changes?: RunFeedChanges,   // what each gate and each agent attempt changed; only in the answer
 }
 ```
+
+`run.steps[].inputs` are the steps with an edge into each step (from `spec_snapshot.edges`): a gate shows the notes of
+the steps that lead into it by them. `changes.gates` has one window per time the run reached a gate: the files changed
+since it reached the gate before (`since`; the run's start for the first), each with its lines `added` and `removed`.
+`changes.attempts` has one per agent hand-in, from the hand-in before it, where the run keeps the patches of its
+hand-ins (`history.changes`). A window that cannot be told has no `files` and says why in `unavailable`: never shown as
+"nothing changed". A file's diff from a gate is `GET .../runs/{run}/diff?path=<path>&since=<node>:<attempt>`.
 
 **`GET /v1/projects/{project}/runs/{run}/feed/events[?from=<cursor>]`** is a `text/event-stream` of
 `RunFeedStreamEvent` frames (the SSE event name is `event`, its data is the JSON of `data`):

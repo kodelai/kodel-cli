@@ -134,7 +134,8 @@ export interface WebApi {
   project: string;
   sessions(): Promise<{ sessions: Session[]; proposals: number }>;
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
-  diff(runId: string, path: string): Promise<DiffState>;
+  /** One file's diff from the run's start, or from where it reached the gate `since`. */
+  diff(runId: string, path: string, since?: { node: string; attempt: number }): Promise<DiffState>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -305,6 +306,12 @@ const commentBody = z.object({
   location: z.string().min(1).max(1_000),
   description: z.string().trim().min(1).max(10_000),
 });
+
+/** `<node>:<attempt>` of a query (`since`): a step's slug and a try, or nothing for anything else. */
+function stepRefOf(text: string): { node: string; attempt: number } | undefined {
+  const m = /^([A-Za-z0-9][A-Za-z0-9_-]{0,199}):([1-9][0-9]{0,5})$/.exec(text);
+  return m?.[1] && m[2] ? { node: m[1], attempt: Number(m[2]) } : undefined;
+}
 
 const deleteCommentBody = z.object({
   node: z.string().min(1).max(200),
@@ -919,7 +926,14 @@ function projectRoutes(
       case "GET /v1/projects/{id}/runs/{run}/diff": {
         const path = request.query.get("path");
         if (!path) return fail(400, "bad_request", "Which file?");
-        return json(200, { ok: true, diff: diffRows(path, await api.diff(runId, path), redact) });
+        // `since=<node>:<attempt>`: from where the run reached that gate, not from its start.
+        const sinceText = request.query.get("since");
+        const since = sinceText ? stepRefOf(sinceText) : undefined;
+        if (sinceText && !since) return fail(400, "bad_request", "Since which gate?");
+        return json(200, {
+          ok: true,
+          diff: diffRows(path, await api.diff(runId, path, since), redact),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/comments": {
         if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");

@@ -480,6 +480,63 @@ describe("run_feed the answer of one run", () => {
     const { answer } = buildRunFeed(inputOf({ records: [{ record: recordA(), events }] }));
     expect(answer.truncated).toBe(true);
   });
+
+  test("run_feed_the_answer_sends_the_graph_so_a_gate_knows_the_steps_that_lead_into_it", () => {
+    const { answer } = buildRunFeed(inputOf());
+    const inputs = (slug: string) => answer.run.steps.find((s) => s.slug === slug)?.inputs;
+    expect(inputs("plan-approval")).toEqual(["plan"]);
+    expect(inputs("implement")).toEqual(["plan-approval", "test"]);
+    expect(inputs("plan")).toEqual([]);
+  });
+
+  test("run_feed_the_answer_carries_what_each_gate_and_each_attempt_changed", () => {
+    const changes = {
+      gates: [
+        {
+          node: "plan-approval",
+          attempt: 1,
+          files: [{ path: "docs/plans/x.md", added: 12, removed: 0 }],
+        },
+      ],
+      attempts: [
+        { node: "plan", attempt: 1, files: [{ path: "docs/plans/x.md", added: 12, removed: 0 }] },
+        {
+          node: "implement",
+          attempt: 1,
+          since: { node: "plan", attempt: 1 },
+          files: [{ path: "logo.png", added: 0, removed: 0, binary: true as const }],
+        },
+        {
+          node: "implement",
+          attempt: 2,
+          since: { node: "implement", attempt: 1 },
+          unavailable: "the files were not recorded at this hand-in",
+        },
+      ],
+    };
+    const { answer } = buildRunFeed(inputOf({ changes }));
+    expect(answer.changes?.gates).toEqual([
+      {
+        node_slug: "plan-approval",
+        attempt: 1,
+        files: [{ path: "docs/plans/x.md", added: 12, removed: 0 }],
+      },
+    ]);
+    expect(answer.changes?.attempts[1]).toEqual({
+      node_slug: "implement",
+      attempt: 1,
+      since: { node_slug: "plan", attempt: 1 },
+      files: [{ path: "logo.png", added: 0, removed: 0, binary: true }],
+    });
+    // A window that cannot be told says why, and lists no files: never "nothing changed".
+    expect(answer.changes?.attempts[2]?.files).toBeUndefined();
+    expect(answer.changes?.attempts[2]?.unavailable).toContain("not recorded");
+    // A run that kept no trees sends nothing.
+    expect(buildRunFeed(inputOf()).answer.changes).toBeUndefined();
+    expect(
+      buildRunFeed(inputOf({ changes: { gates: [], attempts: [] } })).answer.changes,
+    ).toBeUndefined();
+  });
 });
 
 // ── the stream ──────────────────────────────────────────────────────────────
@@ -746,6 +803,33 @@ describe("run_feed the node's routes", () => {
     // A run that is not there, and a caller that is not paired.
     expect((await get("/runs/r_0mwwhh8jl_none/feed")).status).toBe(404);
     expect((await get(`/runs/${RUN}/feed`, "")).status).toBe(401);
+  });
+
+  test("run_feed_route_a_diff_since_a_gate_is_asked_by_node_and_attempt", async () => {
+    const asked: unknown[] = [];
+    const api: WebApi = {
+      ...(await demoApi(Date.now())),
+      diff: async (_run, _path, since) => {
+        asked.push(since);
+        return { kind: "missing" };
+      },
+    };
+    const { handler, cookie } = await paired(api);
+    const diff = async (query: string) =>
+      (
+        await handler.handle({
+          method: "GET",
+          path: at(api.project, `/runs/${RUN}/diff`),
+          query: new URLSearchParams(query),
+          headers: { host: HOST, cookie },
+          ip: "127.0.0.1",
+        })
+      ).status;
+    expect(await diff("path=a.ts")).toBe(200);
+    expect(await diff("path=a.ts&since=plan-approval:2")).toBe(200);
+    expect(await diff("path=a.ts&since=plan-approval")).toBe(400);
+    expect(await diff("path=a.ts&since=../x:1")).toBe(400);
+    expect(asked).toEqual([undefined, { node: "plan-approval", attempt: 2 }]);
   });
 
   portTest("run_feed_stream_over_http_sends_named_frames_redacted", async () => {

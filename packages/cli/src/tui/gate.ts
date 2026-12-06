@@ -48,7 +48,10 @@ export interface GateRun {
   /** The report of the run: what the engine measured of the agent's use is in it. */
   report?(): Promise<{ usage: UsageReport }>;
   agentLog?(): Promise<LogEntry[] | undefined>;
-  diffOf?(path: string): Promise<{ text: string; truncated: boolean } | undefined>;
+  diffOf?(
+    path: string,
+    since?: { node: string; attempt: number },
+  ): Promise<{ text: string; truncated: boolean } | undefined>;
   /** The attachments of the run, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
@@ -499,11 +502,15 @@ function metricsOf(
   };
 }
 
-/** The diff of one file, or why there is none. A failing read is an answer, not a crash. */
+/**
+ * The diff of one file, or why there is none. A failing read is an answer, not a crash. From where the run began, or
+ * from where it reached the gate `since` (what changed after the person last looked there).
+ */
 export async function loadDiff(
   source: GateSource,
   runId: string,
   path: string,
+  since?: { node: string; attempt: number },
 ): Promise<DiffState> {
   try {
     const run = await source.open(runId);
@@ -511,7 +518,7 @@ export async function loadDiff(
     const version = path.startsWith(ATTACHMENT_KEY) ? parseAttachmentKey(path) : undefined;
     const found = path.startsWith(ATTACHMENT_KEY)
       ? version && (await run?.attachmentDiff?.(version.name, version.version))
-      : await run?.diffOf?.(path);
+      : await run?.diffOf?.(path, since);
     return found
       ? { kind: "text", text: found.text, truncated: found.truncated }
       : { kind: "missing" };

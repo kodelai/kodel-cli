@@ -13,6 +13,8 @@
  * `seq` whatever else they read, and the order of `seq` is the order of time. The cursor is where each source was
  * read to (the journal's record, each session's event): a stream resumes from it exactly, a late event included.
  */
+
+import type { RunChangeWindows } from "@kodel-ai/local";
 import type {
   AttachmentInfo,
   JournalRecord,
@@ -25,10 +27,12 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import {
   detailToRunView,
+  type FeedChangeWindow,
   type FeedEvent,
   type FeedTurn,
   type RunDetail,
   type RunFeedAnswer,
+  type RunFeedChanges,
   type RunFeedStreamEvent,
   type RunNode,
   type RunNodeHolder,
@@ -52,6 +56,8 @@ export interface FeedRun {
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   /** What a command kept of its output, by the `output.ref` of its record. */
   keptOutput?(ref: string): Promise<string | undefined>;
+  /** The files each gate and each agent hand-in changed, from the trees the run kept. */
+  changeWindows?(): Promise<RunChangeWindows>;
 }
 
 /** One session record of a run's agent (`worker: sdk`): its feed is read by `id`. */
@@ -143,6 +149,8 @@ export interface RunFeedInput {
   /** Kept outputs of commands, by their `ref`. */
   outputs?: ReadonlyMap<string, string>;
   records: readonly { record: FeedRecord; events: readonly SessionEvent[] }[];
+  /** What each gate and each hand-in changed; absent where the run kept no trees. */
+  changes?: RunChangeWindows;
 }
 
 /** An event of the feed with the place of the record it came from: what a cursor counts. */
@@ -612,6 +620,12 @@ function specSnapshot(
         ...(n.timeout === undefined ? {} : { timeout: { seconds: n.timeout } }),
       };
     }),
+    // The graph: a gate shows the notes of the steps that lead into it (`RunStep.inputs`).
+    edges: spec.edges.map((e) => ({
+      from: e.from,
+      to: e.to,
+      when: e.when,
+    })),
   };
 }
 
@@ -777,6 +791,22 @@ function markUnscanned(view: RunView, attachments: readonly AttachmentInfo[]): R
   };
 }
 
+/** The run's change windows in the contract's words; nothing where the run kept none. */
+function feedChanges(found: RunChangeWindows | undefined): RunFeedChanges | undefined {
+  if (found === undefined || (found.gates.length === 0 && found.attempts.length === 0)) {
+    return undefined;
+  }
+  const one = (w: RunChangeWindows["gates"][number]): FeedChangeWindow => ({
+    node_slug: w.node,
+    attempt: w.attempt,
+    ...(w.since ? { since: { node_slug: w.since.node, attempt: w.since.attempt } } : {}),
+    ...(w.files ? { files: w.files.map((f) => ({ ...f })) } : {}),
+    ...(w.unavailable === undefined ? {} : { unavailable: w.unavailable }),
+    ...(w.note === undefined ? {} : { note: w.note }),
+  });
+  return { gates: found.gates.map(one), attempts: found.attempts.map(one) };
+}
+
 // ── the whole feed ──────────────────────────────────────────────────────────
 
 /** The answer of the route and what the stream needs beside it, from what was read. */
@@ -845,6 +875,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
   };
   const run = markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []);
   const live = records.filter((r) => r.record.live).map((r) => r.record.id);
+  const changes = feedChanges(input.changes);
   const answer: RunFeedAnswer = {
     ok: true,
     run,
@@ -853,6 +884,7 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     turns,
     cursor: formatFeedCursor(positions),
     ...(truncated ? { truncated: true } : {}),
+    ...(changes ? { changes } : {}),
   };
   return {
     answer,
@@ -890,7 +922,7 @@ export async function loadRunFeed(
       ? kept
       : await readRun(run, state);
   if (cache) cache.read = read;
-  const { journal, spec, next, report, attachments, outputs } = read;
+  const { journal, spec, next, report, attachments, outputs, changes } = read;
   return buildRunFeed({
     runId,
     project: deps.project,
@@ -902,6 +934,7 @@ export async function loadRunFeed(
     attachments,
     outputs,
     records,
+    ...(changes === undefined ? {} : { changes }),
   });
 }
 
@@ -922,15 +955,17 @@ interface RunRead {
   report: Pick<RunReport, "nodes"> | undefined;
   attachments: AttachmentInfo[];
   outputs: Map<string, string>;
+  changes: RunChangeWindows | undefined;
 }
 
 async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
-  const [journal, spec, next, report, attachments] = await Promise.all([
+  const [journal, spec, next, report, attachments, changes] = await Promise.all([
     run.journal(),
     run.currentSpec(state),
     run.inspect().catch(() => undefined),
     run.report?.().catch(() => undefined),
     readAttachments(run),
+    run.changeWindows?.().catch(() => undefined),
   ]);
   const outputs = new Map<string, string>();
   if (run.keptOutput) {
@@ -952,6 +987,7 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
     report,
     attachments,
     outputs,
+    changes,
   };
 }
 
