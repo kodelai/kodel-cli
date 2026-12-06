@@ -137,6 +137,7 @@ import {
 import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
+import { registerPluginCommands } from "./plugin-commands";
 import { stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
@@ -756,6 +757,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       return { start, limits };
     };
     return {
+      /** The project's id on the node; absent outside a node. */
+      nodeId: node,
       project,
       resolvePlace,
       storagePlace,
@@ -1381,6 +1384,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
+      const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
       const { runAgentsOver } = await import("./agent-exited");
       const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
@@ -1392,6 +1396,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           args: [process.argv[1] ?? "kodel"],
         },
       });
+      // The run's feed: its journal, report and attachments, and every agent session of it (`@kodel-ai/run-feed`).
+      const feedDeps = {
+        open: (runId: string) => h.open(runId),
+        sessions: adapterSessions(adapter),
+        project: scope.nodeId ?? api.project,
+      };
       // A run whose agent ended outside a wait is read from the records as `kodel status` reads them.
       const agents = runAgentsOver(adapter, (text) => h.historyRedact(text));
       api = {
@@ -1405,6 +1415,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           adapter,
           redact: (text) => h.historyRedact(text),
         }),
+        runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
+        runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };
     }
     // The sessions a person starts by hand, with no run (the Worker mode).
@@ -2332,6 +2344,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }
             const { createNodeAdmin } = await import("./node/project-admin");
             const { createReadiness } = await import("./node/readiness");
+            const { nodePlugins, refreshWithheldVariables } = await import("./web/plugins");
+            // The node withholds the variables of trusted plugins from every agent it starts (TASK-PC62).
+            await refreshWithheldVariables(base, environment);
             const opened = await startNodeWeb(io, {
               ...listen,
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
@@ -2344,6 +2359,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+              }),
+              plugins: nodePlugins({
+                base,
+                env: environment,
+                rootOf: async (id) =>
+                  (await readRegistry(base).catch(() => undefined))?.projects.find(
+                    (p) => p.id === id,
+                  )?.path,
               }),
               autostart: async (input) => {
                 const paused = await setAutostartPause(base, input);
@@ -3571,6 +3594,18 @@ Examples:
       : (({ launcher: _launcher, engines: _engines, ...seams }) => seams)(env.agent)),
   });
 
+  registerPluginCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+    requireHuman,
+    mustConfirm,
+    ...(env.readStdin ? { readStdin: env.readStdin } : {}),
+  });
+
   const task = withPlural(program.command("task")).description(
     "The tasks of this project (where they are kept: docs/tasks.md)",
   );
@@ -3587,9 +3622,11 @@ Examples:
     .option("--depends-on <key>", "a task it waits for; repeat for more", collect)
     .option("--conflicts-with <key>", "a task it must not run beside; repeat for more", collect)
     .option("--field <name=value>", "a tracker field; repeat for more", collect)
+    .option("--source <name>", "the task source to create it in (tasks.default_create without it)")
     .action(async (title: string, opts: Record<string, string | string[] | undefined>) => {
       const service = await tasksService();
-      const input: NewTask = { title };
+      const input: NewTask & { source?: string } = { title };
+      if (typeof opts.source === "string") input.source = opts.source;
       if (typeof opts.body === "string") input.body = opts.body;
       if (typeof opts.priority === "string") input.priority = opts.priority;
       if (typeof opts.type === "string") input.type = opts.type;
@@ -3614,13 +3651,15 @@ Examples:
     .option("--parent <key>", "only the subtasks of this task")
     .option("--top-level", "leave subtasks out")
     .option("--run <id>", "only tasks attached to this run")
+    .option("--source <name>", "only the tasks of this source")
     .option("--limit <n>", "how many (default 50, at most 200)", (v) => Number.parseInt(v, 10))
     .option("--cursor <text>", "the `next` of a previous page")
     .option("--json", "print the answer as JSON")
     .option("--no-headers", "do not print the header row")
     .action(async (opts: Record<string, unknown>) => {
       const service = await tasksService();
-      const filter: Partial<TaskFilter> = {};
+      const filter: Partial<TaskFilter> & { source?: string } = {};
+      if (typeof opts.source === "string") filter.source = opts.source;
       if (Array.isArray(opts.state)) {
         filter.state = opts.state.flatMap((s: string) =>
           s.split(",").map((x) => x.trim()),
@@ -3653,6 +3692,7 @@ Examples:
           ...(typeof opts.parent === "string" ? ["--parent", opts.parent] : []),
           ...(opts.topLevel === true ? ["--top-level"] : []),
           ...(typeof opts.run === "string" ? ["--run", opts.run] : []),
+          ...(typeof opts.source === "string" ? ["--source", opts.source] : []),
           ...(typeof opts.limit === "number" ? ["--limit", String(opts.limit)] : []),
           "--cursor",
           answer.next,
@@ -3763,19 +3803,23 @@ Examples:
     .command("schema [key]")
     .description("Show the statuses, priorities, types and fields of the tracker")
     .option("--type <name>", "the fields for creating this type")
+    .option("--source <name>", "the task source to describe (tasks.default_create without it)")
     .option("--json", "print the answer as JSON")
-    .action(async (key: string | undefined, opts: { type?: string; json?: boolean }) => {
-      const service = await tasksService();
-      const query: { key?: string; type?: string } = {};
-      if (key !== undefined) query.key = key;
-      if (opts.type !== undefined) query.type = opts.type;
-      const answer = answered(await service.schema(query));
-      env.out(
-        opts.json
-          ? `${safeJson(answer)}\n`
-          : formatSchema(answer as unknown as Parameters<typeof formatSchema>[0], plain),
-      );
-    });
+    .action(
+      async (key: string | undefined, opts: { type?: string; source?: string; json?: boolean }) => {
+        const service = await tasksService();
+        const query: { key?: string; type?: string; source?: string } = {};
+        if (key !== undefined) query.key = key;
+        if (opts.type !== undefined) query.type = opts.type;
+        if (opts.source !== undefined) query.source = opts.source;
+        const answer = answered(await service.schema(query));
+        env.out(
+          opts.json
+            ? `${safeJson(answer)}\n`
+            : formatSchema(answer as unknown as Parameters<typeof formatSchema>[0], plain),
+        );
+      },
+    );
 
   task
     .command("doctor")
@@ -3785,9 +3829,23 @@ Examples:
       const answer = answered(await opened.service.verify());
       const problems = answer.problems as { message: string }[];
       env.out(`adapter: ${plain(String(answer.adapter))}\n`);
+      for (const source of opened.service.sourceInfo()) {
+        if (opened.service.sources.length < 2) break;
+        const marks = [
+          source.kind,
+          source.prefix,
+          source.default_create ? "default" : undefined,
+          `create: ${source.create}`,
+          `transition: ${source.transition}`,
+        ];
+        env.out(
+          `source: ${plain(source.name)} (${plain(marks.filter((m) => m !== undefined).join(", "))})\n`,
+        );
+      }
       // Where they are kept is the person's setting of the project on this machine (TASK-SCVH).
       env.out(`settings: ${plain(opened.home.file)}\n`);
-      if (opened.settings.adapter === "local") env.out(`tasks: ${plain(opened.folder)}\n`);
+      // The local source is always there: its files are.
+      env.out(`tasks: ${plain(opened.folder)}\n`);
       if (problems.length === 0) {
         env.out("ok\n");
         return;

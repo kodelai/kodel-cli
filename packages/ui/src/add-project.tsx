@@ -1,8 +1,9 @@
 /** @jsxImportSource preact */
 /**
- * Adding a project to the node: open a folder of this machine, or clone a repository into one. The node checks the
- * folder (`POST /v1/projects/check`), clones it (`POST /v1/projects/clone`) and adds it (`POST /v1/projects`);
- * those are a person's commands and answer only a call from the node's own machine (`docs/web.md`).
+ * Adding a project to the node: open a folder of the node's machine, or clone a repository into one. The node checks
+ * the folder (`POST /v1/projects/check`), clones it (`POST /v1/projects/clone`, with a token for a private
+ * repository) and adds it (`POST /v1/projects`); a paired device may do so on a node on another machine too
+ * (TASK-PSBC, `docs/web.md`).
  */
 import type { ProjectCheck, ProjectView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
@@ -27,7 +28,8 @@ function FolderField(props: {
   disabled?: boolean;
 }) {
   const platform = usePlatform();
-  const pick = platform.pickFolder;
+  // The chooser shows this computer's folders: of no use for a node on another machine.
+  const pick = platform.remoteNode === undefined ? platform.pickFolder : undefined;
   return (
     <label class="ws-ap-field">
       <span class="ws-ap-lbl">{props.label}</span>
@@ -102,26 +104,14 @@ function CheckView(props: { check: ProjectCheck }) {
  */
 type AddProjectProps = { onAdded?: (id: string) => void };
 
-/**
- * A node on another machine adds no project from here (the person's commands are its own machine's: `local_only`):
- * the screen says where to add one instead.
- */
-export function AddProject(props: AddProjectProps) {
-  const remote = usePlatform().remoteNode;
-  if (remote === undefined) return <AddProjectHere {...props} />;
-  return (
-    <div class="ws-ap" id="ws-add-project" data-remote="true">
-      <p>
-        This node is on another machine (<code>{remote}</code>). Its projects are added there: with{" "}
-        <code>kodel project add &lt;folder&gt;</code>, or from the app or the page on that machine.
-      </p>
-    </div>
-  );
-}
+/** The variable a clone's agents push with by default: what `gh` and most GitHub tools read. */
+const DEFAULT_TOKEN_ENV = "GITHUB_TOKEN";
 
-function AddProjectHere(props: AddProjectProps) {
+export function AddProject(props: AddProjectProps) {
   const api = useClient();
-  const addRemoteNode = usePlatform().addRemoteNode;
+  const platform = usePlatform();
+  const addRemoteNode = platform.addRemoteNode;
+  const remote = platform.remoteNode;
   const [mode, setMode] = useState<Mode>("choose");
   const [path, setPath] = useState("");
   const [check, setCheck] = useState<ProjectCheck | undefined>(undefined);
@@ -129,6 +119,8 @@ function AddProjectHere(props: AddProjectProps) {
   const [parent, setParent] = useState("");
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
+  const [token, setToken] = useState("");
+  const [tokenEnv, setTokenEnv] = useState(DEFAULT_TOKEN_ENV);
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -156,11 +148,16 @@ function AddProjectHere(props: AddProjectProps) {
     }
   };
 
-  const add = async (folder: string) => {
+  const add = async (folder: string, secret?: { name: string; value: string }) => {
     setBusy("Adding the project…");
     setError(undefined);
     try {
       const { project } = await api.addProject(folder);
+      // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC).
+      if (secret !== undefined) {
+        setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
+        await api.setSecret(project.id, { name: secret.name, value: secret.value, agents: true });
+      }
       // The board shows it once the node has opened it, within a few seconds.
       setBusy(`Opening ${project.id}…`);
       if (props.onAdded) props.onAdded(project.id);
@@ -175,19 +172,24 @@ function AddProjectHere(props: AddProjectProps) {
     setBusy("Cloning the repository… (up to two minutes)");
     setError(undefined);
     let folder: string;
+    const secret = token.trim();
+    const secretName = tokenEnv.trim() || DEFAULT_TOKEN_ENV;
     try {
       folder = await api.cloneProject(
         url.trim(),
         parent.trim(),
         name.trim() === "" ? undefined : name.trim(),
+        secret === "" ? undefined : { token: secret, tokenEnv: secretName },
       );
+      // The token is the node's from here: the form keeps no copy.
+      setToken("");
     } catch (e) {
       setError(messageOf(e));
       setBusy(undefined);
       return;
     }
     setPath(folder);
-    await add(folder);
+    await add(folder, secret === "" ? undefined : { name: secretName, value: secret });
   };
 
   return (
@@ -196,6 +198,7 @@ function AddProjectHere(props: AddProjectProps) {
       id="ws-add-project"
       data-mode={mode}
       data-choices={mode === "choose" && addRemoteNode ? 3 : 2}
+      {...(remote === undefined ? {} : { "data-remote": "true" })}
     >
       <div class="ws-ap-top">
         <h1>
@@ -207,7 +210,7 @@ function AddProjectHere(props: AddProjectProps) {
         </h1>
         <p class="ws-faint">
           {mode === "clone"
-            ? "The node clones it with git on this machine, then adds the folder."
+            ? `The node clones it with git on ${remote === undefined ? "this machine" : remote}, then adds the folder.`
             : mode === "folder"
               ? "Choose the folder of the project: the node checks it before it adds it."
               : "Kodel works in a git repository on the node's machine."}
@@ -226,7 +229,9 @@ function AddProjectHere(props: AddProjectProps) {
             </span>
             <b>Open a folder</b>
             <span class="ws-faint">
-              A project on this computer. An empty folder is set up as a new one.
+              {remote === undefined
+                ? "A project on this computer. An empty folder is set up as a new one."
+                : "A folder on the node's machine. An empty folder is set up as a new one."}
             </span>
           </button>
           <button
@@ -239,7 +244,9 @@ function AddProjectHere(props: AddProjectProps) {
               <Icon name="branch" />
             </span>
             <b>Clone a repository</b>
-            <span class="ws-faint">From GitHub, GitLab or any git host, into a folder here.</span>
+            <span class="ws-faint">
+              From GitHub, GitLab or any git host, into a folder on the node's machine.
+            </span>
           </button>
           {addRemoteNode ? (
             <button
@@ -361,10 +368,50 @@ function AddProjectHere(props: AddProjectProps) {
               }}
             />
           </label>
+          <label class="ws-ap-field">
+            <span class="ws-ap-lbl">Token (for a private repository)</span>
+            <input
+              {...PLAIN_TEXT}
+              id="ws-ap-token"
+              class="ws-ap-input ws-mono"
+              type="password"
+              spellcheck={false}
+              autocomplete="off"
+              placeholder="github_pat_… — leave empty if the node's git has access"
+              value={token}
+              disabled={busy !== undefined}
+              onInput={(e) => setToken((e.target as HTMLInputElement).value)}
+            />
+          </label>
+          {token.trim() !== "" ? (
+            <label class="ws-ap-field">
+              <span class="ws-ap-lbl">Keep it as the secret</span>
+              <input
+                {...PLAIN_TEXT}
+                id="ws-ap-token-env"
+                class="ws-ap-input ws-mono"
+                type="text"
+                spellcheck={false}
+                autocomplete="off"
+                value={tokenEnv}
+                disabled={busy !== undefined}
+                onInput={(e) => setTokenEnv((e.target as HTMLInputElement).value)}
+              />
+            </label>
+          ) : null}
           {parent.trim() !== "" && name.trim() !== "" ? (
             <p class="ws-faint">
-              Into <code>{`${parent.trim().replace(/[/\\]+$/, "")}/${name.trim()}`}</code>. The
-              node's git needs access to the repository: it asks for no password.
+              Into <code>{`${parent.trim().replace(/[/\\]+$/, "")}/${name.trim()}`}</code>.{" "}
+              {token.trim() === "" ? (
+                "The node's git needs access to the repository: it asks for no password."
+              ) : (
+                <>
+                  The token is kept as the project's secret{" "}
+                  <code>{tokenEnv.trim() || DEFAULT_TOKEN_ENV}</code>, given to its agents, so they
+                  push with it; a plugin that reads that name uses it too. It is in no file of the
+                  repository.
+                </>
+              )}
             </p>
           ) : null}
           <div class="ws-ap-acts">

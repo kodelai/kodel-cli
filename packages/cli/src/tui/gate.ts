@@ -19,6 +19,7 @@ import type {
   CheckLine,
   Comment,
   DecisionRef,
+  DiffOptions,
   DiffState,
   Finding,
   GateDetail,
@@ -48,7 +49,10 @@ export interface GateRun {
   /** The report of the run: what the engine measured of the agent's use is in it. */
   report?(): Promise<{ usage: UsageReport }>;
   agentLog?(): Promise<LogEntry[] | undefined>;
-  diffOf?(path: string): Promise<{ text: string; truncated: boolean } | undefined>;
+  diffOf?(
+    path: string,
+    options?: DiffOptions,
+  ): Promise<{ text: string; truncated: boolean } | undefined>;
   /** The attachments of the run, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
@@ -59,6 +63,7 @@ export interface GateRun {
   attachmentDiff?(
     name: string,
     version?: number,
+    options?: { full?: boolean },
   ): Promise<{ text: string; truncated: boolean } | undefined>;
   reportResult?(
     node: string,
@@ -499,19 +504,27 @@ function metricsOf(
   };
 }
 
-/** The diff of one file, or why there is none. A failing read is an answer, not a crash. */
+/**
+ * The diff of one file, or why there is none. A failing read is an answer, not a crash. From where the run began, or
+ * from where it reached the gate `since` (what changed after the person last looked there); `full`: with the whole
+ * file as context, so the new text can be read from it.
+ */
 export async function loadDiff(
   source: GateSource,
   runId: string,
   path: string,
+  options: DiffOptions = {},
 ): Promise<DiffState> {
   try {
     const run = await source.open(runId);
     // A version of an attachment is asked for under a key no project path can be (`ATTACHMENT_KEY`).
     const version = path.startsWith(ATTACHMENT_KEY) ? parseAttachmentKey(path) : undefined;
     const found = path.startsWith(ATTACHMENT_KEY)
-      ? version && (await run?.attachmentDiff?.(version.name, version.version))
-      : await run?.diffOf?.(path);
+      ? version &&
+        (await run?.attachmentDiff?.(version.name, version.version, {
+          ...(options.full ? { full: true } : {}),
+        }))
+      : await run?.diffOf?.(path, options);
     return found
       ? { kind: "text", text: found.text, truncated: found.truncated }
       : { kind: "missing" };

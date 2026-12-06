@@ -21,6 +21,7 @@ import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
 import { plain } from "./plain";
+import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -67,6 +68,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "project resume*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
+  ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 

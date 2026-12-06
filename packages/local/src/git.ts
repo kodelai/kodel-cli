@@ -246,6 +246,17 @@ export async function readRunCommits(
 /** The most of a file's diff that is read for display; a larger one is cut and says so. */
 const MAX_PATCH_BYTES = 512 * 1024;
 
+/** Context lines that make a diff hold the whole file: every line, changed or not, in one hunk. */
+export const FULL_CONTEXT = 1_000_000;
+
+/** One path changed between two snapshots: its lines added and removed, or that it is binary (no counts then). */
+export interface FileStat {
+  path: string;
+  added: number;
+  removed: number;
+  binary?: true;
+}
+
 export interface SnapshotterOptions {
   /** Directories that are never part of a snapshot (relative to the repository root). */
   exclude?: string[];
@@ -378,6 +389,16 @@ export class GitSnapshotter {
 
   /** Changed lines per path between two snapshots; a binary file counts as one line. */
   async changes(from: string, to: string): Promise<ChangeSet> {
+    const changes: ChangeSet = {};
+    for (const f of await this.numstat(from, to)) {
+      const lines = f.binary ? 1 : f.added + f.removed;
+      if (lines > 0) changes[f.path] = lines;
+    }
+    return changes;
+  }
+
+  /** The lines added and removed in each path between two snapshots; a binary file says so, with no counts. */
+  async numstat(from: string, to: string): Promise<FileStat[]> {
     // The ids come from `snapshots.json`, which the agent can write: one like `--output=...` would
     // make git write a file as the user.
     checkTreeId(from, "the first snapshot");
@@ -397,16 +418,16 @@ export class GitSnapshotter {
       ],
       this.root,
     );
-    const changes: ChangeSet = {};
+    const out: FileStat[] = [];
     for (const entry of stdout.split("\0")) {
       if (!entry) continue;
       const [added, removed, ...rest] = entry.split("\t");
       const path = rest.join("\t");
       if (!path) continue;
-      const lines = added === "-" || removed === "-" ? 1 : Number(added) + Number(removed);
-      if (lines > 0) changes[path] = lines;
+      if (added === "-" || removed === "-") out.push({ path, added: 0, removed: 0, binary: true });
+      else out.push({ path, added: Number(added), removed: Number(removed) });
     }
-    return changes;
+    return out;
   }
 
   /** What changed in the working tree since the snapshot `baseline`. */
@@ -426,6 +447,8 @@ export class GitSnapshotter {
     path: string,
     maxBytes = MAX_PATCH_BYTES,
     redact: (text: string) => string = (text) => text,
+    /** Lines of context around each change; `FULL_CONTEXT` gives the whole file. */
+    context = 3,
   ): Promise<{ text: string; truncated: boolean }> {
     if (path === "" || path.startsWith("/") || path.split("/").includes("..")) {
       throw new Error(`not a path inside the repository: ${path}`);
@@ -438,7 +461,7 @@ export class GitSnapshotter {
         "--no-ext-diff",
         "--no-color",
         "--relative",
-        "-U3",
+        `-U${Math.max(0, Math.min(Math.trunc(context), FULL_CONTEXT))}`,
         from,
         to,
         "--",
@@ -457,7 +480,8 @@ export class GitSnapshotter {
     baseline: string,
     path: string,
     redact?: (text: string) => string,
+    context?: number,
   ): Promise<{ text: string; truncated: boolean }> {
-    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact);
+    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact, context);
   }
 }

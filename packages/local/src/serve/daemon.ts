@@ -184,8 +184,14 @@ export interface ServeTasksPort {
     provenance?: boolean;
     links?: boolean;
   };
+  /**
+   * What one source can do, by its name; absent (or `undefined`) where the port has one source: `capabilities` is
+   * then that source's.
+   */
+  capabilitiesOf?(source: string): ServeTasksPort["capabilities"] | undefined;
   /** One page; throws when the tracker fails. */
   list(filter: {
+    source?: string;
     state: TaskState[];
     status?: string;
     priority?: string;
@@ -207,6 +213,9 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
   return {
     get capabilities() {
       return service.capabilities;
+    },
+    capabilitiesOf(source) {
+      return service.capabilitiesOf(source);
     },
     async list(filter) {
       const answer = await service.list(filter);
@@ -236,12 +245,19 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       const answer = await service.update({ key, comment: text });
       if (!answer.ok) throw failed(answer);
     },
+    // Each source's priorities, most urgent first, the sources in the order of the settings.
     async priorities() {
-      if (!service.capabilities.priority) return [];
-      const answer = await service.schema({});
-      if (!answer.ok) throw failed(answer);
-      const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
-      return list.map((p) => p.name);
+      const out: string[] = [];
+      for (const source of service.sources) {
+        if (!source.adapter.capabilities.priority) continue;
+        const answer = await service.schema(
+          service.sources.length > 1 ? { source: source.name } : {},
+        );
+        if (!answer.ok) throw failed(answer);
+        const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
+        for (const p of list) if (!out.includes(p.name)) out.push(p.name);
+      }
+      return out;
     },
   };
 }
@@ -443,10 +459,20 @@ function linksOf(
 const hasLinks = (task: ServeTaskView): boolean =>
   task.depends_on !== undefined || task.conflicts_with !== undefined || task.blocks !== undefined;
 
+/** Whether the daemon may start a task of this source: it can attach the run and keep the mark of an agent's task. */
+function startable(tasks: ServeTasksPort, source: string | undefined): boolean {
+  const caps =
+    source === undefined || tasks.capabilitiesOf === undefined
+      ? tasks.capabilities
+      : (tasks.capabilitiesOf(source) ?? tasks.capabilities);
+  return caps.runs !== "none" && caps.provenance === true;
+}
+
 function taskViewOf(task: TaskSummary): ServeTaskView {
   const runs = task.run_count ?? 0;
   return {
     key: task.key,
+    ...(task.source === undefined ? {} : { source: task.source }),
     title: task.title,
     status: task.status,
     state: task.state,
@@ -464,6 +490,7 @@ function fullTaskViewOf(task: Task): ServeTaskView {
   const last = task.comments?.[task.comments.length - 1]?.text ?? task.comment;
   return {
     key: task.key,
+    ...(task.source === undefined ? {} : { source: task.source }),
     title: task.title,
     status: task.status,
     state: task.state,
@@ -681,6 +708,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const filter = {
       state: ["todo"] as TaskState[],
       limit: SERVE_TASK_PAGE,
+      ...(match?.source?.length === 1 && match.source[0] !== undefined
+        ? { source: match.source[0] }
+        : {}),
       ...(match?.status?.length === 1 && match.status[0] !== undefined
         ? { status: match.status[0] }
         : {}),
@@ -701,7 +731,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           };
         }
         const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
-        list.push(...answer.tasks.map(taskViewOf));
+        // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
+        list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
         if (answer.problems.length > 0) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;

@@ -689,7 +689,11 @@ export const TOOLS: ToolDescriptor[] = [
         .string()
         .max(LIMITS.text)
         .optional()
-        .describe("What you did, in a sentence or two."),
+        .describe(
+          "A note to the person who follows the run, shown with the step and at the next gate: what you did and " +
+            "changed, and what they should check or decide next. Markdown, in the language of the task; a line or " +
+            "two for a simple step. No commands to decide with: the person has buttons.",
+        ),
       outcome: z
         .string()
         .max(64)

@@ -2,13 +2,15 @@
  * The tie between a run and a task: a run started for a task is attached to it and moves it to
  * `progress`; when the run ends the task moves on. Pure rules and the glue to the `TaskService`; the
  * host (which knows when a run starts and ends) calls it. Moving a task is not a trust decision, so
- * the engine may do it by itself; a person picks how much it does with `tasks.on_run.mode`.
+ * the engine may do it by itself; a person picks how much it does with `tasks.on_run.mode`, and the `transition` of
+ * the task's source says whether the engine moves its status at all (only with `agent`; otherwise it only notes the
+ * run on the task and the task stays open for the person).
  */
 import { KodelError } from "./errors";
 import { redactText } from "./redact";
 import type { RunStatus } from "./run";
-import type { TaskService } from "./task-service";
-import type { Task } from "./tasks";
+import { policyAllows, type TaskService } from "./task-service";
+import type { Task, TaskSourcePolicy } from "./tasks";
 
 /**
  * `auto`: attach at the start, `progress` at the start, `done` when the run completes.
@@ -51,7 +53,17 @@ export interface RunTaskLink {
   prepare(typed: string, restart: boolean): Promise<PreparedTask>;
   /** The run exists: attach it and move the task to `progress`. Never throws. */
   begin(key: string, runId: string, restarting: boolean): Promise<{ note?: string; failed?: true }>;
-  /** The run ended. Never throws. */
+  /**
+   * Who may move the status of the task with this key (its source's `transition`); `agent` when the tracker cannot
+   * be asked. Absent in a link that does not know the sources (a fake).
+   */
+  transitionOf?(key: string): Promise<TaskSourcePolicy>;
+  /** The sources whose tasks the engine does not move (their `transition` is not `agent`). */
+  readonly manualSources?: readonly string[];
+  /**
+   * The run ended. Never throws. `hinted`: the task is left open for the person (`tasks.on_run.mode: ask`, or a
+   * source whose status the engine does not move), with the run noted on it in the second case.
+   */
   end(
     key: string,
     runId: string,
@@ -66,6 +78,17 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
   const supported = service.capabilities.runs !== "none";
   return {
     mode,
+    manualSources: service.sources
+      .filter((source) => !policyAllows(source.transition, "agent"))
+      .map((source) => source.name),
+    async transitionOf(key) {
+      try {
+        const task = await service.taskForRun(key);
+        return service.sources.find((source) => source.name === task.source)?.transition ?? "agent";
+      } catch {
+        return "agent";
+      }
+    },
     async prepare(typed, restart) {
       let task: Task;
       try {
@@ -108,6 +131,13 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
       if (action === "hint") return { what: "hinted" };
       try {
         const task = await service.taskForRun(key);
+        if (action === "close" && !(await service.engineMoves(task))) {
+          await service.advanceForRun(task, undefined, { comment: `run ${runId} completed` });
+          return {
+            what: "hinted",
+            note: `its task source "${task.source ?? "?"}" lets only the person move its status`,
+          };
+        }
         if (action === "close") {
           await service.advanceForRun(task, "done", { comment: `done: run ${runId} completed` });
           return { what: "closed" };

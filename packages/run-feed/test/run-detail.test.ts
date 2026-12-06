@@ -148,6 +148,30 @@ describe("a run's detail as the rail", () => {
     expect(must(plain.steps.find((s) => s.slug === "analyze")).stopped).toBeUndefined();
   });
 
+  test("run_feed_a_step_knows_the_steps_with_an_edge_into_it_when_the_spec_has_edges", () => {
+    const d = detail([node("analyze", { status: "passed", started_at: T(1) })]);
+    const graph = {
+      ...d,
+      spec_snapshot: {
+        ...d.spec_snapshot,
+        edges: [
+          { from: "analyze", to: "plan-gate" },
+          { from: "plan-gate", to: "implement", when: "approved" },
+          { from: "plan-gate", to: "analyze", when: "rejected" },
+          { from: "tests", to: "implement", when: "failed" },
+          { from: "implement", to: "tests" },
+        ],
+      },
+    };
+    const run = detailToRunView(graph, { sessionId: THIS });
+    const inputs = (slug: string) => run.steps.find((s) => s.slug === slug)?.inputs;
+    expect(inputs("plan-gate")).toEqual(["analyze"]);
+    expect(inputs("implement")).toEqual(["plan-gate", "tests"]);
+    expect(inputs("ios")).toEqual([]);
+    // A spec with no edges says nothing of the graph.
+    expect(detailToRunView(d, { sessionId: THIS }).steps[0]?.inputs).toBeUndefined();
+  });
+
   test("run_feed_accept_partial_only_when_the_node_allows_it_and_the_worker_said_partial", () => {
     const build = (accept: Record<string, unknown> | undefined, output: Record<string, unknown>) =>
       must(
@@ -522,6 +546,13 @@ describe("the step cards of the feed", () => {
       stepCount: 5,
     });
     expect(runStartCard({ ...d, started_at: null }, { sessionId: "s1" })).toBeNull();
+  });
+
+  test("run_feed_the_start_block_carries_what_the_person_asked", () => {
+    const d = detail([]);
+    const task = "Say hello\n\nPrint hello world.";
+    expect(must(runStartCard(d, { sessionId: null, task: `  ${task}\n` })).info.task).toBe(task);
+    expect(must(runStartCard(d, { sessionId: null, task: "  " })).info.task).toBeUndefined();
   });
 
   test("run_feed_the_start_block_goes_in_by_time_and_is_not_merged_with_step_events", () => {

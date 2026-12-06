@@ -678,10 +678,10 @@ export type TaskStore = "home" | "project";
 export interface ProjectSettings {
   tasks: {
     store: TaskStore;
-    /** The kind of the adapter that keeps the tasks (`local`). */
-    adapter: string;
-    /** The block of each adapter, by kind; the adapter in use reads its own (`local`: `prefix`). */
-    adapters: Record<string, Record<string, unknown>>;
+    /** The sources of the project's tasks, in order; the `local` one is always among them. */
+    sources: TaskSourceSettings[];
+    /** The source a new task goes to when it names none. */
+    default_create: string;
   };
   /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
   agents: {
@@ -694,12 +694,136 @@ export interface ProjectSettings {
   };
 }
 
-/** A change of the settings: only the keys given change; a block given replaces that adapter's block. */
+/** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
+export interface TaskSourceSettings {
+  /** The adapter that keeps its tasks: `local`, or `plugin:<id>`. */
+  kind: string;
+  /** The name it is known by (`default_create`, a serve rule's `match.source`). */
+  name: string;
+  /** The part of its keys before the dash; the `local` source's default (`TASK`) when absent. */
+  prefix?: string;
+  /** The block of its adapter. */
+  options: Record<string, unknown>;
+  /** Who may create tasks in it: nobody through kodel, only the person, or the agent too. */
+  create: TaskSourcePolicy;
+  /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
+  transition: TaskSourcePolicy;
+  /** For a plugin's source: where its code is, a folder or `git:<url>#<commit>`. */
+  from?: string;
+}
+
+/** What a person reads before trusting a plugin (TASK-PC62); the window sends `hashes` back with its trust. */
+export interface PluginSummaryView {
+  plugin: string;
+  version: string;
+  from: string;
+  surfaces: string[];
+  capabilities?: string[];
+  reads: string[];
+  talks_to: string[];
+  receives: string[];
+  options: Record<string, unknown>;
+  source: Record<string, unknown>;
+  hashes: { tree: string; manifest: string; config: string };
+  files: number;
+  bytes: number;
+}
+
+/** One plugin source of a project as the window shows it (`GET /v1/projects/{id}/plugins`). */
+export interface PluginView {
+  id: string;
+  source: string;
+  from: string;
+  state: "trusted" | "changed" | "untrusted" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: { code: string; message: string };
+  summary?: PluginSummaryView;
+  record?: { trusted_at: string; via: { kind: string; device?: string }; version: string };
+  /** For each variable the plugin reads: whether the node's secret store holds it. Never the values. */
+  secrets?: Record<string, boolean>;
+  /** The schema of its options from the manifest (a subset of JSON Schema), for the form. */
+  options_schema?: PluginOptionsSchema;
+  /** The options the settings hold now. */
+  options?: Record<string, unknown>;
+}
+
+/** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
+export interface PluginOptionsSchema {
+  type: "object";
+  description?: string;
+  properties: Record<
+    string,
+    {
+      type: "string" | "number" | "integer" | "boolean" | "array";
+      description?: string;
+      enum?: (string | number)[];
+      default?: unknown;
+      format?: string;
+      items?: { type: string; enum?: (string | number)[] };
+    }
+  >;
+  required?: string[];
+}
+
+export interface PluginsView {
+  plugins: PluginView[];
+}
+
+/** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
+export interface AddPluginInput {
+  git?: { url: string; ref?: string; path?: string };
+  folder?: string;
+  prefix: string;
+  name?: string;
+  options?: Record<string, unknown>;
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+}
+
+/**
+ * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
+ * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command
+ * steps of its runs get it.
+ */
+export interface ProjectSecretView {
+  name: string;
+  set: boolean;
+  /** `local` or `device <id>`. */
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+  /** When it stops working, where the person said so; milliseconds since the epoch. */
+  expires_at?: number;
+  agents: boolean;
+  used_by: string[];
+}
+
+/** A new value, or a change of what is known about a secret; a new secret needs its value. */
+export interface ProjectSecretInput {
+  name: string;
+  value?: string;
+  /** `null` takes the expiry away. */
+  expires_at?: number | null;
+  agents?: boolean;
+}
+
+/** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
+export type TaskSourcePolicy = "off" | "person" | "agent";
+
+/** A change of the settings: only the keys given change; `sources` given replaces the whole list. */
 export interface ProjectSettingsPatch {
   tasks?: {
     store?: TaskStore;
-    adapter?: string;
-    adapters?: Record<string, Record<string, unknown>>;
+    sources?: {
+      kind: string;
+      name?: string;
+      prefix?: string;
+      options?: Record<string, unknown>;
+      create?: TaskSourcePolicy;
+      transition?: TaskSourcePolicy;
+      from?: string;
+    }[];
+    default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
   agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
@@ -710,7 +834,7 @@ export interface ProjectSettingsView {
   settings: ProjectSettings;
   /** The folder the task files are in, with the home folder written `~`. */
   tasks_folder: string;
-  /** The adapters this node knows, to choose among. */
+  /** The kinds of source this node knows. */
   adapters: string[];
 }
 

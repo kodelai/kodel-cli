@@ -13,6 +13,7 @@
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
 import type { AutostartPause, AutostartView, Session, TaskRow } from "@kodel-ai/node-client";
+import { runStateText } from "./workspace-model";
 
 export type Column = "backlog" | "queue" | "running" | "waiting" | "done";
 
@@ -136,21 +137,25 @@ export function cardNote(c: Card): string {
     if (c.column === "queue") return "queued";
     return c.task.state === "progress" ? "in progress" : "backlog";
   }
-  const r = c.run;
-  if (r.status === "waiting") {
-    const need: Record<string, string> = {
-      approve: "approve",
-      paused: "paused",
-      pipeline_edit: "pipeline change",
-      hand_edit: "edited by hand",
-    };
-    return `${need[r.need ?? ""] ?? "waiting"} · ${r.step}`;
+  if (c.run.status === "running" && c.run.agentExited !== undefined) return agentExitedText(c.run);
+  return runStateText(c.run);
+}
+
+/**
+ * The colour of a card's status: a task's column; a run's state, where green is only for a run that passed (a
+ * canceled one is neutral, a failed one red, though both sit in their column with the others).
+ */
+export function cardTone(c: Card): string {
+  if (c.kind === "task") return c.column;
+  switch (c.run.status) {
+    case "failed":
+    case "unreadable":
+      return "failed";
+    case "canceled":
+      return "canceled";
+    default:
+      return c.column;
   }
-  if (r.status === "failed") return `failed · ${r.step}`;
-  if (r.status === "unreadable") return "can't be read";
-  if (r.status === "running" && r.agentExited !== undefined) return agentExitedText(r);
-  if (r.status === "running") return r.step;
-  return r.status === "canceled" ? "canceled" : "done";
 }
 
 /** `agent exited (1): <its last error>`: what a run whose agent ended outside a wait says. */

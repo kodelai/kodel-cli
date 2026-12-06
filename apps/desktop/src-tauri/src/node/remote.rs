@@ -2,8 +2,8 @@
 //! at the address the person gave. The way in is the credential of a device the app paired with a code of
 //! `kodel web pair` ([`pair`]); Rust keeps it ([`crate::secrets`]) and adds it to every call as
 //! `Authorization: Bearer`, so the window never holds it. Everything else is as on the socket: the same allow-list
-//! (minus the person's local commands, [`super::routes::check_remote`]), the same forwarded headers, the same
-//! answer without `Set-Cookie`.
+//! (the person's commands included: a paired device has the socket's rights, TASK-PSBC), the same forwarded headers,
+//! the same answer without `Set-Cookie`.
 
 use std::net::IpAddr;
 use std::sync::OnceLock;

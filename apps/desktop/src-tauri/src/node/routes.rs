@@ -44,19 +44,36 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/autostart"),
     json("GET", "/v1/inbox"),
     stream("/v1/events"),
-    // Adding a project from the window: the node answers these to its socket only (`local_only`).
+    // Another device brought in from the window: a one-time code (TASK-PSBC). `POST /v1/pair` stays out.
+    json("POST", "/v1/pair/code"),
+    // Adding a project from the window, on this machine's node or a remote one (TASK-PSBC).
     json("POST", "/v1/projects/check"),
     json("POST", "/v1/projects/clone"),
     json("POST", "/v1/projects"),
-    // Taking a broken project off the node, from the list of the projects it cannot open (also `local_only`).
+    // Taking a broken project off the node, from the list of the projects it cannot open.
     json("DELETE", "/v1/projects/{id}"),
-    // The person's settings of a project, kept by the node (also `local_only`).
+    // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
     json("POST", "/v1/projects/{id}/settings"),
+    // The plugins of a project (TASK-PC62): added, set up and turned on from the window.
+    json("GET", "/v1/projects/{id}/plugins"),
+    json("POST", "/v1/projects/{id}/plugins"),
+    json("DELETE", "/v1/projects/{id}/plugins/{plugin}"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/update"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
+    json("GET", "/v1/projects/{id}/secrets"),
+    json("POST", "/v1/projects/{id}/secrets"),
+    json("DELETE", "/v1/projects/{id}/secrets/{name}"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    // The run's feed (`@kodel-ai/run-feed`): its rail and agent sessions, and its stream.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/comments"),
@@ -66,6 +83,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
+    // A run as a person follows it (`@kodel-ai/run-feed`): the task screen.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
     stream("/v1/projects/{id}/runs/{run}/agent/events"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
@@ -97,30 +117,6 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/managers/{manager}/model"),
     json("POST", "/v1/managers/{manager}/stop"),
 ];
-
-/// The person's commands about the projects of the node's machine (`LOCAL_ONLY_ROUTES` of `scope.ts`): a remote node
-/// refuses them (`403 local_only`), so the window never sends them to one, whether or not the allow-list holds them.
-pub const LOCAL_ONLY: &[(&str, &str)] = &[
-    ("GET", "/v1/engines"),
-    ("POST", "/v1/projects/check"),
-    ("POST", "/v1/projects/clone"),
-    ("POST", "/v1/projects"),
-    ("DELETE", "/v1/projects/{id}"),
-    ("GET", "/v1/projects/{id}/settings"),
-    ("POST", "/v1/projects/{id}/settings"),
-];
-
-/// [`check`] for a node on another machine: the same routes but [`LOCAL_ONLY`].
-pub fn check_remote(method: &str, target: &str) -> Result<&'static Route, Refusal> {
-    let route = check(method, target)?;
-    if LOCAL_ONLY
-        .iter()
-        .any(|(m, p)| *m == route.method && *p == route.path)
-    {
-        return Err(Refusal::NotAllowed);
-    }
-    Ok(route)
-}
 
 /// Why a request is not sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +226,16 @@ mod tests {
         );
         assert_eq!(
             check("GET", "/v1/managers/km-1/events").unwrap().kind,
+            Kind::Stream
+        );
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed").unwrap().kind,
+            Kind::Json
+        );
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed/events?from=kw-b%3A12")
+                .unwrap()
+                .kind,
             Kind::Stream
         );
         assert_eq!(
@@ -352,59 +358,34 @@ mod tests {
         Some((device, streams))
     }
 
-    /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts) the window does not make yet: it checks,
-    /// clones and adds a project and reads and changes its settings, and takes the others in with TASK-WAMV.
-    const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
+    /// The person's commands (`ADMIN_ROUTES` in scope.ts) the window does not make yet: it checks, clones, adds and
+    /// removes a project and reads and changes its settings, and takes the others in with TASK-WAMV.
+    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
 
     #[test]
-    fn the_local_commands_are_the_ones_of_the_node_and_never_go_to_a_remote_node() {
-        let scope = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts"),
-        )
-        .expect("scope.ts");
-        let from = scope
-            .find("export const LOCAL_ONLY_ROUTES")
-            .expect("LOCAL_ONLY_ROUTES in scope.ts");
-        let block = scope[from..from + scope[from..].find(']').expect("its end")]
-            .replace("${P}", "/v1/projects/{id}");
-        let theirs: BTreeSet<String> = block
-            .lines()
-            .map(|l| {
-                l.trim()
-                    .trim_end_matches(',')
-                    .trim_matches(|c| c == '"' || c == '`')
-            })
-            .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()) && l.contains(" /"))
-            .map(str::to_owned)
-            .collect();
-        let ours: BTreeSet<String> = LOCAL_ONLY.iter().map(|(m, p)| format!("{m} {p}")).collect();
-        assert_eq!(
-            ours, theirs,
-            "LOCAL_ONLY and LOCAL_ONLY_ROUTES of scope.ts part"
-        );
-        for route in ROUTES {
-            let target = route.path.replace('{', "x").replace('}', "");
-            let local = LOCAL_ONLY
-                .iter()
-                .any(|(m, p)| *m == route.method && *p == route.path);
-            assert_eq!(check(route.method, &target).map(|r| r.path), Ok(route.path));
-            if local {
-                // The window adds a project on this machine's node, never on a remote one.
-                assert_eq!(
-                    check_remote(route.method, &target),
-                    Err(Refusal::NotAllowed),
-                    "{} {}",
-                    route.method,
-                    route.path
-                );
-            } else {
-                assert_eq!(
-                    check_remote(route.method, &target).map(|r| r.path),
-                    Ok(route.path)
-                );
-            }
+    fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
+        // A paired device has the rights of the node's socket (TASK-PSBC): one allow-list for every node.
+        for (method, target) in [
+            ("POST", "/v1/projects/clone"),
+            ("POST", "/v1/projects"),
+            ("POST", "/v1/projects/etude/settings"),
+            ("POST", "/v1/projects/etude/secrets"),
+            ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
+            ("POST", "/v1/projects/etude/plugins/github-issues/trust"),
+            ("POST", "/v1/pair/code"),
+        ] {
+            assert!(check(method, target).is_ok(), "{method} {target}");
         }
+        assert_eq!(check("POST", "/v1/pair"), Err(Refusal::NotAllowed));
     }
+
+    /// The routes of the window the node does not serve yet: the feed of a run, whose side of the node is written
+    /// beside the task screen. Each one either is not in scope.ts, or is there as the window has it; once the node
+    /// serves them all, this list goes.
+    const IN_THE_WINDOW_BEFORE_THE_NODE: &[&str] = &[
+        "GET /v1/projects/{id}/runs/{run}/feed",
+        "GET /v1/projects/{id}/runs/{run}/feed/events",
+    ];
 
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {
@@ -412,26 +393,36 @@ mod tests {
             panic!("packages/cli/src/web/scope.ts must be readable from the checkout");
         };
         assert!(device.len() > 20, "read too few routes: {device:?}");
-        for local in LOCAL_ONLY_NOT_IN_THE_WINDOW_YET {
+        for admin in ADMIN_NOT_IN_THE_WINDOW_YET {
             assert!(
-                device.contains(*local),
-                "scope.ts no longer has {local}: drop it from LOCAL_ONLY_NOT_IN_THE_WINDOW_YET"
+                device.contains(*admin),
+                "scope.ts no longer has {admin}: drop it from ADMIN_NOT_IN_THE_WINDOW_YET"
             );
         }
         let device: BTreeSet<String> = device
             .into_iter()
-            .filter(|r| !LOCAL_ONLY_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
+            .filter(|r| !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
+            .collect();
+        // A route the node does not serve yet is left out of the window's side; one it serves is compared as any
+        // other.
+        let early = |r: &str| IN_THE_WINDOW_BEFORE_THE_NODE.contains(&r) && !device.contains(r);
+        let early_streams: Vec<String> = IN_THE_WINDOW_BEFORE_THE_NODE
+            .iter()
+            .filter(|r| !streams.contains(**r))
+            .map(|r| (*r).to_owned())
             .collect();
         let ours: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.path != "/healthz")
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early(r))
             .collect();
         assert_eq!(ours, device, "the allow-list and scope.ts part");
         let our_streams: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.kind == Kind::Stream)
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early_streams.contains(r))
             .collect();
         assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");
     }

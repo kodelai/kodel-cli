@@ -7,14 +7,16 @@ the open ones.
 
 This is a parking lot, not a tracker: no workflows and no assignees of its own. The tasks are kept by
 an **adapter**: the built-in `local` adapter keeps them as files, and the same interface is meant for a
-tracker such as Jira (see [Writing an adapter](#writing-an-adapter)).
+tracker such as Jira (see [Writing an adapter](#writing-an-adapter)). A project can have **several task
+sources** at once: the local tracker always, and other trackers beside it (see
+[Several task sources](#several-task-sources)).
 
 Tasks are **always on**: every MCP server of the project (a worker and a manager alike) has the `task_*`
 tools, and `kodel task` works in every project.
 
 ## Where tasks are kept
 
-Where the tasks are kept and which adapter keeps them are **your settings of the project on this machine**,
+Where the tasks are kept and which sources they come from are **your settings of the project on this machine**,
 not settings of the repository: a commit, a branch or an agent's edit of the project never changes them.
 They are kept under the state base (`~/.kodel`, or `KODEL_STATE_DIR`), in the folder of the project:
 
@@ -25,7 +27,7 @@ They are kept under the state base (`~/.kodel`, or `KODEL_STATE_DIR`), in the fo
   (a worktree counts as its main checkout).
 
 ```yaml
-version: 2
+version: 3
 project:                 # who the project is: made by kodel the first time it is needed, never by hand
   uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b   # the global id; never made from the path or the folder
   epoch: 1               # the epoch of the host that holds the project (1 until it moves to another host)
@@ -35,33 +37,98 @@ project:                 # who the project is: made by kodel the first time it i
       default_branch: main
       primary: true      # the one that holds .kodel/; exactly one is
 tasks:
-  store: home            # home (the default) or project
-  adapter: local         # the kind of adapter; default local
-  adapters:              # the settings of each adapter, one block per kind
-    local:
+  store: home            # where the local source keeps its files: home (the default) or project
+  sources:               # the sources of the tasks; the local one is always there
+    - kind: local
       prefix: KDL        # 2-10 capital letters or digits; default TASK
+    - kind: plugin:tracker   # another tracker beside it: a plugin (docs/plugins.md) or an adapter this host knows
+      name: tracker      # how it is named; its kind without plugin: by default
+      prefix: MDA        # the part of its keys before the dash; required for every source but local
+      options: { ... }   # its adapter's block, checked by that adapter
+      create: person     # who may create tasks here: off | person | agent; agent for local, person otherwise
+      transition: off    # who may move their status: off | person | agent; the same defaults
+      from: git:<url>#<commit>   # a plugin's code: a git commit or a folder on the node (docs/plugins.md)
+  default_create: local  # where task_create and kodel task add put a task that names no source; default local
 ```
 
 - `store: home` keeps the files of the `local` adapter in `tasks/` beside the settings, out of the
   repository. `store: project` keeps them in `<root>/.kodel/tasks/`, where they can be committed.
   Changing `store` moves no file: the tasks kept in the other place stay there.
-- Everything that belongs to one adapter is in `tasks.adapters.<kind>`. The adapter in use checks its own
-  block (a misspelled key is an error); the blocks of other adapters are ignored, so switching `adapter`
-  does not mean rewriting them.
-- No file means the defaults: kept in home, adapter `local`. A project that no node knows has these
+- Everything that belongs to one source is in its entry of `tasks.sources`. Its adapter checks its own
+  `options` (a misspelled key is an error, naming the source). The local source takes `prefix` and no
+  options; a list without it gets it first.
+- No file means the defaults: kept in home, the local source alone. A project that no node knows has these
   settings too. The `project:` block is added by kodel the first time a run, a session or `kodel project add`
   needs the project's identity; changing the settings from the page keeps it as it is. A `clone_url` with a user,
-  a password or a token in it is refused: credentials stay with the machine. A file of version 1 is not read
-  (remove it and set the tasks up again).
+  a password or a token in it is refused: credentials stay with the machine. A file of an older version is not
+  read: version 2 had `tasks.adapter` and `tasks.adapters` in place of `tasks.sources`; set `version: 3` and
+  write the prefix of `tasks.adapters.local` as `sources: [{ kind: local, prefix: ... }]`, keeping `project:`.
 - The desktop app and the page change them in the settings of the project (`GET` and
   `POST /v1/projects/{id}/settings`, `docs/web.md`, open to a call from the node's machine only); you
   may edit the file yourself as well. The node opens the project again when the file changes; an MCP
   server reads them when it starts, so restart it (in Claude Code, reconnect with `/mcp`).
-- Settings that cannot be used (an unknown adapter, a bad block, a file that does not parse) do not stop
+- Settings that cannot be used (an unknown kind, a bad block, two sources with one prefix, a file that does not parse) do not stop
   the pipeline tools: the server starts without the task tools and says why on stderr, and
   `kodel task doctor` shows the same.
 - Secrets never go in the settings. An adapter that needs a token reads it from an environment variable
   whose name you put in its block.
+
+## Several task sources
+
+The local tracker is always a source; another tracker (a plugin, `docs/plugins.md`, or an adapter this host knows) is added
+beside it as one more entry of `tasks.sources`, not in its place.
+
+- **A key says whose it is.** Every source has a prefix, the part of its keys before the dash (`KDL-7K3Q` is the
+  local one's, `MDA-20763` another tracker's), and no two sources share one: such settings are refused,
+  naming both. A key with the prefix of a source is asked of that source alone; anything else (an id, a URL, a
+  bare number) is asked of every source, and one that two sources know is refused rather than guessed: give
+  the whole key. `task_get`, `task_update`, `task_schema` with a key, `kodel task approve` and a run's
+  `task_key` all go to the source that owns the key.
+- **A list is every source.** `task_list` (and `kodel task list`, the board, `kodel daemon`) reads the sources one
+  after another, in the order of the settings, each in its own order; every task carries `source`. The cursor
+  of a page names the source it stopped in (`<source>:<that source's cursor>`), so an answer may be cut at the
+  end of one source and go on in the next. `source` lists one source alone. A filter a source cannot honour
+  leaves it out: a source without priorities has no task of a priority, and one that cannot filter by run is
+  left out with a note in `problems`. A source that fails is a problem of the answer (`source <name>: …`), and
+  the others are listed all the same.
+- **A new task goes to `default_create`** unless `task_create` (or `kodel task add --source`) names another one.
+- **Each source has its own capabilities.** The tools offer a parameter when any source honours it, and a call
+  is checked against the source of its task: a `priority` for a tracker without priorities is refused as
+  `TASK_UNSUPPORTED`, naming the source. `task_schema` describes one source (the one of `key`, `source`, or the
+  default one) and lists them all in `sources`; `kodel task schema --source` and `kodel task doctor` show them too.
+- **Links stay inside one source.** A parent, `depends_on` and `conflicts_with` name tasks of the task's own
+  source; a key of another source is `INVALID_TASK`.
+- The `source` parameter of `task_create`, `task_list` and `task_schema` exists only when there are several
+  sources: a project with the local tracker alone sees the tools as before.
+
+### Who may create and move
+
+Every source says who may create tasks in it (`create`) and who may move their status (`transition`):
+
+| Value | Who |
+|---|---|
+| `off` | nobody through kodel: neither the agent nor your own commands and screens (the tracker's own page still can) |
+| `person` | you: `kodel task add` / `kodel task set`, New task, the board. The agent's `task_create` goes to `default_create`, and naming this source is refused (`TASK_UNSUPPORTED`); its change of a status is refused (`TASK_TRANSITION_REFUSED`), and it tells you which status the task should have |
+| `agent` | you and the agent; for `transition` also the engine's own moves of `tasks.on_run` (see "Runs for a task") |
+
+The local source is `agent` for both by default, any other source `person`. `default_create` must name a source whose
+`create` is not `off`. A comment, a run noted on a task and the other changes are not a move of the status: they follow
+the source's capabilities alone. `task_schema` lists each source with its `create` and `transition`, and `kodel task
+doctor` shows them.
+
+**What a source sets itself.** A tracker that keeps its tasks in one space or component sets those fields from its
+options on every task (its adapter's `forced` list: `type`, `priority` or `fields.<name>`). The agent does not write or
+clear them (`INVALID_TASK`, naming the field); `task_schema` marks such a field `forced` and `readonly`, and lists them
+in the source's `forced`.
+
+**Provenance in a tracker that keeps none.** The local tracker remembers that an agent made or changed a task
+(below, "Tasks an agent made or changed"). Another tracker usually cannot (its capability `provenance` is off), so
+kodel keeps that record itself: one small file per task in `task-provenance/<source>/` of the project's folder under
+the state base, whatever `store` says, never in the repository. It holds who made the task (`created_by: agent`, the
+run it was made in) and when an agent last changed its title, body, status, priority or parent, and `kodel task
+approve` writes your approval there. A task read from that source carries these marks, so it waits for your approval
+like a local one, and `kodel daemon` treats the source as one that keeps the mark. A record that cannot be read counts
+as an agent's task that waits. A task you made there has no record and does not wait.
 
 ## What the project's config says of tasks
 
@@ -76,7 +143,7 @@ tasks:
 ```
 
 The keys `tasks.adapter` and `tasks.adapters` are not read from the config any more: a config that still has
-one is refused with a message that names it. Remove it, and put the adapter's block into the settings above.
+one is refused with a message that names it. Remove it, and put the adapter's block into a source of the settings above.
 A leftover `tasks.enabled` is passed over: tasks are always on, whatever it says.
 
 ## What the agent does
@@ -131,6 +198,10 @@ Say which task a run is for ("work on KDL-7K3Q through the pipeline") and the ag
 | `auto` (default) | attaches the run, `progress` | `done`; a comment when the run fails or is canceled |
 | `ask` | the same | nothing: the agent is told to ask you whether to close the task and does it with `task_update` if you agree |
 | `disabled` | nothing; `pipeline_start` has no `task_key` | nothing |
+
+The engine moves a status only in a source whose `transition` is `agent` (see "Who may create and move"). In any
+other source it still notes the run on the task (the comment, `add_run`), leaves its status as it is, and when the run
+completes the agent tells you the task is still open, and `kodel monitor` and `manager_inbox` list it as one to close.
 
 `task_key` is also absent when the adapter cannot attach runs. The MCP server reads the
 config when it starts, like the rest of the task settings. A command you run yourself (`kodel gate`, say)
@@ -228,7 +299,8 @@ as done. A start by hand still obeys the limits and the links as a warning that 
 The mark is set by the writer, so it holds against an agent that uses the task tools, not against one that
 edits the task files with a shell, an MCP server of an older build, or task files that arrive by
 `git pull`: those make tasks without a mark. A tracker that cannot keep the mark (its capability
-`provenance` is not `true`) has nothing started by `kodel daemon`.
+`provenance` is not `true`) has nothing started by `kodel daemon`, unless kodel keeps the record for it (a
+source of `tasks.sources` on this machine: "Provenance in a tracker that keeps none").
 
 ## Links: `depends_on` and `conflicts_with`
 
@@ -544,7 +616,8 @@ exclusive create.
 The interface is in `packages/pipeline-core/src/tasks.ts`: `TaskAdapter` with `resolveKey`, `schema`,
 `create`, `get`, `list`, `update` and an optional `verify`, a `contract` number (`1`), and `capabilities`
 (`subtasks`, `runs`, `comment`, `fields`, `priority`, `types`). A host registers a factory by `kind` in a
-`TaskAdapterRegistry`; there is no plugin loader yet, only the interface.
+`TaskAdapterRegistry`; a tracker outside Kodel is a plugin that implements the same interface in its own process
+(`docs/plugins.md`).
 
 What an adapter must keep to:
 

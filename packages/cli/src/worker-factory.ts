@@ -56,7 +56,13 @@ export async function workerServedTools(dataDir: string): Promise<string[]> {
       ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true }),
       ...HISTORY_TOOLS,
       ...MANAGER_TOOLS,
-      ...(opened === undefined ? [] : buildTaskTools(opened.service.capabilities)),
+      ...(opened === undefined
+        ? []
+        : buildTaskTools(
+            opened.service.capabilities,
+            undefined,
+            opened.service.sources.map((source) => source.name),
+          )),
     ],
   });
   if (resolved.refused !== undefined) throw new KodelError("CONFIG_INVALID", resolved.refused);

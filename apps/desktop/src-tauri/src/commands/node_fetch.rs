@@ -40,16 +40,12 @@ pub struct FetchAnswer {
     pub body: String,
 }
 
-/// The allow-list's verdict on a request, for the kind of reading the command does and the node it goes to.
-pub fn allowed(method: &str, path: &str, kind: Kind, remote: bool) -> Result<(), CommandError> {
+/// The allow-list's verdict on a request, for the kind of reading the command does; the same for every node
+/// (TASK-PSBC: a paired device has the rights of the node's socket).
+pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError> {
     let shown: String = path.chars().take(120).collect();
     let refused = |why: String| CommandError::new(NODE_PATH_REFUSED, why);
-    let checked = if remote {
-        routes::check_remote(method, path)
-    } else {
-        routes::check(method, path)
-    };
-    match checked {
+    match routes::check(method, path) {
         Ok(route) if route.kind == kind => Ok(()),
         Ok(_) | Err(Refusal::WrongKind(_)) => Err(refused(match kind {
             Kind::Json => format!("{method} {shown:?} is a stream: open it with node_stream_open"),
@@ -77,12 +73,7 @@ pub async fn node_fetch(
     request: FetchRequest,
 ) -> Result<FetchAnswer, CommandError> {
     let target = node.target(request.node.as_deref()).await?;
-    allowed(
-        &request.method,
-        &request.path,
-        Kind::Json,
-        target.is_remote(),
-    )?;
+    allowed(&request.method, &request.path, Kind::Json)?;
     let within = timeout_of(request.timeout_ms);
     let (head, body) = client::fetch_from(
         &target,
@@ -108,17 +99,15 @@ mod tests {
 
     #[test]
     fn a_stream_is_not_fetched_and_a_json_path_is_not_streamed() {
-        for remote in [false, true] {
-            assert!(allowed("GET", "/v1/projects", Kind::Json, remote).is_ok());
-            assert!(allowed("GET", "/v1/events", Kind::Stream, remote).is_ok());
-            let err = allowed("GET", "/v1/events", Kind::Json, remote).unwrap_err();
-            assert_eq!(err.code, NODE_PATH_REFUSED);
-            assert!(err.message.contains("node_stream_open"), "{err}");
-            let err = allowed("GET", "/v1/projects", Kind::Stream, remote).unwrap_err();
-            assert!(err.message.contains("node_fetch"), "{err}");
-            let err = allowed("POST", "/mcp", Kind::Json, remote).unwrap_err();
-            assert_eq!(err.code, NODE_PATH_REFUSED);
-        }
+        assert!(allowed("GET", "/v1/projects", Kind::Json).is_ok());
+        assert!(allowed("GET", "/v1/events", Kind::Stream).is_ok());
+        let err = allowed("GET", "/v1/events", Kind::Json).unwrap_err();
+        assert_eq!(err.code, NODE_PATH_REFUSED);
+        assert!(err.message.contains("node_stream_open"), "{err}");
+        let err = allowed("GET", "/v1/projects", Kind::Stream).unwrap_err();
+        assert!(err.message.contains("node_fetch"), "{err}");
+        let err = allowed("POST", "/mcp", Kind::Json).unwrap_err();
+        assert_eq!(err.code, NODE_PATH_REFUSED);
     }
 
     #[test]

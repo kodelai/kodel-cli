@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -22,6 +22,7 @@ import {
   cloneFailure,
   cloneFolderName,
   createNodeAdmin,
+  envCredentialHelper,
   type GitRun,
   gitEnvironment,
   gitRunner,
@@ -776,7 +777,15 @@ describe("settings", () => {
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({
       ok: true,
-      settings: { tasks: { store: "home", adapter: "local", adapters: {} } },
+      settings: {
+        tasks: {
+          store: "home",
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
+          default_create: "local",
+        },
+      },
       adapters: ["local"],
     });
     expect(answer.ok && answer.tasks_folder).toContain(join(base, "checkouts"));
@@ -804,12 +813,25 @@ describe("settings", () => {
     const root = await registered();
     const before = await tree(root);
     const answer = await admin().setSettings("app", {
-      tasks: { store: "project", adapters: { local: { prefix: "APP" } } },
+      tasks: { store: "project", sources: [{ kind: "local", prefix: "APP" }] },
     });
     expect(answer).toMatchObject({
       ok: true,
       settings: {
-        tasks: { store: "project", adapter: "local", adapters: { local: { prefix: "APP" } } },
+        tasks: {
+          store: "project",
+          sources: [
+            {
+              kind: "local",
+              name: "local",
+              prefix: "APP",
+              options: {},
+              create: "agent",
+              transition: "agent",
+            },
+          ],
+          default_create: "local",
+        },
       },
       tasks_folder: join(root, ".kodel", "tasks"),
     });
@@ -823,7 +845,7 @@ describe("settings", () => {
     expect(back).toMatchObject({ settings: { tasks: { store: "project" } } });
     // Only the keys given change.
     expect(await admin().setSettings("app", { tasks: { store: "home" } })).toMatchObject({
-      settings: { tasks: { store: "home", adapters: { local: { prefix: "APP" } } } },
+      settings: { tasks: { store: "home", sources: [{ prefix: "APP" }] } },
     });
   });
 
@@ -856,10 +878,10 @@ describe("settings", () => {
 
   test("task_scvh_settings_of_a_home_project_live_beside_its_history", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
-    await admin().setSettings("app", { tasks: { adapters: { local: { prefix: "APP" } } } });
+    await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
     const text = await readFile(join(base, "projects", "app-k3f9a2x1", "settings.yaml"), "utf8");
     expect(text).toContain("prefix: APP");
-    expect(text).toContain("version: 2");
+    expect(text).toContain("version: 3");
   });
 
   test("task_scvh_settings_refuse_what_the_tracker_would_not_read_and_write_nothing", async () => {
@@ -868,9 +890,10 @@ describe("settings", () => {
     const before = await tree(base);
     const a = admin();
     for (const patch of [
-      { tasks: { adapter: "trello" } },
-      { tasks: { adapters: { local: { prefix: "kdl" } } } },
-      { tasks: { adapters: { local: { prefx: "KDL" } } } },
+      { tasks: { sources: [{ kind: "trello", prefix: "TR" }] } },
+      { tasks: { sources: [{ kind: "local", prefix: "kdl" }] } },
+      { tasks: { sources: [{ kind: "local", options: { prefx: "KDL" } }] } },
+      { tasks: { default_create: "nowhere" } },
     ]) {
       expect({ patch, answer: await a.setSettings("app", patch) }).toMatchObject({
         patch,
@@ -907,7 +930,7 @@ describe("settings", () => {
     const [folder] = await readdir(join(base, "checkouts"));
     await writeFile(
       join(base, "checkouts", folder ?? "", "settings.yaml"),
-      "version: 2\ntasks:\n  enabled: true\n",
+      "version: 3\ntasks:\n  enabled: true\n",
     );
     const answer = await admin().settings("app");
     expect(answer).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
@@ -1024,6 +1047,89 @@ describe("clone", () => {
       const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
       expect([input, answer]).toMatchObject([input, { ok: false, status, code }]);
       expect([input, seen]).toEqual([input, []]);
+    }
+  });
+
+  test("psbc_clone_gives_a_token_to_git_only_through_its_environment", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+    });
+    expect(answer).toEqual({ ok: true, path: join(work, "private") });
+    const call = seen.find((c) => c.args.includes("clone"));
+    // The machine's helpers are set aside, ours reads the variable; the token is in no argument.
+    const helpers = (call?.args ?? []).filter((a) => a.startsWith("credential.helper="));
+    expect(helpers[0]).toBe("credential.helper=");
+    expect(helpers[1]).toBe(`credential.helper=${envCredentialHelper("KODEL_CLONE_TOKEN")}`);
+    expect(JSON.stringify(call?.args)).not.toContain(token);
+    expect(call?.env?.KODEL_CLONE_TOKEN).toBe(token);
+    // Nothing else ran: no config was written without `token_env`.
+    expect(seen.filter((c) => c.args[0] === "config")).toEqual([]);
+  });
+
+  test("psbc_clone_records_a_helper_that_names_the_agents_variable_never_its_value", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+      token_env: "GITHUB_TOKEN",
+    });
+    expect(answer.ok).toBe(true);
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args)).toEqual([
+      ["config", "--local", "--add", "credential.https://github.com.helper", ""],
+      [
+        "config",
+        "--local",
+        "--add",
+        "credential.https://github.com.helper",
+        envCredentialHelper("GITHUB_TOKEN"),
+      ],
+    ]);
+    expect(config.every((c) => c.cwd === join(work, "private"))).toBe(true);
+    expect(JSON.stringify(config)).not.toContain(token);
+  });
+
+  test("psbc_env_credential_helper_answers_get_from_the_variable_and_nothing_else", () => {
+    const helper = envCredentialHelper("GITHUB_TOKEN").slice(1);
+    // git runs a helper that starts with ! as a shell command, with the operation appended.
+    const run = (op: string, env: Record<string, string>) =>
+      spawnSync("sh", ["-c", `${helper} ${op}`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ...env },
+      }).stdout;
+    expect(run("get", { GITHUB_TOKEN: "tok-123" })).toBe(
+      "username=x-access-token\npassword=tok-123\n",
+    );
+    // Empty or unset: git goes on as without the helper; `store` and `erase` keep nothing.
+    expect(run("get", {})).toBe("");
+    expect(run("store", { GITHUB_TOKEN: "tok-123" })).toBe("");
+    expect(run("erase", { GITHUB_TOKEN: "tok-123" })).toBe("");
+  });
+
+  test("psbc_clone_refuses_a_token_it_cannot_keep_out_of_the_address", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ url: "git@github.com:o/r.git", path: work, token: "t" }, "only over https"],
+      [{ url: "http://h/o/r", path: work, token: "t" }, "only over https"],
+      [{ url: "https://u:p@h/o/r", path: work, token: "t" }, "its own field"],
+      [{ url: "https://h/o/r", path: work, token: "" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a b" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a\nb" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "lower" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "KODEL_X" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "GIT_ASKPASS" }, "GITHUB_TOKEN"],
+    ];
+    for (const [input, words] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status: 422, code: "bad_token" }]);
+      expect(answer.ok === false && answer.message).toContain(words);
+      expect(seen).toEqual([]);
     }
   });
 

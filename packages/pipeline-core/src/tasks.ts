@@ -104,6 +104,8 @@ export interface FieldInfo {
   required: boolean;
   /** The agent cannot write it (an assignee, a sprint). */
   readonly?: boolean;
+  /** The source sets it itself, from its options (`TaskAdapter.forced`); nobody's tool writes it. */
+  forced?: boolean;
   /** Its value goes into `TaskSummary`; at most `TASK_LIMITS.summaryFields` per adapter. */
   summary?: boolean;
   allowed?: string[];
@@ -161,6 +163,8 @@ export interface TaskLinks {
 export interface Task extends TaskLinks {
   /** The tracker's immutable id, when it has one (the `local` adapter: the key suffix). */
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   /** What a person types; opaque to the core. */
   key: string;
   title: string;
@@ -202,6 +206,8 @@ export interface Task extends TaskLinks {
  */
 export interface TaskSummary extends TaskLinks {
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   key: string;
   title: string;
   status: string;
@@ -314,6 +320,14 @@ export function needsApproval(
 
 // ── the adapter ─────────────────────────────────────────────────────────────
 
+/**
+ * Who may create tasks in a source (`create`) or move their status (`transition`): nobody through kodel, only the
+ * person (their commands and screens), or the agent too (its tools; for `transition` also the engine's own moves of
+ * `tasks.on_run`).
+ */
+export const TASK_SOURCE_POLICIES = ["off", "person", "agent"] as const;
+export type TaskSourcePolicy = (typeof TASK_SOURCE_POLICIES)[number];
+
 export interface TaskAdapterCapabilities {
   subtasks: boolean;
   /** `attach`: `add_run` works, filtering by run does not. */
@@ -346,6 +360,11 @@ export interface TaskAdapter {
   readonly contract: 1;
   readonly kind: string;
   readonly capabilities: TaskAdapterCapabilities;
+  /**
+   * What the source sets on every task itself, from its options (a space, a component): `type`, `priority` or
+   * `fields.<name>`. The adapter applies them; the service refuses an agent that writes or clears one.
+   */
+  readonly forced?: readonly string[];
   /** Turn what a person typed (a key, an id, a URL) into a key; `undefined` if it cannot be one. */
   resolveKey(input: string, o: CallOptions): Promise<string | undefined>;
   schema(query: { key?: string; type?: string }, o: CallOptions): Promise<TaskSchema>;
@@ -379,8 +398,10 @@ export interface TaskAdapter {
  * store root, the environment, `fetch`) when it registers the factory.
  */
 export interface TaskAdapterContext {
-  /** `tasks.adapters.<kind>` of the config, unchecked: the adapter validates it. */
+  /** `options` of the source in `tasks.sources`, unchecked: the adapter validates it. */
   options: unknown;
+  /** `prefix` of the source in `tasks.sources`, when the person gave one. */
+  prefix?: string;
   /** Milliseconds since the epoch. */
   clock: () => number;
   random: () => number;
@@ -406,7 +427,7 @@ export class TaskAdapterRegistry {
     if (!factory) {
       throw new KodelError(
         "CONFIG_INVALID",
-        `unknown task adapter "${kind}" (tasks.adapter); known: ${this.kinds().join(", ") || "none"}`,
+        `unknown task adapter "${kind}" (tasks.sources[].kind); known: ${this.kinds().join(", ") || "none"}`,
       );
     }
     const adapter = await factory(ctx);
@@ -683,4 +704,36 @@ export function validateFilter(filter: TaskFilter): void {
       throw invalid("cursor must be the `next` of a previous answer");
     }
   }
+}
+
+// ── provenance kept by kodel ────────────────────────────────────────────────
+
+/**
+ * What kodel knows of a task's provenance in a source that does not keep it (no `capabilities.provenance`): the
+ * marks the tracker would have, written by the host beside the person's settings, so an agent's task waits for an
+ * approval there as it does in the local tracker.
+ */
+export interface TaskProvenanceRecord {
+  created_by?: "agent";
+  /** ISO 8601, by the host's clock: when the agent made it. */
+  created_at?: string;
+  created_in_run?: string;
+  /** ISO 8601: the last time an agent changed the title, body, status, priority or parent. */
+  agent_edited_at?: string;
+  /** ISO 8601: the last approval of a person. */
+  approved_at?: string;
+}
+
+/** Where the host keeps those records, one per task of a source; the clock is the host's. */
+export interface TaskProvenanceStore {
+  read(source: string, key: string): Promise<TaskProvenanceRecord | undefined>;
+  /** An agent made the task (in `run`, when one was named). */
+  created(source: string, key: string, run: string | undefined): Promise<void>;
+  /** An agent changed the title, body, status, priority or parent. */
+  edited(source: string, key: string): Promise<void>;
+  /**
+   * A person approved the task: the approval is later than every mark of the record and than `notBefore` (ms, the
+   * tracker's own creation time), also when the clock has not moved since.
+   */
+  approve(source: string, key: string, notBefore: number): Promise<TaskProvenanceRecord>;
 }

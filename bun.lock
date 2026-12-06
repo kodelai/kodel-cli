@@ -21,6 +21,7 @@
         "preact": "10",
       },
       "devDependencies": {
+        "@kodel-ai/run-feed": "workspace:*",
         "@tauri-apps/cli": "2.12.6",
       },
     },
@@ -42,6 +43,7 @@
         "@kodel-ai/local": "workspace:*",
         "@kodel-ai/node-client": "workspace:*",
         "@kodel-ai/pipeline-core": "workspace:*",
+        "@kodel-ai/run-feed": "workspace:*",
         "@kodel-ai/ui": "workspace:*",
         "zod": "^3.24.0",
       },
@@ -67,6 +69,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@kodel-ai/pipeline-core": "workspace:*",
+        "@kodel-ai/run-feed": "workspace:*",
       },
     },
     "packages/pipeline-core": {
@@ -96,6 +99,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@kodel-ai/node-client": "workspace:*",
+        "@kodel-ai/run-feed": "workspace:*",
         "preact": "10",
       },
       "devDependencies": {

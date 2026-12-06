@@ -11,8 +11,8 @@ export interface Platform {
   /** The system's folder chooser: the folder's absolute path, or `undefined` when the person cancelled. */
   pickFolder?(title: string): Promise<string | undefined>;
   /**
-   * The open node is on another machine, at this address (the desktop app on a remote node): its projects are added
-   * there, so the screens offer no way to add one here.
+   * The open node is on another machine, at this address (the desktop app on a remote node): a project is added
+   * from a folder or a clone on that machine, so the screens offer no chooser of this computer's folders.
    */
   remoteNode?: string;
   /** Opens a person's terminal on the run's agent, as `kodel agent attach` does. */

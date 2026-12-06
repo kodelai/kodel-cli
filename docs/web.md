@@ -193,6 +193,29 @@ Every string of the stream is redacted again with the project's rules before it 
 ("Engine: as the project says" uses the engine of the matching `serve` rule, else claude); an engine that was not
 offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/engines.md`).
 
+## The feed of a run
+
+A client that follows a run as one story (the desktop app's run screen) reads its **feed**: the rail of the run, one
+element per attempt of a step, and what every agent session of the run did, in one time order. The shapes are
+`packages/run-feed` (`contract.ts`; its README has the mapping from the sessions' events). The node builds it at each
+read from what it already keeps: the run's journal and state (the steps, their attempts, the gates and their
+decisions), its report (the time, tokens and cost of each attempt), its attachments, the output its commands kept
+(`history.output`), and the session records of the run (`kw-<run>`, each resume `kw-<run>-d<seq>`, a restart under the
+same name) with the events their holders kept. It writes nothing and decides nothing.
+
+| Route | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/runs/<id>/feed` | `{"ok":true, run, start, events, turns, cursor, truncated?}`: `run` the rail (`RunView`), `start` the "pipeline started" block, `events` the feed of every session of the run and the journal's steps, ascending by a `seq` the node assigns (unique across the sessions), `turns` the messages of those sessions, `changes` (when the run kept trees, in git) what each gate changed since the gate before and each agent hand-in since the one before (`packages/run-feed/README.md`); `404 not_found` for a run that is not there |
+| `GET /v1/projects/<project>/runs/<id>/feed/events[?from=<cursor>]` | `text/event-stream` of `RunFeedStreamEvent` frames, the event name the frame's `event`: `run` (the whole rail, when it changed) and `turns` first, `events` with `id: <cursor>`, `delta` (a piece of an answer being written, never kept), `reset` (the cursor is not one of this feed: read the answer again; the stream goes on from now) and `end` (the run is over and no session of it runs). `Last-Event-ID` wins over `from`; without either it starts at the beginning. `404 not_found` |
+
+What each step carries: an agent's attempt its status, the session that worked it (`this_session` for the run's
+latest session, else the record's name), its summary from `pipeline_complete_step`, its duration, tokens and cost from
+the report, and the attachments it wrote (an image marked `not scanned for secrets`); a command step its command, exit
+code, the tail of its kept output and its duration, an attempt closed by a later one marked `retried`; a gate its
+prompt (as the engine rendered it while it waits), the decision and its words, and whether a person or the agent
+decided. The lines a step changed are not filled yet (the per-attempt patch is not measured). Both routes only read, so
+every paired device may call them, and every string goes through the project's redaction, like every other answer.
+
 ## A session of your own: the Worker mode (`worker: sdk`)
 
 A person can start a coding agent by hand, with no run, no pipeline and no gate: the page's **Worker** mode. It asks for a
@@ -352,7 +375,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
@@ -373,9 +396,9 @@ own sign-in probes and git, at most one check at a time, and an answer is kept t
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
 agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
-cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token, or makes a
-pairing code: those are a person's commands at a terminal. A project is added, removed or set up only by
-the seven calls below, and only from this machine.
+cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
+person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
+below). A project is added, removed or set up only by the eight calls below.
 
 `/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
 `docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,
@@ -396,12 +419,33 @@ The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into it
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
 
-### Projects of this machine (`local only`)
+### Pairing another device from the window
 
-The desktop app's first start walks from the node to its engines, to a project, to its settings. Seven calls are for it;
-they are a person's commands like `kodel project add|rm`, never an agent's (no MCP tool has them, and a token
-opens none of them). Each asks for a device like the paths above, and then for a **local call** (below): from any
-other place the answer is `403 local_only`.
+`POST /v1/pair/code` (body `{}`) answers `{"ok":true,"code","expires_at"}`: a one-time code, as `kodel web pair`
+prints, good for five minutes, for another device to pair with (`POST /v1/pair`, the desktop app's "Connect a remote
+node", or the page at the node's address). Any paired device may ask for one, and the node's socket too; an MCP token
+may not. The code is shown once and kept only as a hash; the audit line is `device <id> (remote) issued a pairing
+code`, without the code. This is how a person who installed a node on a server brings in a second device without a
+shell there.
+
+### Secrets of a project
+
+`GET /v1/projects/<project>/secrets` answers `{"ok":true,"secrets":[{"name","set","set_by"?,"set_at"?,"expires_at"?,"agents","used_by"}]}`:
+every secret of the project and every name a plugin of it reads that is not set yet (`set: false`), never a value.
+`used_by` says who reads it: `plugin:<id>`, and `agents` when the project's agents get it. `POST
+/v1/projects/<project>/secrets` takes `{"name","value"?,"expires_at"?,"agents"?}` (a new secret needs its value;
+without one only the expiry, `null` to take it away, or `agents` changes) and answers `{"ok":true,"secret"}`; `DELETE
+/v1/projects/<project>/secrets/<name>` answers `{"ok":true,"removed"}`. Any paired device may make them; the audit line
+names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
+is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
+
+### Projects of this machine
+
+The desktop app's first start walks from the node to its engines, to a project, to its settings. Eight calls are for it;
+they are a person's commands like `kodel project add|rm|pause|resume`, never an agent's (no MCP tool has them, and a token
+opens none of them). Each asks for a device like the paths above, and **a paired device has the rights of the node's
+socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a public address, on a node started with
+`--url` too (decision 8 of the concept note, TASK-PSBC). Every call is a line of the audit that says where it came from.
 
 | Method | Path | What it does |
 | --- | --- | --- |
@@ -410,7 +454,7 @@ other place the answer is `403 local_only`.
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, the adapter, the limits of its agents) |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
 | POST | `/v1/projects/<project>/settings` | changes them |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
@@ -437,18 +481,30 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   names it) inside the folder `path`, and registers nothing; the window adds the folder with the next call. Only a
   network address is taken (`https://`, `http://`, `ssh://`, `git://`, or `user@host:path`): no local path, no
   `file://`, no `ext::`. The node has no terminal, so git asks for nothing (`GIT_TERMINAL_PROMPT=0`, ssh in batch
-  mode): a repository that needs a sign-in is cloned only when git on this machine already has one (a credential
-  helper, a key in the SSH agent). It takes at most 110 seconds; a larger repository is cloned in a terminal and
-  opened as a folder. Codes: `bad_request` 400, `bad_url`, `bad_name`, `path_not_usable`, `git_missing`,
-  `clone_auth`, `clone_not_found`, `clone_unreachable` and `clone_failed` 422, `path_exists` 409, `clone_timeout`
-  504, `local_only` 403. A message is kodel's own words, never git's: git's text may hold the address, and an address
+  mode): a repository that needs a sign-in is cloned when git on the node's machine already has one (a credential
+  helper, a key in the SSH agent), or with a **token**:
+  - `"token"` (write-only, over `https://` only) is given to git for this one clone: the machine's own credential
+    helpers are set aside for it (none of them may keep it), and a helper of kodel's reads the token from the
+    environment of that git command. It is in no argument, not in the address, not in `.git/config`, not in an
+    answer and not in the audit. An address that carries a user or a token itself (`https://u:p@host/...`) is refused
+    with a token beside it.
+  - `"token_env"` (for example `GITHUB_TOKEN`) records in the checkout's `.git/config`, for that host, a credential
+    helper that reads the variable of that name, and sets the machine's helpers aside for that host. The file holds
+    the name, never a value. The project's agents then push with the value the project passes them under that name
+    (`docs/plugins.md`, "Secrets"); where the variable is empty, git goes on as without the helper. The window
+    keeps the token as the project's secret of that name, given to its agents, right after it adds the project.
+
+  It takes at most 110 seconds; a larger repository is cloned in a terminal and opened as a folder. Codes:
+  `bad_request` 400, `bad_url`, `bad_token`, `bad_name`, `path_not_usable`, `git_missing`, `clone_auth`,
+  `clone_not_found`, `clone_unreachable`, `clone_failed` and `clone_config_failed` 422, `path_exists` 409,
+  `clone_timeout` 504. A message is kodel's own words, never git's: git's text may hold the address, and an address
   may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
   folder.
 - **`POST /v1/projects`** takes `{"path","id"?}` and answers `{"ok":true,"project":<the project as in
   /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
   window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
-  and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `local_only` 403, `registry_busy`,
+  and `init_failed` 422, `already_registered`, `id_taken` and `same_history` 409, `registry_busy`,
   `registry_unreadable` and `node_starting` 503. The node looks at the registry every 5 seconds, so the project is
   `off` ("the node has not looked at it yet") and its pages answer `404 unknown_project` until the node has opened it.
   `event: node` comes when the node lists the entry, which is before the project is open, and no second event says
@@ -457,43 +513,39 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
   An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
 - **`GET /v1/projects/<project>/settings`** answers
-  `{"ok":true,"settings":{"tasks":{"store","adapter","adapters"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
+  `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
   kept"; the defaults when there is no file), the folder the task files are in (the home folder written `~`), and the
-  adapters this node knows. Codes: `unknown_project` 404, `local_only` 403, `settings_invalid` 422 (a file that does
+  kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"adapter"?,"adapters"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`
-  (at least one of the two) and answers as the `GET` does, with what was written. Only the keys given change; a block in
-  `adapters` replaces the block of that adapter; each limit is 1 to 64, and `"max": null` takes the project's cap away
-  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (an adapter this node does not know, a block it refuses)
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?}}`
+  (at least one of the two) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
+  replaces the whole list (each entry `{"kind","name"?,"prefix"?,"options"?}`, the local one added when it is not in it); each limit is 1 to 64, and `"max": null` takes the project's cap away
+  (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one prefix)
   before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or
   its repository. Codes: `bad_request` 400 (an empty body, an unknown key, a value of the wrong kind),
-  `unknown_project` 404, `local_only` 403, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be
+  `unknown_project` 404, `settings_invalid` 422, `settings_unusable` 422 (the folder cannot be
   written) and `registry_unreadable` 503. The node does not announce the change: it opens the project again at its
   next look (it watches the file), so a client reads `GET /v1/projects/<project>/tasks` again.
 
-**A local call** is one that reaches the node by its unix socket (below), or by TCP from the machine itself: the peer
-address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), the request has none of the headers
-`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`, and the node was started without `--url`. Any other call gets
-`403 local_only` ("Projects of this machine are changed only from this machine: by the desktop app or the page opened
-at its own address"). The order of the checks is: the device (an unpaired call is `401`), then `local_only`, then the
-project, so a paired phone gets `local_only` for an id that does not exist, too.
+**Where a call comes from** is written in its audit line, and decides nothing: the socket is `local`; **this
+machine** is a TCP call whose peer address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`), with none of the
+headers `X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`, to a node started without `--url`; anything else is
+`remote`. The order of the checks is: the device (an unpaired call is `401`), then the project, by the registry (an
+id it does not hold is `404 unknown_project`).
 
-- **A paired phone may not add a project.** A device that reaches the node over the network (Tailscale, a LAN, a
-  public address) sees the projects and decides gates as before, but each of the eight calls answers `403 local_only`
-  for it. The person adds a project at the machine: with the desktop app, with the page opened at `127.0.0.1`, or
-  with `kodel project add`.
-- **Where onboarding works.** Over the socket always, also on a node started with `--url`. By TCP only on a node
-  without `--url`; a node whose `--host` is one address that is not loopback takes no TCP calls from loopback, so
-  there onboarding goes by the socket alone. A reverse proxy on this machine arrives from loopback but with
-  forwarding headers, so it is refused.
-- **A known gap.** A TCP proxy that adds no forwarding header (`ssh -L`, a plain port forward) looks local to the
-  node: whoever is paired and reaches the node through it can make the eight calls. A test pins this
-  (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed. The socket does
-  not depend on it; use `--url` to turn the TCP calls off, and do not forward the socket (`docs/daemon.md`).
+- **A paired device is the person.** A phone, a laptop or the desktop app on another machine adds a project, clones a
+  repository, changes the settings and turns plugins on as the desktop app on the node's machine does. So pair only
+  your own devices, and revoke one you lose (`kodel web revoke <id>`, or from another device's window when that
+  comes): its next call is `401`. A stolen device credential can add a plugin and turn it on, that is run code on
+  the node; there is no role that would stop it yet.
+- **A known gap**, now only of the audit. A TCP proxy that adds no forwarding header (`ssh -L`, a plain port forward)
+  looks like this machine: its calls are written `device <id> (this machine) ...`. A test pins this
+  (`onboard_known_gap_tcp_forward_without_headers_is_local`) and turns red when the gap is closed.
 - Every call, done or refused, is a line of the audit (`local checked a folder`, `local added project <id>`,
-  `local changed the settings of <id>`; `device <id> (this machine) ...` over TCP; `device <id> (remote) was refused:
-  local_only (<what>)`, with the call in words, for example `(list engines)`). The path is never written there.
+  `local changed the settings of <id>`; `device <id> (this machine) ...` or `device <id> (remote) ...` over TCP; a
+  refusal is `... was refused: <code> (<what>)`, with the call in words, for example `(list engines)`). The path is
+  never written there.
 
 ## How the page is built
 

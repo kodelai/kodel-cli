@@ -291,10 +291,10 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Projects from the window
 
 The desktop app adds a project without a terminal: it opens a folder (the system's folder chooser, or a path typed
-in) or clones a repository into one, checks it and adds it. Seven calls of the API (`docs/web.md`, "Projects of this machine")
-do it, and they are open only to a **local call**: the socket above, or the page opened at `127.0.0.1` on this
-machine. A phone or a browser that reaches the node over the network gets `403 local_only`; there the person
-adds a project with `kodel project add`, at the machine.
+in) or clones a repository into one, checks it and adds it. Eight calls of the API (`docs/web.md`, "Projects of this machine")
+do it. They are open to the socket above and to every paired device, from anywhere (TASK-PSBC): the desktop app paired
+with a node on a server adds, clones and sets up projects there as on this machine, and every call is audited with
+where it came from.
 
 - **Engines** (`GET /v1/engines`) lists claude, codex and opencode and says for each whether the node finds its
   program on the node's own `PATH`, with its version. Nothing is started but `<program> --version`, and the
@@ -305,7 +305,8 @@ adds a project with `kodel project add`, at the machine.
   that before it adds.
 - **Clone** (`POST /v1/projects/clone`) runs `git clone` of a network address into a new folder and registers
   nothing; the window then adds that folder. git asks for no password there: the clone needs access that git on
-  this machine already has.
+  the node's machine already has, or a token given with the call, which git gets for that clone only and which is
+  kept nowhere (`docs/web.md`).
 - **Add** (`POST /v1/projects`) does what `kodel project add` does, and first the basic setup of a folder that is
   not ready. The folder must exist; the call never creates it. If it is not in a git repository the node runs
   `git init` (an empty repository, no commit; a folder inside a repository, even a parent one, is not given another).
@@ -383,14 +384,14 @@ decide whether a step is done, and gates, pauses and stops stay yours.
 ## Settings of a project
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
-kept (`store`: `home` or `project`) and the adapter that keeps them, with its block (`docs/tasks.md`, "Where tasks are
+kept (`store`: `home` or `project`), their sources (`sources`) and the one a new task goes to (`default_create`) (`docs/tasks.md`, "Where tasks are
 kept"), and the limits of its agents (`agents.max`, `agents.max_runs`, `agents.max_parallel`; `docs/serve.md`, "The
 limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.
 
-- **Checked before it is written.** The settings are read as the tracker reads them (an adapter this node does not
-  know, a block it refuses, is `settings_invalid` and nothing is written); the file is written through a temporary
+- **Checked before it is written.** The settings are read as the tracker reads them (a kind of source this node
+  does not know, a block its adapter refuses, two sources with one prefix, is `settings_invalid` and nothing is written); the file is written through a temporary
   file and a rename, with mode 0600.
 - **It moves no task.** After a change of `store` the tasks already kept in the other place stay there.
 - **The node opens the project again** when the file changes (it watches it beside the config). An MCP server reads
@@ -462,6 +463,9 @@ What a unit needs:
   pause its starts, as before.
 - **A terminal worker needs the built kodel on Node** with `@lydell/node-pty`.
 - **Linger** for a systemd user unit (`loginctl enable-linger $USER`).
+- **Secrets** (`docs/plugins.md`, "Secrets"): a project's, set from the window (Project → Settings → Secrets) or
+  with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
+  outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
 systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
 
@@ -623,5 +627,5 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   desktop app has no pairing to wait for. What stands against it: the same as above (the socket is yours alone, the instructions and `AGENTS.md`
   forbid it, the deny lists refuse a command that names the socket), the audit line of every call (the path is
   not in it), the approval an agent's task waits for, and that the settings hold nothing but where the tasks are
-  kept and the adapter. Closing the settings on the socket is a separate decision of yours.
+  kept and their sources. Closing the settings on the socket is a separate decision of yours.
 - The other risks of the serve work are the ones of `docs/serve.md`.

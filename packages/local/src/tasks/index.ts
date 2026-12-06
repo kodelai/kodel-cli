@@ -1,27 +1,37 @@
 /**
  * The tasks of a project on this machine: the `local` adapter, the registry the host fills, and
  * `openTaskService`, which reads the person's settings of the project (where the tasks are kept,
- * which adapter) and the project's config (the timeout, what a run does to its task) and gives the
- * service the tools and the CLI use. Tasks are always on.
+ * which sources, `tasks.sources`) and the project's config (the timeout, what a run does to its task)
+ * and gives the service the tools and the CLI use, one adapter per source, with who may create and move tasks in
+ * each and kodel's record of provenance for a source that keeps none. Tasks are always on.
  */
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import {
   createRunTaskLink,
+  KodelError,
   type RunTaskLink,
   TaskAdapterRegistry,
   TaskService,
+  type TaskSource,
 } from "@kodel-ai/pipeline-core";
-import type { TaskSettings } from "@kodel-ai/pipeline-core/node";
+import { LOCAL_SOURCE, type TaskSettings } from "@kodel-ai/pipeline-core/node";
 import { loadConfig, type TasksConfig } from "../config";
+import { defaultPluginHost } from "../plugins/host-script";
+import { PluginStore } from "../plugins/store";
+import { pluginTracker } from "../plugins/tracker";
+import { ProjectSecrets } from "../project-secrets";
 import {
   type ProjectHome,
   projectHome,
   readProjectSettings,
   taskStoreRoot,
 } from "../project-settings";
-import { localTaskAdapter } from "./local-adapter";
+import { resolveBase } from "../storage-paths";
+import { DEFAULT_PREFIX, localTaskAdapter } from "./local-adapter";
+import { fileTaskProvenanceStore, provenanceFolder } from "./provenance-store";
 
 export * from "./local-adapter";
+export * from "./provenance-store";
 
 /** The adapters this host knows. A later one (a tracker) is registered here too. */
 export function createTaskRegistry(storeRoot: string): TaskAdapterRegistry {
@@ -58,8 +68,8 @@ export interface OpenedTasks {
 }
 
 /**
- * Read the settings and the config and build the service for the adapter they name. Throws
- * `CONFIG_INVALID` for settings or a config that cannot be used (an unknown adapter, a bad block).
+ * Read the settings and the config and build the service over the sources they name, one adapter each. Throws
+ * `CONFIG_INVALID` for settings or a config that cannot be used (an unknown kind, a bad block), naming the source.
  */
 export async function openTaskService(options: OpenTasksOptions): Promise<OpenedTasks> {
   const { tasks } = await loadConfig(options.storeRoot);
@@ -68,12 +78,42 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
   const root = taskStoreRoot(home, { tasks: settings });
   const clock = options.clock ?? Date.now;
   const registry = (options.registry ?? createTaskRegistry)(root);
-  const adapter = await registry.create(settings.adapter, {
-    options: settings.adapters[settings.adapter] ?? {},
-    clock,
-    random: options.random ?? Math.random,
+  const sources: TaskSource[] = [];
+  for (const source of settings.sources) {
+    let adapter: Awaited<ReturnType<TaskAdapterRegistry["create"]>>;
+    try {
+      adapter =
+        source.kind.startsWith("plugin:") && source.from !== undefined
+          ? await openPluginSource(source, home, options.env)
+          : await registry.create(source.kind, {
+              options: source.options,
+              ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+              clock,
+              random: options.random ?? Math.random,
+            });
+    } catch (error) {
+      if (error instanceof KodelError && settings.sources.length > 1) {
+        throw new KodelError(error.code, `the task source "${source.name}": ${error.message}`);
+      }
+      throw error;
+    }
+    // The local source routes the keys it makes even when the person kept its default prefix.
+    const prefix = source.prefix ?? (source.kind === LOCAL_SOURCE ? DEFAULT_PREFIX : undefined);
+    sources.push({
+      name: source.name,
+      adapter,
+      ...(prefix === undefined ? {} : { prefix }),
+      create: source.create,
+      transition: source.transition,
+    });
+  }
+  const service = new TaskService(sources, {
+    timeoutMs: tasks.timeout_s * 1000,
+    now: clock,
+    defaultCreate: settings.default_create,
+    // Under the state base whatever tasks.store says: the record decides whether a task waits for an approval.
+    provenance: fileTaskProvenanceStore(provenanceFolder(home.folder), clock),
   });
-  const service = new TaskService(adapter, { timeoutMs: tasks.timeout_s * 1000, now: clock });
   const linkable = tasks.on_run.mode !== "disabled" && service.capabilities.runs !== "none";
   return {
     service,
@@ -83,6 +123,29 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
     folder: tasksFolder(root),
     ...(linkable ? { runLink: createRunTaskLink(service, tasks.on_run.mode) } : {}),
   };
+}
+
+/**
+ * The adapter of a `plugin:<id>` source (TASK-PC62): the trusted plugin's process behind a proxy, or a
+ * stand-in that says why it cannot be used, so the other sources keep working.
+ */
+async function openPluginSource(
+  source: TaskSettings["sources"][number],
+  home: ProjectHome,
+  env: Record<string, string | undefined> | undefined,
+) {
+  const base = resolveBase(env);
+  const project = relative(base, home.folder).split(sep).join("/");
+  const id = source.kind.slice("plugin:".length);
+  return pluginTracker({
+    id,
+    project,
+    entry: { ...source, from: source.from ?? "" },
+    store: new PluginStore(base),
+    secrets: new ProjectSecrets(base, project),
+    hostScript: defaultPluginHost(env),
+    ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
+  });
 }
 
 /** Where the task files of the `local` adapter are, under the folder it keeps them in. */

@@ -67,6 +67,8 @@ export interface MemoryTaskOptions {
   before?: (method: string, o: CallOptions) => Promise<void> | void;
   /** The time in milliseconds; by default a clock that moves one second at every write. */
   clock?: () => number;
+  /** Fields the source sets on every new task itself (a space, a component), as a tracker plugin does from its options. */
+  forcedFields?: Record<string, FieldValue>;
 }
 
 interface Row {
@@ -100,6 +102,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
   readonly contract = TASK_CONTRACT;
   readonly kind = "memory";
   readonly capabilities: TaskAdapterCapabilities;
+  readonly forced?: readonly string[];
   private readonly rows = new Map<string, Row>();
   private seq = 0;
   private tick = Date.UTC(2026, 0, 1);
@@ -116,6 +119,9 @@ export class MemoryTaskAdapter implements TaskAdapter {
       links: true,
       ...options.capabilities,
     };
+    if (options.forcedFields !== undefined) {
+      this.forced = Object.keys(options.forcedFields).map((name) => `fields.${name}`);
+    }
   }
 
   private now(): string {
@@ -358,7 +364,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       status: "Backlog",
       comments: input.comment === undefined ? [] : [{ text: input.comment, at }],
       runs: input.run === undefined ? [] : [input.run],
-      fields: { ...(input.fields ?? {}) },
+      fields: { ...(input.fields ?? {}), ...(this.options.forcedFields ?? {}) },
       created_at: at,
       updated_at: at,
       depends_on: dependsOn,
