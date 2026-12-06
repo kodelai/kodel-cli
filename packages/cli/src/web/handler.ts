@@ -37,6 +37,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
+import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { ManagerError, type ManagerService } from "../manager-service";
@@ -50,6 +51,7 @@ import type {
   Comment,
   DecisionOutcome,
   DecisionRef,
+  DiffOptions,
   DiffState,
   GateDetail,
   Session,
@@ -69,6 +71,7 @@ import {
 } from "./ask";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
+import type { RunFeedStream } from "./run-feed";
 import {
   isMcpRoute,
   LOCAL_ONLY_ROUTES,
@@ -133,7 +136,8 @@ export interface WebApi {
   project: string;
   sessions(): Promise<{ sessions: Session[]; proposals: number }>;
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
-  diff(runId: string, path: string): Promise<DiffState>;
+  /** One file's diff from the run's start, or from where it reached the gate `since`; `full`: the whole file. */
+  diff(runId: string, path: string, options?: DiffOptions): Promise<DiffState>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -183,6 +187,12 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * One run's feed (`@kodel-ai/run-feed`): its rail and the events of every agent session of it, and its stream
+   * (served by `server.ts`). Absent where the server reads no run (the demo).
+   */
+  runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  runFeedEvents?(runId: string, from: string | undefined): Promise<RunFeedStream | undefined>;
   /**
    * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
    * the demo, on Windows and where the server starts nothing.
@@ -303,6 +313,12 @@ const commentBody = z.object({
   location: z.string().min(1).max(1_000),
   description: z.string().trim().min(1).max(10_000),
 });
+
+/** `<node>:<attempt>` of a query (`since`): a step's slug and a try, or nothing for anything else. */
+function stepRefOf(text: string): { node: string; attempt: number } | undefined {
+  const m = /^([A-Za-z0-9][A-Za-z0-9_-]{0,199}):([1-9][0-9]{0,5})$/.exec(text);
+  return m?.[1] && m[2] ? { node: m[1], attempt: Number(m[2]) } : undefined;
+}
 
 const deleteCommentBody = z.object({
   node: z.string().min(1).max(200),
@@ -921,7 +937,17 @@ function projectRoutes(
       case "GET /v1/projects/{id}/runs/{run}/diff": {
         const path = request.query.get("path");
         if (!path) return fail(400, "bad_request", "Which file?");
-        return json(200, { ok: true, diff: diffRows(path, await api.diff(runId, path), redact) });
+        // `since=<node>:<attempt>`: from where the run reached that gate, not from its start.
+        const sinceText = request.query.get("since");
+        const since = sinceText ? stepRefOf(sinceText) : undefined;
+        if (sinceText && !since) return fail(400, "bad_request", "Since which gate?");
+        // `full=1`: every line of the file as context, so the page can show the whole new text from the one diff.
+        const full = request.query.get("full") === "1";
+        const options = { ...(since ? { since } : {}), ...(full ? { full } : {}) };
+        return json(200, {
+          ok: true,
+          diff: diffRows(path, await api.diff(runId, path, options), redact),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/comments": {
         if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");
@@ -1053,6 +1079,12 @@ function projectRoutes(
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/feed": {
+        const feed = api.runFeed ? await api.runFeed(runId) : undefined;
+        return feed
+          ? json(200, redactAll(feed, redact))
+          : fail(404, "not_found", "This run has nothing to show.");
       }
       case "GET /v1/projects/{id}/runs/{run}/agent": {
         const agent = api.agentSession ? await api.agentSession(runId) : undefined;

@@ -38,7 +38,7 @@ Everything else keeps its name. The status key of a retried attempt is still `fa
 
 ## The node's side: one run's feed
 
-Not implemented yet; this is the shape the node serves, so the route can be written without inventing it.
+A Kodel node serves it (`packages/cli/src/web/run-feed.ts`, `docs/web.md`, "The feed of a run"); this is the shape.
 
 **`GET /v1/projects/{project}/runs/{run}/feed`** answers a `RunFeedAnswer`:
 
@@ -51,8 +51,16 @@ Not implemented yet; this is the shape the node serves, so the route can be writ
   turns: FeedTurn[],          // the messages of the run's sessions
   cursor: string,             // opaque: where the stream goes on from
   truncated?: true,           // older events were dropped
+  changes?: RunFeedChanges,   // what each gate and each agent attempt changed; only in the answer
 }
 ```
+
+`run.steps[].inputs` are the steps with an edge into each step (from `spec_snapshot.edges`): a gate shows the notes of
+the steps that lead into it by them. `changes.gates` has one window per time the run reached a gate: the files changed
+since it reached the gate before (`since`; the run's start for the first), each with its lines `added` and `removed`.
+`changes.attempts` has one per agent hand-in, from the hand-in before it, where the run keeps the patches of its
+hand-ins (`history.changes`). A window that cannot be told has no `files` and says why in `unavailable`: never shown as
+"nothing changed". A file's diff from a gate is `GET .../runs/{run}/diff?path=<path>&since=<node>:<attempt>`.
 
 **`GET /v1/projects/{project}/runs/{run}/feed/events[?from=<cursor>]`** is a `text/event-stream` of
 `RunFeedStreamEvent` frames (the SSE event name is `event`, its data is the JSON of `data`):
@@ -101,17 +109,36 @@ Any other type is kept and ignored.
 
 ### From the node's session events
 
-The node's sessions write their own events (`docs/session-formats.md`, `mode: sdk`). The route translates them;
-this is the intended mapping, for the step that implements it:
+The node's sessions write their own events (`docs/session-formats.md`, `mode: sdk`). The route reads every sdk record
+of the run (`kw-<run>`, each resume `kw-<run>-d<seq>`, a restart under the same name) and translates them; the rail
+is read from the run's journal, report, attachments and kept command output, never from a second record. Where the
+node's mapping differs from the first draft of this table, the table says what the node does (the draft had
+`call_id` = `tool` and one `turn.start` per session turn):
 
 | Session event | `FeedEvent` |
 | --- | --- |
-| `turn.started` | `turn.start` with `turn_id` = `message_id` = the turn; a `FeedTurn` of the same id carries the message |
-| `message.person` | the `prompt` of that turn's `FeedTurn` (not an event) |
-| `message.delta` | a `delta` frame (not stored) |
-| `message.completed` | `message` |
-| `tool.started` / `tool.completed` | `tool.call` (`call_id` = `tool`, `tool` = `name`, `object` = `summary`) / `tool.result` (`ok`, `output` = `summary`) |
-| `turn.completed` | `turn.end` (`ok` → `completed`, `error` → `failed`, `interrupted` → `aborted`), then `usage` from its `tokens` |
-| the run's journal: a step started, closed, a gate decided | `pipeline.step` with `run_id`, `node_slug`, `attempt`, `status` |
-| `permission.denied`, `error`, `usage.limits`, `session.*`, `native` | no counterpart yet: left out |
+| `turn.started` | `turn.start` with `turn_id` = `message_id` = `<session>:<turn>`; a `FeedTurn` of the same id carries the message |
+| `message.person` | the `prompt` of that turn's `FeedTurn` (not an event); a turn the host gives (`origin: wake`) has none |
+| `message.delta` | a `delta` frame (not stored), under the message id of the turn's open part |
+| `message.completed` | `message`, with the `turn_id` of the turn's part it lies in |
+| `tool.started` / `tool.completed` | `tool.call` (`call_id` = `<session>:<tool>`, so two sessions' calls never meet; `tool` = `name`, `object` = `summary`) / `tool.result` (`ok`, `output` = `summary`) |
+| `turn.completed` | `turn.end` (`ok` → `completed`, `error` → `failed` with the text of the turn's last `error` event, `interrupted` → `aborted`), then `usage` from its `tokens` (`tokens_in` = input + cache read + cache write) |
+| the run's journal: a step entered, a gate waiting or decided, a step closed | `pipeline.step` with `run_id`, `node_slug`, `attempt`, `status` (`running`, `waiting`, `approved`, `rejected`, `passed`, `failed`) |
+| `permission.denied`, `usage.limits`, `tool.output.delta`, `session.*`, `native` | no counterpart yet: left out |
 | `log.truncated` | `truncated` in the answer; a `reset` frame on the stream |
+
+**Which step an event is of.** Session events do not name a step. The node stamps an event with `run_id` and
+`node_slug` of the one agent step that was open (entered and not closed, by the journal) at the event's time; the
+agent's last words after it handed the step in stay with that step until its turn ends. A turn that goes on into
+another step (an agent that drives its run itself and works several steps in one turn, or a turn that began before
+its step was entered) gets a `turn.start` of its own for the step's part, `<session>:<turn>~<node>:<attempt>`, with a
+`FeedTurn` of the same id and no prompt: so each attempt is one block. A person's turn is not a step's: its prompt
+stays in the main feed. With two agent steps open at once (a fork) nothing is stamped: which one is not known.
+
+**`seq` and the cursor.** `seq` is made from the event alone: milliseconds since 2026-01-01 UTC times 1024, plus 64
+slots for each of 16 sources (the journal first, then the sessions by their start) and the event's place in its source.
+So it is ascending in time, the same in the answer and on the stream, and unique unless one session writes more than 16
+events within a millisecond. The cursor is where each source was read to (`j:<journal seq>;<session>:<event seq>…`):
+a stream resumes from it exactly, a late event of one source included. A cursor that names a session the run never
+had is of another feed: `reset`. A stream without a cursor starts at the beginning of the feed; it sends `run` and
+`turns` first, and `end` once the run is over and no session of it runs.

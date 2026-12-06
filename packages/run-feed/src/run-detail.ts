@@ -96,8 +96,17 @@ export interface RunSpecNode {
   [k: string]: unknown;
 }
 
+/** An edge of the spec: `from` leads to `to` (when its outcome is `when`). */
+export interface RunSpecEdge {
+  from?: string;
+  to?: string;
+  when?: string;
+  [k: string]: unknown;
+}
+
 export interface RunSpecSnapshot {
   nodes?: RunSpecNode[];
+  edges?: RunSpecEdge[];
   [k: string]: unknown;
 }
 
@@ -124,6 +133,8 @@ export interface RunContext {
   taskRef?: string;
   taskKey?: string;
   projectKey?: string;
+  /** What the person asked the run to do (the run's task text: a task's title, a blank line and its body). */
+  task?: string;
 }
 
 /** The status of an attempt on the rail: for a gate the outcome matters more than the status. */
@@ -484,6 +495,20 @@ function orderedSlugs(detail: RunDetail): string[] {
   return out;
 }
 
+/** The incoming edges of every node of the spec, by slug; nothing when the snapshot has no edges. */
+function inputsBySlug(detail: RunDetail): Map<string, string[]> | undefined {
+  const edges = detail.spec_snapshot?.edges;
+  if (!Array.isArray(edges)) return undefined;
+  const out = new Map<string, string[]>();
+  for (const e of edges) {
+    if (typeof e?.from !== "string" || typeof e.to !== "string") continue;
+    const into = out.get(e.to) ?? [];
+    if (!into.includes(e.from)) into.push(e.from);
+    out.set(e.to, into);
+  }
+  return out;
+}
+
 function specBySlug(detail: RunDetail): Map<string, RunSpecNode> {
   return new Map((detail.spec_snapshot?.nodes ?? []).map((n) => [specNodeSlug(n), n]));
 }
@@ -536,6 +561,10 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
       else notStarted.push({ step, rank: r });
     }
   }
+  const inputs = inputsBySlug(detail);
+  if (inputs) {
+    for (const x of [...started, ...notStarted]) x.step.inputs = inputs.get(x.step.slug) ?? [];
+  }
   started.sort((a, b) => a.at - b.at || a.rank - b.rank || a.step.attempt - b.step.attempt);
   notStarted.sort((a, b) => a.rank - b.rank || a.step.attempt - b.step.attempt);
   const view: RunView = {
@@ -562,6 +591,8 @@ export interface RunStartInfo {
   startedBy: string | null;
   startedAt: string;
   taskKey?: string;
+  /** What the person asked: the run's task text, the first message of its feed. */
+  task?: string;
   stepCount: number;
   status: RunStatus;
 }
@@ -595,6 +626,7 @@ export function runStartCard(detail: RunDetail, ctx: RunContext): RunStartCard |
   };
   if (typeof description === "string" && description.trim()) info.description = description.trim();
   if (ctx.taskKey) info.taskKey = ctx.taskKey;
+  if (ctx.task?.trim()) info.task = ctx.task.trim();
   return {
     entry: cardEntry(`runstart:${detail.id}`, detail.started_at, detail.pipeline_slug),
     runId: detail.id,
