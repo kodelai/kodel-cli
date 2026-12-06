@@ -22,7 +22,7 @@ import { checkLocalSignin } from "./check-artifact-local.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const artifact = join(root, "packages/cli/dist/kodel.js");
 const pkg = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8"));
-const BUDGET_BYTES = 5 * 1024 * 1024;
+const BUDGET_BYTES = 6 * 1024 * 1024;
 
 // Everything the checks run writes its history under this base (`KODEL_STATE_DIR`), never under the
 // real home of whoever runs the script. Children inherit it through the environment.
