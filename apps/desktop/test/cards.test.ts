@@ -17,11 +17,18 @@ import type {
   NodeClient,
   Session,
 } from "@kodel-ai/node-client";
-
 import type { RunFeedAnswer, RunStep, RunView } from "@kodel-ai/run-feed";
 import { h, render } from "preact";
+import type { InboxCardRow } from "../../../packages/pipeline-core/src/cards.ts";
 import { CARD_CATALOGUE, ChatCard } from "../../../packages/ui/src/cards.tsx";
-import { clockText, gateLiveOf } from "../../../packages/ui/src/cards-model.ts";
+import {
+  clockText,
+  gateLiveOf,
+  type ListGroup,
+  listMoreOf,
+  listViewOf,
+  taskRowMark,
+} from "../../../packages/ui/src/cards-model.ts";
 import {
   type CardLine,
   type ChatState,
@@ -232,11 +239,21 @@ function fakeClient(state: {
 
 const ME = { device: { id: "d1", name: "Mac" }, canDecide: true } as Me;
 
-function dataOf(over: { me?: Me; sessions?: Session[] } = {}): NodeData {
-  const runs = new Map([[PROJECT, { sessions: over.sessions ?? [], proposals: 0 }]]);
+function dataOf(
+  over: {
+    me?: Me;
+    sessions?: Session[];
+    project?: string;
+    inbox?: unknown[];
+    runs?: Map<string, { sessions: Session[]; proposals: number }>;
+  } = {},
+): NodeData {
+  const runs = over.runs ?? new Map([[PROJECT, { sessions: over.sessions ?? [], proposals: 0 }]]);
   return {
     me: over.me ?? ME,
+    project: over.project ?? PROJECT,
     runs,
+    inbox: over.inbox ?? [],
     now: NOW,
     notify: () => undefined,
   } as unknown as NodeData;
@@ -252,7 +269,9 @@ const mount = (api: NodeClient, line: CardLine, data: NodeData) =>
 
 const text = () => body.textContent;
 const byClass = (cls: string): MiniElement | undefined => body.find(cls);
-const byId = (id: string): MiniElement | undefined => body.find(`#${id}`);
+/** An element of a card's confirmation: its id is the pin's, ended by the card's own. */
+const byId = (id: string): MiniElement | undefined =>
+  body.all((e) => (e.getAttribute("id") ?? "").startsWith(`${id}-`))[0] ?? body.find(`#${id}`);
 
 afterEach(() => render(null, root));
 
@@ -277,29 +296,17 @@ describe("what a card line draws", () => {
     const swapped = cardOf(reduce([show({ uri: "ui://kodel/run" })]));
     mount(api, swapped, dataOf());
     expect(text()).toBe("A card this app cannot show: ui://kodel/run");
-    // A valid card this window has no component for yet.
-    expect(CARD_CATALOGUE["ui://kodel/run"]).toBeUndefined();
-    const run = cardOf(
-      reduce([
-        show({
-          tool: "show_run",
-          uri: "ui://kodel/run",
-          args: { run: RUN },
-          snapshot: {
-            project: PROJECT,
-            run_id: RUN,
-            status: "running",
-            total_s: 60,
-            work_s: 50,
-            waiting_s: 10,
-            steps: [],
-            waiting: [],
-          },
-        }),
-      ]),
-    );
-    mount(api, run, dataOf());
-    expect(text()).toBe("A card this app cannot show: ui://kodel/run");
+    // Every card of the catalogue has a component now; a URI outside it is the quiet line.
+    expect(Object.keys(CARD_CATALOGUE).sort()).toEqual([
+      "ui://kodel/gate",
+      "ui://kodel/inbox",
+      "ui://kodel/run",
+      "ui://kodel/task",
+      "ui://kodel/tasks",
+    ]);
+    const plugin = cardOf(reduce([show({ uri: "ui://plugin/x" })]));
+    mount(api, plugin, dataOf());
+    expect(text()).toBe("A card this app cannot show: ui://plugin/x");
   });
 
   test("cards_the_gate_card_shows_the_snapshot_and_turns_decided_on_an_event", async () => {
@@ -447,5 +454,504 @@ describe("deciding from the card, as at the gate pin", () => {
     expect(fake.calls.check.map((c) => c.comments)).toEqual([undefined, "drop"]);
     expect(fake.calls.decide).toHaveLength(1);
     expect(text()).not.toContain("sent to the agent");
+  });
+});
+
+// The lists, the run card and the task card (PR 3).
+
+const OTHER = "kodel-demo-shop";
+const RUN_B = "r_0mxbbbbbb_4m4t";
+const RUN_C = "r_0mxcccccc_b8ne";
+const ago = (ms: number) => new Date(NOW - ms).toISOString();
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+
+const INBOX: { total: number; listed: number; groups: ListGroup<InboxCardRow>[] } = {
+  total: 20,
+  listed: 7,
+  groups: [
+    {
+      project: PROJECT,
+      count: 11,
+      rows: [
+        { kind: "run_failed", task_key: "TASK-K2PM", title: "Cart rounding", at: ago(2 * DAY) },
+        {
+          kind: "gate",
+          run_id: RUN,
+          task_key: "TASK-ZDXQ",
+          title: "Say hello world",
+          pipeline: "dev",
+          node_slug: "plan-approval",
+          attempt: 1,
+          at: ago(14 * MIN),
+        },
+        {
+          kind: "task_approval",
+          task_key: "TASK-R7WQ",
+          title: "Promo code field",
+          at: ago(9 * MIN),
+        },
+        { kind: "task_open", task_key: "TASK-OPEN", title: "Still open", at: ago(3 * MIN) },
+      ],
+    },
+    {
+      project: OTHER,
+      count: 9,
+      rows: [
+        {
+          kind: "gate",
+          run_id: RUN_B,
+          task_key: "TASK-M4TS",
+          title: "Catalogue on Postgres",
+          node_slug: "code-review",
+          attempt: 1,
+          at: ago(DAY),
+        },
+        {
+          kind: "worker_stalled",
+          run_id: RUN_C,
+          task_key: "TASK-B8NE",
+          title: "Lazy images",
+          quiet_s: 720,
+          at: ago(41 * MIN),
+        },
+        { kind: "proposal", title: "a new pipeline", at: ago(1 * MIN) },
+      ],
+    },
+  ],
+};
+
+/** The node's inbox for every row of INBOX: everything still waits. */
+const liveInbox = () =>
+  INBOX.groups.flatMap((g) =>
+    g.rows.map((r) => ({
+      project: g.project,
+      kind: r.kind,
+      ...(r.run_id === undefined ? {} : { run_id: r.run_id }),
+      ...(r.node_slug === undefined ? {} : { node_slug: r.node_slug }),
+      ...(r.task_key === undefined ? {} : { task_key: r.task_key }),
+    })),
+  );
+
+const inboxLine = () =>
+  cardOf(
+    reduce([show({ tool: "show_inbox", uri: "ui://kodel/inbox", args: {}, snapshot: INBOX })]),
+  );
+
+/** A client for the lists: the gate client, and the node's inbox, boards, tasks and rights per project. */
+function listClient(over: {
+  inbox?: unknown[];
+  runs?: Record<string, RunView>;
+  boards?: Record<
+    string,
+    { key: string; status: string; state: string; runCount: number; waitsForApproval?: boolean }[]
+  >;
+  me?: Record<string, Me>;
+}) {
+  const gate = fakeClient({
+    run: waitingRun(),
+    comments: [],
+    check: () => ({ ok: true, questions: [] }),
+  });
+  const base = gate.api as unknown as Record<string, unknown>;
+  const asked: string[] = [];
+  const api = {
+    ...base,
+    inbox: async () => over.inbox ?? liveInbox(),
+    runFeed: async (id: string) => {
+      const run = over.runs?.[id] ?? waitingRun();
+      return {
+        ok: true,
+        run: { ...run, runId: id },
+        start: null,
+        events: [],
+        turns: [],
+        cursor: "",
+      };
+    },
+    tasks: async (project: string) => ({
+      status: "ready",
+      rows: (over.boards?.[project] ?? []).map((t) => ({ title: t.key, ...t })),
+      more: false,
+      problems: 0,
+      todo: [],
+      todoCut: false,
+    }),
+    task: async (key: string) => ({
+      status: "ready",
+      card: {
+        key,
+        title: "Say hello world",
+        state: "progress",
+        status: "review",
+        priority: "high",
+        runs: [RUN],
+        comments: [],
+        subtasks: [],
+      },
+    }),
+    me: async (project: string) => {
+      asked.push(project);
+      return over.me?.[project] ?? ME;
+    },
+  };
+  return { api: api as unknown as NodeClient, asked, calls: gate.calls };
+}
+
+const rowsOf = () =>
+  body.all((e) => (e.getAttribute("class") ?? "").split(/\s+/).includes("uc-row"));
+const groupsOf = () =>
+  body
+    .all((e) => (e.getAttribute("class") ?? "") === "uc-group")
+    .map((g) => ({
+      project: g.getAttribute("data-project"),
+      rows: g
+        .all((e) => (e.getAttribute("class") ?? "").split(/\s+/).includes("uc-key"))
+        .map((k) => k.textContent),
+    }));
+
+describe("a list card", () => {
+  test("cards_a_list_groups_by_project_oldest_first_and_draws_the_first_five", async () => {
+    // The model: the five oldest across the projects, grouped, groups by their oldest row.
+    const view = listViewOf(INBOX.groups, 5, (r) => r.at);
+    expect(view.groups.map((g) => [g.project, g.count, g.rows.map((r) => r.row.title)])).toEqual([
+      [PROJECT, 11, ["Cart rounding", "Say hello world", "Promo code field"]],
+      [OTHER, 9, ["Catalogue on Postgres", "Lazy images"]],
+    ]);
+    expect(listMoreOf(20, view, true)).toEqual({ kind: "more", left: 15, next: 2, all: true });
+    expect(
+      listMoreOf(
+        20,
+        listViewOf(INBOX.groups, 25, (r) => r.at),
+        false,
+      ),
+    ).toEqual({
+      kind: "screen",
+      left: 13,
+    });
+
+    const { api } = listClient({});
+    mount(api, inboxLine(), dataOf({ inbox: liveInbox() }));
+    await settle();
+    expect(groupsOf()).toEqual([
+      { project: PROJECT, rows: ["TASK-K2PM", "TASK-ZDXQ", "TASK-R7WQ"] },
+      { project: OTHER, rows: ["TASK-M4TS", "TASK-B8NE"] },
+    ]);
+    expect(text()).toContain("Inbox20 waiting · oldest first");
+    expect(text()).toContain(`${PROJECT}11`);
+    expect(text()).toContain("2 d");
+    expect(text()).toContain("quiet 12 min");
+    expect(text()).toContain("and 15 more");
+    expect(byClass("uc-more")?.textContent).toBe("Show all 20");
+    // Show all opens the rest of the snapshot in place; past it, the full screen.
+    byClass("uc-more")?.fire("click");
+    await settle();
+    expect(rowsOf()).toHaveLength(7);
+    expect(text()).toContain("and 13 more");
+    const screen = byClass("uc-more");
+    expect(screen?.localName).toBe("a");
+    expect(screen?.textContent).toBe("Open inbox");
+    expect(screen?.getAttribute("href")).toBe("#/");
+  });
+
+  test("cards_a_decided_row_dims_and_the_header_counts_change_on_an_event", async () => {
+    const { api } = listClient({ inbox: liveInbox(), runs: { [RUN]: approvedRun("Mac") } });
+    const line = inboxLine();
+    mount(api, line, dataOf({ inbox: liveInbox() }));
+    await settle();
+    expect(body.all((e) => (e.getAttribute("class") ?? "").includes(" was"))).toHaveLength(0);
+    // The node's stream: the gate of RUN and the task approval no longer wait.
+    const after = liveInbox().filter(
+      (e) => !(e.kind === "gate" && e.run_id === RUN) && e.kind !== "task_approval",
+    );
+    mount(api, line, dataOf({ inbox: after }));
+    await settle();
+    const was = body.all((e) => (e.getAttribute("class") ?? "").includes("uc-row was"));
+    expect(was.map((r) => r.getAttribute("data-kind"))).toEqual(["gate", "task_approval"]);
+    // Never taken away: the same five rows stand.
+    expect(rowsOf()).toHaveLength(5);
+    expect(was[0]?.textContent).toContain(`approved by you · ${clockText(DECIDED_AT)}`);
+    expect(was[1]?.textContent).toContain("no longer waits");
+    // A decided gate has no Approve: its row offers Open.
+    expect(was[0]?.find("uc-approve")).toBeUndefined();
+    expect(text()).toContain("20 when shown · 18 still waiting");
+    expect(text()).toContain("Show current ↗");
+  });
+
+  test("cards_rows_open_in_place_one_at_a_time_and_approve_opens_the_confirmation", async () => {
+    const atReview: RunView = {
+      ...waitingRun(),
+      steps: [
+        step({ slug: "implement", status: "passed" }),
+        step({ slug: "code-review", status: "waiting", holder: { kind: "human", roles: [] } }),
+      ],
+    };
+    const { api } = listClient({ runs: { [RUN_B]: atReview } });
+    mount(api, inboxLine(), dataOf({ inbox: liveInbox() }));
+    await settle();
+    const row = (task: string) =>
+      rowsOf().find((r) => r.find("uc-key")?.textContent === task) as MiniElement;
+    row("TASK-ZDXQ").fire("click");
+    await settle();
+    let open = body.all((e) => (e.getAttribute("class") ?? "").startsWith("uc-open"));
+    expect(open).toHaveLength(1);
+    // The gate's card, without the row's header again: no "Gate plan-approval" title, the meta and the decision.
+    expect(open[0]?.find("uc-gtop")).toBeUndefined();
+    expect(open[0]?.textContent).toContain("pipeline dev");
+    expect(open[0]?.textContent).toContain("step 2 of 5");
+    expect(open[0]?.find("uc-approve")).toBeDefined();
+    // Another row: the first closes.
+    row("TASK-K2PM").fire("click");
+    await settle();
+    open = body.all((e) => (e.getAttribute("class") ?? "").startsWith("uc-open"));
+    expect(open).toHaveLength(1);
+    expect(open[0]?.find("uc-key")?.textContent).toBe("TASK-K2PM");
+    expect(open[0]?.find("uc-gtop")).toBeUndefined();
+    // Again: it closes.
+    row("TASK-K2PM").fire("click");
+    await settle();
+    expect(body.all((e) => (e.getAttribute("class") ?? "").startsWith("uc-open"))).toHaveLength(0);
+    // The gate row's own Approve opens its card with the confirmation already open.
+    row("TASK-M4TS").find("uc-approve")?.fire("click");
+    await settle();
+    expect(byId("tf-gate-confirm-panel")?.getAttribute("data-decision")).toBe("approve");
+  });
+
+  test("cards_the_tasks_card_shows_its_query_and_marks_a_started_task", async () => {
+    const snapshot = {
+      total: 3,
+      listed: 3,
+      groups: [
+        {
+          project: PROJECT,
+          count: 2,
+          rows: [
+            {
+              key: "TASK-K2PM",
+              title: "Cart rounding",
+              status: "review",
+              priority: "high",
+              run_count: 1,
+              created_at: ago(3 * DAY),
+            },
+            {
+              key: "TASK-Q9LD",
+              title: "Price filters",
+              status: "review",
+              run_count: 0,
+              created_at: ago(6 * 60 * MIN),
+            },
+          ],
+        },
+        {
+          project: OTHER,
+          count: 1,
+          rows: [
+            {
+              key: "TASK-M4TS",
+              title: "Catalogue",
+              status: "review",
+              run_count: 1,
+              created_at: ago(DAY),
+            },
+          ],
+        },
+      ],
+    };
+    const line = cardOf(
+      reduce([
+        show({
+          tool: "show_tasks",
+          uri: "ui://kodel/tasks",
+          args: { status: ["review"] },
+          snapshot,
+        }),
+      ]),
+    );
+    const boards = {
+      [PROJECT]: [
+        { key: "TASK-K2PM", status: "review", state: "progress", runCount: 1 },
+        { key: "TASK-Q9LD", status: "review", state: "todo", runCount: 1 },
+      ],
+      [OTHER]: [{ key: "TASK-M4TS", status: "done", state: "done", runCount: 1 }],
+    };
+    const { api } = listClient({ boards });
+    const failed = { id: RUN, taskKey: "TASK-K2PM", status: "failed", step: "tests", since: 5 };
+    const runs = new Map([
+      [PROJECT, { sessions: [failed as Session], proposals: 0 }],
+      [OTHER, { sessions: [], proposals: 0 }],
+    ]);
+    mount(api, line, dataOf({ runs }));
+    await settle();
+    expect(text()).toContain("Tasksstatus reviewevery project");
+    expect(groupsOf()).toEqual([
+      { project: PROJECT, rows: ["TASK-K2PM", "TASK-Q9LD"] },
+      { project: OTHER, rows: ["TASK-M4TS"] },
+    ]);
+    expect(text()).toContain("high");
+    expect(text()).toContain("failed");
+    // Q9LD was started since (a run more than when shown), M4TS is done: two rows dimmed, the header says so.
+    expect(text()).toContain("3 when shown · 2 changed since");
+    expect(text()).toContain("started");
+    expect(text()).toContain("done");
+    // The model alone: a task the whole board no longer has.
+    expect(taskRowMark({ key: "TASK-X", title: "", status: "review" }, null)).toEqual({
+      live: false,
+      text: "no longer on the board",
+      tone: "",
+    });
+  });
+});
+
+describe("the run and the task cards", () => {
+  test("cards_the_run_card_renders_from_its_snapshot_with_the_gate_it_waits_at", async () => {
+    const { api } = listClient({});
+    const line = cardOf(
+      reduce([
+        show({
+          tool: "show_run",
+          uri: "ui://kodel/run",
+          args: { run: RUN },
+          snapshot: {
+            project: PROJECT,
+            run_id: RUN,
+            pipeline: "dev",
+            status: "running",
+            task_key: "TASK-ZDXQ",
+            total_s: 4_800,
+            work_s: 3_000,
+            waiting_s: 1_800,
+            steps: [
+              { node: "plan", gate: false, attempts: 2, seconds: 240 },
+              { node: "plan-approval", gate: true, attempts: 1, seconds: 840 },
+            ],
+            waiting: [{ kind: "gate", node_slug: "plan-approval", attempt: 1 }],
+          },
+        }),
+      ]),
+    );
+    const waitingSession = {
+      id: RUN,
+      title: "Say hello world",
+      taskKey: "TASK-ZDXQ",
+      pipeline: "dev",
+      status: "waiting",
+      step: "plan-approval",
+      since: 1,
+    };
+    mount(api, line, dataOf({ sessions: [waitingSession as Session] }));
+    await settle();
+    const shown = text();
+    for (const part of [
+      "Run dev",
+      "· waiting at plan-approval",
+      RUN,
+      "Say hello world",
+      "TASK-ZDXQ",
+      "1 h 20 min in all · working 50 min · waiting 30 min",
+      "plan×24 min",
+      "Open run",
+      "Pipeline",
+    ]) {
+      expect(shown).toContain(part);
+    }
+    expect(byClass("uc-runcard")?.getAttribute("data-state")).toBe("waiting");
+    expect(byClass("uc-approve")?.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("cards_the_task_card_renders_from_its_snapshot_and_offers_start_only_where_allowed", async () => {
+    const snapshot = {
+      project: OTHER,
+      key: "TASK-ZDXQ",
+      title: "Say hello world",
+      status: "review",
+      state: "progress",
+      priority: "high",
+      source: "local",
+      parent: "TASK-PARN",
+      runs: 1,
+      subtasks: { done: 1, total: 3 },
+      needs_approval: true,
+    };
+    const line = cardOf(
+      reduce([
+        show({
+          tool: "show_task",
+          uri: "ui://kodel/task",
+          args: { project: OTHER, key: "TASK-ZDXQ" },
+          snapshot,
+        }),
+      ]),
+    );
+    // The card's project is not the open one: its rights are asked of the node for that project.
+    const allowed = listClient({ me: { [OTHER]: { ...ME, canStartTask: true } as Me } });
+    mount(
+      allowed.api,
+      line,
+      dataOf({ project: PROJECT, me: { ...ME, canStartTask: false } as Me }),
+    );
+    await settle();
+    expect(allowed.asked).toEqual([OTHER]);
+    const shown = text();
+    for (const part of [
+      "Task",
+      "review",
+      "TASK-ZDXQ",
+      "Say hello world",
+      OTHER,
+      "priority high",
+      "source local",
+      "under TASK-PARN",
+      "subtasks 1 of 3 done",
+      RUN,
+      "Open task",
+    ]) {
+      expect(shown).toContain(part);
+    }
+    expect(byClass("uc-start")).toBeDefined();
+    // The live card says it waits for approval no longer; the snapshot said it did. The card follows the node.
+    expect(shown).not.toContain("kodel task approve");
+    render(null, root);
+    const denied = listClient({ me: { [OTHER]: { ...ME, canStartTask: false } as Me } });
+    mount(denied.api, line, dataOf({ project: PROJECT, me: { ...ME, canStartTask: true } as Me }));
+    await settle();
+    expect(byClass("uc-start")).toBeUndefined();
+  });
+
+  test("cards_decide_with_the_rights_of_the_cards_project_not_the_open_one", async () => {
+    const { api, asked } = listClient({ me: { [OTHER]: { ...ME, canDecide: false } } });
+    const line = cardOf(
+      reduce([
+        show({ args: { project: OTHER, run: RUN }, snapshot: { ...SNAPSHOT, project: OTHER } }),
+      ]),
+    );
+    mount(api, line, dataOf({ project: PROJECT, me: ME }));
+    await settle();
+    expect(asked).toEqual([OTHER]);
+    expect(byClass("uc-approve")?.hasAttribute("disabled")).toBe(true);
+    expect(byClass("uc-approve")?.getAttribute("title")).toBe("This device may not decide gates");
+  });
+
+  test("cards_the_ids_of_confirm_panels_are_unique_per_card", async () => {
+    const { api } = listClient({});
+    const one = cardOf(reduce([show()]));
+    const two = cardOf(reduce([show()]));
+    const data = dataOf();
+    render(
+      h(
+        ClientContext.Provider,
+        { value: api },
+        h("div", null, h(ChatCard, { line: one, data }), h(ChatCard, { line: two, data })),
+      ),
+      root,
+    );
+    await settle();
+    for (const b of body.all((e) => (e.getAttribute("class") ?? "").includes("uc-approve"))) {
+      b.fire("click");
+    }
+    await settle();
+    const ids = body.all((e) => e.getAttribute("id") !== null).map((e) => e.getAttribute("id"));
+    expect(ids.filter((id) => id?.startsWith("tf-gate-confirm-panel"))).toHaveLength(2);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });

@@ -470,7 +470,8 @@ export function createNodeClient(options: NodeClientOptions) {
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */
     nodeEvents: (handlers: EventHandlers) => events("/v1/events", handlers),
-    me: () => call<Me & { ok: true }>("GET", `${projectApi()}/me`),
+    /** What this device may do in the open project, or in `project` (a card of another project's run or task). */
+    me: (project?: string) => call<Me & { ok: true }>("GET", `${projectApi(project)}/me`),
     pair: (code: string, name: string) => call<{ ok: true }>("POST", "/v1/pair", { code, name }),
     /** A one-time code that pairs another device with this node, for five minutes (TASK-PSBC). */
     pairingCode: () =>

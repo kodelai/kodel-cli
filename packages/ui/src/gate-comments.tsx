@@ -43,6 +43,12 @@ export function CommentList(props: {
   );
 }
 
+/** The ids of a gate's confirmation: `tf-gate-…` alone (the gate pin), or ended by `suffix`. */
+export const gateIds =
+  (suffix: string | undefined) =>
+  (base: string): string =>
+    suffix === undefined ? base : `${base}-${suffix}`;
+
 /** What the person confirms: a Send back, or an Approve. */
 export type GateDecision = "reject" | "approve";
 
@@ -62,8 +68,11 @@ export function GateDecisionPanel(props: {
   /** `comments`: what an Approve does with the gate's comments; absent for a Send back or an Approve with none. */
   onConfirm: (comments?: CommentsChoice) => void;
   onCancel: () => void;
+  /** Ends every id of the panel, where several can be open on one page (the cards of a conversation). */
+  idSuffix?: string;
 }) {
   const { decision, comments } = props;
+  const id = gateIds(props.idSuffix);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
   const back = decision === "reject";
@@ -72,7 +81,7 @@ export function GateDecisionPanel(props: {
   const unseen = props.unseen ?? 0;
   const withComments = comments.length > 0 || unseen > 0;
   return (
-    <div class="tf-pin-confirm" id="tf-gate-confirm-panel" data-decision={decision}>
+    <div class="tf-pin-confirm" id={id("tf-gate-confirm-panel")} data-decision={decision}>
       <div class="tf-pin-top">
         <b>{back ? "Send it back" : "Approve"}</b>
         <span class="ws-faint">
@@ -89,15 +98,19 @@ export function GateDecisionPanel(props: {
         </p>
       ) : null}
       {comments.length > 0 ? (
-        <CommentList comments={comments} onOpen={props.onOpen} id="tf-gate-confirm-comments" />
+        <CommentList
+          comments={comments}
+          onOpen={props.onOpen}
+          id={id("tf-gate-confirm-comments")}
+        />
       ) : null}
-      <label class="tf-pin-label" for="tf-gate-overall">
+      <label class="tf-pin-label" for={id("tf-gate-overall")}>
         Overall comment{needsText ? "" : " (optional)"}
       </label>
       <textarea
         ref={field}
         class="tf-pin-text"
-        id="tf-gate-overall"
+        id={id("tf-gate-overall")}
         rows={2}
         value={props.overall}
         placeholder={
@@ -119,7 +132,7 @@ export function GateDecisionPanel(props: {
         <button
           type="button"
           class="ws-btn"
-          id="tf-gate-cancel"
+          id={id("tf-gate-cancel")}
           disabled={props.busy}
           onClick={props.onCancel}
         >
@@ -129,7 +142,7 @@ export function GateDecisionPanel(props: {
           <button
             type="button"
             class="ws-btn primary"
-            id="tf-gate-send-back"
+            id={id("tf-gate-send-back")}
             disabled={props.busy || (needsText && !said)}
             title={needsText && !said ? "Say what should change" : undefined}
             onClick={() => props.onConfirm()}
@@ -141,7 +154,7 @@ export function GateDecisionPanel(props: {
             <button
               type="button"
               class="ws-btn"
-              id="tf-gate-comments-drop"
+              id={id("tf-gate-comments-drop")}
               disabled={props.busy}
               title="Approve, and the comments go to no one"
               onClick={() => props.onConfirm("drop")}
@@ -151,7 +164,7 @@ export function GateDecisionPanel(props: {
             <button
               type="button"
               class="ws-btn primary"
-              id="tf-gate-comments-carry"
+              id={id("tf-gate-comments-carry")}
               disabled={props.busy}
               title="Approve, and the agent of the next step gets the comments"
               onClick={() => props.onConfirm("carry")}
@@ -163,7 +176,7 @@ export function GateDecisionPanel(props: {
           <button
             type="button"
             class="ws-btn primary"
-            id="tf-gate-approve-confirm"
+            id={id("tf-gate-approve-confirm")}
             disabled={props.busy}
             onClick={() => props.onConfirm()}
           >

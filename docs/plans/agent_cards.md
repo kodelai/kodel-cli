@@ -3,8 +3,13 @@
 Status: PR 1 built: tools and the event (the `show_*` tools on the node's manager server, the `ui.show` session event,
 the holder keeping it). PR 2 built: the card line and the catalogue in the window, and the gate card
 (`packages/ui/src/cards.tsx`; its decision flow is the gate pin's, `gate-decide.tsx`). The `ui.show` event names the card's
-tool, not the call, so the line of the call it replaces is the latest call of that tool in the same turn. The project
-manager's `show_*` tools and everything from PR 3 on are not built. The mockups
+tool, not the call, so the line of the call it replaces is the latest call of that tool in the same turn. PR 3 built:
+the inbox, tasks, run and task cards (`card-lists.tsx`, `card-items.tsx`; the gate card moved to `card-gate.tsx`). A
+card asks the node what this device may do in the card's own project (`me(project)`), not in the open one. The
+workspace has no Inbox screen of its own, so "Open inbox", "Open board" and "Show current" open the home board, which
+marks what waits. A task's approval has no call on the node's API (it is `kodel task approve`, a terminal command), so
+the task card names the command instead of an Approve button. The project manager's `show_*` tools and everything
+from PR 4 on are not built. The mockups
 of the cards (inbox, tasks, gate confirm, gate approved) were made with this design and are not kept in the repository.
 
 ## Goal

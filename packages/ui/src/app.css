@@ -6282,3 +6282,284 @@ button.uc-item:hover {
   color: var(--ws-ink);
   font-weight: 500;
 }
+/* A run's steps as the card was shown, and the reason a failed run gives. */
+.uc-steps {
+  margin-top: 0;
+}
+.uc-steps .uc-item.at {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc-runs {
+  margin-top: 0;
+}
+a.uc-item {
+  text-decoration: none;
+}
+a.uc-item:hover {
+  background: var(--ws-hover);
+}
+.uc-runs .ws-pill {
+  font-size: 12px;
+}
+.uc-why {
+  font-size: 12.5px;
+  color: var(--ws-fail);
+  overflow-wrap: anywhere;
+}
+.uc-note {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-note code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--ws-sunk);
+  border-radius: 5px;
+  padding: 1px 4px;
+  color: var(--ws-ink);
+}
+.uc-meta .uc-ref {
+  margin-left: auto;
+}
+
+/* A list of a card (`ui://kodel/inbox`, `ui://kodel/tasks`): its header, its projects, its rows, its foot. */
+.uc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border-bottom: 1px solid var(--ws-line);
+  min-height: 40px;
+}
+.uc-title {
+  font-weight: 600;
+}
+.uc-count {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.uc-count.changed {
+  color: var(--ws-ink);
+}
+.uc-q {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.uc-qchip {
+  font-size: 12px;
+  color: var(--ws-muted);
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+.uc-qchip b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.uc-link {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  text-decoration: none;
+}
+.uc-link:hover {
+  color: var(--ws-ink);
+}
+.uc-empty {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-group {
+  padding: 2px 0 6px;
+}
+.uc-group + .uc-group {
+  border-top: 1px solid var(--ws-line);
+}
+.uc-ghead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 14px 3px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.uc-ghead b {
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.uc-ghead .uc-count {
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+/* One row: what it is, what it is about, how long it waits; its actions show in place of its age. */
+.uc-row {
+  display: grid;
+  grid-template-columns: 16px 96px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px;
+  padding: 5px 8px;
+  min-height: 34px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+.uc-row.flat {
+  cursor: default;
+}
+.uc-row:hover,
+.uc-row:focus-within {
+  background: var(--ws-hover);
+}
+.uc-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ws-run-soft);
+}
+.uc-tasks .uc-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.uc-tasks .uc-key {
+  min-width: 78px;
+}
+.uc-kind {
+  font-size: 12px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uc-main {
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.uc-key {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.uc-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uc-sub {
+  flex: none;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.uc-end {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  min-height: 24px;
+}
+.uc-age,
+.uc-was {
+  font-size: 12px;
+  color: var(--ws-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+.uc-age {
+  min-width: 34px;
+}
+.uc-was.approved,
+.uc-was.started {
+  color: var(--ws-done);
+}
+.uc-was.rejected {
+  color: var(--ws-fail);
+}
+.uc-tag {
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.uc-tag.high {
+  color: var(--ws-fail);
+  border-color: color-mix(in srgb, var(--ws-fail) 40%, var(--ws-line-2));
+}
+.uc-acts-hover {
+  display: none;
+  gap: 6px;
+}
+.uc-acts-hover .ws-btn {
+  padding: 2px 10px;
+  text-decoration: none;
+}
+.uc-row:hover .uc-acts-hover,
+.uc-row:focus-within .uc-acts-hover {
+  display: flex;
+}
+.uc-row:hover .uc-age,
+.uc-row:focus-within .uc-age {
+  display: none;
+}
+/* A row whose thing was decided or is gone: it stays, dimmed, with what happened in place of its age. */
+.uc-row.was .uc-kind,
+.uc-row.was .uc-main,
+.uc-row.was .tf-st,
+.uc-row.was .uc-tag,
+.uc-row.was .ws-pill {
+  opacity: 0.5;
+}
+/* A row opened in place: the full card, inset in the list, under the row's own header. */
+.uc-open {
+  margin: 4px 8px 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.uc-open.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc-open > .uc-row {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 0;
+  background: var(--ws-side);
+}
+.uc-open.waiting > .uc-row {
+  background: var(--uc-wait-soft);
+}
+.uc-open > .uc-row .uc-acts-hover {
+  display: none;
+}
+.uc-open > .uc-row .uc-age {
+  display: inline;
+}
+.uc-open .uc-gate {
+  border-top: 1px solid var(--ws-line);
+}
+.uc-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--ws-line);
+  padding: 8px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-foot .ws-btn {
+  margin-left: auto;
+  text-decoration: none;
+}
+.uc-problems {
+  border-top: 1px solid var(--ws-line);
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
