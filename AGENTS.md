@@ -71,7 +71,7 @@ This repository adds these rules:
   `nc -U`, a client written for the purpose). The deny lists of a background agent (claude, opencode) refuse a
   command that names it; that stops the plain command, not a script, and codex has no deny list, so the rule
   here is the rule.
-- Seven calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
+- Eight calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
   `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
   (`docs/web.md`, "Projects of this machine").
