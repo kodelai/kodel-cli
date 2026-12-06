@@ -422,7 +422,9 @@ export async function openMonitorSource(input: {
   try {
     const opened = await openTaskService({ storeRoot: dataDir, env: environment });
     tasks = serveTasksOf(opened.service);
-    trackerKind = opened.settings.adapter;
+    // Only a project whose tasks are all local files is read at every look; another tracker is asked less often.
+    const kinds = new Set(opened.settings.sources.map((source) => source.kind));
+    trackerKind = kinds.size === 1 ? [...kinds][0] : "several";
     if (trackerKind === "local") tasksDir = opened.folder;
   } catch (error) {
     // A tracker that cannot be opened is a part this watch does not see, not a project without tasks.

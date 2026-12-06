@@ -691,10 +691,10 @@ export type TaskStore = "home" | "project";
 export interface ProjectSettings {
   tasks: {
     store: TaskStore;
-    /** The kind of the adapter that keeps the tasks (`local`). */
-    adapter: string;
-    /** The block of each adapter, by kind; the adapter in use reads its own (`local`: `prefix`). */
-    adapters: Record<string, Record<string, unknown>>;
+    /** The sources of the project's tasks, in order; the `local` one is always among them. */
+    sources: TaskSourceSettings[];
+    /** The source a new task goes to when it names none. */
+    default_create: string;
   };
   /** The limits of the project's agents at the host (`docs/serve.md`, "The limits"). */
   agents: {
@@ -707,12 +707,38 @@ export interface ProjectSettings {
   };
 }
 
-/** A change of the settings: only the keys given change; a block given replaces that adapter's block. */
+/** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
+export interface TaskSourceSettings {
+  /** The adapter that keeps its tasks: `local`, or `plugin:<id>`. */
+  kind: string;
+  /** The name it is known by (`default_create`, a serve rule's `match.source`). */
+  name: string;
+  /** The part of its keys before the dash; the `local` source's default (`TASK`) when absent. */
+  prefix?: string;
+  /** The block of its adapter. */
+  options: Record<string, unknown>;
+  /** Who may create tasks in it: nobody through kodel, only the person, or the agent too. */
+  create: TaskSourcePolicy;
+  /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
+  transition: TaskSourcePolicy;
+}
+
+/** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
+export type TaskSourcePolicy = "off" | "person" | "agent";
+
+/** A change of the settings: only the keys given change; `sources` given replaces the whole list. */
 export interface ProjectSettingsPatch {
   tasks?: {
     store?: TaskStore;
-    adapter?: string;
-    adapters?: Record<string, Record<string, unknown>>;
+    sources?: {
+      kind: string;
+      name?: string;
+      prefix?: string;
+      options?: Record<string, unknown>;
+      create?: TaskSourcePolicy;
+      transition?: TaskSourcePolicy;
+    }[];
+    default_create?: string;
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
   agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
@@ -723,7 +749,7 @@ export interface ProjectSettingsView {
   settings: ProjectSettings;
   /** The folder the task files are in, with the home folder written `~`. */
   tasks_folder: string;
-  /** The adapters this node knows, to choose among. */
+  /** The kinds of source this node knows. */
   adapters: string[];
 }
 

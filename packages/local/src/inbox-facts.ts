@@ -330,7 +330,7 @@ export async function openRunFacts(
   return { facts, edited, unlogged, agent: agentOf(state, journal) };
 }
 
-/** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`) and that is still open. */
+/** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`, or a source whose `transition` is not `agent`) and that is still open. */
 export function taskOpenFact(run: EndedRun, task: Task, deps: FactsDeps): MonitorFact {
   return {
     kind: "task_open",

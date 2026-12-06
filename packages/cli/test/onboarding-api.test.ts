@@ -170,7 +170,19 @@ function req(method: string, path: string, options: Call = {}): WebRequest {
 /** What the fake admin answers for the settings of a project. */
 const SETTINGS_VIEW = {
   settings: {
-    tasks: { store: "home" as const, adapter: "local", adapters: {} },
+    tasks: {
+      store: "home" as const,
+      sources: [
+        {
+          kind: "local",
+          name: "local",
+          options: {},
+          create: "agent" as const,
+          transition: "agent" as const,
+        },
+      ],
+      default_create: "local",
+    },
     agents: { max_runs: 1, max_parallel: 8 },
   },
   tasks_folder: "~/.kodel/checkouts/k/tasks",
@@ -591,7 +603,7 @@ describe("onboard what the calls answer and audit", () => {
         ok: false,
         status: 422,
         code: "settings_invalid",
-        message: "tasks.adapter: unknown",
+        message: "tasks.sources: unknown",
       },
       { ok: false, status: 422, code: "settings_unusable", message: "Cannot be written." },
     ];

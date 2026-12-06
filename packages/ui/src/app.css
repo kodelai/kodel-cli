@@ -2038,6 +2038,44 @@ button.ws-sproj:hover {
     opacity: 1;
   }
 }
+/* The workspace while its node is asked (workspace.tsx): the frame stays, the middle holds the notice, and what the
+   node fills in stands as muted rows of its shape. */
+.ws-pending {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+}
+.ws-skel {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--ws-line-2);
+  opacity: 0.7;
+}
+.ws-skel.thin {
+  height: 7px;
+  margin-top: 5px;
+  opacity: 0.45;
+}
+.ws-skel-dot {
+  background: var(--ws-line-2);
+}
+.ws-pending-row {
+  cursor: default;
+}
+.ws-pending-row:hover {
+  background: none;
+}
+.ws-pending-cap {
+  display: block;
+  padding-top: 14px;
+}
+.ws-pending-cap .ws-skel {
+  margin-top: 0;
+}
+
 /* The middle fades in when it first shows; the left column, the same before and after a switch, does not. */
 .ws-center {
   /* No fill: where animations do not run (a test's browser), the middle shows at once. */
@@ -3104,6 +3142,14 @@ body:has(.ws) {
   flex: none;
   width: 140px;
   padding: 5px 10px;
+}
+.ws-set-sources {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .ws-info {
   position: relative;

@@ -2,7 +2,7 @@
 /**
  * The settings of a project: the person's, kept by the node under its state base and never in the repository
  * (`GET` and `POST /v1/projects/{id}/settings`, open to a call from the node's own machine only): the tasks (where
- * they are kept and the adapter that keeps them) and the limits of the project's agents at the host.
+ * they are kept, their sources and where a new one goes) and the limits of the project's agents at the host.
  */
 import type { ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
@@ -14,7 +14,9 @@ import {
   agentsProblem,
   draftOf,
   draftProblem,
+  LOCAL_SOURCE,
   patchOf,
+  policyText,
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
@@ -181,39 +183,60 @@ export function ProjectSettingsScreen(props: { project: string }) {
               ) : null}
             </Row>
             <Row
-              name="Adapter"
-              tip="The program that keeps the tasks: local keeps one file per task."
+              name="Sources"
+              tip="Where the project's tasks come from. The local tracker is always one; another tracker is added beside it in the settings file. A key goes to the source whose prefix it starts with. Who may create tasks in a source and move their status (nobody, only you, or the agent too) is set there as well."
             >
-              <Picker
-                id="ws-set-adapter"
-                label="Adapter"
-                value={draft.adapter}
-                options={[...new Set([...view.adapters, draft.adapter])].map((name) => ({
-                  value: name,
-                  label: name,
-                }))}
-                onChange={(adapter) => change({ adapter })}
-              />
+              <ul class="ws-set-sources" id="ws-set-sources">
+                {view.settings.tasks.sources.map((source) => (
+                  <li key={source.name} data-source={source.name}>
+                    <b>{source.name}</b>
+                    <span class="ws-faint">
+                      {" "}
+                      {source.kind}
+                      {source.kind === LOCAL_SOURCE
+                        ? ` · ${draft.prefix || "TASK"}-…`
+                        : source.prefix === undefined
+                          ? ""
+                          : ` · ${source.prefix}-…`}
+                      {` · ${policyText(source)}`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </Row>
-            {draft.adapter === "local" ? (
+            <Row
+              name="Prefix of the keys"
+              tip={`New local tasks get keys like ${draft.prefix || "TASK"}-7KQ2: 2 to 10 capital letters.`}
+            >
+              <input
+                id="ws-set-prefix"
+                class="ws-ap-input ws-set-short"
+                placeholder="TASK"
+                aria-label="Prefix of the keys"
+                value={draft.prefix}
+                {...PLAIN_TEXT}
+                onInput={(e) =>
+                  change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
+                }
+              />
+              {problem !== undefined && problem !== agentsProblem(draft) ? (
+                <span class="ws-bad ws-set-note">{problem}</span>
+              ) : null}
+            </Row>
+            {view.settings.tasks.sources.length > 1 ? (
               <Row
-                name="Prefix of the keys"
-                tip={`New tasks get keys like ${draft.prefix || "TASK"}-7KQ2: 2 to 10 capital letters.`}
+                name="New tasks go to"
+                tip="The source a new task is created in when it names none: the agent's task_create and New task."
               >
-                <input
-                  id="ws-set-prefix"
-                  class="ws-ap-input ws-set-short"
-                  placeholder="TASK"
-                  aria-label="Prefix of the keys"
-                  value={draft.prefix}
-                  {...PLAIN_TEXT}
-                  onInput={(e) =>
-                    change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
-                  }
+                <Picker
+                  id="ws-set-default-create"
+                  label="New tasks go to"
+                  value={draft.defaultCreate}
+                  options={view.settings.tasks.sources
+                    .filter((source) => source.create !== "off")
+                    .map((source) => ({ value: source.name, label: source.name }))}
+                  onChange={(defaultCreate) => change({ defaultCreate })}
                 />
-                {problem !== undefined && problem !== agentsProblem(draft) ? (
-                  <span class="ws-bad ws-set-note">{problem}</span>
-                ) : null}
               </Row>
             ) : null}
           </section>

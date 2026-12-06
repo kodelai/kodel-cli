@@ -136,7 +136,7 @@ them at a gate beside the changed files (`docs/attachments.md`). An image is sto
 for secrets: never put a secret in one.
 
 Tasks (`docs/tasks.md`) are always on: the server offers the `task_*` tools. Where they are kept (in the person's
-home by default, or in `.kodel/tasks/`) and the adapter are the person's settings of the project, kept by the node
+home by default, or in `.kodel/tasks/`) and their sources (`tasks.sources`) are the person's settings of the project, kept by the node
 under its state base, not in the project: never write them. When the user asks you to "create a task" for
 something you should not fix now, use `task_create` (after one `task_schema`) and tell the user the key; change a
 status only when asked. Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools

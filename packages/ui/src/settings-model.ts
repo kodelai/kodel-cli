@@ -2,14 +2,21 @@
  * What the settings screen of a project works out without drawing: the draft the person edits, what is changed in
  * it, and the patch the node is sent. The node checks the values again (`POST /v1/projects/{id}/settings`).
  */
-import type { ProjectSettings, ProjectSettingsPatch, TaskStore } from "@kodel-ai/node-client";
+import type {
+  ProjectSettings,
+  ProjectSettingsPatch,
+  TaskSourcePolicy,
+  TaskSourceSettings,
+  TaskStore,
+} from "@kodel-ai/node-client";
 
 /** The fields of the screen; one section per group, so a later setting adds a section. */
 export interface SettingsDraft {
   store: TaskStore;
-  adapter: string;
-  /** The `local` adapter's prefix of the keys; empty means its default. */
+  /** The local source's prefix of the keys; empty means its default. */
   prefix: string;
+  /** The source new tasks go to when they name none (`tasks.default_create`). */
+  defaultCreate: string;
   /** The limits of the project's agents, as typed; `max` empty means no cap of the project. */
   max: string;
   maxRuns: string;
@@ -19,12 +26,15 @@ export interface SettingsDraft {
 /** The prefix of the `local` adapter's keys: what its own check takes (`local-adapter.ts`). */
 const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
 
+/** The source that is always there: the tracker kodel keeps itself. */
+export const LOCAL_SOURCE = "local";
+
 export function draftOf(settings: ProjectSettings): SettingsDraft {
-  const local = settings.tasks.adapters.local ?? {};
+  const local = settings.tasks.sources.find((source) => source.kind === LOCAL_SOURCE);
   return {
     store: settings.tasks.store,
-    adapter: settings.tasks.adapter,
-    prefix: typeof local.prefix === "string" ? local.prefix : "",
+    prefix: local?.prefix ?? "",
+    defaultCreate: settings.tasks.default_create,
     // A node of an older build says nothing of the limits: its defaults.
     max: settings.agents?.max === undefined ? "" : String(settings.agents.max),
     maxRuns: String(settings.agents?.max_runs ?? 1),
@@ -32,12 +42,31 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
   };
 }
 
+const WHO: Record<TaskSourcePolicy, string> = {
+  off: "nobody",
+  person: "you",
+  agent: "you and the agent",
+};
+
+/**
+ * Who may create tasks in a source and move their status, in a few words. A node of an older build says nothing of
+ * it: the defaults (the agent too in the local tracker, only the person elsewhere).
+ */
+export function policyText(source: Pick<TaskSourceSettings, "kind" | "create" | "transition">) {
+  const fallback: TaskSourcePolicy = source.kind === LOCAL_SOURCE ? "agent" : "person";
+  const create = WHO[source.create ?? fallback];
+  const transition = WHO[source.transition ?? fallback];
+  return create === transition
+    ? `create and status: ${create}`
+    : `create: ${create} · status: ${transition}`;
+}
+
 /** A limit of the agents: a whole number from 1 to 64 (the node's own bounds). */
 const LIMIT = /^(?:[1-9]|[1-5][0-9]|6[0-4])$/;
 
 /** Why the draft cannot be saved, or undefined. */
 export function draftProblem(draft: SettingsDraft): string | undefined {
-  if (draft.adapter === "local" && draft.prefix !== "" && !PREFIX.test(draft.prefix)) {
+  if (draft.prefix !== "" && !PREFIX.test(draft.prefix)) {
     return "The prefix is 2 to 10 capital letters and digits, starting with a letter (like TASK).";
   }
   return agentsProblem(draft);
@@ -56,21 +85,27 @@ export function agentsProblem(draft: SettingsDraft): string | undefined {
 
 export const sameDraft = (a: SettingsDraft, b: SettingsDraft): boolean =>
   a.store === b.store &&
-  a.adapter === b.adapter &&
   a.prefix === b.prefix &&
+  a.defaultCreate === b.defaultCreate &&
   a.max === b.max &&
   a.maxRuns === b.maxRuns &&
   a.maxParallel === b.maxParallel;
 
-/** The change the node is sent: only what differs from what it said; the `local` block is replaced as a whole. */
+/**
+ * The change the node is sent: only what differs from what it said. A new prefix sends the whole list of sources
+ * back, the others as they were.
+ */
 export function patchOf(saved: ProjectSettings, draft: SettingsDraft): ProjectSettingsPatch {
   const was = draftOf(saved);
   const tasks: NonNullable<ProjectSettingsPatch["tasks"]> = {};
   if (draft.store !== was.store) tasks.store = draft.store;
-  if (draft.adapter !== was.adapter) tasks.adapter = draft.adapter;
+  if (draft.defaultCreate !== was.defaultCreate) tasks.default_create = draft.defaultCreate;
   if (draft.prefix !== was.prefix) {
-    const { prefix: _old, ...rest } = saved.tasks.adapters.local ?? {};
-    tasks.adapters = { local: draft.prefix === "" ? rest : { ...rest, prefix: draft.prefix } };
+    tasks.sources = saved.tasks.sources.map((source) => {
+      if (source.kind !== LOCAL_SOURCE) return source;
+      const { prefix: _old, ...rest } = source;
+      return draft.prefix === "" ? rest : { ...rest, prefix: draft.prefix };
+    });
   }
   const agents: NonNullable<ProjectSettingsPatch["agents"]> = {};
   if (draft.max !== was.max) agents.max = draft.max === "" ? null : Number(draft.max);

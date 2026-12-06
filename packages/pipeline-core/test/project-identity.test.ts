@@ -120,9 +120,9 @@ describe("ph1ids a project has a global id and its repositories", () => {
   test("ph1ids_project_settings_keep_the_identity_and_older_files_are_not_read", () => {
     const project = newProjectIdentity({ uuid: P, folderName: "etude" });
     const settings = parseProjectSettings({
-      version: 2,
+      version: 3,
       project,
-      tasks: { store: "home", adapter: "local" },
+      tasks: { store: "home", sources: [{ kind: "local" }] },
     });
     expect(settings.project).toEqual(project);
     const text = projectSettingsText(settings);
@@ -131,7 +131,7 @@ describe("ph1ids a project has a global id and its repositories", () => {
     // a missing file is the defaults, with no identity yet
     expect(parseProjectSettings(undefined).project).toBeUndefined();
     expect(refusal(() => parseProjectSettings({ version: 1 })).message).toContain(
-      "reads version 2 only",
+      "reads version 3 only",
     );
   });
 

@@ -383,14 +383,14 @@ decide whether a step is done, and gates, pauses and stops stay yours.
 ## Settings of a project
 
 `GET` and `POST /v1/projects/<project>/settings` read and change **your** settings of a project: where its tasks are
-kept (`store`: `home` or `project`) and the adapter that keeps them, with its block (`docs/tasks.md`, "Where tasks are
+kept (`store`: `home` or `project`), their sources (`sources`) and the one a new task goes to (`default_create`) (`docs/tasks.md`, "Where tasks are
 kept"), and the limits of its agents (`agents.max`, `agents.max_runs`, `agents.max_parallel`; `docs/serve.md`, "The
 limits"). The node keeps them under its state base, in the folder of the project
 (`<base>/projects/<project_id>/settings.yaml` or `<base>/checkouts/<key>/settings.yaml`), never in the repository: no
 call edits a config you wrote, and a commit or an agent's edit of the project does not change them.
 
-- **Checked before it is written.** The settings are read as the tracker reads them (an adapter this node does not
-  know, a block it refuses, is `settings_invalid` and nothing is written); the file is written through a temporary
+- **Checked before it is written.** The settings are read as the tracker reads them (a kind of source this node
+  does not know, a block its adapter refuses, two sources with one prefix, is `settings_invalid` and nothing is written); the file is written through a temporary
   file and a rename, with mode 0600.
 - **It moves no task.** After a change of `store` the tasks already kept in the other place stay there.
 - **The node opens the project again** when the file changes (it watches it beside the config). An MCP server reads
@@ -623,5 +623,5 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   desktop app has no pairing to wait for. What stands against it: the same as above (the socket is yours alone, the instructions and `AGENTS.md`
   forbid it, the deny lists refuse a command that names the socket), the audit line of every call (the path is
   not in it), the approval an agent's task waits for, and that the settings hold nothing but where the tasks are
-  kept and the adapter. Closing the settings on the socket is a separate decision of yours.
+  kept and their sources. Closing the settings on the socket is a separate decision of yours.
 - The other risks of the serve work are the ones of `docs/serve.md`.
