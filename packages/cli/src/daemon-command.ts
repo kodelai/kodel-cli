@@ -19,6 +19,7 @@ import {
   readRegistry,
   type SocketConnect,
   servePlace,
+  syncRoots,
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
 import {
@@ -110,6 +111,8 @@ export async function runNode(input: RunNodeInput): Promise<number> {
     const registry = await readRegistry(input.base);
     entries = registry.projects;
     input.queue?.setMaxAgents(maxAgentsOf(registry));
+    // The line copy the hook and the commands find the projects by: a registry written before it had none.
+    await syncRoots(input.base);
   } catch (error) {
     input.err(`kodel: ${plain(error instanceof Error ? error.message : String(error))}\n`);
     return NODE_EXIT_REFUSED;

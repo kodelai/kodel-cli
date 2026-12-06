@@ -115,8 +115,15 @@ describe("ph1ids the identity of a project on this machine", () => {
   });
 
   test("ph1ids_the_registry_keeps_the_uuid_of_the_settings", async () => {
-    const entry = await addProject(base, { root: dir, env });
-    const identity = await readProjectIdentity(dir, env);
+    const {
+      folder: _folder,
+      config: _config,
+      ...entry
+    } = await addProject(base, {
+      root: dir,
+      env,
+    });
+    const identity = await readProjectIdentity(dir, { ...env, KODEL_STATE_DIR: base });
     expect(entry.uuid).toBe(identity?.uuid as string);
     expect((await readRegistry(base)).projects).toEqual([entry]);
     expect(await readFile(join(base, "projects.yaml"), "utf8")).toContain(`uuid: ${entry.uuid}`);

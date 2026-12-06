@@ -15,7 +15,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addProject, readProjectIdentity, readRegistry } from "@kodel-ai/local";
-import type { BasicConfigOptions } from "../src/init/basic";
 import {
   type AdminFs,
   type AdminOptions,
@@ -56,31 +55,11 @@ const commit = (cwd: string) =>
 const PIPELINE =
   "name: one\nnodes:\n  - slug: write\n    kind: agent\n    prompt: write it\nedges: []\n";
 
-let basics = 0;
-
-/** The basic config as a stand-in for STEP-3's writer: the same exclusive create, a fixed `project_id`. */
-async function fakeBasic(root: string, options: BasicConfigOptions): Promise<{ created: boolean }> {
-  await mkdir(join(root, ".kodel"), { recursive: true });
-  basics += 1;
-  const storage =
-    options.storage === "home"
-      ? `storage: home\nproject_id: test-id-${String(basics).padStart(4, "0")}\n`
-      : "";
-  try {
-    await writeFile(join(root, ".kodel", "config.yaml"), `version: 1\n${storage}`, { flag: "wx" });
-    return { created: true };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false };
-    throw error;
-  }
-}
-
 const admin = (extra: Partial<AdminOptions> = {}) =>
   createNodeAdmin({
     base,
     home,
     environment: {},
-    writeBasicConfig: fakeBasic,
     ...extra,
   });
 
@@ -148,7 +127,7 @@ describe("check", () => {
         git: false,
         kodel: false,
         pipelines: [],
-        init: { git: true, kodel: true, storage: "home" },
+        init: { git: true, kodel: true },
       },
     });
 
@@ -156,7 +135,7 @@ describe("check", () => {
     await mkdir(bare);
     git(bare, "init", "-q");
     expect((await a.check(bare)).ok && (await a.check(bare))).toMatchObject({
-      check: { git: true, kodel: false, init: { git: false, kodel: true, storage: "home" } },
+      check: { git: true, kodel: false, init: { git: false, kodel: true } },
     });
 
     const inner = join(bare, "packages", "app");
@@ -348,25 +327,34 @@ describe("add", () => {
       init: { git: true, kodel: true },
     });
     expect((await lstat(join(empty, ".git"))).isDirectory()).toBe(true);
-    expect(await readFile(join(empty, ".kodel", "config.yaml"), "utf8")).not.toContain(
-      "enabled: false",
+    // The config is the node's: nothing but the repository is written in the folder.
+    expect(await readdir(empty)).toEqual([".git"]);
+    expect(await readFile(join(base, "projects", "new-app", "config.yaml"), "utf8")).toBe(
+      "version: 1\n",
     );
-    expect((await readdir(empty)).sort()).toEqual([".git", ".kodel"]);
-    expect(await readdir(join(empty, ".kodel"))).toEqual(["config.yaml"]);
     expect(() => git(empty, "rev-parse", "HEAD")).toThrow();
     expect((await readRegistry(base)).projects).toEqual([
       { id: "new-app", uuid: expect.any(String), path: empty },
     ]);
   });
 
-  test("onboard_add_with_the_real_basic_config_writes_what_init_writes (needs STEP-3)", async () => {
-    const empty = join(work, "real-basic");
-    await mkdir(empty);
-    const answer = await createNodeAdmin({ base, home, environment: {} }).add({ path: empty });
-    expect(answer).toMatchObject({ ok: true, init: { git: true, kodel: true } });
-    const text = await readFile(join(empty, ".kodel", "config.yaml"), "utf8");
-    expect(text).toContain("storage: home\nproject_id: ");
-    expect(text).not.toContain("tasks");
+  test("node_config_add_takes_in_the_checkouts_config_without_the_place_keys", async () => {
+    const configured = await project(
+      "kept-app",
+      "version: 1\nstorage: home\nproject_id: kept-0001\n# mine\n",
+    );
+    git(configured, "init", "-q");
+    const before = await tree(configured);
+    expect(
+      await createNodeAdmin({ base, home, environment: {} }).add({ path: configured }),
+    ).toMatchObject({
+      ok: true,
+      init: { git: false, kodel: false },
+    });
+    expect(await tree(configured)).toEqual(before);
+    expect(await readFile(join(base, "projects", "kept-app", "config.yaml"), "utf8")).toBe(
+      "version: 1\n# mine\n",
+    );
   });
 
   test("onboard_add_writes_only_what_is_missing", async () => {
@@ -421,10 +409,6 @@ describe("add", () => {
     await mkdir(fresh);
     const nested = await project("nested");
     await mkdir(join(nested, "inner"));
-    const shared = await project("shared", "version: 1\nstorage: home\nproject_id: shared-0001\n");
-    git(shared, "init", "-q");
-    await addProject(base, { root: shared, id: "shared" });
-    const clone = await project("clone", "version: 1\nstorage: home\nproject_id: shared-0001\n");
 
     const missingGit: GitRun = async () => ({ kind: "missing" });
     const hungGit: GitRun = async () => ({ kind: "timeout" });
@@ -449,7 +433,6 @@ describe("add", () => {
       ["not the root", { path: join(nested, "inner") }, 422, "not_project_root"],
       ["git missing", { path: fresh }, 422, "git_missing", { git: missingGit }],
       ["git hangs", { path: fresh }, 422, "git_unusable", { git: hungGit }],
-      ["same history", { path: clone }, 409, "same_history"],
     ];
     for (const [name, input, status, code, extra] of cases) {
       const before = await tree(work);
@@ -538,21 +521,14 @@ describe("add", () => {
       if (arrived === 2) release();
       await both;
     };
-    let created = 0;
-    const basic: AdminOptions["writeBasicConfig"] = async (root, options) => {
-      const made = await fakeBasic(root, options);
-      if (made.created) created += 1;
-      return made;
-    };
     const [a, b] = await Promise.all([
-      admin({ afterChecks: hold, writeBasicConfig: basic }).add({ path: folder }),
-      admin({ afterChecks: hold, writeBasicConfig: basic }).add({ path: `${spelled}/` }),
+      admin({ afterChecks: hold }).add({ path: folder }),
+      admin({ afterChecks: hold }).add({ path: `${spelled}/` }),
     ]);
     const codes = [a, b].map((r) => (r.ok ? "ok" : r.code)).sort();
     expect(codes).toEqual(["already_registered", "ok"]);
     expect((await readRegistry(base)).projects).toHaveLength(1);
-    expect(await readdir(join(folder, ".kodel"))).toEqual(["config.yaml"]);
-    expect(created).toBe(1);
+    expect(await readdir(join(base, "projects", "shared"))).toContain("config.yaml");
   });
 
   test("onboard_add_that_cannot_prepare_registers_nothing_and_a_retry_finishes", async () => {
@@ -580,38 +556,15 @@ describe("add", () => {
     await writeFile(join(base, "projects.yaml.lock"), "1");
     const busy = await admin().add({ path: folder });
     expect(busy).toMatchObject({ ok: false, status: 503, code: "registry_busy" });
-    const written = await readFile(join(folder, ".kodel", "config.yaml"), "utf8");
+    const config = join(base, "projects", "app", "config.yaml");
+    const written = await readFile(config, "utf8");
     await rm(join(base, "projects.yaml.lock"));
     expect(await admin().add({ path: folder })).toMatchObject({
       ok: true,
       init: { git: false, kodel: false },
     });
-    expect(await readFile(join(folder, ".kodel", "config.yaml"), "utf8")).toBe(written);
+    expect(await readFile(config, "utf8")).toBe(written);
   }, 15_000);
-
-  test("onboard_add_keeps_history_found_in_dot_kodel_visible", async () => {
-    for (const history of ["runs", "sessions.jsonl", "proposals", "tasks"]) {
-      const folder = join(work, `h-${history.replace(".", "-")}`);
-      await mkdir(join(folder, ".kodel"), { recursive: true });
-      if (history.endsWith(".jsonl")) await writeFile(join(folder, ".kodel", history), "{}\n");
-      else await mkdir(join(folder, ".kodel", history));
-      expect(await admin().check(folder)).toMatchObject({
-        check: { kodel: false, init: { kodel: true, storage: "project" } },
-      });
-      let asked: BasicConfigOptions | undefined;
-      const answer = await admin({
-        writeBasicConfig: (root, options) => {
-          asked = options;
-          return fakeBasic(root, options);
-        },
-      }).add({ path: folder });
-      expect(answer).toMatchObject({ ok: true, init: { kodel: true } });
-      expect(asked).toEqual({ storage: "project" });
-      const text = await readFile(join(folder, ".kodel", "config.yaml"), "utf8");
-      expect(text).not.toContain("storage");
-      expect(text).not.toContain("project_id");
-    }
-  });
 
   test("onboard_add_never_writes_through_a_link_and_never_replaces_a_config", async () => {
     const folder = join(work, "dangling");
@@ -625,23 +578,19 @@ describe("add", () => {
     await expect(stat(outside)).rejects.toThrow();
     expect(await registryText()).toBe("");
 
-    // The config that appeared between the check and the write is the one `same_history` reads.
-    const first = await project("first", "version: 1\nstorage: home\nproject_id: twin-0001\n");
-    await addProject(base, { root: first, id: "first" });
+    // A config already in the project's folder on the node is never replaced.
     const second = join(work, "second");
     await mkdir(second);
     git(second, "init", "-q");
-    const answer = await admin({
-      afterChecks: async (root) => {
-        await mkdir(join(root, ".kodel"));
-        await writeFile(
-          join(root, ".kodel", "config.yaml"),
-          "version: 1\nstorage: home\nproject_id: twin-0001\n",
-        );
-      },
-    }).add({ path: second });
-    expect(answer).toMatchObject({ ok: false, status: 409, code: "same_history" });
-    expect(await readFile(join(second, ".kodel", "config.yaml"), "utf8")).toContain("twin-0001");
+    await mkdir(join(base, "projects", "second"), { recursive: true });
+    await writeFile(join(base, "projects", "second", "config.yaml"), "version: 1\n# theirs\n");
+    expect(await admin().add({ path: second })).toMatchObject({
+      ok: true,
+      init: { git: false, kodel: false },
+    });
+    expect(await readFile(join(base, "projects", "second", "config.yaml"), "utf8")).toBe(
+      "version: 1\n# theirs\n",
+    );
   });
 
   test("onboard_git_is_a_repository_not_one_or_unusable", async () => {
@@ -792,7 +741,7 @@ describe("settings", () => {
       },
       adapters: ["local"],
     });
-    expect(answer.ok && answer.tasks_folder).toContain(join(base, "checkouts"));
+    expect(answer.ok && answer.tasks_folder).toContain(join(base, "projects", "app"));
     expect(await tree(base)).toEqual(before);
   });
 
@@ -841,8 +790,8 @@ describe("settings", () => {
     });
     expect(await tree(root)).toEqual(before);
     expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
-    const files = (await tree(join(base, "checkouts"))).filter(
-      (p) => p.endsWith(".yaml") || p.includes("settings.yaml:"),
+    const files = (await tree(join(base, "projects", "app"))).filter((p) =>
+      p.includes("settings.yaml:"),
     );
     expect(files).toHaveLength(1);
     const back = await admin().settings("app");
@@ -880,10 +829,10 @@ describe("settings", () => {
     expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
   });
 
-  test("task_scvh_settings_of_a_home_project_live_beside_its_history", async () => {
+  test("task_scvh_settings_of_a_project_of_the_node_live_in_its_folder", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
     await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
-    const text = await readFile(join(base, "projects", "app-k3f9a2x1", "settings.yaml"), "utf8");
+    const text = await readFile(join(base, "projects", "app", "settings.yaml"), "utf8");
     expect(text).toContain("prefix: APP");
     expect(text).toContain("version: 3");
   });
@@ -931,9 +880,8 @@ describe("settings", () => {
   test("task_scvh_a_settings_file_that_does_not_read_is_named", async () => {
     await registered();
     await admin().setSettings("app", { tasks: { store: "project" } });
-    const [folder] = await readdir(join(base, "checkouts"));
     await writeFile(
-      join(base, "checkouts", folder ?? "", "settings.yaml"),
+      join(base, "projects", "app", "settings.yaml"),
       "version: 3\ntasks:\n  enabled: true\n",
     );
     const answer = await admin().settings("app");

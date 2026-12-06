@@ -3,9 +3,9 @@
  * engine is listed only when its profile says `managerReady` (a manager closure and a recorded real run exist for
  * it, `docs/engines.md`), its program is on the PATH of the node, and its sign-in is not known to be missing.
  */
-import { join } from "node:path";
 import {
   ensureManagerHome,
+  nodeProjectFolder,
   openTaskService,
   type PipesSessionAdapter,
   startManagerSession,
@@ -161,7 +161,11 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
       const entry = (await deps.registry()).projects.find((p) => p.id === project);
       if (entry === undefined) return false;
       try {
-        const opened = await openTaskService({ storeRoot: join(entry.path, ".kodel") });
+        const opened = await openTaskService({
+          storeRoot: nodeProjectFolder(deps.base, entry.id),
+          root: entry.path,
+          env: { ...process.env, KODEL_STATE_DIR: deps.base },
+        });
         const found = await opened.service.get({ key });
         return found.ok === true;
       } catch {

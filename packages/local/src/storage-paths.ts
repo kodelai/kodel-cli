@@ -9,6 +9,7 @@ import { realpathSync } from "node:fs";
 import { lstat, mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { nodeProjectOf } from "./node-roots";
 
 export type StorageMode = "project" | "home";
 
@@ -257,6 +258,23 @@ export async function placeOfRoot(
   root: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<StoragePlace> {
+  // A project of the node keeps everything in its folder under the state base, whatever its checkout holds.
+  let base: string | undefined;
+  try {
+    base = resolveBase(env);
+  } catch {
+    base = undefined;
+  }
+  if (base !== undefined) {
+    let real = resolve(root);
+    try {
+      real = realpathSync.native(real);
+    } catch {
+      // A root that is not there is looked up as it is spelled.
+    }
+    const node = await nodeProjectOf(base, real);
+    if (node !== undefined) return projectPlace(node.folder);
+  }
   const dataDir = join(root, ".kodel");
   let text: string;
   try {

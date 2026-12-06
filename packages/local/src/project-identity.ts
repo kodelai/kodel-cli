@@ -112,8 +112,10 @@ export async function readProjectIdentity(
 export async function ensureProjectIdentity(
   root: string,
   env: Record<string, string | undefined> = process.env,
+  /** Where the settings are, when the caller knows it before the project can be found there (a project being added). */
+  at?: ProjectHome,
 ): Promise<ProjectIdentity> {
-  const home = await projectHome(root, env);
+  const home = at ?? (await projectHome(root, env));
   const known = (await readProjectSettings(home)).project;
   if (known !== undefined) return known;
   return withSettingsLock(home, async () => {

@@ -25,7 +25,9 @@ work only through the `pipeline_*` tools: the server's own instructions (sent wh
 This repository adds these rules:
 
 - Do not edit `.mcp.json` or `.claude/settings*.json` (the person decides how the server starts and what
-  the agent may do). The same goes for the `decisions` block of the project config: it says what the
+  the agent may do). A project registered with the node keeps its whole config in its folder under the state base,
+  `~/.kodel/projects/<id>/config.yaml` (`docs/project-root.md`), with its settings, runs and tasks: never write
+  anything in that folder. The same goes for the `decisions` block of the project config: it says what the
   agent may decide for the person (`docs/decisions.md`), so only the person changes it. So do the `storage`
   and `project_id` keys, which say where the history is kept (`docs/history.md`), the `serve` block, which
   says by which rules `kodel daemon` starts the project's tasks on its own (`docs/serve.md`), the `mcp` block, which says which tools each

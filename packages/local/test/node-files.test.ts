@@ -73,11 +73,15 @@ describe("jegn the registry of the node", () => {
       id: "etude",
       uuid: expect.stringMatching(UUID_PATTERN),
       path: etude,
+      folder: join(base, "projects", "etude"),
+      config: expect.any(String),
     });
     expect(await addProject(base, { root: app, id: "app" })).toEqual({
       id: "app",
       uuid: expect.stringMatching(UUID_PATTERN),
       path: app,
+      folder: join(base, "projects", "app"),
+      config: expect.any(String),
     });
     expect((await readRegistry(base)).projects.map((entry) => entry.id)).toEqual(["etude", "app"]);
     const text = await readFile(registryFile(base), "utf8");
@@ -190,24 +194,18 @@ describe("jegn the registry of the node", () => {
     const badId = await refusalOf(addProject(base, { root: odd, id: "Bad_Id" }), KodelError);
     expect(badId.details).toEqual({ reason: "bad_id" });
 
-    // Two clones of one `storage: home` project: one history, so one is registered.
+    // Two clones of one `storage: home` project: each is a project of the node with a folder of its own.
     const home = "storage: home\nproject_id: demo-aaaa1111\n";
     const first = await project("clone-1", home);
     const clone = await project("clone-2", home);
     await addProject(base, { root: first });
-    const twin = await refusalOf(addProject(base, { root: clone }), KodelError);
-    expect(twin.message).toContain("project_id demo-aaaa1111");
-    expect(twin.message).toContain("clone-1");
-    expect(twin.details).toEqual({ reason: "same_history" });
-    // A config that does not load still keeps its settings in the same folder: the same uuid, the same project.
-    const unreadable = await project("clone-3", `${home}not_a_key: 1\n`);
-    const same = await refusalOf(addProject(base, { root: unreadable }), KodelError);
-    expect(same.details).toEqual({ reason: "same_history" });
+    await addProject(base, { root: clone });
 
     expect((await readRegistry(base)).projects.map((entry) => entry.id)).toEqual([
       "etude",
       "etude-2",
       "clone-1",
+      "clone-2",
     ]);
 
     // The codes stay the same; the reason is what a caller answers with.

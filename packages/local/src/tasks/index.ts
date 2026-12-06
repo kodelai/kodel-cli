@@ -16,11 +16,13 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { LOCAL_SOURCE, type TaskSettings } from "@kodel-ai/pipeline-core/node";
 import { loadConfig, type TasksConfig } from "../config";
+import { nodeProjectOfFolder } from "../node-roots";
 import { defaultPluginHost } from "../plugins/host-script";
 import { PluginStore } from "../plugins/store";
 import { pluginTracker } from "../plugins/tracker";
 import { ProjectSecrets } from "../project-secrets";
 import {
+  nodeHome,
   type ProjectHome,
   projectHome,
   readProjectSettings,
@@ -43,8 +45,10 @@ export function createTaskRegistry(storeRoot: string): TaskAdapterRegistry {
 }
 
 export interface OpenTasksOptions {
-  /** The project's `.kodel` folder (`<root>/.kodel`): its config is read there. */
+  /** The project's data folder (`ProjectRoot.dataDir`): its config is read there. */
   storeRoot: string;
+  /** The project's root; by default the folder above `storeRoot` (`<root>/.kodel`). */
+  root?: string;
   /** The environment the state base is read from (`KODEL_STATE_DIR`); this process's by default. */
   env?: Record<string, string | undefined>;
   clock?: () => number;
@@ -75,7 +79,12 @@ export interface OpenedTasks {
  */
 export async function openTaskService(options: OpenTasksOptions): Promise<OpenedTasks> {
   const { tasks } = await loadConfig(options.storeRoot);
-  const home = await projectHome(dirname(options.storeRoot), options.env);
+  // The folder of a project of the node names the project, whatever the environment's state base.
+  const node = await nodeProjectOfFolder(options.storeRoot);
+  const home =
+    node !== undefined
+      ? nodeHome(node)
+      : await projectHome(options.root ?? dirname(options.storeRoot), options.env);
   const settings = (await readProjectSettings(home)).tasks;
   const root = taskStoreRoot(home, { tasks: settings });
   const clock = options.clock ?? Date.now;
@@ -153,4 +162,5 @@ async function openPluginSource(
 }
 
 /** Where the task files of the `local` adapter are, under the folder it keeps them in. */
+
 export const tasksFolder = (storeRoot: string): string => join(storeRoot, "tasks");

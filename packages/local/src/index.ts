@@ -21,6 +21,7 @@ export * from "./manager-holder";
 export * from "./manager-sessions";
 export * from "./manager-watch";
 export * from "./node";
+export * from "./node-roots";
 export * from "./node-socket";
 export * from "./pipeline-host";
 export * from "./pipeline-store";

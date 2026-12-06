@@ -8,11 +8,11 @@
 import { appendFile, mkdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
+  type AddedProject,
   addProject,
   canonicalRoot,
   committedAgentRights,
   createManagerReads,
-  DATA_DIR,
   enginesAgainstHead,
   findOwnManagerSession,
   findProjectRoot,
@@ -29,6 +29,7 @@ import {
   loadMcpRoles,
   managerPlaceInput,
   nodePlace,
+  nodeProjectFolder,
   openTaskService,
   type ProjectRoot,
   readNodeRecord,
@@ -1707,7 +1708,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
         if (entry === undefined)
           return { rights: { ...NO_MANAGER_RIGHTS }, note: "not registered" };
-        return committedAgentRights({ root: entry.path, storeRoot: join(entry.path, DATA_DIR) });
+        return committedAgentRights({
+          root: entry.path,
+          storeRoot: nodeProjectFolder(base, entry.id),
+        });
       },
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
@@ -2723,6 +2727,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "The registry of the node: the projects kodel daemon serves (projects.yaml in the state base)",
     );
 
+  /** Where the config of a project just added is, and what became of the checkout's. */
+  const configLine = (added: AddedProject): string => {
+    const file = plain(join(added.folder, "config.yaml"));
+    if (added.config === "imported") {
+      return `its config is now ${file}, taken from .kodel/config.yaml of the checkout (without storage and project_id); the checkout's file is not read any more: remove it from the repository`;
+    }
+    if (added.config === "kept") return `its config is ${file}, as it was there`;
+    return `its config is ${file}`;
+  };
+
   /** What `project add` and the toggles say when no node runs for this state base. */
   const nodeLine = async (base: string): Promise<string | undefined> => {
     const read = await readNodeRecord(nodePlace({ base }), {
@@ -2752,6 +2766,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       env.out(
         `added ${plain(added.id)}: ${plain(added.path)}${registry !== undefined && !autostartOf(registry) ? " (autostart is off in projects.yaml: its tasks start by hand)" : " (the node starts its ready tasks by the serve.start rules; pause with kodel project pause)"}\n`,
       );
+      env.out(`${configLine(added)}\n`);
       // D-14: a device or a token reaches every project of the node.
       const { webDir } = await import("./web/command");
       const { DeviceStore } = await import("./web/devices");

@@ -21,13 +21,13 @@ import {
 import { homedir } from "node:os";
 import { basename, join, posix, win32 } from "node:path";
 import {
+  type AddedProject,
   addProject,
   CONFIG_FILE,
   canonicalRoot,
   createTaskRegistry,
   DATA_DIR,
   hasMarker,
-  loadConfig,
   localRegistry,
   locateProject,
   pipelinePlace,
@@ -68,7 +68,6 @@ import {
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
-import { type BasicConfigOptions, writeBasicConfig as writeBasicConfigReal } from "../init/basic";
 import type { AdminFailure, NodeAdmin } from "../web/admin";
 import type { GitHubAccount } from "./github";
 
@@ -131,7 +130,6 @@ export interface AdminOptions {
   /** Called by `add` after every check that needs no write, before anything is written; for tests of a race. */
   afterChecks?: (root: string) => Promise<void>;
   probe?: (options: ProbeOptions) => Promise<EngineView[]>;
-  writeBasicConfig?: (root: string, options: BasicConfigOptions) => Promise<{ created: boolean }>;
   now?: () => number;
   /** The node's sign-in to GitHub: a clone with `github`, the settings' GitHub section. */
   github?: GitHubAccount;
@@ -145,7 +143,6 @@ const MAX_URL = 2048;
 const FOLDER_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
 
 /** What in `.kodel` is history: a config that moves it to the home folder would hide it (`docs/history.md`). */
-const HISTORY_ENTRIES = ["runs", "proposals", "tasks", "sessions.jsonl"];
 
 /** Variables that point git at another repository than the folder it runs in. */
 const GIT_POINTERS = [
@@ -396,11 +393,12 @@ export function cloneFailure(stderr: string): { code: string; message: string } 
 export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   const platform = options.platform ?? process.platform;
   const environment = options.environment ?? process.env;
+  /** The environment the node's projects are found with: its own state base, whatever the process's says. */
+  const nodeEnv = { ...environment, KODEL_STATE_DIR: options.base };
   const fs: AdminFs = { ...realFs, ...options.fs };
   const runGit = options.git ?? gitRunner(environment);
   const gitTimeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
   const probe = options.probe ?? probeEnginesReal;
-  const writeBasicConfig = options.writeBasicConfig ?? writeBasicConfigReal;
   const now = options.now ?? Date.now;
   const paths = platform === "win32" ? win32 : posix;
 
@@ -544,11 +542,11 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   /** AC-4: the root `kodel project add` would take, or the marker above that makes this folder no root. */
   async function rootOf(folder: string): Promise<Rooted> {
     const home = await realOrSelf(options.home ?? homedir());
-    const found = await locateProject(folder, { home });
+    const found = await locateProject(folder, { home, base: options.base });
     if (found === undefined) {
       // A linked worktree of a project whose config the main checkout has: the project is that checkout, and
       // writing a config here would register one folder and set up another.
-      const canonical = await canonicalRoot(folder);
+      const canonical = await canonicalRoot(folder, nodeEnv);
       if (canonical !== folder) return { kind: "above", root: canonical };
       return { kind: "root", root: folder, kodel: false };
     }
@@ -601,18 +599,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     if (state.kind === "unusable") return fail(422, "git_unusable", state.why);
     return undefined;
   };
-
-  async function hasHistory(root: string): Promise<boolean> {
-    for (const name of HISTORY_ENTRIES) {
-      try {
-        if ((await exists(join(root, DATA_DIR, name))) !== undefined) return true;
-      } catch {
-        // Cannot tell: assume there is history, so a config is never written over it with storage moved.
-        return true;
-      }
-    }
-    return false;
-  }
 
   /** The names of the pipelines in `.kodel/pipelines` that parse; a broken file is left out. */
   async function pipelineNames(root: string): Promise<string[]> {
@@ -722,15 +708,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     reason,
   });
 
-  async function homeProjectId(root: string): Promise<string | undefined> {
-    try {
-      const config = await loadConfig(join(root, DATA_DIR));
-      return config.storage === "home" ? config.project_id : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   return {
     async engines() {
       return { ok: true, engines: await probe({ environment, platform }) };
@@ -764,7 +741,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       if (git.kind === "repository" && git.top !== folder.path) check.repo_root = git.top;
       const read = await registry();
       if (!read.ok) return read;
-      const canonical = await canonicalRoot(root);
+      const canonical = await canonicalRoot(root, nodeEnv);
       const registered = read.registry.projects.find((entry) => entry.path === canonical);
       if (registered !== undefined) check.registered = registered.id;
 
@@ -780,11 +757,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       if (registered !== undefined || kodel) {
         check.init = { git: registered === undefined && git.kind === "none", kodel: false };
       } else {
-        check.init = {
-          git: git.kind === "none",
-          kodel: true,
-          storage: (await hasHistory(root)) ? "project" : "home",
-        };
+        check.init = { git: git.kind === "none", kodel: true };
       }
       return { ok: true, check };
     },
@@ -810,7 +783,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       const gitRefused = gitFailure(git);
       if (gitRefused !== undefined) return gitRefused;
 
-      const canonical = await canonicalRoot(root);
+      const canonical = await canonicalRoot(root, nodeEnv);
       let id = givenId;
       if (id === undefined) {
         id = defaultProjectId(basename(canonical));
@@ -827,19 +800,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
       if (read.registry.projects.some((entry) => entry.id === id)) {
         return fail(409, "id_taken", `the id ${id} is taken; give another with id`);
-      }
-      if (rooted.kodel) {
-        const projectId = await homeProjectId(root);
-        if (projectId !== undefined) {
-          for (const other of read.registry.projects) {
-            if ((await homeProjectId(other.path)) === projectId) {
-              return registryRefusal(
-                new KodelError("INVALID_ARGUMENTS", "", undefined, { reason: "same_history" }),
-                id,
-              );
-            }
-          }
-        }
       }
       await options.afterChecks?.(root);
 
@@ -864,19 +824,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           return gitFailure(again) ?? fail(422, "git_unusable", "git cannot open this folder");
         }
       }
-      if (!rooted.kodel) {
-        try {
-          const storage = (await hasHistory(root)) ? "project" : "home";
-          done.kodel = (await writeBasicConfig(root, { storage })).created;
-        } catch {
-          return fail(
-            422,
-            "init_failed",
-            `${DATA_DIR}/${CONFIG_FILE} could not be written in this folder; nothing was registered`,
-          );
-        }
-      }
-      let entry: RegistryEntry;
+      // The config is written in the project's folder on the node, never in the checkout (`node-roots.ts`).
+      let entry: AddedProject;
       try {
         entry = await addProject(options.base, {
           root: canonical,
@@ -886,6 +835,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       } catch (error) {
         return registryRefusal(error, id);
       }
+      done.kodel = entry.config === "basic";
       return { ok: true, project: viewOf(entry, NOT_SEEN), init: done };
     },
 

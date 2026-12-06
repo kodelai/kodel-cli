@@ -115,7 +115,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
   const launcher = input.platform === "win32" ? undefined : await scope.openWorkerLauncher();
   let tasks: ServeTasksPort | undefined;
   try {
-    const opened = await openTaskService({ storeRoot: dataDir, env: input.environment });
+    const opened = await openTaskService({
+      storeRoot: dataDir,
+      root,
+      env: { ...input.environment, KODEL_STATE_DIR: input.base },
+    });
     tasks = serveTasksOf(opened.service);
   } catch (error) {
     input.log(

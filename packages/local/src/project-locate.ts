@@ -2,7 +2,9 @@
  * Where the project is: the one place that answers it for the CLI, the MCP server, the host and the
  * hooks. This file stays small (node and git only) because the hook binary is bundled from it.
  *
- * A project is a directory with a committed `.kodel/config.yaml`. The nearest one above the working
+ * A project of the node (`node-roots.ts`) is found first: the checkout the node registered that holds the working
+ * directory, its data in its folder under the state base. Otherwise a project is a directory with a committed
+ * `.kodel/config.yaml`. The nearest one above the working
  * directory wins (a monorepo may have one per package). Git is used for two things only: the walk
  * does not leave the repository it starts in, and a linked worktree is mapped to the same place in
  * the main checkout, where the runs, the tasks and the config live. Whatever git says is trusted no
@@ -12,7 +14,9 @@ import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { git } from "./git";
+import { type NodeProject, nodeProjectOf, readRoots } from "./node-roots";
 import { realPath } from "./real-path";
+import { resolveBase } from "./storage-paths";
 
 export const DATA_DIR = ".kodel";
 
@@ -22,9 +26,14 @@ export const CONFIG_FILE = "config.yaml";
 export interface ProjectRoot {
   /** The project directory. */
   root: string;
-  /** Where the project keeps its data (runs, tasks, pipelines, config); `<root>/.kodel` for now. */
+  /**
+   * Where the project keeps its data (runs, proposals, the config): the project's folder under the state base for a
+   * project of the node (`node`), else `<root>/.kodel`.
+   */
   dataDir: string;
-  via: "explicit" | "marker" | "worktree";
+  via: "explicit" | "marker" | "worktree" | "node";
+  /** The project is one of the node's (`node-roots.ts`): its id and the state base. */
+  node?: { id: string; base: string };
   /** The main checkout, when the project was found in a linked worktree of it. */
   worktreeOf?: string;
   /** The walk went above the working directory, with no git repository to bound it. */
@@ -38,9 +47,53 @@ export interface FindProjectOptions {
   env?: Record<string, string | undefined>;
   /** The home folder, whose `.kodel` belongs to another product; defaults to the user's. */
   home?: string;
+  /** The state base the node's projects are found under; by default the one of `env` (`resolveBase`). */
+  base?: string;
 }
 
 const dataDirOf = (root: string): string => join(root, DATA_DIR);
+
+/** The state base the node's projects are found under; none when it cannot be named. */
+function baseOf(options: FindProjectOptions): string | undefined {
+  if (options.base !== undefined) return options.base;
+  try {
+    return resolveBase(options.env ?? process.env, options.home);
+  } catch {
+    return undefined;
+  }
+}
+
+const fromNode = (
+  project: NodeProject,
+  extra: Pick<ProjectRoot, "worktreeOf"> = {},
+): ProjectRoot => ({
+  root: project.path,
+  dataDir: project.folder,
+  via: "node",
+  node: { id: project.id, base: project.base },
+  ...extra,
+});
+
+/**
+ * The project of the node that holds `path` (a real path), looked up also through the main checkout when `path` is in
+ * a linked worktree of it.
+ */
+async function nodeProjectAt(
+  base: string | undefined,
+  path: string,
+): Promise<ProjectRoot | undefined> {
+  // No project of the node: no git to ask (a lookup runs on every command).
+  if (base === undefined || (await readRoots(base)).length === 0) return undefined;
+  const direct = await nodeProjectOf(base, path);
+  if (direct !== undefined) return fromNode(direct);
+  const topText = await gitOut(["rev-parse", "--show-toplevel"], path);
+  const top = topText === undefined ? undefined : await realOrSelf(topText);
+  if (top === undefined || !isInside(top, path)) return undefined;
+  const main = await mainCheckout(path);
+  if (main === undefined) return undefined;
+  const mapped = await nodeProjectOf(base, join(main, relative(top, path)));
+  return mapped === undefined ? undefined : fromNode(mapped, { worktreeOf: main });
+}
 
 /** A real file or folder, not a link: a repository must not be able to point the marker elsewhere. */
 async function isReal(path: string, kind: "file" | "directory"): Promise<boolean> {
@@ -79,13 +132,18 @@ export async function locateProject(
   cwd: string,
   options: FindProjectOptions = {},
 ): Promise<ProjectRoot | undefined> {
+  const base = baseOf(options);
   const named = options.explicit || options.env?.KODEL_ROOT;
   if (named) {
     const root = resolve(cwd, named);
+    const node = await nodeProjectAt(base, await realOrSelf(root));
+    if (node !== undefined) return node;
     return { root, dataDir: dataDirOf(root), via: "explicit" };
   }
 
   const start = await realOrSelf(cwd);
+  const node = await nodeProjectAt(base, start);
+  if (node !== undefined) return node;
   const topText = await gitOut(["rev-parse", "--show-toplevel"], start);
   const top = topText === undefined ? undefined : await realOrSelf(topText);
   // A top that is not above where we are (an odd answer) is no boundary.
@@ -125,8 +183,13 @@ export async function locateProject(
  * what `--root` and `KODEL_ROOT` (used as given by `locateProject`) are brought to wherever the
  * checkout has to be told from another one: the run records, the folder of the proposals.
  */
-export async function canonicalRoot(root: string): Promise<string> {
+export async function canonicalRoot(
+  root: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<string> {
   const real = await realOrSelf(root);
+  const node = await nodeProjectAt(baseOf({ env }), real);
+  if (node !== undefined) return node.root;
   const topText = await gitOut(["rev-parse", "--show-toplevel"], real);
   const top = topText === undefined ? undefined : await realOrSelf(topText);
   if (top === undefined || !isInside(top, real)) return real;
