@@ -449,8 +449,11 @@ const cloneBody = z
     name: z.string().optional(),
     token: z.string().optional(),
     token_env: z.string().optional(),
+    github: z.boolean().optional(),
   })
   .strict();
+const nodeSettingsBody = z.object({ projects_folder: z.string().max(4096).nullable() }).strict();
+const emptyBody = z.object({}).strict();
 const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
 const autostartBody = z.object({ paused: z.boolean() }).strict();
 const policy = z.enum(["off", "person", "agent"]);
@@ -482,6 +485,7 @@ const secretBody = z
   .object({
     name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
     value: z.string().min(1).max(16_384).optional(),
+    from: z.literal("github").optional(),
     expires_at: z.number().int().positive().nullable().optional(),
     agents: z.boolean().optional(),
   })
@@ -1626,6 +1630,18 @@ function whatOf(key: RouteKey, id: string | undefined): string {
   switch (key) {
     case "GET /v1/engines":
       return "list engines";
+    case "GET /v1/node/settings":
+      return "read the node's settings";
+    case "POST /v1/node/settings":
+      return "change the node's settings";
+    case "GET /v1/node/github":
+      return "read the node's GitHub sign-in";
+    case "POST /v1/node/github/connect":
+      return "connect GitHub";
+    case "POST /v1/node/github/disconnect":
+      return "disconnect GitHub";
+    case "GET /v1/node/github/repos":
+      return "list GitHub repositories";
     case "POST /v1/projects/check":
       return "check a folder";
     case "POST /v1/projects/clone":
@@ -2018,9 +2034,50 @@ export function createHandler(options: HandlerOptions): Handler {
             ...(body.name === undefined ? {} : { name: body.name }),
             ...(body.token === undefined ? {} : { token: body.token }),
             ...(body.token_env === undefined ? {} : { token_env: body.token_env }),
+            ...(body.github === undefined ? {} : { github: body.github }),
           });
           // The line names neither the address nor the folder: an address may carry a secret.
-          return r.ok ? done("cloned a repository", { path: r.path }) : refused(r);
+          if (!r.ok) return refused(r);
+          return done(
+            body.github === true ? "cloned a repository from GitHub" : "cloned a repository",
+            {
+              path: r.path,
+              url: r.url,
+              ...(r.secret === undefined ? {} : { secret: r.secret }),
+            },
+          );
+        }
+        case "GET /v1/node/settings": {
+          const r = await admin.nodeSettings();
+          return r.ok ? json(200, { ok: true, settings: r.settings }) : refused(r);
+        }
+        case "POST /v1/node/settings": {
+          const body = parseStrict(nodeSettingsBody, request.body);
+          if (!body) return bad();
+          const r = await admin.setNodeSettings(body);
+          return r.ok
+            ? done("changed the node's folder for clones", { settings: r.settings })
+            : refused(r);
+        }
+        case "GET /v1/node/github": {
+          const r = await admin.github();
+          return r.ok ? json(200, { ok: true, github: r.github }) : refused(r);
+        }
+        case "POST /v1/node/github/connect": {
+          if (!parseStrict(emptyBody, request.body ?? "{}")) return bad();
+          const r = await admin.connectGitHub(isLocal(device) ? "local" : `device ${device.id}`);
+          return r.ok ? done("started a GitHub sign-in", { flow: r.flow }) : refused(r);
+        }
+        case "POST /v1/node/github/disconnect": {
+          if (!parseStrict(emptyBody, request.body ?? "{}")) return bad();
+          const r = await admin.disconnectGitHub();
+          return r.ok ? done("disconnected GitHub", { github: r.github }) : refused(r);
+        }
+        case "GET /v1/node/github/repos": {
+          const r = await admin.githubRepos();
+          return r.ok
+            ? json(200, { ok: true, repos: redactAll(r.repos, (t) => redactText(t)) })
+            : refused(r);
         }
         case "POST /v1/projects": {
           const body = parseStrict(addBody, request.body);
@@ -2136,7 +2193,7 @@ export function createHandler(options: HandlerOptions): Handler {
         return answer(await plugins.secrets(id));
       case "POST /v1/projects/{id}/secrets": {
         const body = parseStrict(secretBody, request.body);
-        if (!body) return bad();
+        if (!body || (body.value !== undefined && body.from !== undefined)) return bad();
         const by = isLocal(device) ? "local" : `device ${device.id}`;
         return answer(
           await plugins.setSecret(
@@ -2144,12 +2201,15 @@ export function createHandler(options: HandlerOptions): Handler {
             {
               name: body.name,
               ...(body.value === undefined ? {} : { value: body.value }),
+              ...(body.from === undefined ? {} : { from: body.from }),
               ...(body.expires_at === undefined ? {} : { expires_at: body.expires_at }),
               ...(body.agents === undefined ? {} : { agents: body.agents }),
             },
             by,
           ),
-          `${body.value === undefined ? "changed" : "set"} the secret ${body.name}`,
+          body.from === "github"
+            ? `set the secret ${body.name} from the node's GitHub sign-in`
+            : `${body.value === undefined ? "changed" : "set"} the secret ${body.name}`,
         );
       }
       case "DELETE /v1/projects/{id}/secrets/{name}": {

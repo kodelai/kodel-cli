@@ -85,8 +85,28 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
     },
     clone: async (input) => {
       writes.push(`clone ${input.name ?? "repo"}`);
-      return { ok: true, path: `${input.path}/${input.name ?? "repo"}` };
+      return { ok: true, path: `${input.path}/${input.name ?? "repo"}`, url: input.url };
     },
+    nodeSettings: async () => ({ ok: true, settings: NODE_SETTINGS }),
+    setNodeSettings: async (patch) => {
+      writes.push(`node settings ${patch.projects_folder}`);
+      return { ok: true, settings: NODE_SETTINGS };
+    },
+    github: async () => ({ ok: true, github: NODE_SETTINGS.github }),
+    connectGitHub: async () => ({
+      ok: true,
+      flow: {
+        state: "waiting",
+        user_code: "ABCD-1234",
+        verification_uri: "https://github.com/login/device",
+        expires_at: 1,
+      },
+    }),
+    disconnectGitHub: async () => {
+      writes.push("disconnect github");
+      return { ok: true, github: NODE_SETTINGS.github };
+    },
+    githubRepos: async () => ({ ok: true, repos: [] }),
     remove: async (id) => {
       writes.push(`remove ${id}`);
       registry.delete(id);
@@ -166,6 +186,14 @@ function req(method: string, path: string, options: Call = {}): WebRequest {
   };
 }
 
+/** What the fake admin answers for the node's own settings. */
+const NODE_SETTINGS = {
+  projects_folder: "~/Projects",
+  projects_folder_path: "/Users/me/Projects",
+  projects_folder_default: true,
+  github: { available: true, connected: false },
+};
+
 /** What the fake admin answers for the settings of a project. */
 const SETTINGS_VIEW = {
   settings: {
@@ -203,6 +231,12 @@ const SIX = [
   { method: "DELETE", path: "/v1/projects/a", body: undefined },
   { method: "GET", path: "/v1/projects/a/settings", body: undefined },
   { method: "POST", path: "/v1/projects/a/settings", body: { tasks: { store: "project" } } },
+  { method: "GET", path: "/v1/node/settings", body: undefined },
+  { method: "POST", path: "/v1/node/settings", body: { projects_folder: "~/code" } },
+  { method: "GET", path: "/v1/node/github", body: undefined },
+  { method: "POST", path: "/v1/node/github/connect", body: {} },
+  { method: "POST", path: "/v1/node/github/disconnect", body: {} },
+  { method: "GET", path: "/v1/node/github/repos", body: undefined },
 ] as const;
 
 describe("onboard the routes", () => {
@@ -215,6 +249,12 @@ describe("onboard the routes", () => {
       "DELETE /v1/projects/{id}",
       "GET /v1/projects/{id}/settings",
       "POST /v1/projects/{id}/settings",
+      "GET /v1/node/settings",
+      "POST /v1/node/settings",
+      "GET /v1/node/github",
+      "POST /v1/node/github/connect",
+      "POST /v1/node/github/disconnect",
+      "GET /v1/node/github/repos",
     ];
     expect([...ADMIN_ROUTES].map(String).sort()).toEqual([...six].sort());
     for (const key of six) {
@@ -252,6 +292,27 @@ describe("onboard the routes", () => {
         noCookie: 401,
         foreignOrigin: 403,
         notJson: 415,
+      },
+      "GET /v1/node/settings": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
+      "POST /v1/node/settings": { bearer: 401, noCookie: 401, foreignOrigin: 403, notJson: 415 },
+      "GET /v1/node/github": { bearer: 401, noCookie: 401, foreignOrigin: 200, notJson: 200 },
+      "POST /v1/node/github/connect": {
+        bearer: 401,
+        noCookie: 401,
+        foreignOrigin: 403,
+        notJson: 415,
+      },
+      "POST /v1/node/github/disconnect": {
+        bearer: 401,
+        noCookie: 401,
+        foreignOrigin: 403,
+        notJson: 415,
+      },
+      "GET /v1/node/github/repos": {
+        bearer: 401,
+        noCookie: 401,
+        foreignOrigin: 200,
+        notJson: 200,
       },
     };
     for (const call of SIX) {
@@ -351,7 +412,8 @@ describe("onboard the routes", () => {
         (c) =>
           c.path !== "/v1/engines" &&
           c.path !== "/v1/projects/check" &&
-          c.path !== "/v1/projects/clone",
+          c.path !== "/v1/projects/clone" &&
+          !c.path.startsWith("/v1/node/"),
       )) {
         const answer = await broken.handler.handle(
           req(call.method, call.path, { body: call.body, local: true }),
@@ -997,7 +1059,7 @@ describe("psbc a remote node set up from the window", () => {
         ...fakeAdmin().admin,
         clone: async (input) => {
           seen.push(input);
-          return { ok: true, path: `${input.path}/r` };
+          return { ok: true, path: `${input.path}/r`, url: input.url };
         },
       },
     });

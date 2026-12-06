@@ -18,12 +18,16 @@ import type {
   CancelAnswer,
   CardSlot,
   CheckResult,
+  CloneResult,
   Comment,
   CommentsChoice,
   DecisionOutcome,
   DecisionRef,
   EngineView,
   GateDetail,
+  GitHubFlowView,
+  GitHubRepo,
+  GitHubView,
   InboxView,
   ManagerEngine,
   ManagerRef,
@@ -31,6 +35,7 @@ import type {
   Me,
   NewTaskInput,
   NodeReadiness,
+  NodeSettingsView,
   PipelineCheckView,
   PipelineEdit,
   PipelineListView,
@@ -107,6 +112,8 @@ export interface NodeClientOptions {
 export const WAIT_HEADER = "x-kodel-wait-ms";
 /** A clone is given two minutes, a little more than the node lets git take. */
 const CLONE_WAIT_MS = 120_000;
+/** The node reads up to ten pages of repositories from GitHub. */
+const GITHUB_WAIT_MS = 60_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
 const READINESS_WAIT_MS = 60_000;
 
@@ -233,28 +240,56 @@ export function createNodeClient(options: NodeClientOptions) {
     checkProject: (path: string) =>
       call<{ check: ProjectCheck }>("POST", "/v1/projects/check", { path }).then((r) => r.check),
     /**
-     * `git clone` of `url` into a new folder in `path` (`name`, or the repository's own name), on the node's machine;
-     * answers the folder, which is not registered yet: add it with `addProject`. It may take up to two minutes.
+     * `git clone` of `url` into a new folder `name` in `path` (`name`, or the repository's own name), on the node's
+     * machine; `~` is the node's home folder. Answers the folder, which is not registered yet: add it with
+     * `addProject`. With a token, or `github` (the node's own GitHub sign-in), an ssh address is cloned over https,
+     * and `secret` names the variable the checkout signs in with. It may take up to two minutes.
      */
-    cloneProject: (
-      url: string,
-      path: string,
-      name?: string,
-      access?: { token: string; tokenEnv?: string },
-    ) =>
-      call<{ path: string }>(
+    cloneProject: (input: {
+      url: string;
+      path: string;
+      name?: string;
+      token?: string;
+      github?: boolean;
+    }) =>
+      call<CloneResult>(
         "POST",
         "/v1/projects/clone",
         {
-          url,
-          path,
-          ...(name === undefined ? {} : { name }),
-          // Given to git for this clone only; `tokenEnv` names the variable the project's agents push with.
-          ...(access === undefined ? {} : { token: access.token }),
-          ...(access?.tokenEnv === undefined ? {} : { token_env: access.tokenEnv }),
+          url: input.url,
+          path: input.path,
+          ...(input.name === undefined ? {} : { name: input.name }),
+          // Given to git for this clone only.
+          ...(input.token === undefined ? {} : { token: input.token }),
+          ...(input.github === true ? { github: true } : {}),
         },
         CLONE_WAIT_MS,
-      ).then((r) => r.path),
+      ).then((r) => ({
+        path: r.path,
+        url: r.url,
+        ...(r.secret === undefined ? {} : { secret: r.secret }),
+      })),
+    /** The node's own settings: where clones go, and its GitHub sign-in (never the token). */
+    nodeSettings: () =>
+      call<{ settings: NodeSettingsView }>("GET", "/v1/node/settings").then((r) => r.settings),
+    /** Change where clones go by default; `null` goes back to `~/Projects`. */
+    setNodeSettings: (patch: { projects_folder: string | null }) =>
+      call<{ settings: NodeSettingsView }>("POST", "/v1/node/settings", patch).then(
+        (r) => r.settings,
+      ),
+    /** Where the node's sign-in to GitHub stands, a device sign-in under way included. */
+    github: () => call<{ github: GitHubView }>("GET", "/v1/node/github").then((r) => r.github),
+    /** Start a GitHub device sign-in: the person types the code at GitHub; the node waits for it. */
+    connectGitHub: () =>
+      call<{ flow: GitHubFlowView }>("POST", "/v1/node/github/connect", {}).then((r) => r.flow),
+    /** Forget the node's GitHub token (and stop a sign-in under way). */
+    disconnectGitHub: () =>
+      call<{ github: GitHubView }>("POST", "/v1/node/github/disconnect", {}).then((r) => r.github),
+    /** The repositories the node's GitHub account can read, the latest first. */
+    githubRepos: () =>
+      call<{ repos: GitHubRepo[] }>("GET", "/v1/node/github/repos", undefined, GITHUB_WAIT_MS).then(
+        (r) => r.repos,
+      ),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
     addProject: (path: string, id?: string) =>
       call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(

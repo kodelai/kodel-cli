@@ -6,6 +6,10 @@
  */
 import type {
   EngineView,
+  GitHubFlowView,
+  GitHubRepo,
+  GitHubView,
+  NodeSettingsView,
   ProjectCheck,
   ProjectSettingsPatch,
   ProjectSettingsView,
@@ -22,16 +26,32 @@ export interface NodeAdmin {
     path: string;
     id?: string;
   }): Promise<AdminResult<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>>;
-  /** `git clone` of a repository into a new folder `name` in `path`; it registers nothing. */
+  /**
+   * `git clone` of a repository into a new folder `name` in `path` (`~` is the node's home folder; a missing `path`
+   * is made); it registers nothing. With a token an ssh address is cloned over https.
+   */
   clone(input: {
     url: string;
     path: string;
     name?: string;
     /** Given to git for this clone only (over https), never kept, never in the address or a file. */
     token?: string;
-    /** The variable the project's agents get the token in: the checkout's helper reads it (TASK-PSBC). */
+    /** The variable the project's agents get the token in; by default the one of the host (`GITHUB_TOKEN`, ...). */
     token_env?: string;
-  }): Promise<AdminResult<{ path: string }>>;
+    /** Clone with the node's own GitHub sign-in in place of a token. */
+    github?: boolean;
+  }): Promise<AdminResult<{ path: string; url: string; secret?: string }>>;
+  /** The node's own settings: where clones go, and its GitHub sign-in. */
+  nodeSettings(): Promise<AdminResult<{ settings: NodeSettingsView }>>;
+  /** `projects_folder: null` goes back to the default. */
+  setNodeSettings(patch: {
+    projects_folder: string | null;
+  }): Promise<AdminResult<{ settings: NodeSettingsView }>>;
+  github(): Promise<AdminResult<{ github: GitHubView }>>;
+  /** `by`: who asked, `local` or `device <id>`. */
+  connectGitHub(by: string): Promise<AdminResult<{ flow: GitHubFlowView }>>;
+  disconnectGitHub(): Promise<AdminResult<{ github: GitHubView }>>;
+  githubRepos(): Promise<AdminResult<{ repos: GitHubRepo[] }>>;
   remove(id: string): Promise<AdminResult<Record<never, never>>>;
   /** The person's settings of the project, kept under the node's state base. */
   settings(id: string): Promise<AdminResult<ProjectSettingsView>>;

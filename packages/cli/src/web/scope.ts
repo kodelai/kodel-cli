@@ -9,7 +9,7 @@
  * Nothing here changes the devices or the tokens: those are a person's commands at a terminal. A paired device
  * may issue a pairing code for another device (`POST /v1/pair/code`). The routes of `ADMIN_ROUTES` are the
  * person's own commands as calls (`kodel project add|rm|pause|resume`, `kodel agent doctor`, a `git clone` of a project,
- * and the one project setting the window may change): a paired device has the rights of the node's socket
+ * the project settings the window may change, the node's own settings and its sign-in to GitHub): a paired device has the rights of the node's socket
  * (TASK-PSBC), so they are open to it from anywhere, and every call is audited (`docs/web.md`).
  */
 
@@ -58,6 +58,14 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/model", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   { method: "GET", path: "/v1/engines", auth: "device" },
+  // The node's own settings and its sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): a person's, like the
+  // calls below; the token never goes back.
+  { method: "GET", path: "/v1/node/settings", auth: "device" },
+  { method: "POST", path: "/v1/node/settings", auth: "device" },
+  { method: "GET", path: "/v1/node/github", auth: "device" },
+  { method: "POST", path: "/v1/node/github/connect", auth: "device" },
+  { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
+  { method: "GET", path: "/v1/node/github/repos", auth: "device" },
   { method: "POST", path: "/v1/projects/check", auth: "device" },
   { method: "POST", path: "/v1/projects/clone", auth: "device" },
   { method: "POST", path: "/v1/projects", auth: "device" },
@@ -156,6 +164,12 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 /** The person's commands as calls: audited, with the project looked up in the registry (`handler.ts`). */
 export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
+  "GET /v1/node/settings",
+  "POST /v1/node/settings",
+  "GET /v1/node/github",
+  "POST /v1/node/github/connect",
+  "POST /v1/node/github/disconnect",
+  "GET /v1/node/github/repos",
   "POST /v1/projects/check",
   "POST /v1/projects/clone",
   "POST /v1/projects",

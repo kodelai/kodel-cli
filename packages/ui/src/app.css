@@ -3089,6 +3089,94 @@ body:has(.ws) {
 .ws-ap-status {
   text-align: center;
 }
+/* The clone form (add-project.tsx): where the repository comes from, and the account's repositories to pick. */
+.ws-ap-seg {
+  justify-self: start;
+}
+.ws-ap-repos {
+  display: grid;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+}
+.ws-ap-repos > p {
+  padding: 10px 12px;
+}
+.ws-ap-repo {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ws-line);
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-ap-repo:last-child {
+  border-bottom: 0;
+}
+.ws-ap-repo:hover {
+  background: var(--ws-hover);
+}
+.ws-ap-repo[aria-selected="true"] {
+  background: var(--ws-sunk);
+  box-shadow: inset 2px 0 0 var(--ws-ink);
+}
+.ws-ap-repo .ws-faint {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-ap-repo-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.ws-ap-repo-tag {
+  padding: 0 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  color: var(--ws-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+/* The node's settings (node-settings.tsx): the projects folder, the GitHub sign-in and its code. */
+.ws-ns-row {
+  margin: 8px 0 4px;
+}
+.ws-gh-flow {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.ws-gh-code {
+  padding: 6px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+  font-size: 22px;
+  letter-spacing: 0.12em;
+}
+.ws-gh-acts {
+  display: flex;
+  gap: 8px;
+}
+.ws-gh-acts .ws-btn {
+  text-decoration: none;
+}
+.ws-gh-flow p a,
+#ws-ap-github-offer a {
+  color: var(--ws-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .ws-projmenu .ws-projadd {
   margin-bottom: 4px;
   padding-bottom: 8px;

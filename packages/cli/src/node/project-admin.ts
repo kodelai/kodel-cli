@@ -7,7 +7,17 @@
  * Who may call is the handler's business; this module answers with the status and code it refuses with.
  */
 import { execFile } from "node:child_process";
-import { chmod, lstat, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, posix, win32 } from "node:path";
 import {
@@ -28,14 +38,19 @@ import {
   removeProject,
   resolveBase,
   SAFE_CONFIG,
+  setProjectsFolder,
   taskStoreRoot,
   writeProjectSettings,
 } from "@kodel-ai/local";
-import type {
-  EngineView,
-  ProjectCheck,
-  ProjectSettingsView,
-  ProjectView,
+import {
+  type EngineView,
+  type NodeSettingsView,
+  type ProjectCheck,
+  type ProjectSettingsView,
+  type ProjectView,
+  repositoryHost,
+  sshAsHttps,
+  tokenSecretName,
 } from "@kodel-ai/node-client";
 import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
 import {
@@ -45,6 +60,8 @@ import {
   PROJECT_ID_PATTERN,
   type ProjectSettings,
   parseProjectSettings,
+  projectsFolderOf,
+  projectsFolderProblem,
   type Registry,
   type RegistryEntry,
   TASK_STORES,
@@ -53,6 +70,7 @@ import { z } from "zod";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
 import { type BasicConfigOptions, writeBasicConfig as writeBasicConfigReal } from "../init/basic";
 import type { AdminFailure, NodeAdmin } from "../web/admin";
+import type { GitHubAccount } from "./github";
 
 /** What git answered: its exit, or that it could not be started or did not answer in time. */
 export type GitAnswer =
@@ -88,6 +106,8 @@ export interface AdminFs {
   lstat(path: string): Promise<FileInfo>;
   readdir(path: string): Promise<string[]>;
   readFile(path: string): Promise<Uint8Array>;
+  /** Makes the folder and the ones above it that are missing. */
+  mkdirs(path: string): Promise<void>;
   /** Creates the file exclusively (`wx`). */
   writeNew(path: string, data: Uint8Array, mode: number): Promise<void>;
   chmod(path: string, mode: number): Promise<void>;
@@ -113,6 +133,8 @@ export interface AdminOptions {
   probe?: (options: ProbeOptions) => Promise<EngineView[]>;
   writeBasicConfig?: (root: string, options: BasicConfigOptions) => Promise<{ created: boolean }>;
   now?: () => number;
+  /** The node's sign-in to GitHub: a clone with `github`, the settings' GitHub section. */
+  github?: GitHubAccount;
 }
 
 const MAX_PATH = 4096;
@@ -201,6 +223,9 @@ const realFs: AdminFs = {
   stat: (path) => stat(path),
   lstat: (path) => lstat(path),
   readdir: (path) => readdir(path),
+  mkdirs: async (path) => {
+    await mkdir(path, { recursive: true });
+  },
   readFile: (path) => readFile(path),
   writeNew: (path, data, mode) => writeFile(path, data, { flag: "wx", mode }),
   chmod: (path, mode) => chmod(path, mode),
@@ -261,8 +286,11 @@ const cloneSchema = z
     name: z.string().optional(),
     token: z.string().optional(),
     token_env: z.string().optional(),
+    github: z.boolean().optional(),
   })
   .strict();
+
+const nodeSettingsSchema = z.object({ projects_folder: z.string().nullable() }).strict();
 
 /** The variable the clone's own helper reads its token from: set for that one git command, never written. */
 const CLONE_TOKEN_ENV = "KODEL_CLONE_TOKEN";
@@ -297,7 +325,9 @@ export function cloneTokenProblem(
   }
   if (
     tokenEnv !== undefined &&
-    (!TOKEN_ENV_NAME.test(tokenEnv) || /^(KODEL_|GIT_)/.test(tokenEnv))
+    // GIT_TOKEN, the name of a host with no tool of its own, is none of git's variables.
+    (!TOKEN_ENV_NAME.test(tokenEnv) ||
+      (/^(KODEL_|GIT_)/.test(tokenEnv) && tokenEnv !== "GIT_TOKEN"))
   ) {
     return "the variable for the agents is a name such as GITHUB_TOKEN (not one of git's or kodel's own)";
   }
@@ -409,13 +439,26 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return Promise.all(bases.map(realOrSelf));
   };
 
+  const home = () => options.home ?? homedir();
+
+  /** `~` and `~/…` are the home folder of the node's machine, as a shell reads them; anything else as given. */
+  const expandHome = (given: string): string => {
+    if (given === "~") return home();
+    if (given.startsWith("~/") || (platform === "win32" && given.startsWith("~\\"))) {
+      return paths.join(home(), given.slice(2));
+    }
+    return given;
+  };
+
   /** The syntax of a path as the person typed it: absolute, short, nothing a shell or a network share would read. */
-  function syntaxProblem(given: string): string | undefined {
+  function syntaxProblem(typed: string): string | undefined {
+    const given = expandHome(typed);
     if (given === "") return "the path is empty";
     if (given.length > MAX_PATH) return `the path is longer than ${MAX_PATH} characters`;
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
     if (/[\u0000-\u001f\u007f]/.test(given)) return "the path has a control character in it";
-    if (given.startsWith("~")) return "the path starts with ~: give the full path of the folder";
+    if (given.startsWith("~"))
+      return "the path starts with ~ and a name: give ~/ or the full path of the folder";
     if (platform === "win32") {
       if (given.startsWith("\\\\") || given.startsWith("//")) {
         return "a network path is not a folder of this machine";
@@ -440,8 +483,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   };
 
   /** AC-3: an existing, readable folder, at its real path, that may be a project. */
-  async function usableFolder(given: string): Promise<Folder> {
-    const syntax = syntaxProblem(given);
+  async function usableFolder(typed: string): Promise<Folder> {
+    const syntax = syntaxProblem(typed);
+    const given = expandHome(typed);
     if (syntax !== undefined) return { ok: false, problem: syntax };
     let real: string;
     try {
@@ -595,6 +639,18 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   }
 
   type RegistryRead = { ok: true; registry: Registry } | AdminFailure;
+
+  const NO_GITHUB = fail(404, "not_found", "This node does not sign in to GitHub.");
+
+  async function nodeSettingsOf(read: Registry): Promise<NodeSettingsView> {
+    const folder = projectsFolderOf(read);
+    return {
+      projects_folder: folder,
+      projects_folder_path: paths.resolve(expandHome(folder)),
+      projects_folder_default: read.projects_folder === undefined,
+      github: options.github ? await options.github.view() : { available: false, connected: false },
+    };
+  }
 
   async function registry(): Promise<RegistryRead> {
     try {
@@ -842,10 +898,39 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           "give the repository as url, the folder to clone into as path, and name only as the API says",
         );
       }
-      const { url, path, name: givenName, token, token_env: tokenEnv } = parsed.data;
-      const urlProblem = repositoryUrlProblem(url);
+      const { url: given, path, name: givenName, token: givenToken, github } = parsed.data;
+      const urlProblem = repositoryUrlProblem(given);
       if (urlProblem !== undefined) return fail(422, "bad_url", urlProblem);
-      const tokenProblem = cloneTokenProblem(url, token, tokenEnv);
+      if (github === true && givenToken !== undefined) {
+        return fail(
+          422,
+          "bad_token",
+          "give a token or clone with the node's GitHub sign-in, not both",
+        );
+      }
+      let token = givenToken;
+      if (github === true) {
+        token = await options.github?.token();
+        if (token === undefined) {
+          return fail(
+            409,
+            "github_not_connected",
+            "the node is not signed in to GitHub: connect GitHub in the node's settings",
+          );
+        }
+      }
+      // A token signs in over https only: an ssh address given with one is cloned over https.
+      const url = token === undefined ? given : (sshAsHttps(given) ?? given);
+      if (github === true && (repositoryHost(url) !== "github.com" || !/^https:\/\//i.test(url))) {
+        return fail(
+          422,
+          "bad_url",
+          "the node's GitHub sign-in clones only from https://github.com",
+        );
+      }
+      const tokenEnv =
+        parsed.data.token_env ?? (token === undefined ? undefined : tokenSecretName(url));
+      const tokenProblem = cloneTokenProblem(url, givenToken, tokenEnv);
       if (tokenProblem !== undefined) return fail(422, "bad_token", tokenProblem);
       const name = givenName ?? cloneFolderName(url);
       if (name === undefined || !FOLDER_NAME.test(name)) {
@@ -857,9 +942,24 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
       const syntax = syntaxProblem(path);
       if (syntax !== undefined) return fail(422, "path_not_usable", syntax);
+      // The folder to clone into may not be there yet (a first clone into ~/Projects): the nearest one above
+      // that is there is checked, and the rest is made just before git runs.
       let parent: string;
+      let missing: string[] = [];
       try {
-        parent = await fs.realPath(paths.resolve(path));
+        let at = paths.resolve(expandHome(path));
+        for (;;) {
+          try {
+            parent = await fs.realPath(at);
+            break;
+          } catch (error) {
+            const code = errorCode(error);
+            const up = paths.dirname(at);
+            if (code !== "ENOENT" || up === at) throw error;
+            missing = [paths.basename(at), ...missing];
+            at = up;
+          }
+        }
         if (!(await fs.stat(parent)).isDirectory()) {
           return fail(422, "path_not_usable", "the path is a file, not a folder");
         }
@@ -871,6 +971,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         }
         return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
       }
+      parent = missing.length === 0 ? parent : paths.join(parent, ...missing);
       for (const base of await stateBases()) {
         if (isInside(base, parent)) {
           return fail(
@@ -889,7 +990,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
       const target = join(parent, name);
       try {
-        if ((await exists(target)) !== undefined) {
+        if (missing.length === 0 && (await exists(target)) !== undefined) {
           return fail(
             409,
             "path_exists",
@@ -898,6 +999,17 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         }
       } catch (error) {
         return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
+      }
+      if (missing.length > 0) {
+        try {
+          await fs.mkdirs(parent);
+        } catch (error) {
+          return fail(
+            422,
+            "path_not_usable",
+            unreadable(error) ?? "the folder to clone into cannot be made",
+          );
+        }
       }
       // A token is git's for this one command: the helpers of the node's machine are set aside (none of them may
       // keep it), and ours reads it from the command's environment. Neither the address nor a file holds it.
@@ -952,7 +1064,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
       const cloned = await realOrSelf(target);
       if (tokenEnv !== undefined) {
-        // The agents push with the token the project passes on to them in `tokenEnv` (a plugin's secret, TASK-PSBC):
+        // The agents push with the token the project passes on to them in `tokenEnv` (a project's secret, TASK-PSBC):
         // the checkout's config names the variable, never its value. An empty first helper sets the machine's aside.
         const scope = `credential.${new URL(url).origin}.helper`;
         for (const value of ["", envCredentialHelper(tokenEnv)]) {
@@ -970,7 +1082,56 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           }
         }
       }
-      return { ok: true, path: cloned };
+      return {
+        ok: true,
+        path: cloned,
+        url,
+        ...(tokenEnv === undefined ? {} : { secret: tokenEnv }),
+      };
+    },
+
+    async nodeSettings() {
+      const read = await registry();
+      if (!read.ok) return read;
+      return { ok: true, settings: await nodeSettingsOf(read.registry) };
+    },
+
+    async setNodeSettings(patch) {
+      const parsed = nodeSettingsSchema.safeParse(patch);
+      if (!parsed.success) {
+        return fail(400, "bad_request", "give the folder for clones as projects_folder, or null");
+      }
+      const folder = parsed.data.projects_folder?.trim();
+      if (folder !== undefined) {
+        const problem = projectsFolderProblem(folder) ?? syntaxProblem(folder);
+        if (problem !== undefined) return fail(422, "path_not_usable", problem);
+      }
+      try {
+        const written = await setProjectsFolder(options.base, folder === "" ? undefined : folder);
+        return { ok: true, settings: await nodeSettingsOf(written) };
+      } catch (error) {
+        return registryRefusal(error, undefined);
+      }
+    },
+
+    async github() {
+      if (!options.github) return NO_GITHUB;
+      return { ok: true, github: await options.github.view() };
+    },
+
+    async connectGitHub(by) {
+      if (!options.github) return NO_GITHUB;
+      return options.github.connect(by);
+    },
+
+    async disconnectGitHub() {
+      if (!options.github) return NO_GITHUB;
+      return options.github.disconnect();
+    },
+
+    async githubRepos() {
+      if (!options.github) return NO_GITHUB;
+      return options.github.repos();
     },
 
     async remove(id) {

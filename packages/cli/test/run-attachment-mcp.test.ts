@@ -50,10 +50,9 @@ afterEach(async () => {
 
 async function connect(host: StoppableHost, role?: "worker" | "manager") {
   // A worker's own server always has the project's tasks (TASK-SCVH), as `kodel mcp --role worker` opens them.
-  const tasks =
-    role === undefined
-      ? undefined
-      : (await openTaskService({ storeRoot: join(dir, ".kodel") })).service;
+  const opened =
+    role === undefined ? undefined : await openTaskService({ storeRoot: join(dir, ".kodel") });
+  const tasks = opened?.service;
   const options =
     role === undefined
       ? {}
@@ -62,11 +61,12 @@ async function connect(host: StoppableHost, role?: "worker" | "manager") {
             role,
             attachments: host.attachments === true,
             ...(tasks === undefined ? {} : { tasks }),
+            ...(opened?.runLink === undefined ? {} : { runLink: opened.runLink }),
           });
           if (set.refused !== undefined) throw new Error(set.refused);
           return { role, only: set.names };
         })();
-  const server = createServer(host, "1.2.3", tasks, undefined, options);
+  const server = createServer(host, "1.2.3", tasks, opened?.runLink, options);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "claude-code", version: "2.1.0" });
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);

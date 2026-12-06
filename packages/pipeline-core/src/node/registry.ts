@@ -88,6 +88,32 @@ export interface ExecutorSettings {
   max_agents: number;
 }
 
+/** Where a clone goes by default when the registry says nothing: `~` is the node's home folder. */
+export const DEFAULT_PROJECTS_FOLDER = "~/Projects";
+const PROJECTS_FOLDER_MAX = 4096;
+
+/** The client id of a GitHub OAuth app (`Iv1.…`, `Ov23…`, or 20 hex characters): not a secret. */
+export const GITHUB_CLIENT_ID = /^[A-Za-z0-9._-]{8,64}$/;
+
+const githubSchema = z
+  .object({ client_id: z.string().regex(GITHUB_CLIENT_ID, "is not a client id of a GitHub app") })
+  .strict();
+
+/** A folder of the registry: absolute, or under `~`, the home folder of the node's machine. */
+export const projectsFolderProblem = (path: string): string | undefined => {
+  if (path === "" || path.length > PROJECTS_FOLDER_MAX)
+    return "must be a path of at most 4096 characters";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\u0000-\u001f\u007f]/.test(path)) return "has a control character in it";
+  if (path === "~" || path.startsWith("~/") || isAbsolutePath(path)) return undefined;
+  return "must be an absolute path, or start with ~/";
+};
+
+const projectsFolderSchema = z.string().superRefine((path, ctx) => {
+  const problem = projectsFolderProblem(path);
+  if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+});
+
 const registrySchema = z
   .object({
     version: z.number().int().min(1).max(REGISTRY_VERSION),
@@ -96,6 +122,10 @@ const registrySchema = z
     /** A pause of the autostart of every project, written by the node when a person stops the node's queue. */
     paused: pauseSchema.optional(),
     executor: executorSchema.optional(),
+    /** Where a clone from the window goes by default; written from the node's settings in the window. */
+    projects_folder: projectsFolderSchema.optional(),
+    /** The GitHub OAuth app the node signs in with (`docs/daemon.md`, "Connect GitHub"). */
+    github: githubSchema.optional(),
     // read apart: a fault in the block switches the managers off, never the projects
     manager: z.unknown().optional(),
     projects: z.array(entrySchema).default([]),
@@ -125,6 +155,10 @@ export interface Registry {
   paused?: AutostartPause;
   /** The `executor:` block as read; absent: the defaults (`maxAgentsOf`). */
   executor?: ExecutorSettings;
+  /** Where a clone goes by default (`projectsFolderOf`), as written: `~` allowed. */
+  projects_folder?: string;
+  /** The GitHub OAuth app of the node; the environment's `KODEL_GITHUB_CLIENT_ID` comes first. */
+  github?: { client_id: string };
   /** The `manager:` block, when it is there and right. */
   manager?: ManagerConfig;
   /** Why the block is not used (the text names the key); the projects work all the same. */
@@ -138,6 +172,10 @@ export const emptyRegistry = (): Registry => ({ version: REGISTRY_VERSION, proje
 /** The agents the node's executor runs at work at once: the registry's `executor.max_agents`, else the default. */
 export const maxAgentsOf = (registry: Pick<Registry, "executor">): number =>
   registry.executor?.max_agents ?? DEFAULT_MAX_AGENTS;
+
+/** Where a clone goes by default: the registry's `projects_folder`, else `~/Projects`. */
+export const projectsFolderOf = (registry: Pick<Registry, "projects_folder">): string =>
+  registry.projects_folder ?? DEFAULT_PROJECTS_FOLDER;
 
 /** Whether the node starts the ready tasks of its projects on its own: the registry's `autostart`, on by default. */
 export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
@@ -238,6 +276,12 @@ export function parseRegistry(raw: unknown): Registry {
     ...(parsed.data.executor?.max_agents === undefined
       ? {}
       : { executor: { max_agents: parsed.data.executor.max_agents } }),
+    ...(parsed.data.projects_folder === undefined
+      ? {}
+      : { projects_folder: parsed.data.projects_folder }),
+    ...(parsed.data.github === undefined
+      ? {}
+      : { github: { client_id: parsed.data.github.client_id } }),
   };
   if (parsed.data.manager !== undefined) {
     registry.managerRaw = parsed.data.manager;
@@ -272,6 +316,10 @@ export function registryText(registry: Registry): string {
     ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),
     ...(registry.paused === undefined ? {} : { paused: { ...registry.paused } }),
     ...(executor === undefined ? {} : { executor }),
+    ...(registry.projects_folder === undefined
+      ? {}
+      : { projects_folder: registry.projects_folder }),
+    ...(registry.github === undefined ? {} : { github: { client_id: registry.github.client_id } }),
     ...(registry.managerRaw === undefined ? {} : { manager: registry.managerRaw }),
   };
   const entries = registry.projects.map((entry) => ({
