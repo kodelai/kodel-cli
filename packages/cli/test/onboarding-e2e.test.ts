@@ -213,7 +213,11 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect([read.status, read.json.settings]).toEqual([
         200,
         {
-          tasks: { store: "home", adapter: "local", adapters: {} },
+          tasks: {
+            store: "home",
+            sources: [{ kind: "local", name: "local", options: {} }],
+            default_create: "local",
+          },
           agents: { max_runs: 1, max_parallel: 8 },
         },
       ]);

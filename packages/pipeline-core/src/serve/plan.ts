@@ -26,6 +26,8 @@ import {
 export type ServeApproval = "required" | "any";
 
 export interface ServeMatch {
+  /** The task sources (`tasks.sources` names) whose tasks the rule takes; every source without it. */
+  source?: string[];
   status?: string[];
   priority?: string[];
   parent?: string;
@@ -95,6 +97,8 @@ export type ServeRules = ServeConfig & ServeLimits;
 
 export interface ServeTaskView {
   key: string;
+  /** The task source the task is in; absent where the tracker port does not say (one source). */
+  source?: string;
   title: string;
   status: string;
   state: TaskState;
@@ -550,6 +554,12 @@ export function matchesRule(
   admission: AdmissionPoint = personApproval,
 ): boolean {
   if (!admission.admits(task, match.approval)) return false;
+  if (
+    match.source !== undefined &&
+    (task.source === undefined || !match.source.includes(task.source))
+  ) {
+    return false;
+  }
   if (match.status !== undefined && !match.status.includes(task.status)) return false;
   if (
     match.priority !== undefined &&

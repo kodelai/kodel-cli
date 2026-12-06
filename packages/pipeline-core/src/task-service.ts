@@ -1,9 +1,16 @@
 /**
  * The service behind the task tools and the `kodel task` commands. It stands between a caller (an
- * agent through MCP, a person through the CLI) and a `TaskAdapter`, and it is where the rules that
- * do not depend on the tracker live: input limits, `redact` before anything reaches the adapter
- * (principle 3), capability checks, resolving keys, the timeout, and turning every failure into
- * `{ ok:false, code, message, details? }`. Transport-free, like the rest of the core.
+ * agent through MCP, a person through the CLI) and the project's task sources, each a `TaskAdapter`
+ * (`tasks.sources`: the local tracker always, others beside it), and it is where the rules that do
+ * not depend on the tracker live: input limits, `redact` before anything reaches an adapter
+ * (principle 3), capability checks, resolving keys and routing each to the source that owns it, the
+ * timeout, and turning every failure into `{ ok:false, code, message, details? }`. Transport-free,
+ * like the rest of the core.
+ *
+ * Routing: a key whose part before the dash is the prefix of a source goes to that source alone; any
+ * other input (an id, a URL) is asked of every source, and must be known to exactly one. A list with
+ * several sources is the sources one after another, in the order of the settings, each in its own
+ * order; its cursor names the source it stops in (`<source>:<that source's cursor>`).
  */
 import { KodelError } from "./errors";
 import { redactDeep, redactText } from "./redact";
@@ -21,12 +28,14 @@ import {
   TASK_LIMITS,
   type Task,
   type TaskAdapter,
+  type TaskAdapterCapabilities,
   type TaskFilter,
   type TaskLinks,
   type TaskPatch,
   type TaskProblem,
   type TaskSchema,
   type TaskState,
+  type TaskSummary,
   validateFilter,
   validateNewTask,
   validatePatch,
@@ -39,7 +48,54 @@ export interface TaskServiceOptions {
   now?: () => number;
   /** How long a schema is kept; only with `now`. */
   schemaTtlMs?: number;
+  /** The source `create` uses when it names none; the first source by default. */
+  defaultCreate?: string;
 }
+
+/** One source of tasks: its name in the settings, the adapter that keeps it and the prefix of its keys. */
+export interface TaskSource {
+  name: string;
+  adapter: TaskAdapter;
+  /** The part of its keys before the dash; a key with it is routed here without asking the others. */
+  prefix?: string;
+}
+
+/** What a source says about itself (`task_schema` with several sources, the settings view). */
+export interface TaskSourceInfo {
+  name: string;
+  kind: string;
+  prefix?: string;
+  capabilities: TaskAdapterCapabilities;
+  default_create: boolean;
+}
+
+const RUNS_ORDER = ["none", "attach", "full"] as const;
+
+/** What any source can do: the tools offer a parameter when one source honours it; the service checks the owner. */
+export function unionCapabilities(
+  list: readonly TaskAdapterCapabilities[],
+): TaskAdapterCapabilities {
+  const runs = list.reduce<TaskAdapterCapabilities["runs"]>(
+    (best, caps) => (RUNS_ORDER.indexOf(caps.runs) > RUNS_ORDER.indexOf(best) ? caps.runs : best),
+    "none",
+  );
+  const any = (pick: (caps: TaskAdapterCapabilities) => boolean | undefined) =>
+    list.some((caps) => pick(caps) === true);
+  const out: TaskAdapterCapabilities = {
+    subtasks: any((c) => c.subtasks),
+    runs,
+    comment: list.some((c) => c.comment === "append") ? "append" : "none",
+    fields: any((c) => c.fields),
+    priority: any((c) => c.priority),
+    types: any((c) => c.types),
+  };
+  if (any((c) => c.provenance)) out.provenance = true;
+  if (any((c) => c.links)) out.links = true;
+  return out;
+}
+
+const PREFIX_OF = /^([A-Za-z][A-Za-z0-9_]*)-/;
+const CURSOR = /^([a-z][a-z0-9_-]{0,31}):(.*)$/s;
 
 export const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 export const DEFAULT_SCHEMA_TTL_MS = 5 * 60_000;
@@ -118,22 +174,91 @@ function limitSchema(schema: TaskSchema): TaskSchema {
 export class TaskService {
   private readonly timeoutMs: number;
   private readonly cache = new Map<string, { at: number; schema: TaskSchema }>();
+  /** The sources in the order of the settings. */
+  readonly sources: readonly TaskSource[];
+  /** The source `create` uses when it names none. */
+  readonly defaultCreate: string;
 
+  /** One adapter (a source named by its kind), or the project's sources. */
   constructor(
-    readonly adapter: TaskAdapter,
+    sources: TaskAdapter | readonly TaskSource[],
     private readonly options: TaskServiceOptions = {},
   ) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+    const list: readonly TaskSource[] = Array.isArray(sources)
+      ? sources
+      : [{ name: (sources as TaskAdapter).kind, adapter: sources as TaskAdapter }];
+    if (list.length === 0) throw new KodelError("CONFIG_INVALID", "there is no task source");
+    const names = new Set<string>();
+    for (const source of list) {
+      if (names.has(source.name)) {
+        throw new KodelError("CONFIG_INVALID", `two task sources are named "${source.name}"`);
+      }
+      names.add(source.name);
+    }
+    this.sources = list;
+    const fallback = list[0] as TaskSource;
+    this.defaultCreate = options.defaultCreate ?? fallback.name;
+    if (!names.has(this.defaultCreate)) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `the default source "${this.defaultCreate}" is not a task source`,
+      );
+    }
   }
 
-  get capabilities() {
-    return this.adapter.capabilities;
+  /** What any source can do (the tools are built from it); each call is checked against its own source. */
+  get capabilities(): TaskAdapterCapabilities {
+    return unionCapabilities(this.sources.map((source) => source.adapter.capabilities));
+  }
+
+  /** The sources as a caller is told of them. */
+  sourceInfo(): TaskSourceInfo[] {
+    return this.sources.map((source) => ({
+      name: source.name,
+      kind: source.adapter.kind,
+      ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+      capabilities: source.adapter.capabilities,
+      default_create: source.name === this.defaultCreate,
+    }));
+  }
+
+  /** The capabilities of one source; `undefined` for a name that is not one. */
+  capabilitiesOf(name: string): TaskAdapterCapabilities | undefined {
+    return this.sources.find((source) => source.name === name)?.adapter.capabilities;
+  }
+
+  private get several(): boolean {
+    return this.sources.length > 1;
+  }
+
+  /** How a message names a source: the adapter alone when it is the only one, as before. */
+  private label(source: TaskSource): string {
+    return this.several
+      ? `the task source "${source.name}"`
+      : `the task adapter "${source.adapter.kind}"`;
+  }
+
+  private named(what: string, name: unknown): TaskSource {
+    const typed = checkName(what, name, 32);
+    const found = this.sources.find((source) => source.name === typed);
+    if (found === undefined) {
+      throw new KodelError(
+        "INVALID_TASK",
+        `${what} "${typed}" is not a task source; the sources are ${this.sources.map((s) => s.name).join(", ")}`,
+      );
+    }
+    return found;
+  }
+
+  private stamp<T extends { source?: string }>(source: TaskSource, item: T): T {
+    return { ...item, source: source.name };
   }
 
   // ── plumbing ──────────────────────────────────────────────────────────────
 
-  /** One call of the adapter, bounded in time. An adapter that ignores the signal is not waited for. */
-  private async call<T>(work: (o: CallOptions) => Promise<T>): Promise<T> {
+  /** One call of an adapter, bounded in time. An adapter that ignores the signal is not waited for. */
+  private async call<T>(source: TaskSource, work: (o: CallOptions) => Promise<T>): Promise<T> {
     const signal = AbortSignal.timeout(this.timeoutMs);
     const timedOut = new Promise<never>((_, reject) => {
       signal.addEventListener(
@@ -142,7 +267,7 @@ export class TaskService {
           reject(
             new KodelError(
               "TASK_ADAPTER_FAILED",
-              `the task adapter "${this.adapter.kind}" did not answer within ${Math.round(this.timeoutMs / 1000)} s`,
+              `${this.label(source)} did not answer within ${Math.round(this.timeoutMs / 1000)} s`,
             ),
           ),
         { once: true },
@@ -177,27 +302,75 @@ export class TaskService {
     if (error instanceof KodelError && error.code === "INVALID_TASK") this.cache.clear();
   }
 
-  private unsupported(what: string): KodelError {
-    return new KodelError(
-      "TASK_UNSUPPORTED",
-      `the task adapter "${this.adapter.kind}" does not support ${what}`,
-    );
-  }
-
-  private async resolve(what: string, input: unknown): Promise<string> {
-    const typed = checkKeyInput(what, input);
-    const key = await this.call((o) => this.adapter.resolveKey(typed, o));
-    if (key === undefined) {
-      throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(typed)}"`);
-    }
-    return checkResolvedKey(key);
+  private unsupported(source: TaskSource, what: string): KodelError {
+    return new KodelError("TASK_UNSUPPORTED", `${this.label(source)} does not support ${what}`);
   }
 
   /**
-   * The keys of a link list as the tracker names them. A key that is added must resolve; one that is
-   * removed may name a task that is gone (a link left by a merge), so it is taken as typed then.
+   * The source that owns a key and the key as it names it. A key with the prefix of a source is asked of that
+   * source alone; anything else of every source, and two that know it are an error, not a guess.
    */
-  private async resolveLinks(what: string, keys: string[], removing: boolean): Promise<string[]> {
+  private async locate(typed: string): Promise<{ source: TaskSource; key: string } | undefined> {
+    const prefix = PREFIX_OF.exec(typed)?.[1]?.toUpperCase();
+    const owner =
+      prefix === undefined
+        ? undefined
+        : this.sources.find((source) => source.prefix?.toUpperCase() === prefix);
+    const asked = owner === undefined ? this.sources : [owner];
+    const found: { source: TaskSource; key: string }[] = [];
+    for (const source of asked) {
+      const key = await this.call(source, (o) => source.adapter.resolveKey(typed, o));
+      if (key !== undefined) found.push({ source, key: checkResolvedKey(key) });
+    }
+    if (found.length > 1) {
+      throw new KodelError(
+        "INVALID_TASK",
+        `"${redactText(typed)}" names a task in ${found.map((f) => `${f.source.name} (${redactText(f.key)})`).join(" and in ")}; give the whole key`,
+      );
+    }
+    return found[0];
+  }
+
+  private async resolve(
+    what: string,
+    input: unknown,
+  ): Promise<{ source: TaskSource; key: string }> {
+    const typed = checkKeyInput(what, input);
+    const found = await this.locate(typed);
+    if (found === undefined) {
+      throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(typed)}"`);
+    }
+    return found;
+  }
+
+  /** A key that must be in `source`: a parent, a link. Tasks of two sources are not tied to each other. */
+  private async resolveIn(source: TaskSource, what: string, input: unknown): Promise<string> {
+    const found = await this.resolve(what, input);
+    if (found.source !== source) throw this.crossSource(source, what, found);
+    return found.key;
+  }
+
+  private crossSource(
+    source: TaskSource,
+    what: string,
+    found: { source: TaskSource; key: string },
+  ): KodelError {
+    return new KodelError(
+      "INVALID_TASK",
+      `${what}: ${redactText(found.key)} is a task of the source "${found.source.name}", and a task of "${source.name}" can only name tasks of its own source`,
+    );
+  }
+
+  /**
+   * The keys of a link list as the tracker names them. A key that is added must resolve, in the source of the
+   * task; one that is removed may name a task that is gone (a link left by a merge), so it is taken as typed then.
+   */
+  private async resolveLinks(
+    source: TaskSource,
+    what: string,
+    keys: string[],
+    removing: boolean,
+  ): Promise<string[]> {
     const out: string[] = [];
     for (const typed of keys) {
       const input = checkKeyInput(`a key of ${what}`, typed);
@@ -205,29 +378,36 @@ export class TaskService {
       if (redactText(input) !== input) {
         throw new KodelError("INVALID_TASK", `a key of ${what} looks like a secret`);
       }
-      const found = await this.call((o) => this.adapter.resolveKey(input, o));
+      const found = await this.locate(input);
       if (found === undefined && !removing) {
         throw new KodelError("TASK_NOT_FOUND", `there is no task "${input}" (${what})`);
       }
-      const key = found === undefined ? input : checkResolvedKey(found);
+      if (found !== undefined && found.source !== source && !removing) {
+        throw this.crossSource(source, what, found);
+      }
+      const key = found === undefined || found.source !== source ? input : found.key;
       if (!out.includes(key)) out.push(key);
     }
     return out;
   }
 
-  private async resolveLinkPatch<T extends NewTask | TaskPatch>(input: T, next: T): Promise<void> {
+  private async resolveLinkPatch<T extends NewTask | TaskPatch>(
+    source: TaskSource,
+    input: T,
+    next: T,
+  ): Promise<void> {
     const patch = input as TaskPatch;
     const target = next as TaskPatch;
     for (const list of LINK_LISTS) {
       const set = patch[list];
       const add = patch[`add_${list}`];
       const remove = patch[`remove_${list}`];
-      if (set !== undefined) target[list] = await this.resolveLinks(list, set, false);
+      if (set !== undefined) target[list] = await this.resolveLinks(source, list, set, false);
       if (add !== undefined) {
-        target[`add_${list}`] = await this.resolveLinks(`add_${list}`, add, false);
+        target[`add_${list}`] = await this.resolveLinks(source, `add_${list}`, add, false);
       }
       if (remove !== undefined) {
-        target[`remove_${list}`] = await this.resolveLinks(`remove_${list}`, remove, true);
+        target[`remove_${list}`] = await this.resolveLinks(source, `remove_${list}`, remove, true);
       }
       const both = target[`add_${list}`]?.find((key) => target[`remove_${list}`]?.includes(key));
       if (both !== undefined) {
@@ -240,70 +420,92 @@ export class TaskService {
    * `blocked_by` is the core's reading of what the tracker said about each dependency, so an adapter
    * that declares links and does not fill `dependencies` blocks the task (fail closed).
    */
-  private withBlocked<T extends TaskLinks & { state?: string }>(task: T): T {
-    if (this.adapter.capabilities.links !== true) return task;
+  private withBlocked<T extends TaskLinks & { state?: string; source?: string }>(
+    source: TaskSource,
+    task: T,
+  ): T {
+    const stamped = this.stamp(source, task);
+    if (source.adapter.capabilities.links !== true) return stamped;
     // A finished task is held back by nothing, whatever its dependencies say.
-    const by = task.state === "done" ? [] : blockedBy(task);
-    const { blocked_by: _dropped, ...rest } = task;
+    const by = stamped.state === "done" ? [] : blockedBy(stamped);
+    const { blocked_by: _dropped, ...rest } = stamped;
     return (by.length > 0 ? { ...rest, blocked_by: by } : rest) as T;
   }
 
   /** The adapter is not asked for what it has said it cannot do. */
-  private requireCapabilities(input: {
-    parent?: string;
-    run?: string;
-    add_run?: string;
-    comment?: string;
-    fields?: Record<string, unknown>;
-    clear?: string[];
-    priority?: string;
-    type?: string;
-  }): void {
-    const caps = this.adapter.capabilities;
+  private requireCapabilities(
+    source: TaskSource,
+    input: {
+      parent?: string;
+      run?: string;
+      add_run?: string;
+      comment?: string;
+      fields?: Record<string, unknown>;
+      clear?: string[];
+      priority?: string;
+      type?: string;
+    },
+  ): void {
+    const caps = source.adapter.capabilities;
     if (caps.links !== true && hasLinkPatch(input as TaskPatch)) {
-      throw this.unsupported("task links (depends_on, conflicts_with)");
+      throw this.unsupported(source, "task links (depends_on, conflicts_with)");
     }
-    if (input.priority !== undefined && !caps.priority) throw this.unsupported("priorities");
-    if (input.type !== undefined && !caps.types) throw this.unsupported("task types");
-    if (input.parent !== undefined && !caps.subtasks) throw this.unsupported("subtasks (parent)");
+    if (input.priority !== undefined && !caps.priority)
+      throw this.unsupported(source, "priorities");
+    if (input.type !== undefined && !caps.types) throw this.unsupported(source, "task types");
+    if (input.parent !== undefined && !caps.subtasks) {
+      throw this.unsupported(source, "subtasks (parent)");
+    }
     if ((input.run !== undefined || input.add_run !== undefined) && caps.runs === "none") {
-      throw this.unsupported("attaching runs");
+      throw this.unsupported(source, "attaching runs");
     }
     if (input.comment !== undefined && caps.comment === "none") {
-      throw this.unsupported("comments");
+      throw this.unsupported(source, "comments");
     }
-    if (input.fields !== undefined && !caps.fields) throw this.unsupported("fields");
+    if (input.fields !== undefined && !caps.fields) throw this.unsupported(source, "fields");
     for (const name of input.clear ?? []) {
-      if (name === "parent" && !caps.subtasks) throw this.unsupported("subtasks (parent)");
-      if (name === "priority" && !caps.priority) throw this.unsupported("priorities");
-      if (name === "type" && !caps.types) throw this.unsupported("task types");
-      if (name.startsWith("fields.") && !caps.fields) throw this.unsupported("fields");
+      if (name === "parent" && !caps.subtasks) throw this.unsupported(source, "subtasks (parent)");
+      if (name === "priority" && !caps.priority) throw this.unsupported(source, "priorities");
+      if (name === "type" && !caps.types) throw this.unsupported(source, "task types");
+      if (name.startsWith("fields.") && !caps.fields) throw this.unsupported(source, "fields");
     }
   }
 
   // ── the tools ─────────────────────────────────────────────────────────────
 
-  schema(input: { key?: string; type?: string } = {}): Promise<ToolResult> {
+  /** What a source offers: the one that owns `key`, else `source`, else the one `create` uses. */
+  schema(input: { key?: string; type?: string; source?: string } = {}): Promise<ToolResult> {
     return this.guarded(async () => {
       const type = input.type === undefined ? undefined : checkName("type", input.type);
-      if (type !== undefined && !this.adapter.capabilities.types) {
-        throw this.unsupported("task types");
+      const located = input.key === undefined ? undefined : await this.resolve("key", input.key);
+      const named = input.source === undefined ? undefined : this.named("source", input.source);
+      if (located !== undefined && named !== undefined && located.source !== named) {
+        throw this.crossSource(named, "key", located);
       }
-      const key = input.key === undefined ? undefined : await this.resolve("key", input.key);
-      const schema = limitSchema(await this.loadSchema(key, type));
+      const source = located?.source ?? named ?? this.named("source", this.defaultCreate);
+      if (type !== undefined && !source.adapter.capabilities.types) {
+        throw this.unsupported(source, "task types");
+      }
+      const schema = limitSchema(await this.loadSchema(source, located?.key, type));
       return ok({
-        adapter: this.adapter.kind,
-        capabilities: this.adapter.capabilities,
+        adapter: source.adapter.kind,
+        ...(this.several ? { source: source.name } : {}),
+        capabilities: source.adapter.capabilities,
         ...schema,
+        ...(this.several ? { sources: this.sourceInfo() } : {}),
       });
     });
   }
 
-  private async loadSchema(key: string | undefined, type: string | undefined): Promise<TaskSchema> {
+  private async loadSchema(
+    source: TaskSource,
+    key: string | undefined,
+    type: string | undefined,
+  ): Promise<TaskSchema> {
     const now = this.options.now;
     // A schema for a task depends on the task's status: not cached.
     const cacheable = now !== undefined && key === undefined;
-    const slot = type ?? "";
+    const slot = `${source.name}:${type ?? ""}`;
     if (cacheable) {
       const hit = this.cache.get(slot);
       const ttl = this.options.schemaTtlMs ?? DEFAULT_SCHEMA_TTL_MS;
@@ -312,24 +514,28 @@ export class TaskService {
     const query: { key?: string; type?: string } = {};
     if (key !== undefined) query.key = key;
     if (type !== undefined) query.type = type;
-    const schema = await this.call((o) => this.adapter.schema(query, o));
+    const schema = await this.call(source, (o) => source.adapter.schema(query, o));
     if (cacheable) this.cache.set(slot, { at: now(), schema });
     return schema;
   }
 
-  create(input: NewTask): Promise<ToolResult> {
+  /** A new task in `source`, or in the default source (`tasks.default_create`) when it names none. */
+  create(input: NewTask & { source?: string }): Promise<ToolResult> {
     return this.guarded(async () => {
-      validateNewTask(input);
-      this.requireCapabilities(input);
-      const next: NewTask = { ...input, title: redactText(input.title) };
-      if (input.body !== undefined) next.body = redactText(input.body);
-      if (input.comment !== undefined) next.comment = redactText(input.comment);
-      if (input.fields !== undefined) next.fields = redactFields(input.fields);
-      if (input.parent !== undefined) next.parent = await this.resolve("parent", input.parent);
-      await this.resolveLinkPatch(input, next);
+      const { source: named, ...task } = input;
+      validateNewTask(task);
+      const source = this.named("source", named ?? this.defaultCreate);
+      this.requireCapabilities(source, task);
+      const next: NewTask = { ...task, title: redactText(task.title) };
+      if (task.body !== undefined) next.body = redactText(task.body);
+      if (task.comment !== undefined) next.comment = redactText(task.comment);
+      if (task.fields !== undefined) next.fields = redactFields(task.fields);
+      if (task.parent !== undefined)
+        next.parent = await this.resolveIn(source, "parent", task.parent);
+      await this.resolveLinkPatch(source, task, next);
       try {
-        const task = await this.call((o) => this.adapter.create(next, o));
-        return ok({ task: this.withBlocked(task) });
+        const made = await this.call(source, (o) => source.adapter.create(next, o));
+        return ok({ task: this.withBlocked(source, made) });
       } catch (error) {
         this.dropSchema(error);
         throw error;
@@ -337,7 +543,7 @@ export class TaskService {
     });
   }
 
-  list(input: Partial<TaskFilter> = {}): Promise<ToolResult> {
+  list(input: Partial<TaskFilter> & { source?: string } = {}): Promise<ToolResult> {
     return this.guarded(async () => {
       const filter: TaskFilter = {
         state: [...new Set(input.state ?? OPEN_STATES)] as TaskState[],
@@ -350,36 +556,131 @@ export class TaskService {
       if (input.top_level !== undefined) filter.top_level = input.top_level;
       if (input.cursor !== undefined) filter.cursor = input.cursor;
       validateFilter(filter);
-      const caps = this.adapter.capabilities;
-      if (filter.priority !== undefined && !caps.priority) throw this.unsupported("priorities");
+      let sources: readonly TaskSource[] =
+        input.source === undefined ? this.sources : [this.named("source", input.source)];
+      // The filter is checked against what the sources asked can do together; each source is then left out where
+      // it cannot honour it (no priorities: no task of it has one).
+      const caps = unionCapabilities(sources.map((source) => source.adapter.capabilities));
+      const anyOf = (source: TaskSource) => this.label(source);
+      const one = sources[0] as TaskSource;
+      if (filter.priority !== undefined && !caps.priority) {
+        throw this.unsupported(one, "priorities");
+      }
       if (filter.run !== undefined && caps.runs !== "full") {
-        throw this.unsupported("filtering by run");
+        throw this.unsupported(one, "filtering by run");
       }
       if ((filter.parent !== undefined || filter.top_level !== undefined) && !caps.subtasks) {
-        throw this.unsupported("subtasks (parent)");
+        throw this.unsupported(one, "subtasks (parent)");
       }
-      if (filter.parent !== undefined) filter.parent = await this.resolve("parent", filter.parent);
-      const answer = await this.call((o) => this.adapter.list(filter, o));
-      // An adapter that hands back more than it was asked for is bounded, not trusted.
-      const over = answer.tasks.length > filter.limit;
+      const skipped: TaskProblem[] = [];
+      if (filter.parent !== undefined) {
+        const parent = await this.resolve("parent", filter.parent);
+        if (!sources.includes(parent.source)) {
+          throw this.crossSource(one, "parent", parent);
+        }
+        filter.parent = parent.key;
+        sources = [parent.source];
+      }
+      sources = sources.filter((source) => {
+        const own = source.adapter.capabilities;
+        if (filter.priority !== undefined && !own.priority) return false;
+        if (filter.run !== undefined && own.runs !== "full") {
+          skipped.push({
+            message: `${anyOf(source)} cannot filter by run; its tasks are not in this list`,
+          });
+          return false;
+        }
+        return true;
+      });
+      const answer =
+        sources.length === 1 && !this.several
+          ? await this.listOne(sources[0] as TaskSource, filter)
+          : await this.listMany(sources, filter);
+      answer.problems.unshift(...skipped);
       const out: Record<string, unknown> = {
-        tasks: (over ? answer.tasks.slice(0, filter.limit) : answer.tasks).map((task) =>
-          this.withBlocked(task),
-        ),
-        truncated: answer.truncated || over,
+        tasks: answer.tasks,
+        truncated: answer.truncated,
         problems: cleanProblems(answer.problems),
       };
-      if (answer.next !== undefined && !over) out.next = answer.next;
+      if (answer.next !== undefined) out.next = answer.next;
       return ok(out);
     });
   }
 
+  private async listOne(
+    source: TaskSource,
+    filter: TaskFilter,
+  ): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }> {
+    const own: TaskFilter = { ...filter };
+    if (own.top_level !== undefined && !source.adapter.capabilities.subtasks) delete own.top_level;
+    const answer = await this.call(source, (o) => source.adapter.list(own, o));
+    // An adapter that hands back more than it was asked for is bounded, not trusted.
+    const over = answer.tasks.length > filter.limit;
+    return {
+      tasks: (over ? answer.tasks.slice(0, filter.limit) : answer.tasks).map((task) =>
+        this.withBlocked(source, task),
+      ),
+      truncated: answer.truncated || over,
+      problems: [...answer.problems],
+      ...(answer.next !== undefined && !over ? { next: answer.next } : {}),
+    };
+  }
+
+  /**
+   * The sources one after another, in the order of the settings. The cursor is the source to go on in and its own
+   * cursor there (empty: from its start). A source that fails is a problem of the answer, not the end of it.
+   */
+  private async listMany(
+    sources: readonly TaskSource[],
+    filter: TaskFilter,
+  ): Promise<{ tasks: TaskSummary[]; next?: string; truncated: boolean; problems: TaskProblem[] }> {
+    let from = 0;
+    let inner: string | undefined;
+    if (filter.cursor !== undefined) {
+      const parsed = CURSOR.exec(filter.cursor);
+      const at = parsed === null ? -1 : sources.findIndex((s) => s.name === parsed[1]);
+      if (parsed === null || at < 0) {
+        throw new KodelError("INVALID_TASK", "cursor must be the `next` of a previous answer");
+      }
+      from = at;
+      inner = parsed[2] === "" ? undefined : parsed[2];
+    }
+    const tasks: TaskSummary[] = [];
+    const problems: TaskProblem[] = [];
+    let truncated = false;
+    for (let at = from; at < sources.length; at += 1) {
+      const source = sources[at] as TaskSource;
+      const left = filter.limit - tasks.length;
+      if (left <= 0) return { tasks, truncated, problems, next: `${source.name}:` };
+      const own: TaskFilter = { ...filter, limit: left };
+      delete own.cursor;
+      if (at === from && inner !== undefined) own.cursor = inner;
+      let page: Awaited<ReturnType<TaskService["listOne"]>>;
+      try {
+        page = await this.listOne(source, own);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push({ message: `source ${source.name}: ${message}` });
+        continue;
+      }
+      tasks.push(...page.tasks);
+      truncated ||= page.truncated;
+      problems.push(
+        ...page.problems.map((p) => ({ ...p, message: `source ${source.name}: ${p.message}` })),
+      );
+      if (page.next !== undefined) {
+        return { tasks, truncated, problems, next: `${source.name}:${page.next}` };
+      }
+    }
+    return { tasks, truncated, problems };
+  }
+
   get(input: { key: string }): Promise<ToolResult> {
     return this.guarded(async () => {
-      const key = await this.resolve("key", input.key);
-      const found = await this.call((o) => this.adapter.get(key, o));
+      const { source, key } = await this.resolve("key", input.key);
+      const found = await this.call(source, (o) => source.adapter.get(key, o));
       if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-      const task = this.withBlocked({ ...found.task });
+      const task = this.withBlocked(source, { ...found.task });
       if (task.comments && task.comments.length > TASK_LIMITS.comments) {
         task.comments = task.comments.slice(-TASK_LIMITS.comments);
         task.comments_truncated = true;
@@ -398,19 +699,21 @@ export class TaskService {
     return this.guarded(async () => {
       const { key: typed, ...patch } = input;
       validatePatch(patch);
-      this.requireCapabilities(patch);
+      const { source, key } = await this.resolve("key", typed);
+      this.requireCapabilities(source, patch);
       const next: TaskPatch = { ...patch };
       if (patch.title !== undefined) next.title = redactText(patch.title);
       if (patch.body !== undefined) next.body = redactText(patch.body);
       if (patch.comment !== undefined) next.comment = redactText(patch.comment);
       if (patch.fields !== undefined) next.fields = redactFields(patch.fields);
-      const key = await this.resolve("key", typed);
-      if (patch.parent !== undefined) next.parent = await this.resolve("parent", patch.parent);
-      await this.resolveLinkPatch(patch, next);
+      if (patch.parent !== undefined) {
+        next.parent = await this.resolveIn(source, "parent", patch.parent);
+      }
+      await this.resolveLinkPatch(source, patch, next);
       try {
-        const done = await this.call((o) => this.adapter.update(key, next, o));
+        const done = await this.call(source, (o) => source.adapter.update(key, next, o));
         if (!done) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-        const out: Record<string, unknown> = { task: this.withBlocked(done.task) };
+        const out: Record<string, unknown> = { task: this.withBlocked(source, done.task) };
         if (done.open_subtasks !== undefined && done.open_subtasks > 0) {
           out.open_subtasks = done.open_subtasks;
         }
@@ -426,12 +729,19 @@ export class TaskService {
   // These throw `KodelError` instead of answering with the failure shape: the caller decides which
   // failures stop a start and which only become a warning.
 
-  /** The task a person named, as the tracker has it. */
+  /** The task a person named, as the tracker has it, with its source. */
   async taskForRun(typed: string): Promise<Task> {
-    const key = await this.resolve("task_key", typed);
-    const found = await this.call((o) => this.adapter.get(key, o));
+    const { source, key } = await this.resolve("task_key", typed);
+    const found = await this.call(source, (o) => source.adapter.get(key, o));
     if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-    return found.task;
+    return this.stamp(source, found.task);
+  }
+
+  /** The source of a task read through this service, or the one its key routes to. */
+  private async ownerOf(task: Task): Promise<TaskSource> {
+    const named = this.sources.find((source) => source.name === task.source);
+    if (named !== undefined) return named;
+    return (await this.resolve("task_key", task.key)).source;
   }
 
   /**
@@ -444,13 +754,13 @@ export class TaskService {
     state: "progress" | "done" | undefined,
     note: { comment: string; add_run?: string },
   ): Promise<Task> {
+    const source = await this.ownerOf(task);
+    const caps = source.adapter.capabilities;
     const patch: TaskPatch = {};
-    if (this.adapter.capabilities.comment !== "none") patch.comment = redactText(note.comment);
-    if (note.add_run !== undefined && this.adapter.capabilities.runs !== "none") {
-      patch.add_run = note.add_run;
-    }
+    if (caps.comment !== "none") patch.comment = redactText(note.comment);
+    if (note.add_run !== undefined && caps.runs !== "none") patch.add_run = note.add_run;
     if (state !== undefined && task.state !== state) {
-      const schema = await this.loadSchema(task.key, undefined);
+      const schema = await this.loadSchema(source, task.key, undefined);
       const allowed = schema.transitions?.map((t) => t.to);
       const candidates = schema.statuses.filter(
         (s) => s.state === state && (allowed === undefined || allowed.includes(s.name)),
@@ -467,9 +777,9 @@ export class TaskService {
     if (patch.status === undefined && patch.comment === undefined && patch.add_run === undefined) {
       return task;
     }
-    const done = await this.call((o) => this.adapter.update(task.key, patch, o));
+    const done = await this.call(source, (o) => source.adapter.update(task.key, patch, o));
     if (!done) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(task.key)}"`);
-    return done.task;
+    return this.stamp(source, done.task);
   }
 
   /**
@@ -478,27 +788,45 @@ export class TaskService {
    */
   approve(input: { key: string; seen: string }): Promise<ToolResult> {
     return this.guarded(async () => {
-      const approve = this.adapter.approve;
-      if (this.adapter.capabilities.provenance !== true || approve === undefined) {
-        throw this.unsupported("approving tasks");
-      }
       if (typeof input.seen !== "string" || input.seen.length === 0 || input.seen.length > 40) {
         throw new KodelError("INVALID_TASK", "seen must be the updated_at the task was shown with");
       }
-      const key = await this.resolve("key", input.key);
-      const task = await this.call((o) => approve.call(this.adapter, key, input.seen, o));
+      const { source, key } = await this.resolve("key", input.key);
+      const adapter = source.adapter;
+      const approve = adapter.approve;
+      if (adapter.capabilities.provenance !== true || approve === undefined) {
+        throw this.unsupported(source, "approving tasks");
+      }
+      const task = await this.call(source, (o) => approve.call(adapter, key, input.seen, o));
       if (!task) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-      return ok({ task });
+      return ok({ task: this.stamp(source, task) });
     });
   }
 
-  /** For `kodel task doctor`: what the adapter finds wrong with its setup. */
+  /** For `kodel task doctor`: what each source finds wrong with its setup. */
   verify(): Promise<ToolResult> {
     return this.guarded(async () => {
-      const problems = this.adapter.verify
-        ? await this.call((o) => (this.adapter.verify as NonNullable<TaskAdapter["verify"]>)(o))
-        : [];
-      return ok({ adapter: this.adapter.kind, problems: cleanProblems(problems) });
+      const problems: TaskProblem[] = [];
+      for (const source of this.sources) {
+        const verify = source.adapter.verify;
+        try {
+          const own = verify ? await this.call(source, (o) => verify.call(source.adapter, o)) : [];
+          problems.push(
+            ...own.map((p) =>
+              this.several ? { ...p, message: `source ${source.name}: ${p.message}` } : p,
+            ),
+          );
+        } catch (error) {
+          if (!this.several) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          problems.push({ message: `source ${source.name}: ${message}` });
+        }
+      }
+      return ok({
+        adapter: this.sources.map((source) => source.adapter.kind).join(", "),
+        ...(this.several ? { sources: this.sourceInfo() } : {}),
+        problems: cleanProblems(problems),
+      });
     });
   }
 }

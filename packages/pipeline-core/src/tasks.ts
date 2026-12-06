@@ -161,6 +161,8 @@ export interface TaskLinks {
 export interface Task extends TaskLinks {
   /** The tracker's immutable id, when it has one (the `local` adapter: the key suffix). */
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   /** What a person types; opaque to the core. */
   key: string;
   title: string;
@@ -202,6 +204,8 @@ export interface Task extends TaskLinks {
  */
 export interface TaskSummary extends TaskLinks {
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   key: string;
   title: string;
   status: string;
@@ -379,8 +383,10 @@ export interface TaskAdapter {
  * store root, the environment, `fetch`) when it registers the factory.
  */
 export interface TaskAdapterContext {
-  /** `tasks.adapters.<kind>` of the config, unchecked: the adapter validates it. */
+  /** `options` of the source in `tasks.sources`, unchecked: the adapter validates it. */
   options: unknown;
+  /** `prefix` of the source in `tasks.sources`, when the person gave one. */
+  prefix?: string;
   /** Milliseconds since the epoch. */
   clock: () => number;
   random: () => number;
@@ -406,7 +412,7 @@ export class TaskAdapterRegistry {
     if (!factory) {
       throw new KodelError(
         "CONFIG_INVALID",
-        `unknown task adapter "${kind}" (tasks.adapter); known: ${this.kinds().join(", ") || "none"}`,
+        `unknown task adapter "${kind}" (tasks.sources[].kind); known: ${this.kinds().join(", ") || "none"}`,
       );
     }
     const adapter = await factory(ctx);
