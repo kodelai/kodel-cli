@@ -604,11 +604,22 @@ describe("gate_comments: a gate that records the person's comments", () => {
     expect(result.asked[0]).not.toContain("‮");
   });
 
-  test("gate_comments_are_not_shown_when_approving", async () => {
+  test("t_approve_comments_an_approval_lists_them_and_asks_what_becomes_of_them", async () => {
     const { id, run } = await runAtCommentingGate();
     await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
     const result = await cliAs({}, "gate", "approve", id);
-    expect(result.asked[0]).toBe(`Approve "approve" of run ${id}?`);
+    const asked = result.asked[0] ?? "";
+    expect(asked).toContain("too big");
+    expect(asked).toContain("Send them to the agent of the next step? (no: they are dropped)");
+  });
+
+  test("t_approve_comments_a_flag_says_it_and_the_confirmation_names_the_choice", async () => {
+    const { id, run } = await runAtCommentingGate();
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const result = await cliAs({}, "gate", "approve", id, "--drop-comments");
+    expect(result.asked[0]).toBe(
+      `1 comment(s) recorded at this step will be dropped.\nApprove "approve" of run ${id}?`,
+    );
   });
 });
 
