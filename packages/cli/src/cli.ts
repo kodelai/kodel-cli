@@ -219,6 +219,10 @@ interface McpFlags {
   waitCommand?: string;
   /** `--host-drives`: the node drives the agent one step at a time (decision V13). */
   hostDrives?: boolean;
+  /** `--manual-session`: the server of a session a person started by hand (the Worker mode, TS4). */
+  manualSession?: boolean;
+  /** `--session-task <key>`: the task that session was started on. */
+  sessionTask?: string;
   monitorCommand?: string;
   role?: string;
   readOnly?: boolean;
@@ -1041,6 +1045,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       waitCommand?: string;
       /** The host drives the agent one step at a time (`--host-drives`, decision V13). */
       hostDrives?: boolean;
+      /** The server of a session a person started by hand, with no run (`--manual-session`, TS4). */
+      manualSession?: boolean;
+      /** The task that session was started on (`--session-task`). */
+      sessionTask?: string;
       /** A server that serves no agent working a run: no copy of the agent's log, no engine step. */
       noEngine?: boolean;
       /**
@@ -1077,8 +1085,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The instructions are sent once, when the agent connects: a change of this setting applies
     // when the server is started again. A config that cannot be read leaves the default, except
     // for a valid `agent_hints` block: a bad value elsewhere must not undo `wait: false`.
-    const waitHint =
-      input.waitHint === false ? false : (await loadAgentHints(resolved.dataDir)).wait;
+    const hints = await loadAgentHints(resolved.dataDir);
+    const waitHint = input.waitHint === false ? false : hints.wait;
+    // TS4: only a conversation a person works in by hand stands to a task this way. The agent of a background run
+    // (`--no-decisions` without `--manual-session`), one the host drives, a manager and a read-only server get nothing.
+    const byHand =
+      role !== "manager" &&
+      !readOnly &&
+      input.hostDrives !== true &&
+      (input.decisions !== false || input.manualSession === true);
+    const sessionTask: ServerOptions["sessionTask"] = byHand
+      ? {
+          suggest: hints.suggest_task,
+          ...(input.manualSession === true ? { worker: true } : {}),
+          ...(input.sessionTask === undefined ? {} : { task: input.sessionTask }),
+        }
+      : undefined;
     // `agent_hints.wait: false` turns both offers off: `kodel wait` and the manager's monitor.
     const self = env.sessionLauncher ?? {
       exec: process.execPath,
@@ -1296,6 +1318,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: settings.waitHint,
         ...(input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand }),
         ...(input.hostDrives === true ? { hostDrives: true } : {}),
+        ...(sessionTask === undefined ? {} : { sessionTask }),
         ...(watchCommand === undefined ? {} : { monitorCommand: watchCommand }),
         // A read-only server is given no host that decides: no dialog and no decision tool can reach one.
         ...(readOnly ? {} : { humans: local }),
@@ -1622,6 +1645,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "the host drives this server's agent one step at a time: a completion ends its turn (the server of a background agent the node drives)",
     )
     .option(
+      "--manual-session",
+      "the server of a session a person started by hand, with no run (the Worker mode): its agent is offered to create or link a task (agent_hints.suggest_task)",
+    )
+    .option(
+      "--session-task <key>",
+      "with --manual-session: the task the session was started on; its agent is told the key and offered nothing",
+    )
+    .option(
       "--monitor-command <text>",
       "how a manager's instructions spell the monitor, without its flags, in place of this build's own command line (where `kodel` on the PATH is the build to run)",
     )
@@ -1649,6 +1680,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (opts.readOnly === true) throw new UserError("--node cannot be --read-only");
         await serveManagerNode();
         return;
+      }
+      if (opts.sessionTask !== undefined && opts.manualSession !== true) {
+        throw new UserError("--session-task needs --manual-session");
+      }
+      // The key is quoted in the instructions: only the characters a task key has.
+      if (
+        opts.sessionTask !== undefined &&
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(opts.sessionTask)
+      ) {
+        throw new UserError("--session-task needs a task key (letters, digits, - _ . :)");
       }
       // Before anything is served: a command without the run in it would watch nothing.
       if (opts.waitCommand !== undefined && !opts.waitCommand.includes("{run}")) {
@@ -1722,6 +1763,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: opts.waitHint !== false,
         ...(opts.waitCommand === undefined ? {} : { waitCommand: opts.waitCommand }),
         ...(opts.hostDrives === true ? { hostDrives: true } : {}),
+        ...(opts.manualSession === true ? { manualSession: true } : {}),
+        ...(opts.sessionTask === undefined ? {} : { sessionTask: opts.sessionTask }),
         monitor: true,
         ...(spelled === undefined ? {} : { monitorCommand: spelled }),
         toolSet,

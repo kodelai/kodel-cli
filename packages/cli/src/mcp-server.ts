@@ -25,7 +25,9 @@ import {
   registerManagerTools,
   registerPipelineTools,
   registerTaskTools,
+  type SessionTaskHint,
   serverInstructions,
+  sessionTaskRule,
   taskInstructions,
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
@@ -173,6 +175,11 @@ export interface ServerOptions {
   dialogTimeoutMs?: number;
   /** The host drives this server's agent one step at a time (`kodel mcp --host-drives`, decision V13). */
   hostDrives?: boolean;
+  /**
+   * The conversation is one a person works in by hand (TS4): the agent is told the task it was started on, or offered
+   * to create or link one once. Absent for the agent of a background run and for a manager.
+   */
+  sessionTask?: SessionTaskHint;
 }
 
 /**
@@ -243,9 +250,20 @@ export function createServer(
     ...(role === undefined ? {} : { role }),
     served,
   });
+  const sessionRule =
+    options.sessionTask === undefined || tasks === undefined
+      ? []
+      : sessionTaskRule(
+          {
+            ...options.sessionTask,
+            // Named only where there is a choice: one source needs no name.
+            ...(tasks.sources.length > 1 ? { defaultSource: tasks.defaultCreate } : {}),
+          },
+          served,
+        );
   const withTasks =
     taskTools.length > 0
-      ? `${base}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
+      ? `${[...sessionRule, base].join("\n\n")}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
       : base;
   const instructions =
     options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
