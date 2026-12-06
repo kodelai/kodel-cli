@@ -8,6 +8,7 @@
  */
 import type { DecidedVia } from "@kodel-ai/pipeline-core";
 import {
+  type CommentsChoice,
   commitGateDecision,
   commitResume,
   DecisionRefused,
@@ -30,6 +31,8 @@ export interface DecisionRequest {
   decision: "approve" | "reject" | "resume";
   /** The reason typed for a rejection. */
   reason?: string;
+  /** What an approval does with the comments recorded at the gate; asked for when it has some. */
+  comments?: CommentsChoice;
   /** Set by the node's local socket (`web/handler.ts`), never by a screen: the journal marks the decision. */
   source?: DecidedVia;
 }
@@ -107,6 +110,7 @@ export function createDecisionTools(
         offerIgnore: false,
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         ...(request.ref.attempt === undefined ? {} : { expectAttempt: request.ref.attempt }),
+        ...(request.comments === undefined ? {} : { comments: request.comments }),
       });
       remember(request.flow, { kind: "gate", run, prepared });
       const [first = "", ...rest] = prepared.questions;
@@ -114,6 +118,14 @@ export function createDecisionTools(
       return { ok: true, questions: [`${lead}${first}`, ...rest] };
     } catch (error) {
       if (error instanceof DecisionRefused) {
+        if (error.code === "comments_undecided") {
+          return {
+            ok: false,
+            message: error.message,
+            code: "GATE_COMMENTS_UNDECIDED",
+            comments: error.comments?.count ?? 0,
+          };
+        }
         return error.code === "needs_reason"
           ? { ok: false, message: error.message, needsReason: true }
           : { ok: false, message: error.message };

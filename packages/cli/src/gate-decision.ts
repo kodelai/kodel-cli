@@ -21,15 +21,23 @@ import { plain } from "./plain";
 /** How long a command (or the UI at quit) stays for the work a decision led into. */
 export const WORK_WAIT_MS = 30 * 60_000;
 
-/** A refusal in words for the person. `needs_reason`: the UI answers it by asking for one. */
+/**
+ * A refusal in words for the person. `needs_reason`: the UI answers it by asking for one.
+ * `comments_undecided`: an approval of a step with comments that does not say what becomes of them;
+ * the UI asks the person (`comments` is what they are asked about).
+ */
 export class DecisionRefused extends Error {
   constructor(
     message: string,
-    readonly code?: "needs_reason",
+    readonly code?: "needs_reason" | "comments_undecided",
+    readonly comments?: { csv: string; count: number },
   ) {
     super(message);
   }
 }
+
+/** What an approval does with the comments recorded at the step. */
+export type CommentsChoice = "carry" | "drop";
 
 /** The part of a run the decisions need; `LocalRun` fits it. */
 export interface DecisionRun {
@@ -50,6 +58,8 @@ export interface DecisionRun {
     seen?: { attachments: string | undefined },
     /** Over the node's local socket: the journal marks it (`decided_via`). */
     source?: DecidedVia,
+    /** What an approval does with the comments recorded at the step; needed when there are some. */
+    comments?: CommentsChoice,
   ): Promise<Decision>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
   resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
@@ -84,6 +94,8 @@ export interface GateInput {
   ignorePendingChange?: boolean;
   /** The command names its flag in a refusal; the screen has none to name. */
   offerIgnore?: boolean;
+  /** What an approval does with the comments recorded at the step; asked for when there are some. */
+  comments?: CommentsChoice;
 }
 
 export interface PreparedGate {
@@ -96,6 +108,8 @@ export interface PreparedGate {
   /** What the person is shown, to be compared at the write. */
   found: ChangeReport;
   comments: { csv: string; count: number } | undefined;
+  /** What the approval does with `comments`, when there are some. */
+  commentsChoice: CommentsChoice | undefined;
   /** The attachments the person is shown; an approval is held against their fingerprint. */
   attachments: GateAttachments | undefined;
   /** The root of the checkout that made the run, when it is not this one. */
@@ -133,19 +147,35 @@ export async function prepareGateDecision(
   // and approving needs one more yes. "Nothing changed" is only ever shown when the engine really
   // compared the files.
   const found = await run.changesSinceGate(node);
-  // What the agent recorded as the person's comments goes back with a rejection, so it is shown
-  // before the person confirms: the agent's wording, not necessarily theirs.
-  const comments = input.decision === "reject" ? await run.gateResults(node) : undefined;
-  if (input.decision === "reject" && !input.reason && !comments) {
+  // What the agent recorded as the person's comments goes back with a rejection, or on with an
+  // approval that carries them, so it is shown before the person confirms: the agent's wording, not
+  // necessarily theirs. An approval says what becomes of them; nothing chooses for the person.
+  const recorded = await run.gateResults(node);
+  if (input.decision === "reject" && !input.reason && !recorded) {
     throw new DecisionRefused('a rejection needs a reason: --reason "..."', "needs_reason");
   }
+  if (input.decision === "approve" && recorded && input.comments === undefined) {
+    throw new DecisionRefused(
+      `${recorded.count} comment(s) were recorded at "${plain(node)}": say whether they go to the next step (--with-comments) or are dropped (--drop-comments)`,
+      "comments_undecided",
+      recorded,
+    );
+  }
+  const comments =
+    input.decision === "reject" || (recorded && input.comments === "carry") ? recorded : undefined;
+  const commentsChoice = input.decision === "approve" && recorded ? input.comments : undefined;
   const attachments = await run.gateAttachments?.(node);
   const verb = input.decision === "approve" ? "Approve" : "Reject";
   const questions = [
     [
       gateChangesText(found),
       gateAttachmentsText(attachments, run.runId),
-      comments ? gateCommentsText(comments) : undefined,
+      comments
+        ? gateCommentsText(comments, input.decision === "approve" ? "carry" : "reject")
+        : undefined,
+      recorded && commentsChoice === "drop"
+        ? `${recorded.count} comment(s) recorded at this step will be dropped.`
+        : undefined,
       `${verb} "${plain(node)}" of run ${plain(run.runId)}?`,
     ]
       .filter((part): part is string => part !== undefined)
@@ -164,7 +194,8 @@ export async function prepareGateDecision(
     attempt: visit.attempt,
     questions,
     found,
-    comments,
+    comments: recorded,
+    commentsChoice,
     attachments,
     foreign,
   };
@@ -205,6 +236,7 @@ export async function commitGateDecision(
     undefined,
     approving ? { attachments: prepared.attachments?.fingerprint } : undefined,
     options.source,
+    prepared.commentsChoice,
   );
 }
 
@@ -221,18 +253,17 @@ async function recheckGate(
     );
   }
   await refuseWhilePending(run, false, false);
-  if (prepared.decision === "reject") {
-    const now = await run.gateResults(prepared.node);
-    if (!reason && !now) {
-      throw new DecisionRefused(
-        "the comments recorded at this step are gone and no reason was given; look again",
-      );
-    }
-    if (now?.csv !== prepared.comments?.csv) {
-      throw new DecisionRefused(
-        "the comments recorded at this step changed while you were reading; look again",
-      );
-    }
+  const comments = await run.gateResults(prepared.node);
+  if (prepared.decision === "reject" && !reason && !comments) {
+    throw new DecisionRefused(
+      "the comments recorded at this step are gone and no reason was given; look again",
+    );
+  }
+  // An approval too: what it carries on or drops is what was shown.
+  if (comments?.csv !== prepared.comments?.csv) {
+    throw new DecisionRefused(
+      "the comments recorded at this step changed while you were reading; look again",
+    );
   }
   const now = await run.changesSinceGate(prepared.node);
   if (prepared.found.kind === "changes" && now.kind !== "changes") {
