@@ -69,13 +69,23 @@ export function engineSessionName(runId: string, visitId: number, attempt: numbe
 
 /** The prompt as the engine's program gets it: the step, what the checks ask, and why a retry. */
 /**
+ * The line over the comments a rejection sends back, after the person's reason: every comment is an instruction, none
+ * ranked above another. The rows follow as CSV: a place and what to change, with the quoted text when the person
+ * commented on a selection.
+ */
+export const GATE_COMMENTS_HEADING = "The person's comments on this gate. Address every one:";
+
+/**
  * The comments a person approved a gate with and sent on to the step, one block per gate, in the
  * form a rejection sends them back in (CSV under a line that says where they come from).
  */
 export function gateCommentsBlock(notes: GateComments[] | undefined): string | undefined {
   if (notes === undefined || notes.length === 0) return undefined;
   return notes
-    .map((note) => `Comments from the gate "${note.from}" (approved):\n${note.csv}`)
+    .map(
+      (note) =>
+        `The person's comments on the gate "${note.from}" (approved). Address every one:\n${note.csv}`,
+    )
     .join("\n\n");
 }
 

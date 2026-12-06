@@ -679,9 +679,7 @@ function openAttachment(d: GateDetail, view: AttachmentView, st: TabState, ctx: 
   const whole = attachmentPlace(view, version);
   for (const c of notes.filter((x) => x.location === whole)) {
     for (const [k, text] of wrapText(c.description, Math.max(10, width - 14)).entries()) {
-      out.push(
-        `  ${k === 0 ? yellow(`✎ ${c.severity}`) : " ".repeat(c.severity.length + 2)} ${dim(text)}`,
-      );
+      out.push(`  ${k === 0 ? yellow("✎") : " "} ${dim(text)}`);
     }
   }
   return { lines: out.map((l) => fit(l, width)) };
@@ -830,7 +828,7 @@ function findingsBlock(label: string, findings: Finding[], width: number): strin
   const counts = new Map<string, number>();
   for (const f of rows) counts.set(f.severity, (counts.get(f.severity) ?? 0) + 1);
   const summary = [...counts.entries()]
-    .map(([sev, n]) => severityStyle(sev, `${n} ${sev}`))
+    .map(([sev, n]) => severityStyle(sev, sev === "" ? `${n}` : `${n} ${sev}`))
     .join(dim(" · "));
   return [
     "",
@@ -970,7 +968,7 @@ function comments(d: GateDetail, st: TabState, ctx: Context): Content {
   let anchor = out.length;
   for (const [i, c] of d.comments.entries()) {
     if (i === st.cursor) anchor = out.length;
-    const head = `${i === st.cursor ? "▸" : " "} ${fit(c.severity, 8)}${tailFit(c.location, width - 12)}`;
+    const head = `${i === st.cursor ? "▸" : " "} ${tailFit(c.location, width - 4)}`;
     out.push(row(head, i === st.cursor, ctx.focused, width));
     for (const line of wrapText(c.description, width - 4).slice(0, 3)) out.push(`    ${dim(line)}`);
   }

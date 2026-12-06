@@ -747,7 +747,6 @@ describe("tui card of a run waiting for approval", () => {
     const code = press(withCard(), SIZE, ...toTab(TAB.code), "down", "c");
     expect(code.input).toEqual({
       text: "",
-      severity: "major",
       place: "packages/cli/src/cli.ts",
       openedAt: code.now,
     });
@@ -759,9 +758,9 @@ describe("tui card of a run waiting for approval", () => {
     expect(open.input?.place).toBe("packages/cli/src/cli.ts");
   });
 
-  test("typing a comment: text goes in, backspace takes it out, Tab changes the severity, Esc leaves, Enter saves", () => {
+  test("typing a comment: text goes in, backspace takes it out, Esc leaves, Enter saves", () => {
     let m = press(withCard(), SIZE, ...toTab(TAB.code), "c");
-    expect(text(m)).toContain("cli.test.ts [major]: ");
+    expect(text(m)).toContain("cli.test.ts: ");
     m = press(m, SIZE, ..."Not needed!".split(""));
     m = press(
       m,
@@ -779,8 +778,6 @@ describe("tui card of a run waiting for approval", () => {
     m = press(m, SIZE, ..."Why?".split(""));
     expect(m.input?.text).toBe("NoWhy?");
     expect(text(m)).toContain("NoWhy?");
-    m = press(m, SIZE, "tab");
-    expect(m.input?.severity).toBe("minor");
     // keys with names are not text, and q does not quit while typing
     m = press(m, SIZE, "up", "q");
     expect(m.quit).toBe(false);
@@ -797,7 +794,6 @@ describe("tui card of a run waiting for approval", () => {
         node: "final-approval",
         attempt: 1,
         comment: {
-          severity: "minor",
           location: "packages/cli/test/cli.test.ts",
           description: "NoWhy?q",
         },
@@ -816,15 +812,14 @@ describe("tui card of a run waiting for approval", () => {
     const d = {
       ...detail(),
       comments: [
-        { severity: "major", location: "a.ts:1", description: "first" },
-        { severity: "info", location: "b.ts:2", description: "second one" },
+        { location: "a.ts:1", description: "first" },
+        { location: "b.ts:2", description: "second one" },
       ],
     };
     let m = press(withCard(d), SIZE, ...toTab(TAB.comments));
     const out = text(m);
     expect(out).toContain("They go back to the agent when you reject.");
-    expect(out).toContain("▸ major");
-    expect(out).toContain("a.ts:1");
+    expect(out).toContain("▸ a.ts:1");
     expect(out).toContain("second one");
     m = press(m, SIZE, "down", "d");
     expect(m.confirm).toBe("d");
@@ -1462,13 +1457,11 @@ describe("tui readable reasons", () => {
       decision: {
         decision: "rejected",
         reason:
-          'Fix the plan first.\n\nComments (CSV):\nseverity,location,description\nmajor,plan Step 5,"Why not ""movable""?"',
+          'Fix the plan first.\n\nThe person\'s comments on this gate. Address every one:\nlocation,description\nplan Step 5,"Why not ""movable""?"',
       },
       review: {
         completeness: "complete",
-        findings: [
-          { severity: "major", location: "plan Step 5", description: 'Why not "movable"?' },
-        ],
+        findings: [{ severity: "", location: "plan Step 5", description: 'Why not "movable"?' }],
       },
       log: [],
     },
@@ -1527,9 +1520,10 @@ describe("tui readable reasons", () => {
     );
     expect(out).toContain("You: rejected");
     expect(out).toContain("Fix the plan first.");
-    expect(out).toContain("Comments you made: 1 major");
+    expect(out).toContain("Comments you made: 1");
+    expect(out).not.toContain("1 major");
     expect(out).toContain('Why not "movable"?'.slice(0, 11));
-    expect(out).not.toContain("Comments (CSV)");
+    expect(out).not.toContain("Address every one");
     expect(out).not.toContain("Comments recorded at this step");
     expect(out).not.toContain("Findings (the agent's");
     expect(out.match(/Why not/g)).toHaveLength(1);
@@ -1551,7 +1545,7 @@ describe("tui readable reasons", () => {
     const out = text(
       press(withVisits([changed]), "enter", "right", "right", "pageup", "pageup", "enter"),
     );
-    expect(out).toContain("Comments sent back with the rejection: 1 major");
+    expect(out).toMatch(/Comments sent back with the rejection: 1 +\n/);
     expect(out).toContain("Comments recorded at this step (complete): 1 info");
     expect(out).toContain("A later thought.");
   });
@@ -1565,7 +1559,7 @@ describe("tui readable reasons", () => {
     const out = text(
       press(withVisits([waiting]), "enter", "right", "right", "pageup", "pageup", "enter"),
     );
-    expect(out).toContain("Comments recorded at this step (complete): 1 major");
+    expect(out).toMatch(/Comments recorded at this step \(complete\): 1 +\n/);
     expect(out).not.toContain("Comments you made");
     expect(out).not.toContain("You:");
   });

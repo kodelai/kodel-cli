@@ -327,7 +327,6 @@ const pairBody = z.object({ code: z.string().min(1).max(200), name: z.string().m
 const commentBody = z.object({
   node: z.string().min(1).max(200),
   attempt: z.number().int().min(1),
-  severity: z.enum(["blocker", "critical", "major", "minor", "info"]),
   location: z.string().min(1).max(1_000),
   description: z.string().trim().min(1).max(10_000),
 });
@@ -1089,7 +1088,6 @@ function projectRoutes(
         const body = parse(commentBody, request.body);
         if (!body) return fail(400, "bad_request", "The comment is not understood.");
         await api.addComment(runId, body.node, body.attempt, {
-          severity: body.severity,
           location: body.location,
           description: body.description,
         });

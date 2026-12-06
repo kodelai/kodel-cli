@@ -204,9 +204,12 @@ export interface Visit {
   attempt: Attempt;
 }
 
-/** One row of the comments a person made at the gate. */
+/**
+ * One row of the comments a person made at the gate: where (`path:8-10`, `path`, `attachment:plan.md@1:7-9`) and
+ * what. A comment made on selected text carries the text in its description, `"<quote>" — <comment>`, so the agent
+ * reads it in the same row.
+ */
 export interface Comment {
-  severity: string;
   location: string;
   description: string;
 }
