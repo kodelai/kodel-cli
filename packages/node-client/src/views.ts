@@ -22,6 +22,13 @@ export function formatAge(ms: number): string {
   return `${Math.floor(h / 24)}d`;
 }
 
+/**
+ * Whether a run waits for the person: at a gate, a pause or another decision, or running with its agent ended outside
+ * a wait (`agentExited`), which nothing drives until the person restarts the agent or cancels the run.
+ */
+export const waitsForPerson = (s: Session): boolean =>
+  s.status === "waiting" || (s.status === "running" && s.agentExited !== undefined);
+
 /** Waiting sessions first, then running, then failed, then the rest, then the ones nobody can read; the newest on top in each. */
 export function sortSessions(sessions: Session[]): Session[] {
   const rank = (s: Session) =>

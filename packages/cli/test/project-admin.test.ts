@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -22,6 +22,7 @@ import {
   cloneFailure,
   cloneFolderName,
   createNodeAdmin,
+  envCredentialHelper,
   type GitRun,
   gitEnvironment,
   gitRunner,
@@ -339,7 +340,6 @@ describe("add", () => {
         uuid: expect.any(String),
         state: "off",
         reason: "the node has not looked at it yet",
-        serve: false,
       },
       init: { git: true, kodel: true },
     });
@@ -351,7 +351,7 @@ describe("add", () => {
     expect(await readdir(join(empty, ".kodel"))).toEqual(["config.yaml"]);
     expect(() => git(empty, "rev-parse", "HEAD")).toThrow();
     expect((await readRegistry(base)).projects).toEqual([
-      { id: "new-app", uuid: expect.any(String), path: empty, serve: false },
+      { id: "new-app", uuid: expect.any(String), path: empty },
     ]);
   });
 
@@ -434,8 +434,8 @@ describe("add", () => {
       ["path", { path: join(work, "nope") }, 422, "path_not_usable"],
       ["no path", {} as { path: string }, 400, "bad_request"],
       [
-        "serve not boolean",
-        { path: fresh, serve: "yes" as unknown as boolean },
+        "a key the API does not take",
+        { path: fresh, serve: true } as unknown as { path: string },
         400,
         "bad_request",
       ],
@@ -513,9 +513,9 @@ describe("add", () => {
     const answer = await admin().add({ path: odd });
     expect(answer).toMatchObject({ status: 422, code: "bad_id" });
     expect(!answer.ok && answer.message).toContain("give one with id");
-    expect(await admin().add({ path: three, serve: true })).toMatchObject({
+    expect(await admin().add({ path: three })).toMatchObject({
       ok: true,
-      project: { id: "three", serve: true },
+      project: { id: "three" },
     });
   });
 
@@ -701,7 +701,7 @@ describe("add", () => {
 /** The real git runner of the module, for spies around it. */
 const gitOf = (): GitRun => gitRunner(process.env);
 
-describe("remove and serve", () => {
+describe("remove", () => {
   test("onboard_remove_works_by_the_registry_and_leaves_files", async () => {
     const root = await project("app");
     git(root, "init", "-q");
@@ -726,45 +726,11 @@ describe("remove and serve", () => {
     expect(!unknown.ok && unknown.message).not.toContain("<id>");
   });
 
-  test("onboard_serve_toggle_writes_the_registry_like_the_command", async () => {
-    const root = await project("app");
-    await addProject(base, { root, id: "app" });
-    let clock = 1_000;
-    const realNow = Date.now;
-    Date.now = () => clock;
-    try {
-      expect(await admin().serve("app", true)).toMatchObject({
-        ok: true,
-        project: { id: "app", serve: true },
-      });
-      const first = (await readRegistry(base)).projects[0];
-      expect(first).toMatchObject({ serve: true, serve_on_at: 1_000 });
-      expect(await admin().serve("app", false)).toMatchObject({
-        ok: true,
-        project: { serve: false },
-      });
-      expect((await readRegistry(base)).projects[0]?.serve_on_at).toBeUndefined();
-      clock = 2_000;
-      await admin().serve("app", true);
-      expect((await readRegistry(base)).projects[0]).toMatchObject({
-        serve: true,
-        serve_on_at: 2_000,
-      });
-    } finally {
-      Date.now = realNow;
-    }
-    expect(await admin().serve("nope", true)).toMatchObject({
-      status: 404,
-      code: "unknown_project",
-    });
-  });
-
   test("onboard_registry_that_cannot_be_read_is_refused_with_503", async () => {
     await writeFile(join(base, "projects.yaml"), "version: [\n");
     const a = admin();
     expect(await a.has("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.remove("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
-    expect(await a.serve("x", true)).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.settings("x")).toMatchObject({ code: "registry_unreadable" });
     expect(await a.setSettings("x", { tasks: { store: "project" } })).toMatchObject({
       code: "registry_unreadable",
@@ -814,7 +780,9 @@ describe("settings", () => {
       settings: {
         tasks: {
           store: "home",
-          sources: [{ kind: "local", name: "local", options: {} }],
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
           default_create: "local",
         },
       },
@@ -837,11 +805,8 @@ describe("settings", () => {
       epoch: 1,
       repositories: [{ name: "app", primary: true }],
     });
-    // the answers of the node that describe the project carry it
-    expect(await admin().serve("app", false)).toMatchObject({
-      ok: true,
-      project: { id: "app", uuid: entry?.uuid },
-    });
+    // the registry entry carries it too
+    expect(entry?.uuid).toBe(identity?.uuid);
   });
 
   test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {
@@ -855,7 +820,16 @@ describe("settings", () => {
       settings: {
         tasks: {
           store: "project",
-          sources: [{ kind: "local", name: "local", prefix: "APP", options: {} }],
+          sources: [
+            {
+              kind: "local",
+              name: "local",
+              prefix: "APP",
+              options: {},
+              create: "agent",
+              transition: "agent",
+            },
+          ],
           default_create: "local",
         },
       },
@@ -1073,6 +1047,89 @@ describe("clone", () => {
       const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
       expect([input, answer]).toMatchObject([input, { ok: false, status, code }]);
       expect([input, seen]).toEqual([input, []]);
+    }
+  });
+
+  test("psbc_clone_gives_a_token_to_git_only_through_its_environment", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+    });
+    expect(answer).toEqual({ ok: true, path: join(work, "private") });
+    const call = seen.find((c) => c.args.includes("clone"));
+    // The machine's helpers are set aside, ours reads the variable; the token is in no argument.
+    const helpers = (call?.args ?? []).filter((a) => a.startsWith("credential.helper="));
+    expect(helpers[0]).toBe("credential.helper=");
+    expect(helpers[1]).toBe(`credential.helper=${envCredentialHelper("KODEL_CLONE_TOKEN")}`);
+    expect(JSON.stringify(call?.args)).not.toContain(token);
+    expect(call?.env?.KODEL_CLONE_TOKEN).toBe(token);
+    // Nothing else ran: no config was written without `token_env`.
+    expect(seen.filter((c) => c.args[0] === "config")).toEqual([]);
+  });
+
+  test("psbc_clone_records_a_helper_that_names_the_agents_variable_never_its_value", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+      token_env: "GITHUB_TOKEN",
+    });
+    expect(answer.ok).toBe(true);
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args)).toEqual([
+      ["config", "--local", "--add", "credential.https://github.com.helper", ""],
+      [
+        "config",
+        "--local",
+        "--add",
+        "credential.https://github.com.helper",
+        envCredentialHelper("GITHUB_TOKEN"),
+      ],
+    ]);
+    expect(config.every((c) => c.cwd === join(work, "private"))).toBe(true);
+    expect(JSON.stringify(config)).not.toContain(token);
+  });
+
+  test("psbc_env_credential_helper_answers_get_from_the_variable_and_nothing_else", () => {
+    const helper = envCredentialHelper("GITHUB_TOKEN").slice(1);
+    // git runs a helper that starts with ! as a shell command, with the operation appended.
+    const run = (op: string, env: Record<string, string>) =>
+      spawnSync("sh", ["-c", `${helper} ${op}`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ...env },
+      }).stdout;
+    expect(run("get", { GITHUB_TOKEN: "tok-123" })).toBe(
+      "username=x-access-token\npassword=tok-123\n",
+    );
+    // Empty or unset: git goes on as without the helper; `store` and `erase` keep nothing.
+    expect(run("get", {})).toBe("");
+    expect(run("store", { GITHUB_TOKEN: "tok-123" })).toBe("");
+    expect(run("erase", { GITHUB_TOKEN: "tok-123" })).toBe("");
+  });
+
+  test("psbc_clone_refuses_a_token_it_cannot_keep_out_of_the_address", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ url: "git@github.com:o/r.git", path: work, token: "t" }, "only over https"],
+      [{ url: "http://h/o/r", path: work, token: "t" }, "only over https"],
+      [{ url: "https://u:p@h/o/r", path: work, token: "t" }, "its own field"],
+      [{ url: "https://h/o/r", path: work, token: "" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a b" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a\nb" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "lower" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "KODEL_X" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "GIT_ASKPASS" }, "GITHUB_TOKEN"],
+    ];
+    for (const [input, words] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status: 422, code: "bad_token" }]);
+      expect(answer.ok === false && answer.message).toContain(words);
+      expect(seen).toEqual([]);
     }
   });
 

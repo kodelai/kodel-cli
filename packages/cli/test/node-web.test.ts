@@ -33,7 +33,7 @@ import {
   type WebResponse,
 } from "../src/web/handler";
 import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
-import { isMcpRoute, LOCAL_ONLY_ROUTES, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
+import { ADMIN_ROUTES, isMcpRoute, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
 import { type McpToken, TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
@@ -358,7 +358,7 @@ describe("jegn the node's /v1 API", () => {
         project: "a",
         kind: "node_serving",
         since: 1_000,
-        title: "the node starts and resumes agents here since 1970-01-01T00:00:01.000Z",
+        title: "the node starts tasks here on its own since 1970-01-01T00:00:01.000Z",
       },
     ]);
   });
@@ -409,9 +409,12 @@ describe("jegn the node's /v1 API", () => {
       "GET /icon.svg none",
       "GET /healthz none",
       "POST /v1/pair none",
+      "POST /v1/pair/code device",
       "GET /v1/node device",
       "GET /v1/node/readiness device",
       "GET /v1/projects device",
+      "POST /v1/node/autostart device",
+      "POST /v1/projects/{id}/autostart device",
       "GET /v1/inbox device",
       "GET /v1/events device",
       "GET /v1/managers/engines device",
@@ -428,13 +431,24 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/clone device",
       "POST /v1/projects device",
       "DELETE /v1/projects/{id} device",
-      "POST /v1/projects/{id}/serve device",
       "GET /v1/projects/{id}/settings device",
       "POST /v1/projects/{id}/settings device",
+      "GET /v1/projects/{id}/plugins device",
+      "POST /v1/projects/{id}/plugins device",
+      "DELETE /v1/projects/{id}/plugins/{plugin} device",
+      "POST /v1/projects/{id}/plugins/{plugin}/update device",
+      "POST /v1/projects/{id}/plugins/{plugin}/options device",
+      "POST /v1/projects/{id}/plugins/{plugin}/trust device",
+      "POST /v1/projects/{id}/plugins/{plugin}/untrust device",
+      "GET /v1/projects/{id}/secrets device",
+      "POST /v1/projects/{id}/secrets device",
+      "DELETE /v1/projects/{id}/secrets/{name} device",
       "GET /v1/projects/{id}/me device",
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
       "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/feed device",
+      "GET /v1/projects/{id}/runs/{run}/feed/events device",
       "GET /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/comments device",
@@ -449,6 +463,7 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/projects/{id}/runs/{run}/agent device",
       "GET /v1/projects/{id}/runs/{run}/agent/events device",
       "POST /v1/projects/{id}/runs/{run}/agent/stop device",
+      "POST /v1/projects/{id}/runs/{run}/agent/restart device",
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
       "GET /v1/projects/{id}/workers device",
@@ -527,10 +542,13 @@ describe("jegn the node's /v1 API", () => {
     for (const route of SCOPE) {
       const path: string = route.path;
       expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
-      if (path.includes("pair")) expect(`${route.method} ${path}`).toBe("POST /v1/pair");
-      // A path that changes the projects of this machine is one of the person's commands, answered locally only.
+      // Redeeming a code, and a code made by a paired device for another one (TASK-PSBC): nothing else pairs.
+      if (path.includes("pair")) {
+        expect(["POST /v1/pair", "POST /v1/pair/code"]).toContain(`${route.method} ${path}`);
+      }
+      // A path that changes the projects of this machine is one of the person's commands.
       if (route.method !== "GET" && (path === "/v1/projects" || path === "/v1/projects/{id}")) {
-        expect(LOCAL_ONLY_ROUTES.has(routeKey(route))).toBe(true);
+        expect(ADMIN_ROUTES.has(routeKey(route))).toBe(true);
       }
     }
     // Another version of the API is named as such; every answer says which one this is.

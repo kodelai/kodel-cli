@@ -6,6 +6,7 @@
  * not refused the word, and it cannot be opened without a terminal.
  */
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
+import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 
 export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "gate",
@@ -29,7 +30,9 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "daemon stop",
   "project add",
   "project rm",
-  "project serve",
+  "project pause",
+  "project resume",
+  ...PLUGIN_HUMAN_COMMANDS,
   ...AGENT_HUMAN_COMMANDS,
 ];
 

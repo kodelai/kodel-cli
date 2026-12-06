@@ -171,6 +171,37 @@ describe("the address of the node", () => {
     ]);
   });
 
+  test("run_feed_the_feed_of_a_run_and_its_stream_go_to_the_run_of_the_named_project", async () => {
+    const { seen, fetch } = recorder();
+    const urls: string[] = [];
+    const Source = class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    };
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+      EventSource: Source as unknown as EventSourceLike,
+    });
+    client.setProject("open one");
+    await client.runFeed("r 1");
+    await client.runFeed("r 1", "other/p");
+    client.runFeedEvents("r 1", "", { events: {} }, "other/p");
+    client.runFeedEvents("r 1", "kw-r1:12&x", { events: {} });
+    expect(seen.map((s) => `${s.init?.method} ${s.url}`)).toEqual([
+      "GET http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed",
+      "GET http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed",
+    ]);
+    expect(urls).toEqual([
+      "http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed/events",
+      "http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed/events?from=kw-r1%3A12%26x",
+    ]);
+  });
+
   test("every trailing slash of the address is dropped, however many", () => {
     const many = `https://node.test${"/".repeat(100_000)}`;
     const client = createNodeClient({ baseUrl: many, auth: { kind: "cookie" } });
@@ -535,13 +566,16 @@ describe("onboard the projects of the node's machine", () => {
       { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
       { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
       { ok: true },
-      { ok: true, project: { id: "my app", state: "off", serve: true } },
+      { ok: true, paused: { by: "laptop", at: 5 } },
+      { ok: true },
       {
         ok: true,
         settings: {
           tasks: {
             store: "home",
-            sources: [{ kind: "local", name: "local", options: {} }],
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
             default_create: "local",
           },
         },
@@ -553,7 +587,9 @@ describe("onboard the projects of the node's machine", () => {
         settings: {
           tasks: {
             store: "project",
-            sources: [{ kind: "local", name: "local", options: {} }],
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
             default_create: "local",
           },
           agents: { max_runs: 1, max_parallel: 8 },
@@ -573,19 +609,23 @@ describe("onboard the projects of the node's machine", () => {
       { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
     ]);
     expect((await client.checkProject("/p")).path).toBe("/p");
-    expect(await client.addProject("/p", true, "app")).toEqual({
+    expect(await client.addProject("/p", "app")).toEqual({
       project: { id: "app", state: "off" },
       init: { git: true, kodel: true },
     });
     await client.removeProject("my app");
-    expect((await client.serveProject("my app", true)).serve).toBe(true);
+    // TASK-ZDXQ: the queue of a project, then the node's; any paired device, a remote one's too.
+    expect(await client.pauseQueue(true, "my app")).toEqual({ by: "laptop", at: 5 });
+    expect(await client.pauseQueue(false)).toBeUndefined();
     // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
     expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
     expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
       settings: {
         tasks: {
           store: "project",
-          sources: [{ kind: "local", name: "local", options: {} }],
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
           default_create: "local",
         },
         agents: { max_runs: 1, max_parallel: 8 },
@@ -598,16 +638,17 @@ describe("onboard the projects of the node's machine", () => {
     ).toEqual([
       ["GET", "/v1/engines", undefined],
       ["POST", "/v1/projects/check", JSON.stringify({ path: "/p" })],
-      ["POST", "/v1/projects", JSON.stringify({ path: "/p", serve: true, id: "app" })],
+      ["POST", "/v1/projects", JSON.stringify({ path: "/p", id: "app" })],
       ["DELETE", "/v1/projects/my%20app", undefined],
-      ["POST", "/v1/projects/my%20app/serve", JSON.stringify({ on: true })],
+      ["POST", "/v1/projects/my%20app/autostart", JSON.stringify({ paused: true })],
+      ["POST", "/v1/node/autostart", JSON.stringify({ paused: false })],
       ["GET", "/v1/projects/my%20app/settings", undefined],
       ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
     expect(headersOf(seen[1]).get("content-type")).toBe("application/json");
-    // Without `serve` and `id`, the body has neither.
+    // Without `id`, the body has none.
     const bare = recorder(() =>
       Response.json({
         ok: true,
@@ -638,7 +679,6 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.checkProject("/p"),
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
-      () => remote.serveProject("a", false),
       () => remote.projectSettings("a"),
       () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
     ]) {

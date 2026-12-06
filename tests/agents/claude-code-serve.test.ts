@@ -61,7 +61,6 @@ const TINY_PIPELINE = [
 
 const SERVE_ON = [
   "serve:",
-  "  enabled: true",
   "  max_workers: 1",
   "  max_runs: 1",
   "  start:",
@@ -134,9 +133,9 @@ describe("t44 kodel daemon serving a project with the real claude", () => {
       });
       adapters.push(adapter);
 
-      // The project registered with its serve on, as `kodel project add --serve` does; then the node: the
-      // real CLI from source, as a person or a service manager starts it, on a port of its own.
-      await addProject(sandbox.stateDir, { root: sandbox.dir, id: "tiny", serve: true });
+      // The project registered, as `kodel project add` does (the node's autostart is on by default); then the node:
+      // the real CLI from source, as a person or a service manager starts it, on a port of its own.
+      await addProject(sandbox.stateDir, { root: sandbox.dir, id: "tiny" });
       let out = "";
       const daemon = spawn(
         process.execPath,

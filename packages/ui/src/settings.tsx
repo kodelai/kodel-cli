@@ -9,13 +9,16 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Picker } from "./picker";
+import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
+import { SecretsSection } from "./secrets";
 import {
   agentsProblem,
   draftOf,
   draftProblem,
   LOCAL_SOURCE,
   patchOf,
+  policyText,
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
@@ -183,7 +186,7 @@ export function ProjectSettingsScreen(props: { project: string }) {
             </Row>
             <Row
               name="Sources"
-              tip="Where the project's tasks come from. The local tracker is always one; another tracker is added beside it in the settings file. A key goes to the source whose prefix it starts with."
+              tip="Where the project's tasks come from. The local tracker is always one; another tracker is added beside it in the settings file. A key goes to the source whose prefix it starts with. Who may create tasks in a source and move their status (nobody, only you, or the agent too) is set there as well."
             >
               <ul class="ws-set-sources" id="ws-set-sources">
                 {view.settings.tasks.sources.map((source) => (
@@ -197,6 +200,7 @@ export function ProjectSettingsScreen(props: { project: string }) {
                         : source.prefix === undefined
                           ? ""
                           : ` · ${source.prefix}-…`}
+                      {` · ${policyText(source)}`}
                     </span>
                   </li>
                 ))}
@@ -230,10 +234,9 @@ export function ProjectSettingsScreen(props: { project: string }) {
                   id="ws-set-default-create"
                   label="New tasks go to"
                   value={draft.defaultCreate}
-                  options={view.settings.tasks.sources.map((source) => ({
-                    value: source.name,
-                    label: source.name,
-                  }))}
+                  options={view.settings.tasks.sources
+                    .filter((source) => source.create !== "off")
+                    .map((source) => ({ value: source.name, label: source.name }))}
                   onChange={(defaultCreate) => change({ defaultCreate })}
                 />
               </Row>
@@ -265,6 +268,12 @@ export function ProjectSettingsScreen(props: { project: string }) {
           </section>
         </form>
       )}
+      {view !== undefined ? (
+        <div class="ws-set">
+          <SecretsSection project={project} />
+          <PluginsSection project={project} />
+        </div>
+      ) : null}
     </div>
   );
 }

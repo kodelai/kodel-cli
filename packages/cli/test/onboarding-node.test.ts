@@ -9,7 +9,7 @@ import {
   type ServeDaemon,
   type ServeRecordHandle,
 } from "@kodel-ai/local";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { autostartOf, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { createNodeDaemon, type NodeDaemonDeps } from "../src/node/daemon";
 import { createNodeAdmin } from "../src/node/project-admin";
@@ -44,7 +44,14 @@ function node() {
     platform: "darwin",
     now: () => clock++,
     sleep: async () => undefined,
-    readRegistry: async () => (await readRegistry(base)).projects,
+    readRegistry: async () => {
+      const registry = await readRegistry(base);
+      return {
+        projects: registry.projects,
+        autostart: autostartOf(registry),
+        ...(registry.paused === undefined ? {} : { paused: registry.paused }),
+      };
+    },
     exists: async (path) => (await stat(path).catch(() => undefined))?.isDirectory() === true,
     stamp: (entry: RegistryEntry) => projectStamp(entry.path, base),
     open: async (entry) => {
@@ -96,20 +103,14 @@ describe("the node meets the calls of the window", () => {
     expect(world.changed).toContain("app");
   });
 
-  test("onboard_serve_in_the_registry_starts_nothing_without_enabled", async () => {
+  test("onboard_zdxq_adding_a_project_writes_no_serve_block_and_leaves_its_queue_unpaused", async () => {
     const admin = createNodeAdmin({ base, home });
     await admin.add({ path: join(tmp, "app") });
     const config = join(tmp, "app", ".kodel", "config.yaml");
-    const before = await readFile(config);
-    const turned = await admin.serve("app", true);
-    expect(turned.ok).toBe(true);
-    // Only the registry changed: the config the node reads for `serve.enabled` is the person's and untouched.
-    expect(Buffer.compare(before, await readFile(config))).toBe(0);
+    // The node's autostart decides, not a block of the person's config: none is written.
     expect(await readFile(config, "utf8")).not.toContain("serve:");
     const entry = (await readRegistry(base)).projects[0];
-    expect(entry?.serve).toBe(true);
-    expect(entry?.serve_on_at).toBeNumber();
-    // Without `serve.enabled: true` the real daemon is idle with this reason (serve.test.ts, `jegn_*`).
+    expect(entry?.paused).toBeUndefined();
   });
 
   test("onboard_settings_change_is_picked_up_by_the_next_look_of_the_node", async () => {
@@ -140,7 +141,6 @@ describe("the node meets the calls of the window", () => {
     const admin = createNodeAdmin({ base, home });
     const world = node();
     await admin.add({ path: join(tmp, "app") });
-    await admin.serve("app", true);
     let release: () => void = () => undefined;
     world.hold.pending = new Promise<void>((resolve) => {
       release = resolve;

@@ -24,7 +24,6 @@ const NOW = 10_000_000;
 const PRIORITIES = ["high", "normal", "low"];
 
 const rules = (over: Partial<ServeRules> = {}): ServeRules => ({
-  enabled: true,
   max_workers: 4,
   max_runs: 4,
   stalled_after_s: 1800,
@@ -382,12 +381,13 @@ describe("t46 the order and the queues of a plan", () => {
     ]);
     // Keys, run ids, priority names and fixed words only: never a title.
     expect(JSON.stringify([plan.queues, plan.blocked_tasks])).not.toContain(secret);
-    // Disabled, the plan acts on nothing and still says what it would do.
+    // Held by the node (a pause, its setting), the plan starts nothing and still says what it would start.
     const off = planServe({
       ...input([task("T-A"), waiting("T-B", [dep("T-A", "open")])]),
-      rules: rules({ enabled: false }),
+      hold: "the project's queue is paused by laptop",
     });
-    expect(off.actions).toEqual([]);
+    expect(off.actions.filter((a) => a.kind === "start")).toEqual([]);
+    expect(off.blocked).toBe("the project's queue is paused by laptop");
     expect(off.queues.starts.map((s) => s.key)).toEqual(["T-A"]);
     expect(off.blocked_tasks.map((b) => b.key)).toEqual(["T-B"]);
   });

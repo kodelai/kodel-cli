@@ -3,6 +3,7 @@ import { SessionError, type StopVia } from "@kodel-ai/pipeline-core";
 import type {
   PreflightInput,
   PreflightResult,
+  RestartInput,
   ResumeInput,
   StartInput,
   WorkerLauncher,
@@ -16,6 +17,8 @@ export class FakeLauncher implements WorkerLauncher {
   /** The `via` each stop came with, in order (`undefined` for none). */
   readonly stopVias: (StopVia | undefined)[] = [];
   readonly resumes: ResumeInput[] = [];
+  readonly restarts: RestartInput[] = [];
+  failRestart: Error | undefined;
   readonly preflights: PreflightInput[] = [];
   readonly calls: string[] = [];
   readonly statusMap = new Map<string, WorkerStatus>();
@@ -90,6 +93,28 @@ export class FakeLauncher implements WorkerLauncher {
       decisionSeq: input.decision.seq,
     });
     return { name };
+  }
+
+  async restart(input: RestartInput): Promise<{ name: string }> {
+    this.calls.push(`restart ${input.runId}`);
+    this.restarts.push(input);
+    const before = this.statusMap.get(input.runId);
+    if (before === undefined) throw new Error("the run has no agent of kodel to start again");
+    if (before.state === "running" || before.state === "starting") {
+      throw new SessionError("NAME_TAKEN", `the agent ${before.name} of the run is alive`);
+    }
+    await this.hold;
+    if (this.failRestart) throw this.failRestart;
+    // The name of the latest record is taken over by the new one.
+    const { exitCode: _code, since: _since, endedBy: _ended, stopped: _stopped, ...kept } = before;
+    this.statusMap.set(input.runId, {
+      ...kept,
+      id: `a_${this.restarts.length.toString(36).padStart(9, "0")}_rest`,
+      state: "running",
+      label: "running",
+      started: Date.now(),
+    });
+    return { name: before.name };
   }
 
   async statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>> {

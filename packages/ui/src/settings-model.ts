@@ -2,7 +2,13 @@
  * What the settings screen of a project works out without drawing: the draft the person edits, what is changed in
  * it, and the patch the node is sent. The node checks the values again (`POST /v1/projects/{id}/settings`).
  */
-import type { ProjectSettings, ProjectSettingsPatch, TaskStore } from "@kodel-ai/node-client";
+import type {
+  ProjectSettings,
+  ProjectSettingsPatch,
+  TaskSourcePolicy,
+  TaskSourceSettings,
+  TaskStore,
+} from "@kodel-ai/node-client";
 
 /** The fields of the screen; one section per group, so a later setting adds a section. */
 export interface SettingsDraft {
@@ -34,6 +40,25 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     maxRuns: String(settings.agents?.max_runs ?? 1),
     maxParallel: String(settings.agents?.max_parallel ?? 8),
   };
+}
+
+const WHO: Record<TaskSourcePolicy, string> = {
+  off: "nobody",
+  person: "you",
+  agent: "you and the agent",
+};
+
+/**
+ * Who may create tasks in a source and move their status, in a few words. A node of an older build says nothing of
+ * it: the defaults (the agent too in the local tracker, only the person elsewhere).
+ */
+export function policyText(source: Pick<TaskSourceSettings, "kind" | "create" | "transition">) {
+  const fallback: TaskSourcePolicy = source.kind === LOCAL_SOURCE ? "agent" : "person";
+  const create = WHO[source.create ?? fallback];
+  const transition = WHO[source.transition ?? fallback];
+  return create === transition
+    ? `create and status: ${create}`
+    : `create: ${create} · status: ${transition}`;
 }
 
 /** A limit of the agents: a whole number from 1 to 64 (the node's own bounds). */

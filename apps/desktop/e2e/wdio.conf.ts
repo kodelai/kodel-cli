@@ -31,10 +31,7 @@ export const config: WebdriverIO.Config = {
     process.env.KODEL_DESKTOP_NODE_SOCKET = node.socket;
     remote = await startFakeNode({
       remote: { code: REMOTE_CODE, credential: "fakedev.e2e-credential" },
-      projects: [
-        ...structuredClone(FAKE_PROJECTS),
-        { id: REMOTE_PROJECT, state: "idle", serve: false },
-      ],
+      projects: [...structuredClone(FAKE_PROJECTS), { id: REMOTE_PROJECT, state: "idle" }],
     });
     process.env.KODEL_DESKTOP_E2E_REMOTE = remote.address;
     process.env.KODEL_DESKTOP_E2E_REMOTE_SOCKET = remote.socket;

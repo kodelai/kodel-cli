@@ -18,17 +18,29 @@ import {
   type Card,
   COLUMNS,
   type Column,
+  cardError,
   cardNote,
+  cardTone,
+  type QueueHead,
+  queueHead,
   taskOfCard,
 } from "./board-model";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
+import { Icon } from "./icons";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { SessionButton, StartButton, sessionText, useOpenSession } from "./start";
-import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
+import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
+import { clock } from "./ui";
+import {
+  type ProjectFilter,
+  runWindowHash,
+  taskHash,
+  workerHash,
+  workHash,
+} from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -89,8 +101,11 @@ function CardView(props: {
   row?: boolean;
   /** The tasks put into the manager's context, and how to put this card's in or take it out; absent: no ○. */
   pick?: { refs: readonly ManagerRef[]; toggle: (ref: ManagerRef) => void };
+  /** The node starts the agent of a run again (`canRestartAgent`): a run whose agent ended gets the button. */
+  restartable?: boolean;
 }) {
   const { card, pick } = props;
+  const err = cardError(card) ? " err" : "";
   const task = taskOfCard(card);
   const title = card.kind === "task" ? card.task.title : card.run.title;
   // A card about a task opens the task beside the board; a run of no task opens the run.
@@ -118,24 +133,42 @@ function CardView(props: {
           label={card.column === "queue" ? "Start now" : "Start"}
         />
       </span>
+    ) : props.restartable === true &&
+      card.run.status === "running" &&
+      card.run.agentExited !== undefined ? (
+      <span class="ws-cacts">
+        <RestartButton runId={card.run.id} project={card.project} notify={props.notify} />
+      </span>
+    ) : null;
+  // A run opens on its task screen, its feed in the centre; its status opens its panel beside the board.
+  const open =
+    card.kind === "run" ? (
+      <a
+        class="ws-btn"
+        href={workHash(card.project, card.run.id)}
+        data-open={card.run.id}
+        title="Follow the run: its feed and its steps"
+      >
+        Open
+      </a>
     ) : null;
   if (props.row) {
     return (
       <div class="ws-lrow" data-card={id} data-project={card.project}>
-        <span class={`ws-dot d-${card.column}`} />
+        <span class={`ws-dot d-${cardTone(card)}`} />
         <a class="ws-cmain" href={href}>
           {task ? <span class="ws-mono ws-faint">{task}</span> : null}
           <span class="ws-ct">{title}</span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
-        {start ?? <span />}
+        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+        {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
   }
   return (
     <div
-      class={`ws-card c-${card.column}${picked ? " picked" : ""}`}
+      class={`ws-card c-${card.column}${err}${picked ? " picked" : ""}`}
       data-card={id}
       data-project={card.project}
     >
@@ -145,10 +178,25 @@ function CardView(props: {
           <span class="ws-faint">{card.project}</span>
         </span>
         <span class="ws-ct">{title}</span>
-        <span class="ws-foot">
-          <span class={`ws-pill p-${card.column}`}>{cardNote(card)}</span>
-        </span>
+        {card.kind === "task" ? (
+          <span class="ws-foot">
+            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+          </span>
+        ) : null}
       </a>
+      {card.kind === "run" ? (
+        <div class="ws-cfoot">
+          <a
+            class={`ws-pill ws-cstat p-${cardTone(card)}`}
+            href={runWindowHash(card.project, card.run.id)}
+            data-status-of={card.run.id}
+            title="The run's window beside the board: its steps, changes and time"
+          >
+            {cardNote(card)}
+          </a>
+          {open}
+        </div>
+      ) : null}
       {start}
       {pick !== undefined && task !== undefined ? (
         <button
@@ -176,6 +224,7 @@ function Board(props: {
 }) {
   const { data, filter, tasks } = props;
   const [doneOpen, setDoneOpen] = useState(false);
+  const restartable = data.me?.canRestartAgent === true;
   const opened = (project: string, worker: WorkerView) => {
     data.refreshWorkers(project);
     location.hash = workerHash(project, worker.wid);
@@ -187,13 +236,14 @@ function Board(props: {
         const rows = tasks.get(p.id);
         return {
           id: p.id,
-          serve: p.serve === true,
+          ...(p.autostart === undefined ? {} : { autostart: p.autostart }),
           sessions: data.runs.get(p.id)?.sessions ?? [],
           ...(rows === undefined ? {} : { tasks: rows }),
         };
       });
-    return boardOf(projects);
+    return { cards: boardOf(projects), head: queueHead(projects, filter.all) };
   }, [data.projects, data.runs, filter, tasks]);
+  const head = <QueueHeadView head={board.head} notify={data.notify} />;
   const key = (card: Card) =>
     `${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`;
   if (props.view === "list") {
@@ -202,7 +252,7 @@ function Board(props: {
       <div class="ws-list" id="ws-board" data-view="list">
         {LIST_ORDER.map((id) => {
           const c = COLUMNS.find((x) => x.id === id);
-          const cards = board[id];
+          const cards = board.cards[id];
           const folded = id === "done" && !doneOpen;
           return (
             <section key={id} data-column={id}>
@@ -214,6 +264,7 @@ function Board(props: {
               >
                 {c?.title} <span class="ws-faint">{cards.length}</span>
               </button>
+              {id === "queue" ? head : null}
               {folded
                 ? null
                 : cards.map((card) => (
@@ -222,6 +273,7 @@ function Board(props: {
                       card={card}
                       notify={data.notify}
                       onOpened={opened}
+                      restartable={restartable}
                       row
                     />
                   ))}
@@ -231,25 +283,102 @@ function Board(props: {
       </div>
     );
   }
+  // The Queue keeps its width while its head says why it stops or offers Start/Stop.
+  const narrow = (id: Column) =>
+    board.cards[id].length === 0 &&
+    !(id === "queue" && (board.head.line !== undefined || board.head.target !== undefined));
   return (
-    <div class="ws-board" id="ws-board" data-view="kanban">
+    <div
+      class="ws-board"
+      id="ws-board"
+      data-view="kanban"
+      // An empty column shrinks to a strip: the columns with cards get the room.
+      style={{
+        gridTemplateColumns: COLUMNS.map((c) =>
+          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
+        ).join(" "),
+      }}
+    >
       {COLUMNS.map((c) => (
-        <section key={c.id} class="ws-col" data-column={c.id}>
+        <section
+          key={c.id}
+          class={`ws-col${narrow(c.id) ? " empty" : ""}`}
+          data-column={c.id}
+          title={narrow(c.id) ? `${c.title}: nothing here` : undefined}
+        >
           <h4>
             <span>{c.title}</span>
-            <span class="ws-faint">{board[c.id].length}</span>
+            <span class="ws-faint">{board.cards[c.id].length}</span>
           </h4>
-          {board[c.id].map((card) => (
+          {c.id === "queue" ? head : null}
+          {board.cards[c.id].map((card) => (
             <CardView
               key={`${card.project}:${card.kind}:${card.kind === "task" ? card.task.key : card.run.id}`}
               card={card}
               notify={data.notify}
               onOpened={opened}
+              restartable={restartable}
               {...(props.pick ? { pick: props.pick } : {})}
             />
           ))}
         </section>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Under the title of the Queue column: why it does not start what it holds, and Start/Stop of the queue of the node
+ * (every project on the board) or of the project. Stop pauses only new starts: runs go on and resume after a decision.
+ */
+function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: boolean) => void }) {
+  const api = useClient();
+  const { head } = props;
+  // What was asked, until the node's next look says it: the node reads the registry every 5 s.
+  const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  const paused = asked ?? head.paused;
+  useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
+  const target = head.target;
+  const toggle = () => {
+    if (target === undefined) return;
+    const next = !paused;
+    setAsked(next);
+    api
+      .pauseQueue(next, target.scope === "project" ? target.project : undefined)
+      .catch((e: unknown) => {
+        setAsked(undefined);
+        props.notify(`The queue could not be ${next ? "paused" : "resumed"}: ${String(e)}`, false);
+      });
+  };
+  const line =
+    head.pause !== undefined
+      ? `${target?.scope === "node" ? "Node paused" : "Paused"} by ${head.pause.by} · ${clock(head.pause.at)}`
+      : head.line;
+  const what = target?.scope === "node" ? "every project's queue" : "this project's queue";
+  return (
+    <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
+      {line === undefined ? (
+        <span class="ws-faint">Starts on its own</span>
+      ) : (
+        <span class="ws-qwhy" title={head.detail ?? line}>
+          {line}
+        </span>
+      )}
+      {target === undefined ? null : (
+        <button
+          type="button"
+          class="ws-chip ws-qbtn"
+          title={
+            paused
+              ? `Resume ${what}: ready tasks start on their own`
+              : `Pause ${what}: nothing new starts; runs go on`
+          }
+          onClick={toggle}
+        >
+          <Icon name={paused ? "play" : "pause"} size={13} />
+          {paused ? "Start" : "Stop"}
+        </button>
+      )}
     </div>
   );
 }

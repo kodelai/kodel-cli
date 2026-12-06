@@ -21,6 +21,7 @@
     "preact": "10"
   },
   "devDependencies": {
+    "@kodel-ai/run-feed": "workspace:*",
     "@tauri-apps/cli": "2.12.6"
   }
 }

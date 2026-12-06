@@ -1213,6 +1213,27 @@ export class FileStore {
   }
 
   /**
+   * What a command printed, as `writeArtifact` kept it (already redacted), by the `ref` its journal record names.
+   * A ref of another shape, a link, a folder or a file over `maxBytes` is not read: the folder is the run's, but the
+   * journal's ref is only trusted as far as its shape.
+   */
+  async readArtifact(
+    runId: string,
+    ref: string,
+    maxBytes = 1024 * 1024,
+  ): Promise<string | undefined> {
+    if (!/^artifacts\/[A-Za-z0-9._-]+\.txt$/.test(ref) || ref.includes("..")) return undefined;
+    try {
+      const file = join(this.runDir(runId), ref);
+      const info = await lstat(file);
+      if (!info.isFile() || info.size > maxBytes) return undefined;
+      return await readFile(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Keep the patch of a handed-in attempt or of the whole run in `changes/`. The text is already
    * made fit (`preparePatch`). A node's patch never replaces a file: if the name is taken (a node
    * removed and added again starts at attempt 1, two sessions hand in the same step) the next free
