@@ -14,6 +14,7 @@ import {
 import type { SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ChatCard } from "./cards";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
 import { useClient } from "./context";
 import { Markdown } from "./md";
@@ -253,7 +254,9 @@ export function Conversation<V extends ConversationView>(props: {
           <p class="ws-faint">Nothing yet.</p>
         ) : null}
         {chat.lines.map((l) =>
-          l.kind === "message" ? (
+          l.kind === "card" ? (
+            <ChatCard key={l.key} line={l} data={data} />
+          ) : l.kind === "message" ? (
             <div key={l.key} class="ws-msg ws-msg-agent">
               <Markdown text={l.text} />
             </div>

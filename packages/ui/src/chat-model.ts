@@ -32,13 +32,35 @@ export function chatControls(
   };
 }
 
-export interface ChatLine {
+export interface TextLine {
   /** The event it came from; a streamed message keeps the key of its turn. */
   key: string;
   kind: "message" | "person" | "tool" | "turn" | "denied" | "error" | "note";
   text: string;
   ok?: boolean;
+  /** A tool line: the turn and the tool's name, so the card a `show_*` call drew takes its place. */
+  call?: { turn: number; name: string };
 }
+
+/**
+ * A card a manager showed (`ui.show`, `docs/plans/agent_cards.md`), as the holder kept it. Not checked here: the window
+ * checks it again before it draws anything (`cards.tsx`).
+ */
+export interface CardLine {
+  key: string;
+  kind: "card";
+  tool: string;
+  uri: string;
+  args: Record<string, unknown>;
+  snapshot: Record<string, unknown>;
+  /** When the server took the snapshot (milliseconds). */
+  at: number;
+  /** What a screen that draws no cards says of it. */
+  text: string;
+  ok?: never;
+}
+
+export type ChatLine = TextLine | CardLine;
 
 export interface ChatState {
   lines: ChatLine[];
@@ -61,6 +83,10 @@ const short = (text: string, max = 300) => {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 };
+
+/** Whether a tool's name, as the engine gives it (`mcp__kodel__show_gate`), is the card tool `tool`. */
+const isCallOf = (name: string, tool: string): boolean =>
+  name === tool || name.endsWith(`__${tool}`) || name.endsWith(`.${tool}`);
 
 /** The state after one event of the stream; an event the page does not know changes nothing. */
 export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
@@ -125,12 +151,35 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         key: `tool:${e.tool}`,
         kind: "tool",
         text: `${e.name}${e.summary ? `: ${short(e.summary)}` : ""}`,
+        call: { turn: e.turn, name: e.name },
       });
     case "tool.completed":
       return {
         ...state,
-        lines: state.lines.map((l) => (l.key === `tool:${e.tool}` ? { ...l, ok: e.ok } : l)),
+        lines: state.lines.map((l) =>
+          l.kind !== "card" && l.key === `tool:${e.tool}` ? { ...l, ok: e.ok } : l,
+        ),
       };
+    case "ui.show": {
+      // The event names the card's tool, not the call: the call is the latest one of that tool in the turn.
+      const callAt = state.lines.findLastIndex(
+        (l) => l.kind === "tool" && l.call?.turn === e.turn && isCallOf(l.call.name, e.tool),
+      );
+      const card: CardLine = {
+        key,
+        kind: "card",
+        tool: e.tool,
+        uri: e.uri,
+        args: e.args,
+        snapshot: e.snapshot,
+        at: e.at,
+        text: `A card: ${e.uri}`,
+      };
+      if (callAt < 0) return add(card);
+      const lines = [...state.lines];
+      lines[callAt] = card;
+      return { ...state, lines };
+    }
     case "permission.denied":
       return add({
         key,

@@ -6,15 +6,13 @@
  * window of the workspace's right column. The model is `@kodel-ai/run-feed`, glued to the screen by
  * `task-feed-model.ts`.
  */
-import {
-  type AgentView,
-  ApiError,
-  type CommentsChoice,
-  type DecisionRef,
-  type EventStream,
-  type GateDetail,
-  type Me,
-  type Session,
+import type {
+  AgentView,
+  DecisionRef,
+  EventStream,
+  GateDetail,
+  Me,
+  Session,
 } from "@kodel-ai/node-client";
 import {
   createFeedBatcher,
@@ -43,8 +41,9 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { CommentList, type GateDecision, GateDecisionPanel } from "./gate-comments";
-import { readGateDraft, showFilePlace, useGateDraft, writeGateDraft } from "./gate-draft";
+import { CommentList } from "./gate-comments";
+import { CANNOT_DECIDE, GateConfirm, useGateDecide } from "./gate-decide";
+import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
@@ -55,15 +54,11 @@ import {
   type GateComment,
   gateCommentsOf,
   isAttachmentKey,
-  markSent,
-  outgoingOf,
   placeLabel,
   type ReviewFile,
   type ReviewFiles,
-  reasonWith,
   reviewDraftKey,
   reviewFilesOf,
-  sendDrafted,
   shortQuote,
 } from "./review-model";
 import {
@@ -618,7 +613,7 @@ export interface GateLook {
 }
 
 /** Opens a comment's file in its window, at the comment's lines. */
-function openComment(
+export function openComment(
   project: string,
   runId: string,
   c: GateComment,
@@ -1005,6 +1000,7 @@ function CardView(props: {
  * recorded at the gate only when the person confirms.
  */
 function GatePin(props: {
+  project: string;
   runId: string;
   gate: PendingGate;
   decision: DecisionRef;
@@ -1017,79 +1013,18 @@ function GatePin(props: {
   notify: Notify;
   onDecided: () => void;
 }) {
-  const api = useClient();
-  const [draft, setDraft] = useGateDraft(props.draftKey);
-  const [busy, setBusy] = useState(false);
-  /** The decision being confirmed, while its panel is open. */
-  const [opening, setOpening] = useState<GateDecision | undefined>();
-  /** Comments the node recorded that this page did not know of when the person approved. */
-  const [unseen, setUnseen] = useState(0);
-  const [confirm, setConfirm] = useState<
-    { decision: GateDecision; flow: number; questions: string[] } | undefined
-  >();
-  const attempt = props.decision.attempt ?? 1;
-  const close = () => {
-    setOpening(undefined);
-    setUnseen(0);
-    setConfirm(undefined);
-  };
-  const finish = async (flow: number) => {
-    const outcome = await api.decide(props.runId, flow);
-    props.notify(outcome.message, outcome.ok);
-    if (outcome.ok) {
-      writeGateDraft(props.draftKey, undefined);
-      close();
-    } else setConfirm(undefined);
-    props.onDecided();
-  };
-  /**
-   * The confirmed decision. A Send back records the drafts first; an Approve records them only when they go to the
-   * agent (`carry`), and deletes them with the recorded ones (`drop`).
-   */
-  const decide = async (decision: GateDecision, comments?: CommentsChoice) => {
-    setBusy(true);
-    try {
-      const now = readGateDraft(props.draftKey);
-      let reason = outgoingOf(now).reason;
-      if (decision === "reject" || comments === "carry") {
-        const out = await sendDrafted(api, props.runId, props.gate.slug, attempt, now);
-        if (out.sent.length > 0) {
-          writeGateDraft(props.draftKey, markSent(readGateDraft(props.draftKey), out.sent));
-        }
-        // A gate that records no comments refuses them: they go in the decision's reason instead.
-        reason = reasonWith(out.reason, out.folded);
-      }
-      const { flow, result } = await api.check(
-        props.runId,
-        props.decision,
-        decision,
-        reason,
-        comments,
-      );
-      if (!result.ok) {
-        if (result.code === "GATE_COMMENTS_UNDECIDED") {
-          // The node knows of comments this page had not read: the person says what becomes of them.
-          setUnseen(Math.max(1, (result.comments ?? 0) - props.comments.length));
-          return;
-        }
-        props.notify(result.message, false);
-        return;
-      }
-      if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
-      else await finish(flow);
-    } catch (e) {
-      props.notify(e instanceof ApiError ? e.message : String(e), false);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const run = (what: () => Promise<void>) => {
-    setBusy(true);
-    what()
-      .catch((e: unknown) => props.notify((e as Error).message, false))
-      .finally(() => setBusy(false));
-  };
-  const cannot = props.canDecide ? undefined : "This device may not decide gates";
+  const flow = useGateDecide({
+    project: props.project,
+    runId: props.runId,
+    slug: props.gate.slug,
+    decision: props.decision,
+    draftKey: props.draftKey,
+    comments: props.comments,
+    notify: props.notify,
+    onDecided: () => props.onDecided(),
+  });
+  const { busy } = flow;
+  const cannot = props.canDecide ? undefined : CANNOT_DECIDE;
   return (
     <div class="tf-pin gate" id="tf-pin-gate" data-gate={props.gate.slug}>
       <div class="tf-pin-bar">
@@ -1097,7 +1032,7 @@ function GatePin(props: {
         <span class="tf-pin-name" title={props.gate.name}>
           Waiting for you: <b>{props.gate.name}</b>
         </span>
-        {opening !== undefined ? null : (
+        {flow.opening !== undefined ? null : (
           <span class="tf-pin-acts">
             <button
               type="button"
@@ -1105,7 +1040,7 @@ function GatePin(props: {
               id="tf-gate-reject"
               disabled={busy || cannot !== undefined}
               title={cannot ?? "Send it back to the agent, with the comments"}
-              onClick={() => setOpening("reject")}
+              onClick={() => flow.open("reject")}
             >
               Send back
             </button>
@@ -1115,53 +1050,14 @@ function GatePin(props: {
               id="tf-gate-approve"
               disabled={busy || cannot !== undefined}
               title={cannot ?? "Approve the gate"}
-              onClick={() => setOpening("approve")}
+              onClick={() => flow.open("approve")}
             >
               Approve
             </button>
           </span>
         )}
       </div>
-      {confirm ? (
-        <>
-          <ul class="tf-pin-q">
-            {confirm.questions.map((q) => (
-              <li key={q}>{q}</li>
-            ))}
-          </ul>
-          <div class="tf-pin-acts">
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy}
-              onClick={() => setConfirm(undefined)}
-            >
-              Back
-            </button>
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="tf-gate-confirm"
-              disabled={busy}
-              onClick={() => run(() => finish(confirm.flow))}
-            >
-              {confirm.decision === "approve" ? "Approve anyway" : "Send back anyway"}
-            </button>
-          </div>
-        </>
-      ) : opening !== undefined ? (
-        <GateDecisionPanel
-          decision={opening}
-          comments={props.comments}
-          overall={draft.overall}
-          onOverall={(overall) => setDraft((d) => ({ ...d, overall }))}
-          onOpen={props.onOpen}
-          busy={busy}
-          unseen={unseen}
-          onConfirm={(choice) => void decide(opening, choice)}
-          onCancel={close}
-        />
-      ) : null}
+      <GateConfirm flow={flow} comments={props.comments} onOpen={props.onOpen} />
     </div>
   );
 }
@@ -1943,6 +1839,7 @@ export function TaskFeedScreen(props: {
           {gate && ref && draftKey ? (
             <GatePin
               key={draftKey}
+              project={project}
               runId={runId}
               gate={gate}
               decision={ref}

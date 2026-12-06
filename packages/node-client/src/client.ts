@@ -479,9 +479,10 @@ export function createNodeClient(options: NodeClientOptions) {
         expiresAt: r.expires_at,
       })),
     sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${projectApi()}/runs`),
-    detail: (id: string, pick?: DecisionRef) => {
+    /** `project`: the run's, when it is not the open one (a card in a manager's conversation). */
+    detail: (id: string, pick?: DecisionRef, project?: string) => {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
-      return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
+      return call<{ detail: GateDetail }>("GET", `${run(id, project)}${q}`).then((r) => r.detail);
     },
     /**
      * A file's diff from the run's start, or from where the run reached the gate `since` (what changed after the
@@ -497,8 +498,8 @@ export function createNodeClient(options: NodeClientOptions) {
       if (options.full) q.set("full", "1");
       return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
     },
-    addComment: (id: string, node: string, attempt: number, c: Comment) =>
-      call<{ ok: true }>("POST", `${run(id)}/comments`, { node, attempt, ...c }),
+    addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
+      call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number) =>
       call<{ ok: true }>("DELETE", `${run(id)}/comments`, { node, attempt, index }),
     check: (
@@ -508,8 +509,9 @@ export function createNodeClient(options: NodeClientOptions) {
       reason?: string,
       /** What an approval does with the comments recorded at the gate; needed when it has some. */
       comments?: CommentsChoice,
+      project?: string,
     ) =>
-      call<{ flow: number; result: CheckResult }>("POST", `${run(id)}/decisions/check`, {
+      call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
         decision,
         ...(reason === undefined ? {} : { reason }),
@@ -674,8 +676,8 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
-    decide: (id: string, flow: number) =>
-      call<{ outcome: DecisionOutcome }>("POST", `${run(id)}/decisions`, { flow }).then(
+    decide: (id: string, flow: number, project?: string) =>
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, { flow }).then(
         (r) => r.outcome,
       ),
   };

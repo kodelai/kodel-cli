@@ -8,7 +8,7 @@
  * card shows comes from the snapshot, which the server builds from the node's own reads, redacted.
  */
 import { z } from "zod";
-import { PROJECT_ID_PATTERN } from "./node/registry";
+import { PROJECT_ID_PATTERN } from "./node/project-id";
 import { RUN_ID_PATTERN } from "./run-id";
 
 /** The cards, by the tool that shows each. */

@@ -99,11 +99,9 @@
       "version": "0.0.0",
       "dependencies": {
         "@kodel-ai/node-client": "workspace:*",
+        "@kodel-ai/pipeline-core": "workspace:*",
         "@kodel-ai/run-feed": "workspace:*",
         "preact": "10",
-      },
-      "devDependencies": {
-        "@kodel-ai/pipeline-core": "workspace:*",
       },
     },
   },

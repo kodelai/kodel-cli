@@ -1,0 +1,228 @@
+/** @jsxImportSource preact */
+/**
+ * Deciding a gate from a page: the gate pin of a run's feed and the gate card of a manager's conversation do it the same
+ * way, so they share this. Send back and Approve open a confirmation (`GateDecisionPanel`: every comment of the gate, an
+ * overall comment, "Are you sure?"); the drafts are recorded at the gate only when the person confirms; an Approve with
+ * comments says whether they go to the agent or are deleted, and nothing chooses that for the person
+ * (`GATE_COMMENTS_UNDECIDED` asks again when the node knows of comments this page did not). Every call acts on the live
+ * gate through the node, never on what a card was shown.
+ */
+import { ApiError, type CommentsChoice, type DecisionRef } from "@kodel-ai/node-client";
+import { useState } from "preact/hooks";
+import { useClient } from "./context";
+import { type GateDecision, GateDecisionPanel } from "./gate-comments";
+import { readGateDraft, type SetGateDraft, useGateDraft, writeGateDraft } from "./gate-draft";
+import {
+  type GateComment,
+  markSent,
+  outgoingOf,
+  type ReviewDraft,
+  reasonWith,
+  sendDrafted,
+} from "./review-model";
+
+type Notify = (text: string, ok: boolean) => void;
+
+/** Why a gate's buttons are off: `me()` says this device may not decide. */
+export const CANNOT_DECIDE = "This device may not decide gates";
+
+/** What a confirmed decision did, for a screen that says so afterwards. */
+export interface GateDone {
+  decision: GateDecision;
+  /** What became of the comments of an Approve that had some. */
+  choice?: CommentsChoice;
+  /** The gate's comments that went to the agent with it. */
+  sent: number;
+  /** When the node took it (milliseconds). */
+  at: number;
+}
+
+export interface GateDecideInput {
+  /** The run's project: the calls go to it, whichever project the page has open. */
+  project: string;
+  runId: string;
+  /** The gate's slug and the attempt the person looks at. */
+  slug: string;
+  decision: DecisionRef;
+  /** Where the gate's draft is kept (`reviewDraftKey`). */
+  draftKey: string;
+  /** Every comment of the gate: the ones the node recorded and this page's drafts. */
+  comments: GateComment[];
+  notify: Notify;
+  /** After every write the node answered: `done` when it decided the gate. */
+  onDecided: (done: GateDone | undefined) => void;
+}
+
+export interface GateDecideFlow {
+  busy: boolean;
+  /** The decision being confirmed, while its panel is open. */
+  opening: GateDecision | undefined;
+  open: (decision: GateDecision) => void;
+  close: () => void;
+  /** Comments the node recorded that this page did not know of when the person approved. */
+  unseen: number;
+  /** The node's questions about a confirmed decision, asked before it is written. */
+  confirm: { decision: GateDecision; flow: number; questions: string[] } | undefined;
+  /** Back from the questions to the panel. */
+  back: () => void;
+  /** The decision as the panel confirmed it. */
+  decide: (decision: GateDecision, comments?: CommentsChoice) => Promise<void>;
+  /** The decision again, past the node's questions. */
+  anyway: () => void;
+  draft: ReviewDraft;
+  setDraft: SetGateDraft;
+}
+
+export function useGateDecide(input: GateDecideInput): GateDecideFlow {
+  const api = useClient();
+  const { project, runId, draftKey, notify } = input;
+  const [draft, setDraft] = useGateDraft(draftKey);
+  const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState<GateDecision | undefined>();
+  const [unseen, setUnseen] = useState(0);
+  const [confirm, setConfirm] = useState<GateDecideFlow["confirm"]>();
+  const [choice, setChoice] = useState<CommentsChoice | undefined>();
+  const attempt = input.decision.attempt ?? 1;
+  const close = () => {
+    setOpening(undefined);
+    setUnseen(0);
+    setConfirm(undefined);
+  };
+  const finish = async (decision: GateDecision, flow: number, comments?: CommentsChoice) => {
+    const outcome = await api.decide(runId, flow, project);
+    notify(outcome.message, outcome.ok);
+    if (outcome.ok) {
+      writeGateDraft(draftKey, undefined);
+      close();
+    } else setConfirm(undefined);
+    const carried = decision === "reject" || comments === "carry";
+    input.onDecided(
+      outcome.ok
+        ? {
+            decision,
+            ...(comments === undefined ? {} : { choice: comments }),
+            sent: carried ? input.comments.length + unseen : 0,
+            at: Date.now(),
+          }
+        : undefined,
+    );
+  };
+  /**
+   * The confirmed decision. A Send back records the drafts first; an Approve records them only when they go to the
+   * agent (`carry`), and deletes them with the recorded ones (`drop`).
+   */
+  const decide = async (decision: GateDecision, comments?: CommentsChoice) => {
+    setBusy(true);
+    try {
+      const now = readGateDraft(draftKey);
+      let reason = outgoingOf(now).reason;
+      if (decision === "reject" || comments === "carry") {
+        const out = await sendDrafted(
+          { addComment: (id, node, at, c) => api.addComment(id, node, at, c, project) },
+          runId,
+          input.slug,
+          attempt,
+          now,
+        );
+        if (out.sent.length > 0) {
+          writeGateDraft(draftKey, markSent(readGateDraft(draftKey), out.sent));
+        }
+        // A gate that records no comments refuses them: they go in the decision's reason instead.
+        reason = reasonWith(out.reason, out.folded);
+      }
+      const { flow, result } = await api.check(
+        runId,
+        input.decision,
+        decision,
+        reason,
+        comments,
+        project,
+      );
+      if (!result.ok) {
+        if (result.code === "GATE_COMMENTS_UNDECIDED") {
+          // The node knows of comments this page had not read: the person says what becomes of them.
+          setUnseen(Math.max(1, (result.comments ?? 0) - input.comments.length));
+          return;
+        }
+        notify(result.message, false);
+        return;
+      }
+      setChoice(comments);
+      if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
+      else await finish(decision, flow, comments);
+    } catch (e) {
+      notify(e instanceof ApiError ? e.message : String(e), false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const anyway = () => {
+    if (!confirm) return;
+    setBusy(true);
+    finish(confirm.decision, confirm.flow, choice)
+      .catch((e: unknown) => notify((e as Error).message, false))
+      .finally(() => setBusy(false));
+  };
+  return {
+    busy,
+    opening,
+    open: setOpening,
+    close,
+    unseen,
+    confirm,
+    back: () => setConfirm(undefined),
+    decide,
+    anyway,
+    draft,
+    setDraft,
+  };
+}
+
+/** The confirmation of a decision that is open: the node's questions, or the panel. Nothing while none is. */
+export function GateConfirm(props: {
+  flow: GateDecideFlow;
+  comments: GateComment[];
+  onOpen: (c: GateComment) => void;
+}) {
+  const { flow } = props;
+  const { confirm, opening } = flow;
+  if (confirm) {
+    return (
+      <>
+        <ul class="tf-pin-q">
+          {confirm.questions.map((q) => (
+            <li key={q}>{q}</li>
+          ))}
+        </ul>
+        <div class="tf-pin-acts">
+          <button type="button" class="ws-btn" disabled={flow.busy} onClick={flow.back}>
+            Back
+          </button>
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-gate-confirm"
+            disabled={flow.busy}
+            onClick={flow.anyway}
+          >
+            {confirm.decision === "approve" ? "Approve anyway" : "Send back anyway"}
+          </button>
+        </div>
+      </>
+    );
+  }
+  if (opening === undefined) return null;
+  return (
+    <GateDecisionPanel
+      decision={opening}
+      comments={props.comments}
+      overall={flow.draft.overall}
+      onOverall={(overall) => flow.setDraft((d) => ({ ...d, overall }))}
+      onOpen={props.onOpen}
+      busy={flow.busy}
+      unseen={flow.unseen}
+      onConfirm={(choice) => void flow.decide(opening, choice)}
+      onCancel={flow.close}
+    />
+  );
+}

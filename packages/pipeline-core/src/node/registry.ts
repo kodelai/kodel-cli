@@ -10,6 +10,7 @@ import { z } from "zod";
 import { KodelError } from "../errors";
 import { MANAGER_MODEL_ID } from "../model-id";
 import { UUID_PATTERN } from "../project";
+import { PROJECT_ID_PATTERN } from "./project-id";
 
 /** The one version this build reads and writes. */
 export const REGISTRY_VERSION = 3;
@@ -30,7 +31,8 @@ export interface ManagerConfig {
   engines: Record<string, { model: string }>;
 }
 
-export const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export { PROJECT_ID_PATTERN };
+
 const PROJECT_ID_MAX = 40;
 
 /** POSIX `/…`, Windows `C:\…` or `C:/…`, or a UNC `\\host\…`; the engine has no `node:path`. */

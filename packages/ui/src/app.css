@@ -6062,3 +6062,223 @@ select.pl-select.sm {
 .tf-pipe:hover {
   color: var(--ws-ink);
 }
+
+/* The cards a manager shows in its conversation (cards.tsx, `ui://kodel/*`): framed like a step card of a run. */
+.uc {
+  --uc-wait-soft: #fbf1e1;
+  --uc-done-soft: #e5f3ea;
+  --uc-fail-soft: #fbe9e4;
+  --uc-run-soft: #e9eefc;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  background: var(--ws-bg);
+  font-size: 13.5px;
+  line-height: 1.45;
+  min-width: 0;
+  overflow: hidden;
+}
+:root[data-theme="dark"] .uc {
+  --uc-wait-soft: #33281a;
+  --uc-done-soft: #1a2e22;
+  --uc-fail-soft: #3a211c;
+  --uc-run-soft: #1f2640;
+}
+.uc.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc .tf-st.passed,
+.uc .tf-st.approved {
+  background: var(--uc-done-soft);
+}
+.uc .tf-st.failed,
+.uc .tf-st.rejected {
+  background: var(--uc-fail-soft);
+}
+.uc .tf-st.waiting {
+  background: var(--uc-wait-soft);
+}
+.uc .tf-st.running {
+  background: var(--uc-run-soft);
+}
+/* A run id or a task key: a link to it. */
+.uc-ref {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  color: var(--ws-ink);
+  background: var(--ws-sunk);
+  border-radius: 5px;
+  padding: 1px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.uc-ref:hover {
+  background: var(--ws-hover);
+  box-shadow: inset 0 -1px 0 var(--ws-faint);
+}
+/* A card this window does not draw: one quiet line, like a tool line. */
+.uc-cannot {
+  color: var(--ws-faint);
+}
+.uc-gate {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.uc-gtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-gtop b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.uc-gtop .uc-ref {
+  margin-left: auto;
+}
+.uc-gtitle {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.uc-gtitle .uc-ref {
+  font-weight: 400;
+  font-size: 12px;
+}
+.uc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-meta b {
+  font-weight: 500;
+  color: var(--ws-ink);
+}
+.uc-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-muted);
+  margin-bottom: 4px;
+}
+.uc-words {
+  font-size: 13.5px;
+  border-left: 3px solid var(--ws-wait);
+  padding: 1px 0 1px 10px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.uc-look {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.uc-look:empty {
+  display: none;
+}
+.uc-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  padding: 2px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+button.uc-item {
+  cursor: pointer;
+}
+button.uc-item:hover {
+  background: var(--ws-hover);
+}
+.uc-item .m {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.uc-item .n {
+  color: var(--ws-muted);
+}
+.uc-item .add,
+.uc-item .del {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.uc-item .add {
+  color: var(--ws-done);
+}
+.uc-item .del {
+  color: var(--ws-fail);
+}
+.uc-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.uc-acts .ws-btn {
+  font-size: 12.5px;
+  padding: 4px 12px;
+  text-decoration: none;
+}
+.uc-acts .ws-sp {
+  flex: 1;
+}
+/* The confirmation of a decision, opened in the card: the panel of the run's gate pin. */
+.uc-confirm {
+  border-top: 1px solid color-mix(in srgb, var(--ws-wait) 45%, var(--ws-line));
+  background: var(--uc-wait-soft);
+  padding: 10px 14px 12px;
+}
+.uc-confirm .tf-gcomment {
+  background: var(--ws-bg);
+}
+.uc-confirm .tf-pin-top {
+  margin-bottom: 0;
+}
+.uc-confirm .tf-pin-text {
+  display: block;
+  margin: 0;
+}
+.uc-confirm .tf-pin-label {
+  margin: 4px 0 -4px;
+}
+/* A gate that no longer waits: the card stays, quiet, with what became of it and where the run is now. */
+.uc-done {
+  color: var(--ws-muted);
+  font-weight: 500;
+}
+.uc-done.approved {
+  color: var(--ws-done);
+}
+.uc-done.rejected {
+  color: var(--ws-fail);
+}
+.uc-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  border-top: 1px solid var(--ws-line);
+  padding: 8px 14px;
+  background: var(--ws-side);
+}
+.uc-now b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
