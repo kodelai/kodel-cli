@@ -108,11 +108,7 @@ describe("trust", () => {
   test("pc62_changed_source_policy_not_started", async () => {
     const { store, entry } = setup();
     await store.trust(PROJECT, "acme", entry, { kind: "terminal" }, NOW);
-    for (const change of [
-      { create: "agent" },
-      { transition: "agent" },
-      { prefix: "X" },
-    ]) {
+    for (const change of [{ create: "agent" }, { transition: "agent" }, { prefix: "X" }]) {
       const e = await failure(store.prepare(PROJECT, "acme", { ...entry, ...change }));
       expect(e.details?.changed).toEqual(["config"]);
     }
