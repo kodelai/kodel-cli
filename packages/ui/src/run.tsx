@@ -33,8 +33,6 @@ import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
 
-const SEVERITIES = ["blocker", "critical", "major", "minor", "info"] as const;
-
 type Notify = (text: string, ok: boolean) => void;
 
 /**
@@ -256,7 +254,6 @@ export function DiffRows(props: {
             </div>
             {notes.map((c, j) => (
               <div key={j} class="d-comment">
-                <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                 <Prose text={c.description} />
               </div>
             ))}
@@ -352,7 +349,6 @@ function RenderedDiff(props: {
                 </div>
                 {notes.map((c, n) => (
                   <div key={n} class="d-comment">
-                    <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                     <Prose text={c.description} />
                   </div>
                 ))}
@@ -605,13 +601,12 @@ function CommentSheet(props: {
   onSave: (c: Comment) => Promise<void>;
 }) {
   const [text, setText] = useState(props.text ?? "");
-  const [severity, setSeverity] = useState<string>("major");
   const [busy, setBusy] = useState(false);
   const save = async () => {
     if (text.trim() === "") return;
     setBusy(true);
     try {
-      await props.onSave({ severity, location: props.place, description: text.trim() });
+      await props.onSave({ location: props.place, description: text.trim() });
       props.onClose();
     } catch {
       // The notice says why; the text stays to try again.
@@ -640,18 +635,6 @@ function CommentSheet(props: {
       }
     >
       <code class="sheet-place">{props.place}</code>
-      <div class="sevs">
-        {SEVERITIES.map((s) => (
-          <button
-            type="button"
-            key={s}
-            class={`sev sev-${s} ${severity === s ? "on" : ""}`}
-            onClick={() => setSeverity(s)}
-          >
-            {s}
-          </button>
-        ))}
-      </div>
       <TextBox value={text} placeholder="What should change?" onInput={setText} />
     </Modal>
   );
@@ -1325,7 +1308,6 @@ export function RunScreen(props: {
                   {detail.comments.map((c, i) => (
                     <div key={`${i}:${c.location}`} class="comment">
                       <div class="comment-head">
-                        <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                         <code class="muted">{c.location}</code>
                         {canComment ? (
                           <button

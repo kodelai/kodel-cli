@@ -1,6 +1,9 @@
-// The review of a gate (packages/ui/src/review-model.ts): what to look at since the gate before, the location of a
-// comment as the node takes it, the drafts, what Approve and Send back send, and the fake node receiving it.
+// The review of a gate (packages/ui/src/review-model.ts), done in the windows of the run's files: a selection mapped to
+// the lines of the source, the quote it keeps, the comments' list, the drafts, what Approve and Send back send, and the
+// fake node receiving it.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createNodeClient, type WebDiffRow } from "@kodel-ai/node-client";
 import { pendingGate, type RunView } from "@kodel-ai/run-feed";
 import { readDraft, writeDraft } from "@kodel-ai/ui/draft-store";
@@ -8,28 +11,38 @@ import {
   addComment,
   approvalComments,
   canSendBack,
-  commentsEndingAt,
+  commentsOfFile,
   commentsQuestion,
+  descriptionOf,
   diffItemsOf,
   dropComment,
   EMPTY_REVIEW,
   editComment,
+  gateCommentsOf,
   isEmptyReview,
-  lineRef,
   linesOf,
   locationOf,
   markdownBlocksOf,
   markSent,
+  narrowSpan,
   outgoingOf,
-  pickLines,
+  parseDescription,
+  placeLabel,
+  placeOf,
+  QUOTE_MAX,
+  quoteOf,
   type ReviewDraft,
   reasonWith,
   reviewArtifactsOf,
   reviewDraftKey,
   reviewFilesOf,
+  type SpanNode,
+  selectionSpan,
   sendDrafted,
+  spanOfNode,
+  touches,
 } from "@kodel-ai/ui/review-model";
-import { hashOf, reviewHash, targetOf } from "@kodel-ai/ui/workspace-model";
+import { hashOf, targetOf, workHash } from "@kodel-ai/ui/workspace-model";
 import { FAKE_PLAN, FAKE_PLAN_KEY, FAKE_PLAN_PATH, fakeRunFeed } from "./fake-feed.ts";
 import { type FakeNode, setFakeNode, startFakeNode } from "./fake-node.ts";
 
@@ -43,8 +56,78 @@ const row = (kind: WebDiffRow["kind"], text: string, old?: number, now?: number)
 const draftWith = (...cs: Parameters<typeof addComment>[1][]): ReviewDraft =>
   cs.reduce(addComment, EMPTY_REVIEW);
 
-describe("run_feed the review's comments", () => {
-  test("run_feed_a_comment_location_is_a_line_a_range_a_file_or_an_attachment_line", () => {
+/** A part of the view as the viewer draws it: an element with the lines it stands for, and a text node in it. */
+function part(attrs: Record<string, string>, parent: SpanNode | null = null): SpanNode {
+  return { parentNode: parent, getAttribute: (name) => attrs[name] ?? null };
+}
+const textIn = (el: SpanNode): SpanNode => ({ parentNode: el });
+const line = (n: number) => part({ "data-src-from": String(n), "data-src-to": String(n) });
+
+describe("t_review a selection maps to the lines of the source", () => {
+  test("t_review_source_a_selection_over_lines_covers_them_in_either_direction", () => {
+    const [three, five] = [textIn(textIn(line(3))), textIn(line(5))];
+    expect(selectionSpan(spanOfNode(three), spanOfNode(five))).toEqual({ from: 3, to: 5 });
+    // Dragged upwards: the same lines.
+    expect(selectionSpan(spanOfNode(five), spanOfNode(three))).toEqual({ from: 3, to: 5 });
+  });
+
+  test("t_review_a_single_word_is_its_line", () => {
+    const word = textIn(line(12));
+    expect(selectionSpan(spanOfNode(word), spanOfNode(word))).toEqual({ from: 12, to: 12 });
+  });
+
+  test("t_review_diff_a_deleted_line_adds_no_line_and_alone_the_comment_is_on_the_file", () => {
+    const deleted = textIn(part({ class: "rv-row d-del" }));
+    const added = textIn(line(7));
+    expect(spanOfNode(deleted)).toBeUndefined();
+    expect(selectionSpan(spanOfNode(deleted), spanOfNode(added))).toEqual({ from: 7, to: 7 });
+    expect(selectionSpan(spanOfNode(deleted), spanOfNode(deleted))).toBeUndefined();
+    expect(locationOf({ path: "src/cart.js" })).toBe("src/cart.js");
+  });
+
+  test("t_review_rendered_a_selection_across_blocks_spans_first_to_last_line", () => {
+    const rows = FAKE_PLAN.split("\n").map((l, i) => row("add", l, undefined, i + 1));
+    const blocks = markdownBlocksOf(linesOf(rows));
+    const heading = blocks[0];
+    const list = blocks.find((b) => b.block.kind === "list");
+    if (!heading || !list) throw new Error("expected the plan's blocks");
+    const block = (b: { from: number; to: number }) =>
+      part({ "data-src-from": String(b.from), "data-src-to": String(b.to) });
+    // From the title into the list: the lines from the first block's first to the last block's last.
+    const span = selectionSpan(
+      spanOfNode(textIn(block(heading))),
+      spanOfNode(textIn(textIn(block(list)))),
+    );
+    expect(span).toEqual({ from: 1, to: 9 });
+    // Narrowing needs the quote on one line only; this one spans several.
+    const lines = linesOf(rows);
+    expect(
+      narrowSpan(lines, span ?? { from: 0, to: 0 }, "Discount codes Add applyDiscount"),
+    ).toEqual({
+      from: 1,
+      to: 9,
+    });
+  });
+
+  test("t_review_rendered_a_word_of_a_list_item_is_that_items_line", () => {
+    const lines = linesOf(FAKE_PLAN.split("\n").map((l, i) => row("add", l, undefined, i + 1)));
+    // The list of "What changes" is lines 7-9; its items are drawn without their marks.
+    expect(narrowSpan(lines, { from: 7, to: 9 }, "rounded")).toEqual({ from: 9, to: 9 });
+    expect(narrowSpan(lines, { from: 7, to: 9 }, "SAVE10 takes 10%")).toEqual({ from: 7, to: 7 });
+    // A word on several of its lines stays the whole block.
+    expect(narrowSpan(lines, { from: 7, to: 9 }, "The")).toEqual({ from: 7, to: 9 });
+  });
+
+  test("t_review_the_quote_is_the_selected_text_folded_and_cut", () => {
+    expect(quoteOf("  rounded\n  to   cents ")).toBe("rounded to cents");
+    const long = quoteOf("word ".repeat(200));
+    expect(long.length).toBe(QUOTE_MAX);
+    expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("t_review the comments of a gate", () => {
+  test("t_review_a_location_is_a_line_a_range_a_file_or_an_attachment_and_reads_back", () => {
     expect(locationOf({ path: "src/cart.js", from: 12, to: 12 })).toBe("src/cart.js:12");
     expect(locationOf({ path: "src/cart.js", from: 12, to: 15 })).toBe("src/cart.js:12-15");
     expect(locationOf({ path: "src/cart.js" })).toBe("src/cart.js");
@@ -52,33 +135,69 @@ describe("run_feed the review's comments", () => {
     expect(locationOf({ path: "/attachment:plan.md@2", from: 3, to: 5 })).toBe(
       "attachment:plan.md@2:3-5",
     );
-    expect(lineRef({ from: 4, to: 4 })).toBe("line 4");
-    expect(lineRef({ from: 4, to: 9 })).toBe("lines 4–9");
-    expect(lineRef({})).toBe("file");
+    for (const c of [
+      { path: "src/cart.js", from: 12, to: 15 },
+      { path: "src/cart.js", from: 4, to: 4 },
+      { path: "src/cart.js" },
+      { path: "/attachment:plan.md@2", from: 3, to: 5 },
+    ]) {
+      expect(placeOf(locationOf(c))).toEqual(c);
+    }
+    expect(placeLabel({ path: "/attachment:plan.md@1", from: 5, to: 7 })).toBe("plan.md@1:5-7");
   });
 
-  test("run_feed_a_click_picks_a_line_and_shift_click_extends_from_where_it_began", () => {
-    const one = pickLines(undefined, "a.ts", 10, 10, false);
-    expect(one).toEqual({ path: "a.ts", anchor: 10, from: 10, to: 10 });
-    expect(pickLines(one, "a.ts", 14, 14, true)).toMatchObject({ from: 10, to: 14 });
-    // Upwards from the anchor, and a block (several lines) at once.
-    expect(pickLines(one, "a.ts", 6, 8, true)).toMatchObject({ from: 6, to: 10 });
-    // Another file, or no Shift, starts over.
-    expect(pickLines(one, "b.ts", 14, 14, true)).toMatchObject({ from: 14, to: 14 });
-    expect(pickLines(one, "a.ts", 14, 14, false)).toMatchObject({ from: 14, to: 14 });
+  test("t_review_the_quote_goes_in_the_description_the_agent_reads", () => {
+    const c = { quote: "rounded to cents", text: " say how " };
+    expect(descriptionOf(c)).toBe('"rounded to cents" — say how');
+    expect(parseDescription(descriptionOf(c))).toEqual({
+      quote: "rounded to cents",
+      text: "say how",
+    });
+    expect(descriptionOf({ text: "more cases" })).toBe("more cases");
+    expect(parseDescription("more cases")).toEqual({ text: "more cases" });
   });
 
-  test("run_feed_drafts_are_edited_and_deleted_until_sent_and_survive_a_reload", () => {
-    let d = draftWith(
-      { id: "a", path: "a.ts", from: 3, to: 4, text: "rename", severity: "minor" },
-      { id: "b", path: "a.ts", text: "split this file", severity: "major" },
+  test("t_review_the_list_holds_the_recorded_then_the_drafts_and_a_sent_draft_once", () => {
+    const d = markSent(
+      draftWith(
+        { id: "a", path: "src/cart.js", from: 10, to: 10, quote: "round", text: "later" },
+        { id: "b", path: FAKE_PLAN_KEY, from: 9, to: 9, quote: "cents", text: "why?" },
+        { id: "c", path: "src/cart.js", text: "  " },
+        { id: "e", path: "src/cart.js", from: 2, to: 3, text: "split" },
+      ),
+      ["a"],
     );
-    d = editComment(d, "a", "rename it to total");
-    expect(d.comments[0]?.text).toBe("rename it to total");
-    expect(commentsEndingAt(d, "a.ts", 4).map((c) => c.id)).toEqual(["a"]);
+    const recorded = [
+      { location: "src/cart.js:10", description: '"round" — later' },
+      { location: "test/cart.test.js", description: "more cases" },
+    ];
+    const list = gateCommentsOf(d, recorded);
+    expect(list.map((c) => [c.key, placeLabel(c), c.quote, c.text, c.draft])).toEqual([
+      ["n0", "src/cart.js:10", "round", "later", undefined],
+      ["n1", "test/cart.test.js", undefined, "more cases", undefined],
+      ["b", "plan.md@1:9", "cents", "why?", "b"],
+      ["e", "src/cart.js:2-3", undefined, "split", "e"],
+    ]);
+    // A draft recorded by a decision that was not confirmed, before the node's list says so, is still shown.
+    expect(gateCommentsOf(d, []).map((c) => c.key)).toEqual(["a", "b", "e"]);
+    // A file's comments, in the order of their lines.
+    expect(commentsOfFile(list, "src/cart.js").map((c) => c.key)).toEqual(["e", "n0"]);
+    expect(touches({ from: 2, to: 3 }, { from: 3, to: 3 })).toBe(true);
+    expect(touches({ from: 2, to: 3 }, { from: 4, to: 9 })).toBe(false);
+    expect(touches({}, { from: 1, to: 99 })).toBe(false);
+    expect(gateCommentsOf(undefined)).toEqual([]);
+  });
+
+  test("t_review_drafts_are_edited_and_deleted_until_sent_and_survive_a_reload", () => {
+    let d = draftWith(
+      { id: "a", path: "a.ts", from: 3, to: 4, quote: "total", text: "rename" },
+      { id: "b", path: "a.ts", text: "split this file" },
+    );
+    d = editComment(d, "a", "rename it to sum");
+    expect(d.comments[0]?.text).toBe("rename it to sum");
     d = markSent(d, ["a"]);
     // A comment recorded at the gate is not edited, deleted or sent again.
-    expect(editComment(d, "a", "x").comments[0]?.text).toBe("rename it to total");
+    expect(editComment(d, "a", "x").comments[0]?.text).toBe("rename it to sum");
     expect(dropComment(d, "a").comments).toHaveLength(2);
     expect(outgoingOf(d).comments.map((c) => c.id)).toEqual(["b"]);
     d = dropComment(d, "b");
@@ -104,13 +223,13 @@ describe("run_feed the review's comments", () => {
     }
   });
 
-  test("run_feed_approve_and_send_back_send_the_line_and_file_comments_and_the_overall_as_reason", () => {
+  test("t_review_approve_and_send_back_send_the_comments_with_their_quotes_and_the_overall_as_reason", () => {
     const d: ReviewDraft = {
       ...draftWith(
-        { id: "a", path: "src/cart.js", from: 7, to: 7, text: " round later ", severity: "major" },
-        { id: "b", path: FAKE_PLAN_KEY, from: 9, to: 11, text: "say why", severity: "minor" },
-        { id: "c", path: "test/cart.test.js", text: "more cases", severity: "info" },
-        { id: "d", path: "src/cart.js", from: 1, to: 1, text: "   ", severity: "minor" },
+        { id: "a", path: "src/cart.js", from: 7, to: 7, quote: "Math.round", text: " later " },
+        { id: "b", path: FAKE_PLAN_KEY, from: 9, to: 11, text: "say why" },
+        { id: "c", path: "test/cart.test.js", text: "more cases" },
+        { id: "d", path: "src/cart.js", from: 1, to: 1, text: "   " },
       ),
       overall: "  Keep rounding to the caller. ",
     };
@@ -118,34 +237,50 @@ describe("run_feed the review's comments", () => {
     expect(out.comments).toEqual([
       {
         id: "a",
-        comment: { severity: "major", location: "src/cart.js:7", description: "round later" },
+        comment: { location: "src/cart.js:7", description: '"Math.round" — later' },
       },
-      {
-        id: "b",
-        comment: {
-          severity: "minor",
-          location: "attachment:plan.md@1:9-11",
-          description: "say why",
-        },
-      },
-      {
-        id: "c",
-        comment: { severity: "info", location: "test/cart.test.js", description: "more cases" },
-      },
+      { id: "b", comment: { location: "attachment:plan.md@1:9-11", description: "say why" } },
+      { id: "c", comment: { location: "test/cart.test.js", description: "more cases" } },
     ]);
     expect(out.reason).toBe("Keep rounding to the caller.");
-    // Send back needs something said; Approve does not.
+    // Send back needs something said: the overall comment, a drafted comment or one recorded; Approve does not.
     expect(canSendBack(EMPTY_REVIEW)).toBe(false);
+    expect(canSendBack(EMPTY_REVIEW, 1)).toBe(true);
     expect(canSendBack({ comments: [], overall: "no" })).toBe(true);
     expect(outgoingOf(EMPTY_REVIEW)).toEqual({ comments: [], reason: undefined });
-    // A gate that records no comments: they go in the reason, one line each.
+    // A gate that records no comments: they go in the reason, one line each, as instructions.
     expect(
       reasonWith(
         "No.",
         [out.comments[0]?.comment].filter((c) => c !== undefined),
       ),
-    ).toBe("No.\n\nComments:\n- src/cart.js:7 (major): round later");
+    ).toBe(
+      'No.\n\nThe person\'s comments on this gate. Address every one:\n- src/cart.js:7: "Math.round" — later',
+    );
     expect(reasonWith(undefined, [])).toBeUndefined();
+  });
+
+  test("t_review_no_severity_remains_in_a_comment_or_the_screens_that_make_one", () => {
+    const out = outgoingOf(draftWith({ id: "a", path: "a.ts", from: 1, to: 1, text: "x" }));
+    expect(Object.keys(out.comments[0]?.comment ?? {}).sort()).toEqual(["description", "location"]);
+    const ui = join(import.meta.dir, "../../../packages/ui/src");
+    for (const file of [
+      "review-model.ts",
+      "viewer.tsx",
+      "file-window.tsx",
+      "gate-draft.ts",
+      "gate-comments.tsx",
+      "task-feed.tsx",
+    ]) {
+      expect(readFileSync(join(ui, file), "utf8"), file).not.toMatch(/severity/i);
+    }
+    const handler = readFileSync(
+      join(import.meta.dir, "../../../packages/cli/src/web/handler.ts"),
+      "utf8",
+    );
+    const body = /const commentBody = z\.object\(\{[\s\S]*?\}\);/.exec(handler)?.[0] ?? "";
+    expect(body).toContain("location");
+    expect(body).not.toContain("severity");
   });
 });
 
@@ -153,9 +288,9 @@ describe("t_approve_comments what an Approve asks about the gate's comments", ()
   test("t_approve_comments_the_count_holds_the_recorded_and_the_drafted_not_sent", () => {
     const d = markSent(
       draftWith(
-        { id: "a", path: "a.ts", from: 1, to: 1, text: "one", severity: "minor" },
-        { id: "b", path: "a.ts", text: "two", severity: "major" },
-        { id: "c", path: "a.ts", text: "  ", severity: "info" },
+        { id: "a", path: "a.ts", from: 1, to: 1, text: "one" },
+        { id: "b", path: "a.ts", text: "two" },
+        { id: "c", path: "a.ts", text: "  " },
       ),
       ["a"],
     );
@@ -249,14 +384,10 @@ describe("run_feed what a review shows", () => {
     expect(items.at(-1)).toEqual({ gap: 2 });
   });
 
-  test("run_feed_the_review_has_an_address_under_the_task_screen", () => {
-    const hash = reviewHash("my app", "r/1", "final review");
-    expect(hash).toBe("#/work/my%20app/r%2F1/review/final%20review");
-    const target = targetOf(hash);
-    expect(target).toEqual({
-      route: { kind: "work", project: "my app", run: "r/1", review: "final review" },
-    });
-    if ("route" in target) expect(hashOf(target.route)).toBe(hash);
+  test("t_review_the_old_address_of_a_review_opens_the_runs_feed", () => {
+    const target = targetOf("#/work/my%20app/r%2F1/review/final%20review");
+    expect(target).toEqual({ route: { kind: "work", project: "my app", run: "r/1" } });
+    if ("route" in target) expect(hashOf(target.route)).toBe(workHash("my app", "r/1"));
     expect(targetOf("#/work/p/r")).toEqual({ route: { kind: "work", project: "p", run: "r" } });
   });
 });
@@ -278,7 +409,7 @@ describe("run_feed the fake node receives a review", () => {
     return c;
   };
 
-  test("run_feed_send_back_records_the_comments_then_the_decision_with_its_reason", async () => {
+  test("t_review_send_back_records_the_comments_with_their_quotes_then_the_decision_with_its_reason", async () => {
     await setFakeNode(node.socket, { feeds: "reset" });
     const api = client();
     const answer = await api.runFeed("r-gate");
@@ -293,17 +424,29 @@ describe("run_feed the fake node receives a review", () => {
         {
           id: "a",
           path: FAKE_PLAN_KEY,
-          from: 5,
+          from: 7,
           to: 7,
+          quote: "The codes live in the module",
           text: "keep codes in a file",
-          severity: "major",
         },
-        { id: "b", path: "src/cart.js", from: 10, to: 10, text: "round later", severity: "minor" },
+        { id: "b", path: "src/cart.js", from: 10, to: 10, text: "round later" },
       ),
       overall: "Not yet.",
     };
-    const out = outgoingOf(draft);
-    for (const { comment } of out.comments) await api.addComment("r-gate", "review", 1, comment);
+    const out = await sendDrafted(api, "r-gate", "review", 1, draft);
+    expect(out.sent).toEqual(["a", "b"]);
+    // The node's detail lists them, and the list reads the quote back.
+    const detail = await api.detail("r-gate");
+    expect(
+      gateCommentsOf(markSent(draft, out.sent), detail.comments).map((c) => [
+        placeLabel(c),
+        c.quote,
+        c.text,
+      ]),
+    ).toEqual([
+      ["plan.md@1:7", "The codes live in the module", "keep codes in a file"],
+      ["src/cart.js:10", undefined, "round later"],
+    ]);
     const { flow, result } = await api.check(
       "r-gate",
       { kind: "gate", node: "review", attempt: 1, prompt: "", command: "" },
@@ -318,16 +461,14 @@ describe("run_feed the fake node receives a review", () => {
         run: "r-gate",
         node: "review",
         attempt: 1,
-        severity: "major",
-        location: "attachment:plan.md@1:5-7",
-        description: "keep codes in a file",
+        location: "attachment:plan.md@1:7",
+        description: '"The codes live in the module" — keep codes in a file',
       },
       {
         kind: "comment",
         run: "r-gate",
         node: "review",
         attempt: 1,
-        severity: "minor",
         location: "src/cart.js:10",
         description: "round later",
       },
@@ -336,7 +477,7 @@ describe("run_feed the fake node receives a review", () => {
     ]);
     // A gate that no longer waits takes no comment.
     await expect(
-      api.addComment("r-gate", "review", 1, { severity: "info", location: "a", description: "b" }),
+      api.addComment("r-gate", "review", 1, { location: "a", description: "b" }),
     ).rejects.toThrow();
     await setFakeNode(node.socket, { feeds: "reset" });
     expect(node.received).toEqual([]);
@@ -353,7 +494,6 @@ describe("run_feed the fake node receives a review", () => {
       from: 10,
       to: 10,
       text: "round later",
-      severity: "minor",
     });
     // The drafts are recorded first when they go to the agent.
     const out = await sendDrafted(api, "r-gate", "review", 1, draft);
@@ -380,7 +520,6 @@ describe("run_feed the fake node receives a review", () => {
     await setFakeNode(node.socket, { feeds: "reset" });
     const api = client();
     await api.addComment("r-gate", "review", 1, {
-      severity: "info",
       location: "src/cart.js:3",
       description: "nit",
     });

@@ -589,6 +589,18 @@ The page is the same code the desktop app will use, in two packages of this repo
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).
 
+A gate is reviewed where its files are read, not on a screen of its own. The gate's card in the run's feed
+(`task-feed.tsx`) lists what to decide, the person's comments so far and the files changed since the gate before;
+a file or an attachment opens in a window on the right (`file-window.tsx`, `viewer.tsx`: Rendered, Source, Diff).
+Selecting text there (a word, a sentence, lines) shows a Comment button by the selection; the comment keeps the
+lines of the source the selection covers (in drawn Markdown, the blocks it spans) and the selected text as a quote.
+Comments are marked where they are, and a press on a mark shows them, to edit or delete; the window's bar counts
+them, and a comment in the card's list opens its file at its place. While the gate waits, the composer of the feed
+is the gate's comment field: Send back sends its text as the reason, Approve as a note, each with the comments
+(recorded at the gate first; an Approve asks whether they go to the agent or are deleted). They stay a draft in
+the page's storage until then. The old address of the review screen (`#/work/<project>/<run>/review/<gate>`)
+opens the run's feed.
+
 The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
 `/v1/inbox`, `/v1/events`) is about that one.
 

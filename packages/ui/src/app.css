@@ -4176,6 +4176,68 @@ button.tf-art:hover {
   text-transform: uppercase;
   color: var(--ws-muted);
 }
+.tf-gcomments {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-gcomment {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--ws-line);
+  border-left: 3px solid var(--ws-wait);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.tf-gcomment:hover {
+  background: var(--ws-hover);
+}
+.tf-gcomment.draft {
+  border-left-style: dashed;
+}
+.tf-gc-top {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.tf-gc-at {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-gc-draft {
+  flex: none;
+  font-size: 11px;
+  color: var(--ws-faint);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.tf-gc-quote {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ws-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-gc-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tf-words {
   font-size: 13px;
   border-left: 3px solid var(--ws-wait);
@@ -4275,72 +4337,7 @@ button.tf-art:hover {
   text-underline-offset: 3px;
 }
 
-/* The review of a gate (review.tsx): what to look at on the left, the file on the right, the decision below. */
-.rv-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-}
-.rv-list {
-  border-right: 1px solid var(--ws-line);
-  overflow-y: auto;
-  padding: 10px 10px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12.5px;
-}
-.rv-list .tf-rh {
-  margin-top: 10px;
-}
-.rv-ask {
-  font-size: 12.5px;
-  color: var(--ws-muted);
-  overflow-wrap: anywhere;
-}
-.rv-item {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  width: 100%;
-  min-width: 0;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.rv-item:hover {
-  background: var(--ws-hover);
-}
-.rv-item.on {
-  background: var(--ws-sunk);
-}
-.rv-item .p {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rv-item .a {
-  color: var(--ws-done);
-  font-size: 11.5px;
-}
-.rv-item .d {
-  color: var(--ws-fail);
-  font-size: 11.5px;
-}
-.rv-item .l {
-  color: var(--ws-faint);
-  font-size: 11.5px;
-}
+/* A file of a run in its window (viewer.tsx): the review of a gate is done here, on selected text. */
 .rv-count {
   flex: none;
   font-size: 11px;
@@ -4349,10 +4346,6 @@ button.tf-art:hover {
   background: var(--ws-wait);
   border-radius: 8px;
   padding: 0 6px;
-}
-.rv-view {
-  min-width: 0;
-  overflow-y: auto;
 }
 .rv-pad {
   padding: 12px 16px;
@@ -4426,22 +4419,20 @@ button.tf-art:hover {
 .rv-block.add {
   background: var(--add-bg);
 }
-.rv-block.on,
-.rv-row.on {
-  box-shadow: inset 3px 0 0 var(--ws-accent);
-  background: var(--ws-sunk);
-}
+/* A place with a comment: a bar at its side, the quoted words marked; a press shows the comments. */
 .rv-block.noted,
 .rv-row.noted {
   box-shadow: inset 3px 0 0 var(--ws-wait);
+  cursor: pointer;
+}
+::highlight(kodel-comment) {
+  background-color: color-mix(in srgb, var(--ws-wait) 32%, transparent);
 }
 .rv-block .md {
   padding: 2px 0;
   min-width: 0;
 }
 .rv-no {
-  border: 0;
-  background: none;
   padding: 0 8px 0 0;
   font-family: var(--mono);
   font-size: 12px;
@@ -4449,18 +4440,13 @@ button.tf-art:hover {
   color: var(--ws-faint);
   text-align: right;
   user-select: none;
-  cursor: pointer;
   align-self: start;
 }
 .rv-block .rv-no {
   padding-top: 4px;
 }
-.rv-no:hover,
-.rv-no.on {
-  color: var(--ws-accent);
-}
-.rv-no.off {
-  cursor: default;
+.rv-code .d-sign {
+  user-select: none;
 }
 .rv-code {
   border-top: 0;
@@ -4474,12 +4460,6 @@ button.tf-art:hover {
   color: var(--ws-faint);
   background: var(--hunk);
   font-size: 12px;
-}
-.rv-under {
-  display: grid;
-  gap: 6px;
-  padding: 6px 16px 8px 3.4em;
-  font-family: var(--sans);
 }
 .rv-comment,
 .rv-edit {
@@ -4509,25 +4489,49 @@ button.tf-art:hover {
   font-size: 11.5px;
   color: var(--ws-muted);
 }
-.rv-comment .sev {
-  cursor: default;
-  font-size: 11px;
-}
 .rv-comment-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.rv-sev {
-  font: inherit;
+.rv-quote {
   font-size: 12px;
-  border: 1px solid var(--ws-line-2);
-  border-radius: 6px;
-  background: var(--ws-bg);
-  color: var(--ws-ink);
-  padding: 1px 4px;
+  font-style: italic;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
 }
-.rv-decide .ws-comp {
-  max-width: 980px;
+/* What a selection shows: a Comment button by it, and the editor it opens; a press on a mark shows the comments. */
+.rv-fbody {
+  position: relative;
+}
+.rv-selbtn {
+  position: absolute;
+  z-index: 3;
+  padding: 2px 10px;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+.rv-pop {
+  position: absolute;
+  z-index: 3;
+  width: calc(100% - 8px);
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+  font-family: var(--sans);
+}
+.rv-pop .rv-edit,
+.rv-pop .rv-comment {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+}
+.ws-win.file .ws-wt .rv-count {
+  align-self: center;
 }
 /* The viewer in a file's window (file-window.tsx): the narrow column keeps tighter margins. */
 .ws-wfile-body .rv-fhead {
@@ -4549,17 +4553,6 @@ button.tf-art:hover {
 }
 .ws-wfile-body .rv-code .d-code {
   white-space: pre;
-}
-@media (max-width: 760px) {
-  .rv-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .rv-list {
-    border-right: 0;
-    border-bottom: 1px solid var(--ws-line);
-    max-height: 30vh;
-  }
 }
 
 /* An empty column of the board: a strip with its name written down the side. */

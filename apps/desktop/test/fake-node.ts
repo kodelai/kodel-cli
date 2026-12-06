@@ -156,7 +156,6 @@ export type FakeReceived =
       run: string;
       node: string;
       attempt: number;
-      severity: string;
       location: string;
       description: string;
     }
@@ -997,7 +996,13 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           }
         };
         if (what === undefined && req.method === "GET") {
-          return json(200, { ok: true, detail: fakeRunDetail(feed) });
+          // As the node: the comments recorded at the gate that waits are the detail's.
+          const recorded = state.received.flatMap((r) =>
+            r.kind === "comment" && r.run === runId
+              ? [{ location: r.location, description: r.description }]
+              : [],
+          );
+          return json(200, { ok: true, detail: { ...fakeRunDetail(feed), comments: recorded } });
         }
         if (what === "diff" && req.method === "GET") {
           const file = url.searchParams.get("path");
@@ -1044,7 +1049,6 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           const body = ((await readBody(req)) ?? {}) as {
             node?: string;
             attempt?: number;
-            severity?: string;
             location?: string;
             description?: string;
           };
@@ -1052,7 +1056,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             (s) => s.status === "waiting" && s.slug === body.node && s.attempt === body.attempt,
           );
           if (!gate) return fail(409, "not_waiting", "The run does not wait at this step.");
-          if (!body.location || !body.description?.trim() || !body.severity) {
+          if (!body.location || !body.description?.trim()) {
             return fail(400, "bad_request", "The comment is not understood.");
           }
           state.received.push({
@@ -1060,7 +1064,6 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             run: runId,
             node: gate.slug,
             attempt: gate.attempt,
-            severity: body.severity,
             location: body.location,
             description: body.description.trim(),
           });

@@ -8,11 +8,8 @@ import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 export type WsRoute =
   | { kind: "home" }
   | { kind: "run"; id: string }
-  /**
-   * The task screen of a run: its feed, or with `review` the review of that gate in its place. Its panel is a window
-   * of the right column either way.
-   */
-  | { kind: "work"; project: string; run: string; review?: string }
+  /** The task screen of a run: its feed. Its panel is a window of the right column. */
+  | { kind: "work"; project: string; run: string }
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
@@ -36,10 +33,6 @@ export const workerHash = (project: string, wid: string): string =>
 /** The address of the task screen of a run of `project`. */
 export const workHash = (project: string, run: string): string =>
   `#/work/${encodeURIComponent(project)}/${encodeURIComponent(run)}`;
-
-/** The address of the review of a run's gate: in the centre, where the feed was. */
-export const reviewHash = (project: string, run: string, gate: string): string =>
-  `${workHash(project, run)}/review/${encodeURIComponent(gate)}`;
 
 /** The address that opens the window of a run's panel beside the place, which stays (a board card's status). */
 export const runWindowHash = (project: string, run: string): string =>
@@ -81,11 +74,10 @@ export function targetOf(hash: string): WsTarget {
   if (work?.[1] && work[2]) {
     const project = decode(work[1]);
     const run = decode(work[2]);
-    const review = work[4] === undefined ? undefined : decode(work[4]);
     if (project !== undefined && run !== undefined) {
       if (work[3] !== undefined) return { run, project };
-      if (work[4] === undefined) return { route: { kind: "work", project, run } };
-      if (review !== undefined) return { route: { kind: "work", project, run, review } };
+      // The review of a gate had an address of its own once; it is done in the feed now.
+      return { route: { kind: "work", project, run } };
     }
   }
   const worker = /^#\/worker\/([^/]+)\/([^/]+)$/.exec(hash);
@@ -132,9 +124,7 @@ export function hashOf(route: WsRoute): string {
         route.index === "journal" ? "journal" : `step/${route.index}`
       }`;
     case "work":
-      return route.review === undefined
-        ? workHash(route.project, route.run)
-        : reviewHash(route.project, route.run, route.review);
+      return workHash(route.project, route.run);
     case "manager":
       return `#/manager/${encodeURIComponent(route.id)}`;
     case "worker":
