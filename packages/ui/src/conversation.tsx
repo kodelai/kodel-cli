@@ -29,6 +29,36 @@ const TITLE_CHARS = 80;
  * What the header names the session by: its title, or, while the node has none yet ("…" until the first message
  * is in its history), the first thing the person wrote.
  */
+/**
+ * The last line of the feed while the agent's turn goes on: that it works, for how long, and the tool it runs now. A
+ * turn that only thinks shows nothing else, so without this the person sees no sign of life.
+ */
+export function Working(props: { chat: ChatState; pre: string }) {
+  const [since] = useState(() => Date.now());
+  const [now, setNow] = useState(since);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const secs = Math.max(0, Math.floor((now - since) / 1000));
+  const time = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const last = props.chat.lines.at(-1);
+  const tool = last?.kind === "tool" && last.ok === undefined ? last.text : undefined;
+  const doing = props.chat.live ? "Writing" : tool ? "Running" : "Working";
+  return (
+    <div class="ws-working" id={`${props.pre}-working`} role="status" aria-live="polite">
+      <span class="ws-working-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      <span>{doing}</span>
+      {tool ? <span class="ws-working-tool">{tool}</span> : null}
+      <span class="ws-working-time">{time}</span>
+    </div>
+  );
+}
+
 function titleOf(view: ConversationView | undefined, chat: ChatState, fallback: string): string {
   const title = view?.title.trim() ?? "";
   if (title !== "" && title !== "…") return title;
@@ -238,6 +268,7 @@ export function Conversation<V extends ConversationView>(props: {
           ),
         )}
         {chat.live ? <div class="ws-msg ws-msg-agent ws-msg-live">{chat.live.text}</div> : null}
+        {chat.working ? <Working chat={chat} pre={pre} /> : null}
       </div>
       {controls?.send || asleep ? (
         <div class="ws-composer">
