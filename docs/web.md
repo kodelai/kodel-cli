@@ -287,6 +287,25 @@ and `last_at`. `/v1/events` sends `event: workers` with `{"project","workers"}` 
 changes, not when an agent prints. The log keeps who started, stopped or wrote to which session and how long the message
 was, never the words. **A message to the agent is a way to run commands on this machine**, as for the agent of a run.
 
+## Where a run works
+
+The line under the header of a run's feed, and of a session's, says where it works: the node, the folder, the branch
+and what it started from, how far it went and how many files are not committed. A press opens its **Workspace** window
+on the right, with the machine (host, user, system), the kind of copy (a git worktree, the project's checkout, a folder
+outside git), the folder in full, and each repository's branch, base, `HEAD` and counts.
+
+| Call | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/workspaces/<ws>` | `{"ok":true,"workspace":WorkspacePlace}`; `400 bad_request` for a `<ws>` that is not `run:<id>`, `session:<wid>` or `main`; `404 unknown_workspace` when the project has no such workspace or its folder is gone |
+
+`WorkspacePlace` is the engine's own shape (`@kodel-ai/pipeline-core`, `workspace-adapter.ts`), so a backend that serves
+working copies elsewhere (Kodel Server's runners) answers with it too: `machine {kind, host, user?, os?, isolation?}`,
+`root`, `repos [{name, path, branch, head?, base? {ref, commit?}, ahead?, behind?, uncommitted, changes? {files,
+added, removed}, problem?}]`, `shared?` (a session in the worktree of a run says which), `task?`, `state?`, and
+`capabilities {files, git, terminal}`: what else the backend serves in that copy. This node serves where it works only,
+so all three are `false` and the window shows no button for them yet. The answer goes through the project's redaction;
+it reads git and changes nothing, and it is not audited, like every read.
+
 ## Asking the agent about a run
 
 Off by default. Started with
@@ -384,6 +403,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
+| `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works) | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |

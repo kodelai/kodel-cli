@@ -94,6 +94,8 @@ import {
   toolLabel,
   withoutDecisionHints,
 } from "./task-feed-model";
+import { WhereLine } from "./where";
+import { runWorkspace } from "./where-model";
 import { type FileRef, fileWinId, pipelineHash, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -1836,11 +1838,14 @@ export function TaskFeedScreen(props: {
       </button>
     </header>
   );
+  // Under the header: where the run works (RWSP), a press opens its Workspace window.
+  const where = <WhereLine project={props.project} ws={runWorkspace(runId)} />;
 
   if (!run) {
     return (
       <div class="ws-view tf" id="ws-task-feed" data-run={runId}>
         {head}
+        {where}
         <p class="ws-pad ws-faint tf-empty">
           {load.status === "error" ? load.message : "Loading…"}
         </p>
@@ -1859,6 +1864,7 @@ export function TaskFeedScreen(props: {
       data-state={state.word}
     >
       {head}
+      {where}
       <div
         class="tf-feed"
         id="tf-feed"

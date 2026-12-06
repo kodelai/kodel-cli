@@ -12,7 +12,12 @@ import {
   resolveBase,
   type WorkspaceLocation,
 } from "@kodel-ai/local";
-import type { ManagerCommandRecord, ManagerHost } from "@kodel-ai/pipeline-core";
+import {
+  type ManagerCommandRecord,
+  type ManagerHost,
+  parseWorkspaceId,
+  type WorkspacePlace,
+} from "@kodel-ai/pipeline-core";
 import { pipesAdapter } from "./agent-commands";
 import { workerSessionWidOf } from "./worker-launcher";
 
@@ -54,13 +59,14 @@ export interface WorkspacePortsInput {
 
 const ENDED = ["completed", "failed", "canceled"];
 
-export function managerWorkspacePorts(
-  input: WorkspacePortsInput,
-): Pick<
-  ManagerHost,
-  "workspaceFiles" | "workspaceGit" | "workspaceExec" | "projectCommands" | "recordCommand"
-> {
-  const others = async (): Promise<WorkspaceLocation[]> => {
+/**
+ * The runs and sessions of a project that have a folder of their own: the worktree each run recorded in its state, the
+ * folder each session started by hand recorded in its record. Read at each call.
+ */
+export function workspaceLocations(
+  input: Omit<WorkspacePortsInput, "dataDir" | "now">,
+): () => Promise<WorkspaceLocation[]> {
+  return async (): Promise<WorkspaceLocation[]> => {
     const found: WorkspaceLocation[] = [];
     for (const summary of await input.host.runSummaries()) {
       const state = summary.state;
@@ -101,10 +107,30 @@ export function managerWorkspacePorts(
     }
     return found;
   };
+}
 
+/** Where a workspace of the project is (RWSP), for a person's page: `run:<id>`, `session:<wid>` or `main`. */
+export function workspacePlaces(
+  input: Omit<WorkspacePortsInput, "dataDir" | "now">,
+): (id: string) => Promise<WorkspacePlace> {
   const adapters = localWorkspaces({
     root: input.root,
-    others,
+    others: workspaceLocations(input),
+    environment: input.environment,
+    redact: (text) => input.host.historyRedact(text),
+  });
+  return (id) => adapters.place(parseWorkspaceId(id));
+}
+
+export function managerWorkspacePorts(
+  input: WorkspacePortsInput,
+): Pick<
+  ManagerHost,
+  "workspaceFiles" | "workspaceGit" | "workspaceExec" | "projectCommands" | "recordCommand"
+> {
+  const adapters = localWorkspaces({
+    root: input.root,
+    others: workspaceLocations(input),
     environment: input.environment,
     redact: (text) => input.host.historyRedact(text),
   });

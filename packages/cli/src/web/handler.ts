@@ -38,6 +38,7 @@ import {
   KodelError,
   MODEL_NAME,
   redactText,
+  type WorkspacePlace,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
@@ -219,6 +220,11 @@ export interface WebApi {
    * the demo, on Windows and where the server starts nothing.
    */
   workers?: WorkerSessions;
+  /**
+   * Where a workspace works (RWSP): the machine, the folder, each repository's branch and base. `UNKNOWN_WORKSPACE`
+   * for one the project does not have; absent where the server reads none (the demo).
+   */
+  workspace?(id: string): Promise<WorkspacePlace>;
   /**
    * The project's pipelines: read, checked by the engine, saved by the person, and the agent's proposals accepted or
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
@@ -1364,6 +1370,27 @@ function projectRoutes(
           `${whoOf(device)} asked the agent of ${runId} at its gate (${body.text.length} characters)`,
         );
         return json(200, { ok: true, how: done.how });
+      }
+      case "GET /v1/projects/{id}/workspaces/{ws}": {
+        if (!api.workspace) return fail(404, "not_found", "Working copies are not read here.");
+        try {
+          return json(200, {
+            ok: true,
+            workspace: redactAll(await api.workspace(params.ws ?? ""), redact),
+          });
+        } catch (error) {
+          if (error instanceof KodelError && error.code === "INVALID_ARGUMENTS") {
+            return fail(
+              400,
+              "bad_request",
+              "That is not a workspace: run:<id>, session:<wid> or main.",
+            );
+          }
+          if (error instanceof KodelError && error.code === "UNKNOWN_WORKSPACE") {
+            return fail(404, "unknown_workspace", redact(error.message));
+          }
+          throw error;
+        }
       }
       case "GET /v1/projects/{id}/workers": {
         if (!api.workers) return fail(403, "read_only", "Sessions cannot be listed here.");

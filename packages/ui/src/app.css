@@ -6062,3 +6062,145 @@ select.pl-select.sm {
 .tf-pipe:hover {
   color: var(--ws-ink);
 }
+
+/* Where a run or a session works (where.tsx, RWSP): a line under the feed's header, and the Workspace window. */
+.wh-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 16px 8px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 12.5px;
+}
+.wh-btn {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.wh-btn:hover,
+.wh-btn[aria-pressed="true"] {
+  border-color: var(--ws-line-2);
+  color: var(--ws-ink);
+}
+.wh-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 9px;
+  white-space: nowrap;
+  border-left: 1px solid var(--ws-line);
+}
+.wh-seg:first-child {
+  border-left: 0;
+}
+/* The branch gives way first when the line is narrow. */
+.wh-seg#wh-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wh-seg b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.wh-seg svg {
+  flex: none;
+  color: var(--ws-faint);
+}
+.wh-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.wh-add {
+  color: var(--ws-done);
+}
+.wh-del {
+  color: var(--ws-fail);
+}
+.wh-warn {
+  color: var(--ws-wait);
+}
+.wh-panel {
+  display: grid;
+  gap: 10px;
+}
+.wh-loc {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.wh-kv {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.wh-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.wh-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wh-copy {
+  padding: 0 7px;
+  font-size: 11px;
+}
+.wh-repo {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.wh-rtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-rtop b {
+  font-weight: 600;
+}
+.wh-rtop > .wh-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wh-count {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wh-rmeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.wh-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}

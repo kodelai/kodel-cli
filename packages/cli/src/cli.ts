@@ -1418,6 +1418,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const { webPipelines } = await import("./web/pipelines");
       api = { ...api, pipelines: webPipelines(h) };
     }
+    // Where a run or a session works (RWSP): the same folders the manager's workspace tools read.
+    {
+      const { workspacePlaces } = await import("./manager-workspaces");
+      api = {
+        ...api,
+        workspace: workspacePlaces({
+          root,
+          host: h,
+          environment: env.environment ?? process.env,
+          launcher: env.sessionLauncher ?? {
+            exec: process.execPath,
+            args: [process.argv[1] ?? "kodel"],
+          },
+          platform: env.platform ?? process.platform,
+        }),
+      };
+    }
     // Stop after the step: the same engine call as `kodel run stop`.
     api = {
       ...api,

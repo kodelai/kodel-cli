@@ -42,6 +42,8 @@ import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
+import { WorkspacePanel } from "./where";
+import { WORKSPACE_WINDOW_EVENT, type WorkspaceWindowDetail, workspaceTitle } from "./where-model";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
@@ -772,7 +774,9 @@ function Windows(props: {
                   ? "File"
                   : w.kind === "step"
                     ? "Step"
-                    : "Task"}
+                    : w.kind === "workspace"
+                      ? "Workspace"
+                      : "Task"}
             </span>
             <span class="ws-wt" title={tip}>
               {title}
@@ -793,13 +797,19 @@ function Windows(props: {
               <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
             ) : step ? (
               bar(step.slug, `${step.slug} of ${step.pipeline}`)
+            ) : w.kind === "workspace" ? (
+              bar(workspaceTitle(w.id), `Where ${w.id} works`)
             ) : (
               bar(
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
               )
             )}
-            {w.folded || file ? null : step ? (
+            {w.folded || file ? null : w.kind === "workspace" ? (
+              <div class="ws-wbody">
+                <WorkspacePanel project={project} ws={w.id} />
+              </div>
+            ) : step ? (
               <div class="ws-wbody">
                 <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
               </div>
@@ -910,6 +920,18 @@ export function Workspace(props: {
     };
     window.addEventListener(FILE_WINDOW_EVENT, onFile);
     return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
+  }, []);
+
+  // Where a run or a session works opens in a window of its own (RWSP); the same workspace again comes to the top.
+  useEffect(() => {
+    const onWorkspace = (e: Event) => {
+      const d = (e as CustomEvent<WorkspaceWindowDetail>).detail;
+      if (!d) return;
+      setWins((old) => openWindow(old, { kind: "workspace", id: d.ws, project: d.project }));
+      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+    };
+    window.addEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
+    return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
   // A step of a pipeline opens in a window of its own; one step window per pipeline, the chosen step in it.

@@ -68,6 +68,7 @@ import type {
   WebDiff,
   WorkerEngine,
   WorkerView,
+  WorkspacePlace,
 } from "./contract";
 import { type EventHandlers, type EventStream, fetchEvents } from "./events";
 
@@ -646,6 +647,15 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     agentQuestion: (id: string, text: string) =>
       call<{ ok: true; how: "sent" | "resumed" }>("POST", `${run(id)}/agent/question`, { text }),
+    /**
+     * Where a run or a session works: `run:<id>` or `session:<wid>`. `unknown_workspace` (404) when its folder is
+     * gone or the project has no such workspace.
+     */
+    workspace: (ws: string, project?: string) =>
+      call<{ workspace: WorkspacePlace }>(
+        "GET",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(ws)}`,
+      ).then((r) => r.workspace),
     /** The sessions started by hand in the open project, or in `project`: the live ones and the last twenty that ended. */
     workers: (project?: string) =>
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),

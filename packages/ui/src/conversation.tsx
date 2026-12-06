@@ -100,6 +100,8 @@ export function Conversation<V extends ConversationView>(props: {
   /** What the input says to whom: "the manager", "the agent". */
   whom: string;
   /** More of the header, after the state. */
+  /** What stands under the header: where a session works (RWSP). */
+  under?: ComponentChildren;
   extra?: (view: V | undefined) => ComponentChildren;
 }) {
   const { kind, id, ops, data, listed } = props;
@@ -247,6 +249,7 @@ export function Conversation<V extends ConversationView>(props: {
           </button>
         ) : null}
       </header>
+      {props.under}
       <div class="ws-homebody ws-feed" ref={body} id={`${pre}-feed`}>
         {missing ? <p class="ws-bad">{missing}</p> : null}
         {!missing && chat.lines.length === 0 && chat.live === undefined ? (

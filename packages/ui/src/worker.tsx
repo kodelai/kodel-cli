@@ -9,6 +9,8 @@ import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
+import { WhereLine } from "./where";
+import { sessionWorkspace } from "./where-model";
 import { taskHash } from "./workspace-model";
 
 export function WorkerScreen(props: { project: string; wid: string; data: NodeData }) {
@@ -58,6 +60,7 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
         ops={ops}
         data={data}
         fallback="Session"
+        under={<WhereLine project={project} ws={sessionWorkspace(wid)} />}
         whom="the agent"
         extra={(view) => (
           <span class="ws-faint" id="ws-worker-where">

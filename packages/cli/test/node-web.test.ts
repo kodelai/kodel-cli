@@ -12,6 +12,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
+import { KodelError, parseWorkspaceId, type WorkspacePlace } from "@kodel-ai/pipeline-core";
 import {
   groupRuns,
   inboxLink,
@@ -480,6 +481,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
       "POST /v1/projects/{id}/runs/{run}/agent/question device",
+      "GET /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workers device",
       "POST /v1/projects/{id}/workers device",
       "GET /v1/projects/{id}/workers/{wid} device",
@@ -819,6 +821,88 @@ async function readUntil(
   }
   return { text, ended: false };
 }
+
+describe("rwsp where a run works, over the node's /v1 API", () => {
+  const RUN = "r_0my3abcde_k2p9";
+  const PLACE: WorkspacePlace = {
+    id: `run:${RUN}`,
+    kind: "run",
+    machine: { kind: "worktree", host: "kodel-box", user: "kodel", os: "linux 6.8" },
+    root: `/home/kodel/.kodel/projects/a/work/${RUN}-${A_SECRET}`,
+    repos: [
+      {
+        name: "shop",
+        path: "",
+        branch: "kodel/GH-12",
+        head: "9c04e7b",
+        base: { ref: "main", commit: "3a9f1c2" },
+        ahead: 3,
+        behind: 0,
+        uncommitted: 2,
+        changes: { files: 3, added: 48, removed: 6 },
+      },
+    ],
+    task: "GH-12",
+    state: "waiting",
+    capabilities: { files: false, git: false, terminal: false },
+  };
+  const withWorkspace = async (asked: string[]) => ({
+    ...(await wordyApi("a", "words")),
+    workspace: async (id: string) => {
+      asked.push(id);
+      const ref = parseWorkspaceId(id);
+      if (ref.kind === "run" && ref.runId === RUN) return PLACE;
+      throw new KodelError("UNKNOWN_WORKSPACE", `there is no workspace ${id} in this project`);
+    },
+  });
+
+  test("rwsp_a_paired_device_reads_where_a_run_works_redacted", async () => {
+    const asked: string[] = [];
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace(asked), redact: ruleA },
+    ]);
+    const answer = await handler.handle(
+      request("GET", at("a", `/workspaces/run%3A${RUN}`), { cookie }),
+    );
+    expect(answer.status).toBe(200);
+    const body = bodyOf(answer) as { ok: boolean; workspace: WorkspacePlace };
+    expect(asked).toEqual([`run:${RUN}`]);
+    expect(body.workspace.repos[0]?.branch).toBe("kodel/GH-12");
+    expect(body.workspace.machine.host).toBe("kodel-box");
+    // The folder's name went through the project's rules, as every answer does.
+    expect(body.workspace.root).toContain("[A]");
+    expect(String(answer.body)).not.toContain(A_SECRET);
+  });
+
+  test("rwsp_an_unknown_or_malformed_workspace_is_refused_by_its_code", async () => {
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace([]), redact: ruleA },
+    ]);
+    const unknown = await handler.handle(
+      request("GET", at("a", "/workspaces/run%3Ar_0gone0000_0000"), { cookie }),
+    );
+    expect(unknown.status).toBe(404);
+    expect(bodyOf(unknown).code).toBe("unknown_workspace");
+    const malformed = await handler.handle(
+      request("GET", at("a", "/workspaces/..%2Fetc"), { cookie }),
+    );
+    expect(malformed.status).toBe(400);
+    expect(bodyOf(malformed).code).toBe("bad_request");
+  });
+
+  test("rwsp_no_device_no_place_and_a_node_without_working_copies_says_so", async () => {
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace([]), redact: ruleA },
+      { id: "b", api: await wordyApi("b", "words"), redact: ruleB },
+    ]);
+    const stranger = await handler.handle(request("GET", at("a", `/workspaces/run%3A${RUN}`)));
+    expect(stranger.status).toBe(401);
+    const none = await handler.handle(
+      request("GET", at("b", `/workspaces/run%3A${RUN}`), { cookie }),
+    );
+    expect(none.status).toBe(404);
+  });
+});
 
 describe("jegn the node's web server on a socket", () => {
   portTest(

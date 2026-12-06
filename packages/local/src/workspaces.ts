@@ -8,7 +8,8 @@
  */
 import { spawn } from "node:child_process";
 import { open, readdir, stat } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { hostname, platform, release, userInfo } from "node:os";
+import { basename, join, relative, sep } from "node:path";
 import {
   type CommitRow,
   type DiffFileRow,
@@ -26,13 +27,17 @@ import {
   type GitShowData,
   globToRegExp,
   KodelError,
+  NO_WORKSPACE_PARTS,
   SECRET_PATH_GLOBS,
   secretPathReason,
   WORKSPACE_LIMITS,
   type WorkspaceExec,
   type WorkspaceFiles,
   type WorkspaceGit,
+  type WorkspaceMachine,
+  type WorkspacePlace,
   type WorkspaceRef,
+  type WorkspaceRepo,
   type WorkspaceRow,
   workspaceIdOf,
 } from "@kodel-ai/pipeline-core";
@@ -60,12 +65,33 @@ export interface LocalWorkspacesDeps {
   redact?: (text: string) => string;
   /** How long one git read may take; 30 s by default. */
   gitTimeoutMs?: number;
+  /** The name of the project's repository; the main checkout's folder name by default. */
+  repoName?: string;
+  /** This machine, as a place shows it; read from the system by default. */
+  machine?: () => Pick<WorkspaceMachine, "host" | "user" | "os">;
 }
 
 export interface LocalWorkspaces {
   files: WorkspaceFiles;
   git: WorkspaceGit;
   exec: WorkspaceExec;
+  /** Where a workspace is (RWSP): the machine, the folder, the branch and how far it went. */
+  place(ref: WorkspaceRef): Promise<WorkspacePlace>;
+}
+
+/** This machine as the system names it; the user is left out where the system cannot tell it. */
+export function thisMachine(): Pick<WorkspaceMachine, "host" | "user" | "os"> {
+  let user: string | undefined;
+  try {
+    user = userInfo().username;
+  } catch {
+    user = undefined;
+  }
+  return {
+    host: hostname(),
+    ...(user === undefined || user === "" ? {} : { user }),
+    os: `${platform()} ${release()}`,
+  };
 }
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -714,5 +740,100 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
   };
 
-  return { files, git: gitApi, exec };
+  /** The repository of a workspace's folder: its branch, its base and how far it went from there. */
+  const repoAt = async (ref: WorkspaceRef, cwd: string): Promise<WorkspaceRepo> => {
+    const name = deps.repoName ?? basename(deps.root);
+    if (!(await isRepo(cwd))) {
+      return { name, path: "", branch: null, uncommitted: 0, problem: "not a git repository" };
+    }
+    const repo: WorkspaceRepo = { name, path: "", branch: null, uncommitted: 0 };
+    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+    if (branch !== undefined && branch !== "" && branch !== "HEAD") repo.branch = branch;
+    const head = await gitMaybe(["rev-parse", "--short", "HEAD"], cwd);
+    if (head !== undefined && head !== "") repo.head = head;
+    const status = await gitMaybe(["status", "--porcelain", "--", ".", ...EXCLUDES], cwd);
+    repo.uncommitted = (status ?? "").split("\n").filter((line) => line.trim() !== "").length;
+    const base = await baseOf(ref, cwd);
+    if (base === undefined || base === "") return repo;
+    const fork = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+    repo.base = {
+      ref: base,
+      ...(fork === undefined || fork === "" ? {} : { commit: fork.slice(0, 7) }),
+    };
+    const counts = await gitMaybe(
+      ["rev-list", "--left-right", "--count", `${base}...HEAD`, "--"],
+      cwd,
+    );
+    const [behind, ahead] = (counts ?? "").split(/\s+/).map(Number);
+    if (Number.isFinite(behind) && Number.isFinite(ahead)) {
+      repo.behind = behind as number;
+      repo.ahead = ahead as number;
+    }
+    if (fork !== undefined && fork !== "") {
+      // From the fork to the files as they are: what the work changed, committed or not (untracked files left out).
+      const stat = await gitMaybe(
+        ["diff", ...DIFF_FLAGS, "--numstat", fork, "--", ".", ...EXCLUDES],
+        cwd,
+      );
+      if (stat !== undefined) {
+        const rows = numstat(stat);
+        repo.changes = {
+          files: rows.length,
+          added: rows.reduce((sum, row) => sum + (row.added ?? 0), 0),
+          removed: rows.reduce((sum, row) => sum + (row.removed ?? 0), 0),
+        };
+      }
+    }
+    return repo;
+  };
+
+  /** Whether a folder is a linked worktree: its git folder is not the common one. */
+  const isWorktree = async (cwd: string): Promise<boolean> => {
+    const dirs = await gitMaybe(
+      ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+      cwd,
+    );
+    const [own, common] = (dirs ?? "").split("\n");
+    return own !== undefined && common !== undefined && own !== "" && own !== common;
+  };
+
+  async function place(ref: WorkspaceRef): Promise<WorkspacePlace> {
+    const { path: cwd, location } = await folderOf(ref);
+    const repo = await repoAt(ref, cwd);
+    const kind =
+      repo.problem !== undefined
+        ? "folder"
+        : ref.kind === "main"
+          ? "checkout"
+          : (await isWorktree(cwd))
+            ? "worktree"
+            : "checkout";
+    // A session that works in the worktree of an open run says so: it is that run's copy, not one of its own.
+    let shared: string | undefined;
+    if (ref.kind === "session") {
+      for (const other of await deps.others()) {
+        if (other.ref.kind !== "run") continue;
+        const real = await realPath(other.path).catch(() => undefined);
+        if (real !== undefined && comparable(real) === comparable(cwd)) {
+          shared = workspaceIdOf(other.ref);
+          break;
+        }
+      }
+    } else if (ref.kind === "run" && comparable(cwd) === comparable(await realPath(deps.root))) {
+      shared = "main";
+    }
+    return {
+      id: workspaceIdOf(ref),
+      kind: ref.kind,
+      machine: { kind, ...(deps.machine ?? thisMachine)() },
+      root: cwd,
+      repos: [repo],
+      ...(shared === undefined ? {} : { shared }),
+      ...(location?.task === undefined ? {} : { task: location.task }),
+      ...(location?.state === undefined ? {} : { state: location.state }),
+      capabilities: { ...NO_WORKSPACE_PARTS },
+    };
+  }
+
+  return { files, git: gitApi, exec, place };
 }
