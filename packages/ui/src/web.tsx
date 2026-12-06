@@ -5,6 +5,9 @@ import { render } from "preact";
 import { App } from "./app";
 import { ClientContext, PlatformContext } from "./context";
 import { WEB_PLATFORM } from "./platform";
+import { initTheme } from "./theme";
+
+initTheme();
 
 const client = createNodeClient({ baseUrl: location.origin, auth: { kind: "cookie" } });
 const root = document.getElementById("app");

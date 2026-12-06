@@ -15,7 +15,8 @@
     "./readiness-model": "./src/readiness-model.ts",
     "./draft-store": "./src/draft-store.ts",
     "./task-feed-model": "./src/task-feed-model.ts",
-    "./review-model": "./src/review-model.ts"
+    "./review-model": "./src/review-model.ts",
+    "./theme-model": "./src/theme-model.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",
