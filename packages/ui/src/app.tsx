@@ -3,7 +3,7 @@
 
 import type { Me } from "@kodel-ai/node-client";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AddProject, BrokenProjects } from "./add-project";
+import { AddProject } from "./add-project";
 import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
@@ -217,7 +217,6 @@ export function App() {
     ) : noProject ? (
       <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
         <NodeSwitch live={live} />
-        <BrokenProjects projects={projects} />
         <AddProject />
         <p class="ws-faint ws-solo-foot">
           Or run <code>kodel project add</code> in a project on the node's computer.

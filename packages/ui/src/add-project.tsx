@@ -10,7 +10,6 @@ import { useEffect, useState } from "preact/hooks";
 import { cloneName, preparationOf } from "./add-project-model";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
-import { brokenProjects } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
 
 type Mode = "choose" | "folder" | "clone";
@@ -444,30 +443,51 @@ export function AddProject(props: AddProjectProps) {
 }
 
 /**
- * The projects the node lists but cannot open, each with the node's reason: shown where the person adds a project,
- * so a node whose only project broke (a settings file of an older format, a folder gone) says what is wrong.
+ * The place of a project the node lists but cannot open, opened from the left column: the node's reason, and a
+ * way to take it off the node (its folder and history stay on the node's disk). Never shown over adding a project.
  */
-export function BrokenProjects(props: { projects: readonly ProjectView[] }) {
-  const broken = brokenProjects(props.projects);
-  if (broken.length === 0) return null;
+export function BrokenProject(props: { project: ProjectView; onRemoved: () => void }) {
+  const api = useClient();
+  const { project } = props;
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const remove = async () => {
+    if (
+      !confirm(
+        `Take ${project.id} off this node? Its folder and its history stay on the node's disk; you can add the folder again later.`,
+      )
+    )
+      return;
+    setRemoving(true);
+    setError(undefined);
+    try {
+      await api.removeProject(project.id);
+      props.onRemoved();
+    } catch (e) {
+      setError(messageOf(e));
+      setRemoving(false);
+    }
+  };
   return (
-    <div class="ws-broken" id="broken-projects">
-      <p class="ws-broken-head">
-        {broken.length === 1
-          ? "A project of this node cannot be opened:"
-          : "These projects of this node cannot be opened:"}
+    <div class="ws-broken" id="broken-project" data-broken={project.id}>
+      <h1>{project.id}</h1>
+      <p class="ws-broken-why">
+        {project.state === "missing"
+          ? "The node cannot open this project: its folder is gone."
+          : `The node cannot open this project: ${project.reason ?? "it is in error"}.`}
       </p>
-      <ul>
-        {broken.map((p) => (
-          <li key={p.id} data-broken={p.id}>
-            <strong>{p.id}</strong>{" "}
-            <span class="ws-faint">
-              {p.state === "missing" ? "its folder is gone" : (p.reason ?? "error")}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <p class="ws-faint">Fix it on the node, or add another project below.</p>
+      {error ? <p class="ws-broken-error">{error}</p> : null}
+      <div class="ws-broken-actions">
+        <button
+          type="button"
+          class="ws-broken-rm"
+          id="broken-project-remove"
+          disabled={removing}
+          onClick={() => void remove()}
+        >
+          {removing ? "Removing…" : "Remove from this node"}
+        </button>
+      </div>
     </div>
   );
 }
