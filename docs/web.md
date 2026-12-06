@@ -127,7 +127,7 @@ lets it go on. Each stop is a line of the server's audit log.
 
 ## Starting a task and stopping an agent
 
-Two buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
+Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
 tools (`docs/mcp-roles.md`):
 
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
@@ -140,12 +140,20 @@ tools (`docs/mcp-roles.md`):
 - **Stop agent** in the head of a run stops the run's background agent, after a confirmation, also kept by the server.
   The run is not cancelled: it stays open with its task. The agent of a run you are attached to in a terminal
   (`kodel agent attach`) is stopped with its terminal.
+- **Restart agent** on a run whose background agent ended outside a wait (`agentExited` in the list of runs: the run
+  stands `running` and nothing drives it, say an engine that refused its flags at once) starts the agent again where
+  the run stands, after a confirmation kept by the server (`POST /v1/projects/<project>/runs/<id>/agent/restart`, first
+  without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
+  (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
+  written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
+  back in its words. A run that waits for a decision, an agent that is alive, one that ended at a wait (the decision
+  resumes it) and one a person stopped are refused. The card and the run's screen offer it beside **Cancel run**.
 
-Neither button needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
+None of these buttons needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
 agent, and a paired person is not one. The buttons work with the keys off, and the keys do not change them. They are
-absent on Windows, where no agents run, and in `--demo`. Every start and stop is printed and appended to the audit log
-with the device (`device <id> started <key> (run <run>)`, `device <id> stopped the agent of <run>`, and a line for a
-refusal), and the request obeys the rules below (`Origin`, JSON, a paired device).
+absent on Windows, where no agents run, and in `--demo`. Every start, stop and restart is printed and appended to the
+audit log with the device (`device <id> started <key> (run <run>)`, `device <id> stopped the agent of <run>`,
+`device <id> restarted the agent of <run> (<agent>)`, and a line for a refusal), and the request obeys the rules below (`Origin`, JSON, a paired device).
 
 ## The agent of a run: its stream, Interrupt and messages (`worker: sdk`)
 
@@ -184,6 +192,29 @@ Every string of the stream is redacted again with the project's rules before it 
 **Start** on a task's card also offers a choice of the engine when more than one can be the agent of a run
 ("Engine: as the project says" uses the engine of the matching `serve` rule, else claude); an engine that was not
 offered is refused (`400 bad_engine`). The engine is kept for the run (`docs/engines.md`).
+
+## The feed of a run
+
+A client that follows a run as one story (the desktop app's run screen) reads its **feed**: the rail of the run, one
+element per attempt of a step, and what every agent session of the run did, in one time order. The shapes are
+`packages/run-feed` (`contract.ts`; its README has the mapping from the sessions' events). The node builds it at each
+read from what it already keeps: the run's journal and state (the steps, their attempts, the gates and their
+decisions), its report (the time, tokens and cost of each attempt), its attachments, the output its commands kept
+(`history.output`), and the session records of the run (`kw-<run>`, each resume `kw-<run>-d<seq>`, a restart under the
+same name) with the events their holders kept. It writes nothing and decides nothing.
+
+| Route | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/runs/<id>/feed` | `{"ok":true, run, start, events, turns, cursor, truncated?}`: `run` the rail (`RunView`), `start` the "pipeline started" block, `events` the feed of every session of the run and the journal's steps, ascending by a `seq` the node assigns (unique across the sessions), `turns` the messages of those sessions, `changes` (when the run kept trees, in git) what each gate changed since the gate before and each agent hand-in since the one before (`packages/run-feed/README.md`); `404 not_found` for a run that is not there |
+| `GET /v1/projects/<project>/runs/<id>/feed/events[?from=<cursor>]` | `text/event-stream` of `RunFeedStreamEvent` frames, the event name the frame's `event`: `run` (the whole rail, when it changed) and `turns` first, `events` with `id: <cursor>`, `delta` (a piece of an answer being written, never kept), `reset` (the cursor is not one of this feed: read the answer again; the stream goes on from now) and `end` (the run is over and no session of it runs). `Last-Event-ID` wins over `from`; without either it starts at the beginning. `404 not_found` |
+
+What each step carries: an agent's attempt its status, the session that worked it (`this_session` for the run's
+latest session, else the record's name), its summary from `pipeline_complete_step`, its duration, tokens and cost from
+the report, and the attachments it wrote (an image marked `not scanned for secrets`); a command step its command, exit
+code, the tail of its kept output and its duration, an attempt closed by a later one marked `retried`; a gate its
+prompt (as the engine rendered it while it waits), the decision and its words, and whether a person or the agent
+decided. The lines a step changed are not filled yet (the per-attempt patch is not measured). Both routes only read, so
+every paired device may call them, and every string goes through the project's redaction, like every other answer.
 
 ## A session of your own: the Worker mode (`worker: sdk`)
 
@@ -343,15 +374,16 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/healthz` | GET | anyone |
 | `/v1/pair` (redeem a code of `kodel web pair`) | POST | anyone, limited tries |
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
-| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
+| `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
-A project in `/v1/projects` (and in the answers of `POST /v1/projects` and of its `serve`) is
-`{id, uuid, repositories?, state, reason?, serve?, serving_since?, counts?}`: `id` is the short handle of this node, the
+A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
+`{id, uuid, repositories?, state, reason?, autostart?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
 repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
 
@@ -366,7 +398,26 @@ agent prints), and `event: node` with the projects when they change. `/v1/inbox`
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
-below). A project is added, removed, switched or set up only by the eight calls below.
+below). A project is added, removed or set up only by the eight calls below.
+
+`/v1/projects` says for each project whether the node starts its ready tasks on its own, and why not (TASK-ZDXQ,
+`docs/daemon.md`, "Autostart and the pause"): `autostart` is `{on, setting, node_paused?, paused?, why?, queue?,
+full?}`: `setting` is the node's `autostart`, `node_paused` and `paused` a pause of the node's queue and of the
+project's (`{by, at}`: the device's name, `local` or `terminal`, and when), `why` one line in kodel's words when
+nothing starts (redacted like a reason), `queue` the keys of the tasks the node would start, in its order, and `full`
+the counts when a limit holds them (`{workers, max_workers, runs, max_runs}`).
+
+Two calls pause and resume a queue, from any paired device, here or from afar (a remote node's board has them too);
+an MCP token opens neither, and no MCP tool or config key makes them an agent's:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| POST | `/v1/node/autostart` | `{"paused": true\|false}`: stops or goes on with the queue of every project |
+| POST | `/v1/projects/<project>/autostart` | the same for one project; a resume also lifts the node's pause after dead workers there |
+
+The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
+s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
+gate resumes after your decision.
 
 ### Pairing another device from the window
 
@@ -391,7 +442,7 @@ is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).
 ### Projects of this machine
 
 The desktop app's first start walks from the node to its engines, to a project, to its settings. Eight calls are for it;
-they are a person's commands like `kodel project add|rm|serve`, never an agent's (no MCP tool has them, and a token
+they are a person's commands like `kodel project add|rm|pause|resume`, never an agent's (no MCP tool has them, and a token
 opens none of them). Each asks for a device like the paths above, and **a paired device has the rights of the node's
 socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a public address, on a node started with
 `--url` too (decision 8 of the concept note, TASK-PSBC). Every call is a line of the audit that says where it came from.
@@ -403,7 +454,6 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| POST | `/v1/projects/<project>/serve` | turns the serve work of a project on or off, in the registry |
 | GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
 | POST | `/v1/projects/<project>/settings` | changes them |
 
@@ -450,7 +500,7 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   `clone_timeout` 504. A message is kodel's own words, never git's: git's text may hold the address, and an address
   may hold a token. For the same reason the line of the audit is `local cloned a repository`, with no address and no
   folder.
-- **`POST /v1/projects`** takes `{"path","serve"?,"id"?}` and answers `{"ok":true,"project":<the project as in
+- **`POST /v1/projects`** takes `{"path","id"?}` and answers `{"ok":true,"project":<the project as in
   /v1/projects>,"init":{"git","kodel"}}`; `init` says what was done. Everything that can be checked without writing
   is checked first; only then the folder is set up and the registry written (`docs/daemon.md`, "Projects from the
   window"). Codes: `bad_request` 400, `path_not_usable`, `git_missing`, `git_unusable`, `not_project_root`, `bad_id`
@@ -462,9 +512,6 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
 - **`DELETE /v1/projects/<project>`** answers `{"ok":true}`. The id is looked up in the registry, not among the
   projects the node runs, so a project in `error` or `missing`, or one the node has not seen yet, can be removed too.
   An id the registry does not hold is `404 unknown_project`. The files, the `.git`, the `.kodel` and the history stay.
-- **`POST /v1/projects/<project>/serve`** takes `{"on"}` and answers `{"ok":true,"project":...}`. It writes the
-  registry as `kodel project serve on|off` does (turning it on again lifts a pause) and nothing more: without
-  `serve.enabled: true` in the project config the node starts nothing (`docs/serve.md`).
 - **`GET /v1/projects/<project>/settings`** answers
   `{"ok":true,"settings":{"tasks":{"store","sources":[{"kind","name","prefix"?,"options"}],"default_create"},"agents":{"max"?,"max_runs","max_parallel"}},"tasks_folder","adapters":[...]}`: your settings of
   the project as the node keeps them under its state base, never in the repository (`docs/tasks.md`, "Where tasks are
@@ -518,8 +565,13 @@ The page is the same code the desktop app will use, in two packages of this repo
   760 px wide (a computer, the desktop app) gets the workspace (`workspace.tsx`): the projects, the places and
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
   right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
-  not start by itself), Queue (the ones its serve starts when a place is free), Running, Waiting for me (gates,
-  pauses, failed runs) and Done (the newest finished runs), with the input of a new session below; a worker's
+  not start by itself; a ready task no `serve.start` rule takes says `no rule starts it`, an agent's task `waits for
+  task approve`), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
+  not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
+  not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
+  board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,
+  pauses, failed runs, and running runs whose agent ended outside a wait, red like a failed run, with
+  `agent exited (1): <its last error>` and Restart agent on the card) and Done (the newest finished runs), with the input of a new session below; a worker's
   text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
   run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
   task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. A task is started from its card

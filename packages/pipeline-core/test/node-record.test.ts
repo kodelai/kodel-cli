@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { KodelError } from "../src";
 import {
+  autostartOf,
   decodeNodeRecord,
   defaultProjectId,
   emptyRegistry,
@@ -146,8 +147,9 @@ describe("jegn the registry of the node", () => {
       ),
     );
     expect(good.projects).toEqual([
-      { id: "etude", uuid: U1, path: "/home/me/code/etude", serve: true },
-      { id: "my-app", uuid: U2, path: "C:\\code\\my-app", serve: false },
+      // `serve: true` of a registry written before the node's autostart: passed over.
+      { id: "etude", uuid: U1, path: "/home/me/code/etude" },
+      { id: "my-app", uuid: U2, path: "C:\\code\\my-app" },
     ]);
     expect(parseRegistry(parse(registryText(good)))).toEqual(good);
     expect(registryText(good)).not.toContain("serve: false");
@@ -169,9 +171,9 @@ describe("jegn the registry of the node", () => {
     expect(refusal("version: 3\nowner: me\n")).toContain("owner: unknown key");
     expect(
       refusal(
-        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000004\n    path: /a\n    serve: yes-please\n",
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000004\n    path: /a\n    paused: yes-please\n",
       ),
-    ).toContain("projects[0].serve");
+    ).toContain("projects[0].paused");
     expect(
       refusal(
         "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000005\n    path: code/a\n",
@@ -193,7 +195,7 @@ describe("jegn the registry of the node", () => {
       ),
     ).toContain("projects[1].path: /a is already registered as projects[0]");
     expect(() =>
-      registryText({ version: 3, projects: [{ id: "-x", uuid: U1, path: "/x", serve: false }] }),
+      registryText({ version: 3, projects: [{ id: "-x", uuid: U1, path: "/x" }] }),
     ).toThrow();
 
     expect(defaultProjectId("KodelAI")).toBe("kodelai");
@@ -255,7 +257,7 @@ describe("jegn the manager block of the registry (stage 4)", () => {
     expect(read.managerProblem).toBeDefined();
     const written = registryText({
       ...read,
-      projects: [...read.projects, { id: "b", uuid: U2, path: "/b", serve: false }],
+      projects: [...read.projects, { id: "b", uuid: U2, path: "/b" }],
     });
     const again = parseRegistry(parse(written));
     expect(again.version).toBe(3);
@@ -275,5 +277,35 @@ describe("jegn the manager block of the registry (stage 4)", () => {
       record: RECORD,
     });
     expect(JSON.parse(encodeNodeRecord(RECORD)).registry).toBeUndefined();
+  });
+});
+
+describe("zdxq the node's autostart in the registry", () => {
+  test("zdxq_autostart_is_on_by_default_and_pauses_are_kept", () => {
+    const plain = parseRegistry(
+      parse(`version: 3\nprojects:\n  - id: a\n    uuid: ${U1}\n    path: /a\n`),
+    );
+    expect(autostartOf(plain)).toBe(true);
+    const text = registryText({
+      version: 3,
+      autostart: false,
+      paused: { by: "laptop", at: 5 },
+      projects: [
+        { id: "a", uuid: U1, path: "/a", paused: { by: "terminal", at: 7 }, resumed_at: 3 },
+      ],
+    });
+    const read = parseRegistry(parse(text));
+    expect(autostartOf(read)).toBe(false);
+    expect(read.paused).toEqual({ by: "laptop", at: 5 });
+    expect(read.projects[0]).toEqual({
+      id: "a",
+      uuid: U1,
+      path: "/a",
+      paused: { by: "terminal", at: 7 },
+      resumed_at: 3,
+    });
+    expect(() =>
+      parseRegistry(parse("version: 3\npaused: { by: laptop }\nprojects: []\n")),
+    ).toThrow("paused.at");
   });
 });

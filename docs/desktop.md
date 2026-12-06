@@ -343,14 +343,17 @@ from the nodes' streams, watched in the frontend; the shell only gives it three 
 - **What is told**: the shell reads the `runs` events of those streams and tells, once, each new thing that waits for
   the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs
   (`src/node/notes.ts`): "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
-  the step (and, for a failure, the engine's reason when it says more than the step). A wait is the run, what it waits
+  the step (and, for a failure, the engine's reason when it says more than the step). A running run whose background
+  agent ended outside a wait (`agentExited`) is told the same way, once for each end: "Agent exited (1): <run>", with
+  the last error line of the agent's log. A wait is the run, what it waits
   for and since when, so the next gate of the same run is told again and the same wait sent again (a reconnect, a
   reload of the node) is not; a failure is the run and when it ended, so a run resumed and failing again is told
   again. The first snapshot of each project of each node after the app starts (or after a node is paired) is only
   taken in: what already waited or had failed then is shown in the window and the tray, not notified. The memory is
   per node, since two nodes may each have a project of the same id. Other waits (a hand edit, a change of the
   pipeline) are not notified yet.
-- **What the tray counts**: what waits in every project of every node. A node's count is dropped while its stream is
+- **What the tray counts**: what waits in every project of every node (a gate, a pause, a run whose agent ended
+  outside a wait: `waitsForPerson` of `@kodel-ai/node-client`). A node's count is dropped while its stream is
   down and counted again from its first event; the open node counts only while its screens are shown.
 - **A click on a notification** brings the main window back (shown, not minimized, focused) and opens the run it is
   about, on its node: the window's address becomes `#/run/<run>` and, for a run of another node, that node is opened.

@@ -13,10 +13,13 @@
     "./workspace-model": "./src/workspace-model.ts",
     "./board-model": "./src/board-model.ts",
     "./readiness-model": "./src/readiness-model.ts",
-    "./draft-store": "./src/draft-store.ts"
+    "./draft-store": "./src/draft-store.ts",
+    "./task-feed-model": "./src/task-feed-model.ts",
+    "./review-model": "./src/review-model.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",
+    "@kodel-ai/run-feed": "workspace:*",
     "preact": "10"
   },
   "devDependencies": {

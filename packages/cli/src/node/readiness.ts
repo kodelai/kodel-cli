@@ -18,7 +18,7 @@ import type {
   ReadinessItem,
 } from "@kodel-ai/node-client";
 import { redactText } from "@kodel-ai/pipeline-core";
-import { agentProfile } from "../agent-profiles";
+import { agentProfile, versionOlder } from "../agent-profiles";
 import type { Exec } from "../claude-worker";
 import { type ProbeOptions, probeEngines } from "../engine-probe";
 import type { PreflightResult } from "../worker-launcher";
@@ -131,13 +131,22 @@ async function machineGroups(options: ReadinessOptions, git: GitRun): Promise<Re
         );
         continue;
       }
+      const min = profile?.sdkMinVersion;
+      const old =
+        min !== undefined &&
+        engine.version !== undefined &&
+        versionOlder(engine.version, min.version) === true;
       engines.push(
         item({
           id: `engine:${engine.name}`,
           label: engine.name,
-          state: engine.problem === undefined ? "ok" : "unknown",
-          value: engine.version ?? engine.problem ?? "installed",
-          fix: `run \`${program} --version\` on the node and see what it says`,
+          state: old ? "problem" : engine.problem === undefined ? "ok" : "unknown",
+          value: old
+            ? `${engine.version}: older than ${min.version}, which a background agent needs`
+            : (engine.version ?? engine.problem ?? "installed"),
+          fix: old
+            ? `on the node: \`${min.update}\``
+            : `run \`${program} --version\` on the node and see what it says`,
         }),
       );
       if (profile === undefined) continue;

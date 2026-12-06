@@ -7,12 +7,14 @@
  * but the node's own is about that one.
  */
 
+import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
   AddPluginInput,
   AgentView,
   AskRef,
   AskThread,
+  AutostartPause,
   CancelAnswer,
   CardSlot,
   CheckResult,
@@ -37,6 +39,7 @@ import type {
   ProjectSettingsPatch,
   ProjectSettingsView,
   ProjectView,
+  RestartResultView,
   RunStopView,
   Session,
   StartResultView,
@@ -124,7 +127,8 @@ export function createNodeClient(options: NodeClientOptions) {
   let current = "";
   /** The API of the open project, of one of its runs and of its tasks: URLs, not places on disk. */
   const projectApi = (project = current) => `/v1/projects/${encodeURIComponent(project)}`;
-  const run = (id: string) => `${projectApi()}/runs/${encodeURIComponent(id)}`;
+  const run = (id: string, project?: string) =>
+    `${projectApi(project)}/runs/${encodeURIComponent(id)}`;
   const workersApi = (project?: string) => `${projectApi(project)}/workers`;
   const worker = (wid: string, project?: string) =>
     `${workersApi(project)}/${encodeURIComponent(wid)}`;
@@ -241,22 +245,26 @@ export function createNodeClient(options: NodeClientOptions) {
         CLONE_WAIT_MS,
       ).then((r) => r.path),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
-    addProject: (path: string, serve?: boolean, id?: string) =>
+    addProject: (path: string, id?: string) =>
       call<{ project: ProjectView; init: { git: boolean; kodel: boolean } }>(
         "POST",
         "/v1/projects",
-        {
-          path,
-          ...(serve === undefined ? {} : { serve }),
-          ...(id === undefined ? {} : { id }),
-        },
+        { path, ...(id === undefined ? {} : { id }) },
       ).then((r) => ({ project: r.project, init: r.init })),
     removeProject: (id: string) =>
       call<{ ok: true }>("DELETE", `/v1/projects/${encodeURIComponent(id)}`),
-    serveProject: (id: string, on: boolean) =>
-      call<{ project: ProjectView }>("POST", `/v1/projects/${encodeURIComponent(id)}/serve`, {
-        on,
-      }).then((r) => r.project),
+    /**
+     * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
+     * this machine or from afar. Only new starts stop; the node reads it at its next look.
+     */
+    pauseQueue: (paused: boolean, project?: string) =>
+      call<{ paused?: AutostartPause }>(
+        "POST",
+        project === undefined
+          ? "/v1/node/autostart"
+          : `/v1/projects/${encodeURIComponent(project)}/autostart`,
+        { paused },
+      ).then((r) => r.paused),
     /** The person's settings of the project (where its tasks are kept, the adapter), as the node keeps them. */
     projectSettings: (id: string) =>
       call<ProjectSettingsView & { ok: true }>(
@@ -350,10 +358,20 @@ export function createNodeClient(options: NodeClientOptions) {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";
       return call<{ detail: GateDetail }>("GET", `${run(id)}${q}`).then((r) => r.detail);
     },
-    diff: (id: string, path: string) =>
-      call<{ diff: WebDiff }>("GET", `${run(id)}/diff?path=${encodeURIComponent(path)}`).then(
-        (r) => r.diff,
-      ),
+    /**
+     * A file's diff from the run's start, or from where the run reached the gate `since` (what changed after the
+     * person last looked there); `full`: every line of the file as context, so its whole new text is in the rows.
+     */
+    diff: (
+      id: string,
+      path: string,
+      options: { since?: { node: string; attempt: number }; full?: boolean } = {},
+    ) => {
+      const q = new URLSearchParams({ path });
+      if (options.since) q.set("since", `${options.since.node}:${options.since.attempt}`);
+      if (options.full) q.set("full", "1");
+      return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
+    },
     addComment: (id: string, node: string, attempt: number, c: Comment) =>
       call<{ ok: true }>("POST", `${run(id)}/comments`, { node, attempt, ...c }),
     deleteComment: (id: string, node: string, attempt: number, index: number) =>
@@ -412,6 +430,16 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id)}/agent/stop`,
         flow === undefined ? {} : { flow },
       ),
+    /**
+     * Starts the agent of a run again where the run stands, after it ended outside a wait: first a question
+     * (`confirm`), then with its `flow`. `project`: the run's, when it is not the open one (a card of the board).
+     */
+    restartAgent: (id: string, flow?: number, project?: string) =>
+      call<ActionAnswer<RestartResultView>>(
+        "POST",
+        `${run(id, project)}/agent/restart`,
+        flow === undefined ? {} : { flow },
+      ),
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
     /** The engines a conversation can be started with; empty when this node has none (`startManager` says why). */
     managerEngines: () =>
@@ -447,6 +475,21 @@ export function createNodeClient(options: NodeClientOptions) {
      */
     agentEvents: (id: string, handlers: EventHandlers, native = false) =>
       events(`${run(id)}/agent/events${native ? "?native=1" : ""}`, handlers),
+    /**
+     * A run as a person follows it (`@kodel-ai/run-feed`): the rail of its steps, the feed of every session of the
+     * run so far, and the cursor its stream goes on from. Of the open project, or of `project`.
+     */
+    runFeed: (id: string, project?: string) =>
+      call<RunFeedAnswer>("GET", `${run(id, project)}/feed`),
+    /**
+     * The run's feed as it goes on from `from` (the answer's `cursor`): the frames of `RunFeedStreamEvent`, by their
+     * event name (`run`, `events`, `turns`, `delta`, `reset`, `end`), each with its JSON as the data.
+     */
+    runFeedEvents: (id: string, from: RunFeedCursor, handlers: EventHandlers, project?: string) =>
+      events(
+        `${run(id, project)}/feed/events${from === "" ? "" : `?from=${encodeURIComponent(from)}`}`,
+        handlers,
+      ),
     agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),

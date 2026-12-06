@@ -196,7 +196,12 @@ function wholeText(text: string, mark: "+" | " "): string {
   return `${head}\n${lines.map((line) => `${mark}${line}`).join("\n")}\n`;
 }
 
-function runDiff(program: string, cwd: string, name: string): Promise<string | undefined> {
+function runDiff(
+  program: string,
+  cwd: string,
+  name: string,
+  context: number,
+): Promise<string | undefined> {
   return new Promise((resolve) => {
     const child = execFile(
       program,
@@ -209,7 +214,7 @@ function runDiff(program: string, cwd: string, name: string): Promise<string | u
         "--no-textconv",
         "--no-color",
         "--no-renames",
-        "-U3",
+        `-U${Math.max(0, Math.min(Math.trunc(context), 1_000_000))}`,
         "--",
         `a/${name}`,
         `b/${name}`,
@@ -254,7 +259,7 @@ function runDiff(program: string, cwd: string, name: string): Promise<string | u
 export async function diffTexts(
   before: string | undefined,
   after: string,
-  options: { name: string; git?: string },
+  options: { name: string; git?: string; context?: number },
 ): Promise<{ text: string; truncated: boolean }> {
   const cut = (text: string) =>
     text.length > MAX_VERSION_DIFF_BYTES
@@ -269,7 +274,7 @@ export async function diffTexts(
     await mkdir(join(dir, "b"));
     await writeFile(join(dir, "a", options.name), before);
     await writeFile(join(dir, "b", options.name), after);
-    const out = await runDiff(options.git ?? "git", dir, options.name);
+    const out = await runDiff(options.git ?? "git", dir, options.name, options.context ?? 3);
     return cut(out === undefined || out === "" ? wholeText(after, "+") : out);
   } catch {
     return cut(wholeText(after, "+"));

@@ -236,6 +236,11 @@ describe("lsok the handler on the local socket", () => {
         delete (a.node as Record<string, unknown>).started;
         delete (b.node as Record<string, unknown>).started;
       }
+      if (key === "POST /v1/pair/code") {
+        // Each call issues a code of its own.
+        delete a.code;
+        delete b.code;
+      }
       if (key === "GET /v1/projects/{id}/me") {
         expect(b.device).toEqual({ id: "local", name: "local", createdAt: 0 });
         delete a.device;
@@ -246,8 +251,14 @@ describe("lsok the handler on the local socket", () => {
     }
     expect(compared).toBeGreaterThanOrEqual(24);
     // Nothing the socket reaches is a route of the table that a device may not call.
-    // The streams: events, a run's agent, a session started by hand and a conversation with a manager.
-    expect(STREAM_ROUTES.size).toBe(4);
+    // The streams are served on the socket by the server itself, each with who called (`server.ts`).
+    expect([...STREAM_ROUTES].sort()).toEqual([
+      "GET /v1/events",
+      "GET /v1/managers/{manager}/events",
+      "GET /v1/projects/{id}/runs/{run}/agent/events",
+      "GET /v1/projects/{id}/runs/{run}/feed/events",
+      "GET /v1/projects/{id}/workers/{wid}/events",
+    ]);
   });
 
   test("lsok_write_needs_json_ignores_origin", async () => {

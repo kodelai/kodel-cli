@@ -17,7 +17,7 @@
  * never local, and the marker is set by the server alone, never read from a header.
  *
  * The person's commands as calls (`ADMIN_ROUTES`: the engines, a folder's check, a clone, adding and
- * removing a project, its serve and its settings) answer every paired device, as they answer the socket
+ * removing a project, its settings) answer every paired device, as they answer the socket
  * (TASK-PSBC): a device is the person. Each call is audited with where it came from: the socket, this machine (a
  * TCP call whose raw peer is the loopback, that no proxy forwarded, to a node opened at no outside address), or
  * remote (`docs/web.md`).
@@ -38,9 +38,11 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
+import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import { ManagerError, type ManagerService } from "../manager-service";
+import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import type { DecisionRequest } from "../tui/decide";
@@ -50,6 +52,7 @@ import type {
   Comment,
   DecisionOutcome,
   DecisionRef,
+  DiffOptions,
   DiffState,
   GateDetail,
   Session,
@@ -70,6 +73,7 @@ import {
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
 import type { AddPluginBody, NodePlugins } from "./plugins";
+import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
   isMcpRoute,
@@ -135,7 +139,8 @@ export interface WebApi {
   project: string;
   sessions(): Promise<{ sessions: Session[]; proposals: number }>;
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
-  diff(runId: string, path: string): Promise<DiffState>;
+  /** One file's diff from the run's start, or from where it reached the gate `since`; `full`: the whole file. */
+  diff(runId: string, path: string, options?: DiffOptions): Promise<DiffState>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -172,6 +177,11 @@ export interface WebApi {
   /** Stop the agent of a run (the run stays open); absent in the demo and on Windows. */
   stopAgent?(runId: string, via?: WebVia): Promise<ManualStopResult>;
   /**
+   * Start the agent of a run again where the run stands, after it ended outside a wait (the run is kept); absent in
+   * the demo and on Windows.
+   */
+  restartAgent?(runId: string, via?: WebVia): Promise<ManualRestartResult>;
+  /**
    * The agent of a run driven over its engine's protocol (`worker: sdk`): its session, and its stream (served by
    * `server.ts`, not here). Absent where the server reads no agent (the demo, Windows).
    */
@@ -180,6 +190,12 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * One run's feed (`@kodel-ai/run-feed`): its rail and the events of every agent session of it, and its stream
+   * (served by `server.ts`). Absent where the server reads no run (the demo).
+   */
+  runFeed?(runId: string): Promise<RunFeedAnswer | undefined>;
+  runFeedEvents?(runId: string, from: string | undefined): Promise<RunFeedStream | undefined>;
   /**
    * The sessions a person starts by hand, with no run (the Worker mode): their list, start, stream and stop. Absent in
    * the demo, on Windows and where the server starts nothing.
@@ -219,6 +235,13 @@ export interface HandlerOptions {
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: { check(): Promise<NodeReadiness> };
+  /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
+  autostart?: (input: {
+    project?: string;
+    paused: boolean;
+    by: string;
+    at: number;
+  }) => Promise<{ by: string; at: number } | undefined>;
 }
 
 // ── request bodies ──────────────────────────────────────────────────────────
@@ -296,6 +319,12 @@ const commentBody = z.object({
   description: z.string().trim().min(1).max(10_000),
 });
 
+/** `<node>:<attempt>` of a query (`since`): a step's slug and a try, or nothing for anything else. */
+function stepRefOf(text: string): { node: string; attempt: number } | undefined {
+  const m = /^([A-Za-z0-9][A-Za-z0-9_-]{0,199}):([1-9][0-9]{0,5})$/.exec(text);
+  return m?.[1] && m[2] ? { node: m[1], attempt: Number(m[2]) } : undefined;
+}
+
 const deleteCommentBody = z.object({
   node: z.string().min(1).max(200),
   attempt: z.number().int().min(1),
@@ -360,10 +389,8 @@ const cloneBody = z
     token_env: z.string().optional(),
   })
   .strict();
-const addBody = z
-  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
-  .strict();
-const serveBody = z.object({ on: z.boolean() }).strict();
+const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
+const autostartBody = z.object({ paused: z.boolean() }).strict();
 const policy = z.enum(["off", "person", "agent"]);
 const addPluginBody = z
   .object({
@@ -575,7 +602,14 @@ export function projectViews(source: NodeWebSource) {
       ...(p.repositories === undefined ? {} : { repositories: p.repositories }),
       state: p.state,
       ...(p.reason === undefined ? {} : { reason: clean(p.reason) }),
-      ...(p.serve === undefined ? {} : { serve: p.serve }),
+      ...(p.autostart === undefined
+        ? {}
+        : {
+            autostart: {
+              ...p.autostart,
+              ...(p.autostart.why === undefined ? {} : { why: clean(p.autostart.why) }),
+            },
+          }),
       ...(p.serving_since === undefined ? {} : { serving_since: p.serving_since }),
       ...(p.counts === undefined ? {} : { counts: p.counts }),
     };
@@ -624,6 +658,7 @@ function projectRoutes(
         at: number;
       }
     | { kind: "stop"; device: string; runId: string; at: number }
+    | { kind: "restart"; device: string; runId: string; at: number }
     | { kind: "run_stop"; device: string; runId: string; at: number }
     | {
         /** The settings of a session started by hand that the person was shown: only that very block is started. */
@@ -658,6 +693,8 @@ function projectRoutes(
         };
   const redactStop = (r: ManualStopResult): ManualStopResult =>
     r.status === "stopped" ? { ...r, note: redact(r.note) } : { ...r, reason: redact(r.reason) };
+  const redactRestart = (r: ManualRestartResult): ManualRestartResult =>
+    r.status === "restarted" ? r : { ...r, reason: redact(r.reason) };
 
   const startWorker = async (request: WebRequest, device: Device): Promise<WebResponse> => {
     const workers = api.workers;
@@ -855,6 +892,7 @@ function projectRoutes(
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
+          canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
@@ -949,7 +987,17 @@ function projectRoutes(
       case "GET /v1/projects/{id}/runs/{run}/diff": {
         const path = request.query.get("path");
         if (!path) return fail(400, "bad_request", "Which file?");
-        return json(200, { ok: true, diff: diffRows(path, await api.diff(runId, path), redact) });
+        // `since=<node>:<attempt>`: from where the run reached that gate, not from its start.
+        const sinceText = request.query.get("since");
+        const since = sinceText ? stepRefOf(sinceText) : undefined;
+        if (sinceText && !since) return fail(400, "bad_request", "Since which gate?");
+        // `full=1`: every line of the file as context, so the page can show the whole new text from the one diff.
+        const full = request.query.get("full") === "1";
+        const options = { ...(since ? { since } : {}), ...(full ? { full } : {}) };
+        return json(200, {
+          ok: true,
+          diff: diffRows(path, await api.diff(runId, path, options), redact),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/comments": {
         if (!api.addComment) return fail(403, "read_only", "Comments cannot be written here.");
@@ -1029,6 +1077,29 @@ function projectRoutes(
         );
         return json(200, { ok: true, step: "done", result: redactStop(result) });
       }
+      case "POST /v1/projects/{id}/runs/{run}/agent/restart": {
+        const restart = api.restartAgent;
+        if (!restart) return fail(403, "read_only", "Agents cannot be started again here.");
+        const body = parse(stopBody, request.body);
+        if (!body) return fail(400, "bad_request", "The request is not understood.");
+        if (body.flow === undefined) {
+          const flow = nextFlow++;
+          remember(flow, { kind: "restart", device: device.id, runId, at: clock() });
+          return json(200, { ok: true, step: "confirm", flow });
+        }
+        const asked = actions.get(body.flow);
+        actions.delete(body.flow);
+        if (asked?.kind !== "restart" || asked.device !== device.id || asked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was asked for this restart; look again.");
+        }
+        const result = await restart(runId, doorOf(device));
+        audit(
+          result.status === "restarted"
+            ? `${whoOf(device)} restarted the agent of ${runId} (${result.agent})`
+            : `${whoOf(device)} tried to restart the agent of ${runId}: refused (${result.why})`,
+        );
+        return json(200, { ok: true, step: "done", result: redactRestart(result) });
+      }
       case "POST /v1/projects/{id}/runs/{run}/stop": {
         const stopRun = api.stopRun;
         if (!stopRun) return fail(403, "read_only", "Runs cannot be stopped here.");
@@ -1058,6 +1129,12 @@ function projectRoutes(
               ? { ...result, reason: redact(result.reason) }
               : { ...result, at: result.at.map(redact) },
         });
+      }
+      case "GET /v1/projects/{id}/runs/{run}/feed": {
+        const feed = api.runFeed ? await api.runFeed(runId) : undefined;
+        return feed
+          ? json(200, redactAll(feed, redact))
+          : fail(404, "not_found", "This run has nothing to show.");
       }
       case "GET /v1/projects/{id}/runs/{run}/agent": {
         const agent = api.agentSession ? await api.agentSession(runId) : undefined;
@@ -1288,8 +1365,6 @@ function whatOf(key: RouteKey, id: string | undefined): string {
       return "add a project";
     case "DELETE /v1/projects/{id}":
       return `remove project ${auditId(id)}`;
-    case "POST /v1/projects/{id}/serve":
-      return `turn serve for ${auditId(id)}`;
     case "GET /v1/projects/{id}/settings":
       return `read the settings of ${auditId(id)}`;
     default:
@@ -1536,7 +1611,7 @@ export function createHandler(options: HandlerOptions): Handler {
           project: view.id,
           kind: "node_serving",
           since: view.serving_since,
-          title: `the node starts and resumes agents here since ${new Date(view.serving_since).toISOString()}`,
+          title: `the node starts tasks here on its own since ${new Date(view.serving_since).toISOString()}`,
         });
       }
       const project = source.project(view.id);
@@ -1683,7 +1758,6 @@ export function createHandler(options: HandlerOptions): Handler {
           if (!body) return bad();
           const r = await admin.add({
             path: body.path,
-            ...(body.serve === undefined ? {} : { serve: body.serve }),
             ...(body.id === undefined ? {} : { id: body.id }),
           });
           if (!r.ok) return refused(r);
@@ -1691,23 +1765,13 @@ export function createHandler(options: HandlerOptions): Handler {
             (p) => p !== "",
           );
           return done(
-            `added project ${auditId(r.project.id)}${body.serve === true ? " with serve on" : ""}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
+            `added project ${auditId(r.project.id)}${prepared.length === 0 ? "" : ` (prepared: ${prepared.join(", ")})`}`,
             { project: r.project, init: r.init },
           );
         }
         case "DELETE /v1/projects/{id}": {
           const r = await admin.remove(id);
           return r.ok ? done(`removed project ${auditId(id)}`, {}) : refused(r);
-        }
-        case "POST /v1/projects/{id}/serve": {
-          const body = parseStrict(serveBody, request.body);
-          if (!body) return bad();
-          const r = await admin.serve(id, body.on);
-          return r.ok
-            ? done(`turned serve ${body.on ? "on" : "off"} for ${auditId(id)}`, {
-                project: r.project,
-              })
-            : refused(r);
         }
         case "GET /v1/projects/{id}/settings": {
           const r = await admin.settings(id);
@@ -1840,6 +1904,35 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  /**
+   * Stop or go on with the autostart of the node (no `project`) or of one project: what a paired device asks, from this
+   * machine or from afar. Only new starts stop; runs go on and resume after a decision. The node reads the registry
+   * at its next look (5 s).
+   */
+  const pauseQueue = async (
+    request: WebRequest,
+    device: Device,
+    project: string | undefined,
+  ): Promise<WebResponse> => {
+    const autostart = options.autostart;
+    if (!autostart) return fail(404, "not_found", "This node keeps no queue to pause.");
+    const body = parseStrict(autostartBody, request.body);
+    if (!body) return fail(400, "bad_request", "Send {paused: true} or {paused: false}.");
+    if (project !== undefined && !source.projects().some((p) => p.id === project)) {
+      return fail(404, "unknown_project", "No project is served under this id.");
+    }
+    const by = isLocal(device) ? "local" : device.name;
+    const pause = await autostart({
+      ...(project === undefined ? {} : { project }),
+      paused: body.paused,
+      by,
+      at: clock(),
+    });
+    const what = project === undefined ? "the node's queue" : `the queue of ${auditId(project)}`;
+    options.audit(`${whoOf(device, true)} ${body.paused ? "paused" : "resumed"} ${what}`, project);
+    return json(200, { ok: true, ...(pause === undefined ? {} : { paused: pause }) });
+  };
+
   const handle = async (request: WebRequest): Promise<WebResponse> => {
     // The project the request is for, once known: an error of its routes is redacted by its own rules too.
     let own: ((text: string) => string) | undefined;
@@ -1865,6 +1958,9 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":
           return await inbox();
+        case "POST /v1/node/autostart":
+        case "POST /v1/projects/{id}/autostart":
+          return await pauseQueue(request, device, params.id);
         case "POST /v1/pair/code": {
           // A device brings another one in (TASK-PSBC): the code is shown once, and the line names who asked.
           const issued = await devices.createPairing();

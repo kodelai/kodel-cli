@@ -6,8 +6,16 @@
  * - **Open session**: a session of the Worker mode on the task, with no pipeline: the agent gets the task as its
  *   first message, and the session opens in the centre. The node asks first only when the engine's settings are not
  *   the committed ones.
+ *
+ * And on a run whose agent ended outside a wait: **Restart agent** (`useRestart`), the agent of the run started
+ * again where the run stands, after the node's question.
  */
-import type { EngineDiff, StartResultView, WorkerView } from "@kodel-ai/node-client";
+import type {
+  EngineDiff,
+  RestartResultView,
+  StartResultView,
+  WorkerView,
+} from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { useClient } from "./context";
@@ -218,6 +226,99 @@ export function SessionButton(props: {
         }}
       >
         {props.label ?? "Open session"}
+      </button>
+      {sheet}
+    </>
+  );
+}
+
+/** What a restart of a run's agent answered, in a few words. */
+export function restartText(r: RestartResultView): { text: string; ok: boolean } {
+  return r.status === "restarted"
+    ? { text: `Started the agent of ${r.run_id} again as ${r.agent}`, ok: true }
+    : { text: r.reason, ok: false };
+}
+
+/**
+ * The restart of the agent of a run whose agent ended outside a wait: `restart()` asks the node, `sheet` is the
+ * confirmation the node asks for, and the answer (a refusal in the node's words: an engine too old, not signed in)
+ * is told through `notify`.
+ */
+export function useRestart(
+  runId: string,
+  project: string | undefined,
+  notify: Notify,
+): { restart: () => void; busy: boolean; sheet: ComponentChildren } {
+  const api = useClient();
+  const [flow, setFlow] = useState<number | undefined>();
+  const [busy, setBusy] = useState(false);
+  const call = (asked?: number) => {
+    if (busy) return;
+    setBusy(true);
+    api
+      .restartAgent(runId, asked, project)
+      .then((r) => {
+        if (r.step === "confirm") {
+          setFlow(r.flow);
+          return;
+        }
+        setFlow(undefined);
+        const said = restartText(r.result);
+        notify(said.text, said.ok);
+      })
+      .catch((e: Error) => {
+        setFlow(undefined);
+        notify(e.message, false);
+      })
+      .finally(() => setBusy(false));
+  };
+  const sheet =
+    flow === undefined ? null : (
+      <Modal
+        title="Restart the agent?"
+        onClose={() => setFlow(undefined)}
+        actions={
+          <>
+            <button type="button" class="btn" onClick={() => setFlow(undefined)}>
+              Cancel
+            </button>
+            <button type="button" class="btn primary" disabled={busy} onClick={() => call(flow)}>
+              Restart agent
+            </button>
+          </>
+        }
+      >
+        <p class="muted small">
+          The agent starts again with the same engine, in a new conversation, and goes on with the
+          run from the step where it stands. The run and its task are kept.
+        </p>
+      </Modal>
+    );
+  return { restart: () => call(), busy, sheet };
+}
+
+/** The Restart agent button of a run whose agent ended outside a wait (a card of the board, the run's screen). */
+export function RestartButton(props: {
+  runId: string;
+  project: string | undefined;
+  notify: Notify;
+  class?: string;
+}) {
+  const { restart, busy, sheet } = useRestart(props.runId, props.project, props.notify);
+  return (
+    <>
+      <button
+        type="button"
+        class={props.class ?? "ws-btn"}
+        data-restart={props.runId}
+        disabled={busy}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          restart();
+        }}
+      >
+        Restart agent
       </button>
       {sheet}
     </>

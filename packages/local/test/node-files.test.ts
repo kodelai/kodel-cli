@@ -29,7 +29,7 @@ import {
   readRegistry,
   registryFile,
   removeProject,
-  setProjectServe,
+  setAutostartPause,
   updateRegistry,
 } from "../src";
 
@@ -73,30 +73,36 @@ describe("jegn the registry of the node", () => {
       id: "etude",
       uuid: expect.stringMatching(UUID_PATTERN),
       path: etude,
-      serve: false,
     });
-    // Turned on by a command: when, so that the node sees a turn-off and on between two looks.
-    expect(await addProject(base, { root: app, id: "app", serve: true })).toEqual({
+    expect(await addProject(base, { root: app, id: "app" })).toEqual({
       id: "app",
       uuid: expect.stringMatching(UUID_PATTERN),
       path: app,
-      serve: true,
-      serve_on_at: expect.any(Number),
     });
     expect((await readRegistry(base)).projects.map((entry) => entry.id)).toEqual(["etude", "app"]);
     const text = await readFile(registryFile(base), "utf8");
     expect(text).toContain("version: 3");
     expect(text).toContain(`path: ${etude}`);
 
-    expect((await setProjectServe(base, "etude", true)).serve).toBe(true);
-    expect((await readRegistry(base)).projects[0]?.serve).toBe(true);
-    await setProjectServe(base, "etude", false);
-    expect((await readRegistry(base)).projects[0]?.serve).toBe(false);
+    // TASK-ZDXQ: a pause says who and when; a resume removes it and says when, so the node lifts what it held.
+    const pause = { by: "laptop", at: 11 };
+    expect(
+      await setAutostartPause(base, { project: "etude", paused: true, by: "laptop", at: 11 }),
+    ).toEqual(pause);
+    expect((await readRegistry(base)).projects[0]?.paused).toEqual(pause);
+    await setAutostartPause(base, { project: "etude", paused: false, by: "laptop", at: 12 });
+    expect((await readRegistry(base)).projects[0]?.paused).toBeUndefined();
+    expect((await readRegistry(base)).projects[0]?.resumed_at).toBe(12);
+    // The node's queue: every project's.
+    await setAutostartPause(base, { paused: true, by: "terminal", at: 13 });
+    expect((await readRegistry(base)).paused).toEqual({ by: "terminal", at: 13 });
+    await setAutostartPause(base, { paused: false, by: "terminal", at: 14 });
+    expect((await readRegistry(base)).paused).toBeUndefined();
     expect((await removeProject(base, "app")).path).toBe(app);
     expect(await readRegistry(base)).toEqual({
       version: 3,
       projects: [
-        { id: "etude", uuid: expect.stringMatching(UUID_PATTERN), path: etude, serve: false },
+        { id: "etude", uuid: expect.stringMatching(UUID_PATTERN), path: etude, resumed_at: 12 },
       ],
     });
 
@@ -104,7 +110,7 @@ describe("jegn the registry of the node", () => {
     // One at a time: a change started and not awaited would still be running when the next one begins.
     for (const work of [
       () => removeProject(base, "nope"),
-      () => setProjectServe(base, "nope", true),
+      () => setAutostartPause(base, { project: "nope", paused: true, by: "x", at: 1 }),
     ]) {
       const error = await refusalOf(work(), KodelError);
       expect(error.message).toContain("nope");
@@ -139,10 +145,13 @@ describe("jegn the registry of the node", () => {
       }),
       Error,
     );
-    await Promise.all([setProjectServe(base, "a", true), removeProject(base, "b")]);
+    await Promise.all([
+      setAutostartPause(base, { project: "a", paused: true, by: "x", at: 1 }),
+      removeProject(base, "b"),
+    ]);
     const after = await readRegistry(base);
     const sorted = [...after.projects].sort((x, y) => x.id.localeCompare(y.id));
-    expect(sorted.map((entry) => [entry.id, entry.serve])).toEqual([
+    expect(sorted.map((entry) => [entry.id, entry.paused !== undefined])).toEqual([
       ["a", true],
       ["c", false],
       ["d", false],
@@ -204,7 +213,10 @@ describe("jegn the registry of the node", () => {
     // The codes stay the same; the reason is what a caller answers with.
     for (const refusal of [
       await refusalOf(removeProject(base, "nope"), KodelError),
-      await refusalOf(setProjectServe(base, "nope", true), KodelError),
+      await refusalOf(
+        setAutostartPause(base, { project: "nope", paused: true, by: "x", at: 1 }),
+        KodelError,
+      ),
     ]) {
       expect(refusal.code).toBe("INVALID_ARGUMENTS");
       expect(refusal.message).toContain("no project nope is registered");

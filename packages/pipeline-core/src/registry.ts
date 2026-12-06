@@ -237,7 +237,9 @@ export const agentOutcomes = (params: Record<string, unknown> | undefined): stri
 const agentNode: NodeHandler = {
   kind: "agent",
   shape: {
-    prompt: nonEmpty.describe("What to do; {{task}} and {{task.slug}} are filled in."),
+    prompt: nonEmpty.describe(
+      "What to do; {{task}}, {{task.slug}} and {{task.key}} (the key of the run's task) are filled in.",
+    ),
     fresh_context: z
       .boolean()
       .optional()
@@ -323,7 +325,7 @@ const commandNode: NodeHandler = {
   kind: "command",
   shape: {
     command: nonEmpty.describe(
-      "A shell command the engine runs; {{task}} is not allowed, {{task.slug}} is.",
+      "A shell command the engine runs; {{task}} is not allowed, {{task.slug}} and {{task.key}} are.",
     ),
     expect: expect.optional().describe("The exit code that counts as success; 0 if absent."),
     on_fail: nonEmpty

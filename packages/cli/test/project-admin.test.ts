@@ -340,7 +340,6 @@ describe("add", () => {
         uuid: expect.any(String),
         state: "off",
         reason: "the node has not looked at it yet",
-        serve: false,
       },
       init: { git: true, kodel: true },
     });
@@ -352,7 +351,7 @@ describe("add", () => {
     expect(await readdir(join(empty, ".kodel"))).toEqual(["config.yaml"]);
     expect(() => git(empty, "rev-parse", "HEAD")).toThrow();
     expect((await readRegistry(base)).projects).toEqual([
-      { id: "new-app", uuid: expect.any(String), path: empty, serve: false },
+      { id: "new-app", uuid: expect.any(String), path: empty },
     ]);
   });
 
@@ -435,8 +434,8 @@ describe("add", () => {
       ["path", { path: join(work, "nope") }, 422, "path_not_usable"],
       ["no path", {} as { path: string }, 400, "bad_request"],
       [
-        "serve not boolean",
-        { path: fresh, serve: "yes" as unknown as boolean },
+        "a key the API does not take",
+        { path: fresh, serve: true } as unknown as { path: string },
         400,
         "bad_request",
       ],
@@ -514,9 +513,9 @@ describe("add", () => {
     const answer = await admin().add({ path: odd });
     expect(answer).toMatchObject({ status: 422, code: "bad_id" });
     expect(!answer.ok && answer.message).toContain("give one with id");
-    expect(await admin().add({ path: three, serve: true })).toMatchObject({
+    expect(await admin().add({ path: three })).toMatchObject({
       ok: true,
-      project: { id: "three", serve: true },
+      project: { id: "three" },
     });
   });
 
@@ -702,7 +701,7 @@ describe("add", () => {
 /** The real git runner of the module, for spies around it. */
 const gitOf = (): GitRun => gitRunner(process.env);
 
-describe("remove and serve", () => {
+describe("remove", () => {
   test("onboard_remove_works_by_the_registry_and_leaves_files", async () => {
     const root = await project("app");
     git(root, "init", "-q");
@@ -727,45 +726,11 @@ describe("remove and serve", () => {
     expect(!unknown.ok && unknown.message).not.toContain("<id>");
   });
 
-  test("onboard_serve_toggle_writes_the_registry_like_the_command", async () => {
-    const root = await project("app");
-    await addProject(base, { root, id: "app" });
-    let clock = 1_000;
-    const realNow = Date.now;
-    Date.now = () => clock;
-    try {
-      expect(await admin().serve("app", true)).toMatchObject({
-        ok: true,
-        project: { id: "app", serve: true },
-      });
-      const first = (await readRegistry(base)).projects[0];
-      expect(first).toMatchObject({ serve: true, serve_on_at: 1_000 });
-      expect(await admin().serve("app", false)).toMatchObject({
-        ok: true,
-        project: { serve: false },
-      });
-      expect((await readRegistry(base)).projects[0]?.serve_on_at).toBeUndefined();
-      clock = 2_000;
-      await admin().serve("app", true);
-      expect((await readRegistry(base)).projects[0]).toMatchObject({
-        serve: true,
-        serve_on_at: 2_000,
-      });
-    } finally {
-      Date.now = realNow;
-    }
-    expect(await admin().serve("nope", true)).toMatchObject({
-      status: 404,
-      code: "unknown_project",
-    });
-  });
-
   test("onboard_registry_that_cannot_be_read_is_refused_with_503", async () => {
     await writeFile(join(base, "projects.yaml"), "version: [\n");
     const a = admin();
     expect(await a.has("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.remove("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
-    expect(await a.serve("x", true)).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.settings("x")).toMatchObject({ code: "registry_unreadable" });
     expect(await a.setSettings("x", { tasks: { store: "project" } })).toMatchObject({
       code: "registry_unreadable",
@@ -840,11 +805,8 @@ describe("settings", () => {
       epoch: 1,
       repositories: [{ name: "app", primary: true }],
     });
-    // the answers of the node that describe the project carry it
-    expect(await admin().serve("app", false)).toMatchObject({
-      ok: true,
-      project: { id: "app", uuid: entry?.uuid },
-    });
+    // the registry entry carries it too
+    expect(entry?.uuid).toBe(identity?.uuid);
   });
 
   test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {

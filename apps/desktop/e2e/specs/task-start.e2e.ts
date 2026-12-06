@@ -38,9 +38,13 @@ describe("starting a task", () => {
     await win.$('[data-start="T-2"]').click();
     // No warning: the sheet only confirms.
     await $(".modal").$("button=Start").click();
-    await expect(win.$('.ws-tp-run[data-run="r-T-2"]')).toBeDisplayed();
+    // The run that started opens: its feed in the centre, its window beside the task's.
+    await expect(browser).toHaveUrl(expect.stringContaining("#/work/etude/r-T-2"));
+    await expect($('[data-window="run:r-T-2"]')).toBeDisplayed();
+    await expect(win.$('#ws-tp-open[data-open-run="r-T-2"]')).toBeDisplayed();
     await expect(win.$('[data-start="T-2"]')).not.toBeExisting();
     await win.$(".ws-wx").click();
+    await $('[data-window="run:r-T-2"] .ws-wx').click();
   });
 
   it("shows the board as a list, what waits first, and keeps the choice", async () => {

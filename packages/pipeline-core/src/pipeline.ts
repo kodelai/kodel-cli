@@ -103,7 +103,13 @@ export interface ParseOptions {
 }
 
 /** Placeholders a pipeline may use in its strings. */
-export const PLACEHOLDERS = ["task", "task.slug", "run.slug", "run.start_date"] as const;
+export const PLACEHOLDERS = [
+  "task",
+  "task.slug",
+  "task.key",
+  "run.slug",
+  "run.start_date",
+] as const;
 
 const DEFAULT_ON_FAIL = "failed";
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;

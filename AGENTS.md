@@ -28,7 +28,7 @@ This repository adds these rules:
   the agent may do). The same goes for the `decisions` block of the project config: it says what the
   agent may decide for the person (`docs/decisions.md`), so only the person changes it. So do the `storage`
   and `project_id` keys, which say where the history is kept (`docs/history.md`), the `serve` block, which
-  says what `kodel daemon` starts on its own in the project (`docs/serve.md`), the `mcp` block, which says which tools each
+  says by which rules `kodel daemon` starts the project's tasks on its own (`docs/serve.md`), the `mcp` block, which says which tools each
   role of the server serves (`docs/mcp-roles.md`), and the `engines` block, which says which
   programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed), and the
   `commands` block, which names the commands a manager may run in the project's working copies (`docs/mcp-roles.md`).
@@ -41,10 +41,10 @@ This repository adds these rules:
   project's folder under `~/.kodel`; do not edit it) until the person accepts it.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`,
   `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`,
-  `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or
+  `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or
   `agent stop|rm|exec|forget-name|attach|start|prune`: they
-  refuse to run without a terminal; the web UI's pairing and token commands, `project add` without `--serve`,
-  `project serve off`, `plugin add|update` and `secret set|rm` ask for no confirmation, and of the
+  refuse to run without a terminal; the web UI's pairing and token commands, `project add`, `project pause`,
+  `project resume`, `plugin add|update` and `secret set|rm` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
   exec`, which starts a command as an agent, and `agent attach`, which connects a person's terminal to an agent that
   runs in one of its own, ask for none; `agent start`, which starts the coding agent in a terminal of its own, asks
@@ -59,7 +59,10 @@ This repository adds these rules:
   command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings.
 - Do not run `kodel daemon run` (it refuses under `KODEL_ENGINE` and inside a kodel agent session, but not in your
   own shell), and never write the node's registry (`projects.yaml` in the state base, `~/.kodel` by default) or its
-  records by hand: the person starts the node and says which projects it serves (`docs/daemon.md`). A
+  records by hand: the person starts the node and says which projects it serves, whether it starts their tasks on
+  its own (`autostart`, on by default) and when its queue is paused (`docs/daemon.md`, "Autostart and the pause").
+  Never pause or resume a queue yourself (`kodel project pause|resume`, the Start/Stop of the board, `POST
+  /v1/node/autostart` or `POST /v1/projects/{id}/autostart`): that is the person's. A
   task you create or change with the `task_*` tools is not started by it until the person runs
   `kodel task approve <key>`: tell them so. That approval limits only what the daemon starts on its own: a person
   starts a task by hand (`s` in the TUI, Start in the web UI) without it, and so can a manager whose config has
@@ -70,14 +73,14 @@ This repository adds these rules:
   `nc -U`, a client written for the purpose). The deny lists of a background agent (claude, opencode) refuse a
   command that names it; that stops the plain command, not a script, and codex has no deny list, so the rule
   here is the rule.
-- Eight calls of the node's API are the person's commands, like `kodel project add|rm|serve`: `GET /v1/engines`,
+- Eight calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
-  `POST /v1/projects/{id}/serve`, `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
+  `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`
   (`docs/web.md`, "Projects of this machine").
   They are open to the socket and to every paired device (a device is the person, TASK-PSBC), and so is
   `POST /v1/pair/code`, which makes a pairing code for another device; the socket and these calls are
   not for the agent: never make one, over `curl`, a script or any client, and never use a device's credential. They can clone a repository, create `.git`
-  and `.kodel/config.yaml` in a folder, register it, turn serve on and change where its tasks are kept, which is the person's
+  and `.kodel/config.yaml` in a folder, register it, and change where its tasks are kept, which is the person's
   to decide.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it
   in the background (Claude Code: the Bash tool with `run_in_background`) when an answer offers it (a
@@ -167,9 +170,10 @@ until a run stops waiting for a person (see above); the same
 binary has `gate`, `resume`, `ack`, `seal`, `migrate` (takes a run to the newest stored format, one way), and `pipeline changes` (`show`, `apply`, `discard`, `history`,
 `restore`) for a change of the pipeline of a run that is going, and `pipeline proposals` (`show`, `apply`,
 `discard`) for a pipeline the agent proposed outside a run, and `daemon run`, one process for every project the
-person registered (`project add`): it serves the web UI and, where the person turned it on (`project serve on`
-and the `serve` block of the project config), starts matching tasks in background agents and resumes them after
-a decision (`docs/daemon.md`, `docs/serve.md`; off by default). A background agent is driven by kodel over its engine's own protocol by default (`worker: sdk`, with nothing in the
+person registered (`project add`): it serves the web UI, starts the ready tasks of each project in background agents
+by the `serve` block of its config (one pipeline and no rule: that pipeline), unless the node's `autostart` is off or
+a person paused the queue (`project pause|resume`, Start/Stop on the board), and resumes them after a decision
+(`docs/daemon.md`, `docs/serve.md`). A background agent is driven by kodel over its engine's own protocol by default (`worker: sdk`, with nothing in the
 project's config; `worker: terminal` gives it a terminal of its own, which `kodel agent attach kw-<run>` or `o` in `kodel tui` opens and `Ctrl+\` leaves
 running, and the committed line `engines: { claude: { worker: print } }` keeps `claude -p`), and `agent start`, `agent prune` and `agent doctor` start one by hand, remove
 the finished ones and say whether one can start here. With `decisions: { dialog: true }` in the project
@@ -201,8 +205,9 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`), and the bind of the node's unix socket (`node-socket.ts`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|serve`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
+- `packages/run-feed` (`@kodel-ai/run-feed`): a run of a pipeline as a person follows it (the rail of steps, the gate that waits, the feed of the agent's session) and the shape a source serves for one run (`contract.ts`). Pure types and functions, no dependency, no rendering and no I/O, shared with Kodel Server's web.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
 - `apps/desktop` (`@kodel-ai/desktop`, private): the desktop app, a Tauri 2 shell in Rust (`src-tauri/`) around the `kodel` CLI, with a TypeScript frontend. Rust owns only the window and the system services; the logic stays in `kodel` (`docs/desktop.md`).
