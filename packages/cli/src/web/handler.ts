@@ -33,6 +33,10 @@ import type {
   WebDiffRow,
 } from "@kodel-ai/node-client";
 import {
+  CARD_VIA_PATTERN,
+  type CardNote,
+  cardOfVia,
+  checkCardNote,
   type DecidedVia,
   type ForcedWarning,
   KodelError,
@@ -392,14 +396,18 @@ const deleteCommentBody = z.object({
   index: z.number().int().min(0),
 });
 
+/** A decision made from a manager's card (`card:<ui.show event id>`): the node tells that manager what was done. */
+const viaSchema = z.string().regex(CARD_VIA_PATTERN).optional();
+
 const checkBody = z.object({
   ref: refSchema,
   decision: z.enum(["approve", "reject", "resume"]),
   reason: z.string().trim().max(10_000).optional(),
   comments: z.enum(["carry", "drop"]).optional(),
+  via: viaSchema,
 });
 
-const decideBody = z.object({ flow: z.number().int().min(1) });
+const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema });
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
@@ -706,11 +714,12 @@ function projectRoutes(
   audit: (line: string) => void,
   clock: () => number,
   id: string,
+  noteCard?: (note: CardNote) => Promise<unknown>,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
     number,
-    { device: string; runId: string; request: DecisionRequest; at: number }
+    { device: string; runId: string; request: DecisionRequest; at: number; via?: string }
   >();
   /** The cancels a device asked for, by flow: only the second request of the same device cancels. */
   const cancelFlows = new Map<
@@ -1172,7 +1181,13 @@ function projectRoutes(
         };
         const result = await api.check(runId, decision);
         if (result.ok) {
-          flows.set(flow, { device: device.id, runId, request: decision, at: clock() });
+          flows.set(flow, {
+            device: device.id,
+            runId,
+            request: decision,
+            at: clock(),
+            ...(body.via === undefined ? {} : { via: body.via }),
+          });
           for (const [k, f] of flows) if (clock() - f.at > 30 * 60_000) flows.delete(k);
         }
         return json(200, { ok: true, flow, result: redactAll(result, redact) });
@@ -1186,12 +1201,42 @@ function projectRoutes(
         if (!checked || checked.device !== device.id || checked.runId !== runId) {
           return fail(409, "not_checked", "Nothing was checked for this decision; look again.");
         }
+        if (body.via !== undefined && checked.via !== undefined && body.via !== checked.via) {
+          return fail(400, "bad_request", "The decision was checked from another card.");
+        }
+        const via = body.via ?? checked.via;
         const outcome = await api.decide(runId, checked.request);
         const { decision, ref } = checked.request;
         audit(
-          `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+          `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}${via === undefined ? "" : " from a card"}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
         );
-        return json(200, { ok: true, outcome: redactAll(outcome, redact) });
+        const card = cardOfVia(via);
+        if (outcome.ok && card !== undefined && noteCard !== undefined) {
+          // The note is the node's record of what was written, never the page's words; it never holds the answer up.
+          const at = clock();
+          void (async () => {
+            const task = (await api.sessions()).sessions.find((s) => s.id === runId)?.taskKey;
+            const note = checkCardNote({
+              card,
+              kind: ref.kind,
+              outcome:
+                decision === "approve"
+                  ? "approved"
+                  : decision === "reject"
+                    ? "sent_back"
+                    : "resumed",
+              project: id,
+              run: runId,
+              ...(task === undefined ? {} : { task }),
+              node: ref.node,
+              comments: outcome.sent ?? 0,
+              at,
+            });
+            if (note.ok) await noteCard(note.value);
+          })().catch(() => undefined);
+        }
+        const { sent: _sent, ...shown } = outcome;
+        return json(200, { ok: true, outcome: redactAll(shown, redact) });
       }
       case "POST /v1/projects/{id}/runs/{run}/agent/stop": {
         const stop = api.stopAgent;
@@ -1836,6 +1881,15 @@ export function createHandler(options: HandlerOptions): Handler {
       (line) => options.audit(line, project.id),
       clock,
       project.id,
+      async (note) => {
+        const told = await source.managers?.()?.note(note);
+        if (told === "told" || told === "kept") {
+          options.audit(
+            `told the manager that showed card ${note.card} of ${note.outcome} ${note.run} ${note.node} (${told})`,
+            project.id,
+          );
+        }
+      },
     );
     routes.set(project.id, { api: project.api, run });
     return run;

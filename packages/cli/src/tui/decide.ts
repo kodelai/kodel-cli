@@ -158,8 +158,15 @@ export function createDecisionTools(
         if (!done.ok)
           return { ok: false, message: `${done.error.code}: ${plain(done.error.message)}` };
         const node = plain(request.ref.node);
+        // The comments that went to the agent: all of them with a Send back, with an Approve only when carried.
+        const sent =
+          entry.kind === "gate" &&
+          (entry.prepared.decision === "reject" || entry.prepared.commentsChoice === "carry")
+            ? (entry.prepared.comments?.count ?? 0)
+            : 0;
         return {
           ok: true,
+          sent,
           message:
             request.decision === "resume"
               ? `Resumed at «${node}».${"warning" in done && typeof done.warning === "string" ? ` ${plain(done.warning)}` : ""}`

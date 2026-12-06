@@ -51,6 +51,8 @@ export interface GateDecideInput {
   notify: Notify;
   /** After every write the node answered: `done` when it decided the gate. */
   onDecided: (done: GateDone | undefined) => void;
+  /** `card:<ui.show event id>` when a manager's card decides: the node tells that manager. The gate pin has none. */
+  via?: string;
 }
 
 export interface GateDecideFlow {
@@ -89,7 +91,7 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
     setConfirm(undefined);
   };
   const finish = async (decision: GateDecision, flow: number, comments?: CommentsChoice) => {
-    const outcome = await api.decide(runId, flow, project);
+    const outcome = await api.decide(runId, flow, project, input.via);
     notify(outcome.message, outcome.ok);
     if (outcome.ok) {
       writeGateDraft(draftKey, undefined);
@@ -137,6 +139,7 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
         reason,
         comments,
         project,
+        input.via,
       );
       if (!result.ok) {
         if (result.code === "GATE_COMMENTS_UNDECIDED") {

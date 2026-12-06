@@ -3,8 +3,10 @@
 Status: PR 1 built: tools and the event (the `show_*` tools on the node's manager server, the `ui.show` session event,
 the holder keeping it). PR 2 built: the card line and the catalogue in the window, and the gate card
 (`packages/ui/src/cards.tsx`; its decision flow is the gate pin's, `gate-decide.tsx`). The `ui.show` event names the card's
-tool, not the call, so the line of the call it replaces is the latest call of that tool in the same turn. The project
-manager's `show_*` tools and everything from PR 3 on are not built. The mockups
+tool, not the call, so the line of the call it replaces is the latest call of that tool in the same turn. PR 4 built:
+links in text. PR 5 built: notes to the agent (`via: "card:<id>"` on the gate's decision calls, the node's note, the
+holder's batching and delivery, `message.kodel` in the feed; `docs/daemon.md`, "Notes of cards"); the decisions of the
+list cards (tasks, proposals) carry no `via` yet. The project manager's `show_*` tools, PR 3 and PR 6 on are not built. The mockups
 of the cards (inbox, tasks, gate confirm, gate approved) were made with this design and are not kept in the repository.
 
 ## Goal

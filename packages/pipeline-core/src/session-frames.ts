@@ -4,7 +4,13 @@
  * bytes. Everything a peer sends is untrusted: an unknown type or an oversize length ends the decoding for good
  * (fail closed).
  */
-import { type CardCheck, type CardShow, checkCardShow } from "./cards";
+import {
+  type CardCheck,
+  type CardNote,
+  type CardShow,
+  checkCardNote,
+  checkCardShow,
+} from "./cards";
 import {
   type DecodeEventResult,
   decodeEvent,
@@ -32,6 +38,8 @@ export const FRAME = {
   SET_MODEL: 0x07,
   /** sdk: a card a manager's server shows the person (`ui.show`); the holder checks it and keeps it in the feed. */
   UI_SHOW: 0x08,
+  /** sdk: what the person did through a card of this session (the node's facts); the holder tells its agent. */
+  CARD_NOTE: 0x09,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -41,6 +49,8 @@ export const FRAME = {
   NATIVE: 0x15,
   /** sdk: the answer to `UI_SHOW`: the `seq` the card took in the feed. */
   UI_SHOWN: 0x16,
+  /** sdk: the answer to `CARD_NOTE`: the holder took it. */
+  NOTED: 0x17,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -56,6 +66,7 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.NATIVE_ASK,
   FRAME.SET_MODEL,
   FRAME.UI_SHOW,
+  FRAME.CARD_NOTE,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
@@ -64,6 +75,7 @@ export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.EVENT,
   FRAME.NATIVE,
   FRAME.UI_SHOWN,
+  FRAME.NOTED,
   FRAME.BYE,
 ]);
 
@@ -474,6 +486,20 @@ export const parseUiShown = (payload: Uint8Array): { seq: number } | undefined =
   const seq = (parse(payload) as { seq?: unknown } | null | undefined)?.seq;
   return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? { seq } : undefined;
 };
+
+export const encodeCardNote = (note: CardNote): Uint8Array =>
+  encodeFrame(FRAME.CARD_NOTE, json(note));
+
+/** The note a `CARD_NOTE` carries, checked: ids, an outcome and counts only. */
+export const parseCardNote = (payload: Uint8Array): CardCheck<CardNote> => {
+  const value = parse(payload);
+  if (value === undefined) {
+    return { ok: false, message: "not JSON", issues: [{ path: [], message: "not JSON" }] };
+  }
+  return checkCardNote(value);
+};
+
+export const encodeNoted = (): Uint8Array => encodeFrame(FRAME.NOTED, json({}));
 
 /** What an sdk holder answers a terminal's hello with. */
 export const SDK_TERMINAL_HELLO_BYE: ByeMessage = {

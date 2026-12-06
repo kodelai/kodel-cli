@@ -7,7 +7,12 @@
  * No text of the agent is ever drawn inside a card.
  */
 import { ApiError, type GateDetail } from "@kodel-ai/node-client";
-import type { CardShow, CardSnapshot, CardUri } from "@kodel-ai/pipeline-core/cards";
+import {
+  type CardShow,
+  type CardSnapshot,
+  type CardUri,
+  cardVia,
+} from "@kodel-ai/pipeline-core/cards";
 import type { RunFeedChanges, RunView } from "@kodel-ai/run-feed";
 import type { ComponentType } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
@@ -34,6 +39,8 @@ import { pipelineHash, taskHash, workHash } from "./workspace-model";
 export interface CardProps {
   show: CardShow;
   data: NodeData;
+  /** The id of the card's `ui.show` event: the decisions made from it carry it (`via`). */
+  id: string;
 }
 
 /** The cards this window draws, by the resource their tool points at. */
@@ -53,7 +60,7 @@ export function ChatCard(props: { line: CardLine; data: NodeData }) {
       </div>
     );
   }
-  return <Card show={checked.value} data={props.data} />;
+  return <Card show={checked.value} data={props.data} id={line.id} />;
 }
 
 /** The most changed files a gate card names; the rest are counted. */
@@ -135,6 +142,7 @@ function GateCard(props: CardProps) {
     onDecided: (done) => {
       if (done) setHere({ decision: done.decision, sent: done.sent, at: done.at });
     },
+    via: cardVia(props.id),
   });
   const cannot = data.me?.canDecide === true ? undefined : CANNOT_DECIDE;
   const confirming = flow.opening !== undefined || flow.confirm !== undefined;

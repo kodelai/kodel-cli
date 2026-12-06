@@ -17,3 +17,5 @@
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":17,"ts":1700000000000,"type":"error","message":"the engine went away"}
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":18,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}
 {"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":19,"ts":1700000000000,"type":"ui.show","turn":2,"tool":"show_run","uri":"ui://kodel/run","args":{"run":"r_0mxaxhwbv_3och"},"snapshot":{"project":"demo-shop","run_id":"r_0mxaxhwbv_3och","pipeline":"dev","status":"failed","total_s":12,"work_s":10,"waiting_s":0,"steps":[{"node":"plan","gate":false,"attempts":1,"seconds":10}],"waiting":[]},"at":1700000000000}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":20,"ts":1700000000000,"type":"turn.started","turn":3,"origin":"wake"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":21,"ts":1700000000000,"type":"message.kodel","turn":3,"text":"Kodel: from your card, the person approved plan-approval of r_0mxaxhwbv_3och (demo-shop) at 22:13 UTC. Read manager_inbox before you act on anything else it showed."}

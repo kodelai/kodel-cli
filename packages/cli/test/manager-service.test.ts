@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type CardNote,
+  cardNotesText,
   SessionError,
   type SessionEvent,
   type SessionListEntry,
@@ -32,6 +34,7 @@ class Fake {
   names = new Map<string, string>();
   n = 0;
   sent: { id: string; text: string }[] = [];
+  notes: { id: string; note: CardNote }[] = [];
   /** What a new session does: speak, or die at once. */
   behave: (spec: SessionSpec, index: number) => "speak" | "die" | "quiet" = () => "speak";
   started: SessionSpec[] = [];
@@ -70,6 +73,10 @@ class Fake {
     send: async (id: string, text: string) => {
       this.sent.push({ id, text });
       return { bytes: text.length };
+    },
+    noteCard: async (id: string, note: CardNote) => {
+      if (this.rows.get(id)?.state !== "running") throw new SessionError("NOT_RUNNING", id);
+      this.notes.push({ id, note });
     },
     interrupt: async () => {},
     stop: async (id: string) => {
@@ -145,6 +152,7 @@ const engine = (over: Partial<ManagerEngineDef> = {}): ManagerEngineDef => ({
       permissions: "dontAsk",
       prompt: input.prompt,
       personText: input.personText,
+      ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
       ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
       ...(input.model === undefined ? {} : { model: input.model }),
@@ -429,5 +437,93 @@ describe("jegn manager conversations (stage 4)", () => {
     expect(later.some((e) => e.session !== one.id)).toBe(true);
     // a cursor of a session the conversation does not have starts the whole feed
     expect((await collect({ session: "a_gone", seq: 99 })).length).toBe(all.length);
+  });
+});
+
+// ── notes of cards (docs/plans/agent_cards.md, "Telling the agent what the person did") ─────────────────────────
+
+const CARD = "0190a000-0000-7000-8000-00000000c0de";
+const RUN = "r_0mxaxhwbv_3och";
+
+const noteOf = (over: Partial<CardNote> = {}): CardNote => ({
+  card: CARD,
+  kind: "gate",
+  outcome: "approved",
+  project: "demo-shop",
+  run: RUN,
+  task: "TASK-ZDXQ",
+  node: "plan-approval",
+  comments: 2,
+  at: Date.UTC(2026, 11, 7, 12, 40),
+  ...over,
+});
+
+/** A conversation whose session showed a gate card of `RUN` (a `ui.show` event with the id `CARD`). */
+const withCard = async (fake: Fake, service: ReturnType<typeof make>, run = RUN) => {
+  const one = await service.start({ text: "what waits?" });
+  const row = fake.rows.get(one.id) as Row;
+  row.feed.push({
+    v: 2,
+    id: CARD,
+    seq: row.feed.length + 1,
+    ts: 2_000,
+    type: "ui.show",
+    turn: 1,
+    tool: "show_gate",
+    uri: "ui://kodel/gate",
+    args: { run },
+    snapshot: { project: "demo-shop", run_id: run, node_slug: "plan-approval" },
+    at: 2_000,
+  } as SessionEvent);
+  return one;
+};
+
+describe("cards notes: the node tells the manager that showed the card", () => {
+  test("cards_notes_a_live_conversation_gets_the_note_through_its_holder", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const other = await service.start({ text: "another conversation" });
+    const one = await withCard(fake, service);
+    expect(await service.note(noteOf())).toBe("told");
+    expect(fake.notes).toEqual([{ id: one.id, note: noteOf() }]);
+    expect(fake.notes.some((n) => n.id === other.id)).toBe(false);
+  });
+
+  test("cards_notes_a_forged_or_foreign_card_sends_no_note", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    await withCard(fake, service);
+    // an id no feed holds
+    expect(await service.note(noteOf({ card: "0190a000-0000-7000-8000-0000000bad00" }))).toBe(
+      "unknown",
+    );
+    // the card exists, but it showed another run than the one decided
+    expect(await service.note(noteOf({ run: "r_0mxaxhwbv_zzzz" }))).toBe("unknown");
+    expect(fake.notes).toEqual([]);
+    expect(fake.sent).toEqual([]);
+  });
+
+  test("cards_notes_an_asleep_conversation_gets_them_first_in_the_persons_next_message", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const one = await withCard(fake, service);
+    (fake.rows.get(one.id) as Row).state = "exited";
+    expect(await service.note(noteOf())).toBe("kept");
+    expect(await service.note(noteOf({ node: "review", comments: 0 }))).toBe("kept");
+    // no wake-up of its own: nothing started, nothing sent
+    expect(fake.started).toHaveLength(1);
+    expect(fake.notes).toEqual([]);
+    await service.send(one.id, { text: "what now?" });
+    const resumed = fake.started[1] as SessionSpec;
+    const text = cardNotesText([noteOf(), noteOf({ node: "review", comments: 0 })]);
+    expect(resumed.sdk?.kodelText).toBe(text);
+    expect(resumed.sdk?.personText).toBe("what now?");
+    const prompt = resumed.sdk?.prompt ?? "";
+    expect(prompt.indexOf(text)).toBeGreaterThan(0);
+    expect(prompt.indexOf(text)).toBeLessThan(prompt.indexOf("what now?"));
+    // told once: the message after that carries none
+    (fake.rows.get([...fake.rows.keys()].at(-1) as string) as Row).state = "exited";
+    await service.send(one.id, { text: "and then?" });
+    expect((fake.started[2] as SessionSpec).sdk?.kodelText).toBeUndefined();
   });
 });

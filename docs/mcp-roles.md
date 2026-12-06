@@ -533,7 +533,8 @@ differences are meant:
   run, a gate the run does not wait at (`NOT_AT_GATE`), an unknown task or a status the tracker lacks: refused, nothing
   is shown), take a bounded, redacted snapshot and hand it to the holder of the session over its socket (`UI_SHOW`),
   which checks it again and keeps it in the feed as `ui.show`; the model is told a short summary, never the snapshot.
-  They are read-only and need no key of `decisions.agent`;
+  They are read-only and need no key of `decisions.agent`. When the person decides a gate through such a card, the
+  conversation is told in kodel's words, from the node's record (`docs/daemon.md`, "Notes of cards");
 - the decision tools (`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`) are **not served** here in
   this build; the manager acts through `manager_start_task`, `manager_stop_agent` and the acting session tools.
 

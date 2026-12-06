@@ -159,6 +159,15 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   (`session_ended`), gives the manager one fixed message (the kinds only, no text of the events or the session), at most
   once in 30 s and 20 in an hour, never during a turn, and writes a line to `web/audit.log`. Each turn end of a session
   is told once, a turn that ended between two looks too. A conversation that is not running is woken by nobody.
+- **Notes of cards.** When the person decides a gate or a pause from a card a conversation showed (`via` on the
+  decision call, `docs/web.md`), the node finds that conversation by the card's `ui.show` id and hands its holder a
+  note built from its own record of the decision: the kind, the outcome, the project, the run, its task, the step, how
+  many comments went to the run's agent and when, never a word of the page's. The holder gathers notes for 3 s (a row
+  of decisions is one message) and tells them in kodel's words ("Kodel: from your card, the person approved …"): after
+  the turn that runs, at the head of a person's message that waits, or as a turn of its own (origin `wake`) when the
+  conversation is idle. A conversation that sleeps is not woken for it: the node keeps the notes and puts them first in
+  the person's next message. The feed shows them as kodel's (`message.kodel`), never as the person's. The kept notes
+  live in the node's memory: a node that restarts forgets them, and `manager_inbox` still says what changed.
 - **Limits.** The engine is listed only when its closure is built and a real run of its scenario is recorded
   (`docs/engines.md`). `kodel daemon stop` leaves the conversations running and says how many. After a continuation the
   wake-up announces the state of the agents once more, instead of starting from the last turn of the earlier session.

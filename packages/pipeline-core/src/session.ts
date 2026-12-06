@@ -176,6 +176,11 @@ export interface SessionSdk {
    * the feed's `message.person` of that turn is this, not the prompt. Never stored beside the spec.
    */
   personText?: string;
+  /**
+   * Kodel's own words that come first in the prompt (the notes of a manager's cards gathered while it slept): the feed
+   * shows them as kodel's (`message.kodel`), before the person's. Never stored beside the spec.
+   */
+  kodelText?: string;
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -217,6 +222,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     model,
     prompt,
     personText,
+    kodelText,
     session,
     resume,
     wake,
@@ -236,6 +242,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
   if (personText !== undefined && typeof personText !== "string") {
     return "sdk.personText is not a string";
+  }
+  if (kodelText !== undefined && typeof kodelText !== "string") {
+    return "sdk.kodelText is not a string";
   }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";

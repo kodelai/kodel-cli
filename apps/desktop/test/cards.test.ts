@@ -121,8 +121,14 @@ describe("a card line in the conversation", () => {
 // The page.
 
 interface Calls {
-  check: { ref: DecisionRef; decision: string; comments?: CommentsChoice; project?: string }[];
-  decide: { flow: number; project?: string }[];
+  check: {
+    ref: DecisionRef;
+    decision: string;
+    comments?: CommentsChoice;
+    project?: string;
+    via?: string;
+  }[];
+  decide: { flow: number; project?: string; via?: string }[];
 }
 
 const step = (over: Partial<RunStep> & Pick<RunStep, "slug" | "status">): RunStep => ({
@@ -212,17 +218,23 @@ function fakeClient(state: {
       _reason?: string,
       comments?: CommentsChoice,
       project?: string,
+      via?: string,
     ) => {
       calls.check.push({
         ref,
         decision,
         ...(comments === undefined ? {} : { comments }),
         ...(project === undefined ? {} : { project }),
+        ...(via === undefined ? {} : { via }),
       });
       return { flow: 7, result: state.check(comments) };
     },
-    decide: async (_id: string, flow: number, project?: string) => {
-      calls.decide.push({ flow, ...(project === undefined ? {} : { project }) });
+    decide: async (_id: string, flow: number, project?: string, via?: string) => {
+      calls.decide.push({
+        flow,
+        ...(project === undefined ? {} : { project }),
+        ...(via === undefined ? {} : { via }),
+      });
       state.run = approvedRun("Mac");
       return { ok: true, message: "Approved." };
     },
@@ -388,7 +400,8 @@ describe("deciding from the card, as at the gate pin", () => {
             }
           : { ok: true, questions: [] },
     });
-    mount(fake.api, cardOf(reduce([show()])), dataOf());
+    const card = cardOf(reduce([show()]));
+    mount(fake.api, card, dataOf());
     await settle();
     byClass("uc-approve")?.fire("click");
     await settle();
@@ -401,15 +414,18 @@ describe("deciding from the card, as at the gate pin", () => {
     // The person says where the comments go; the call names the run's project, not the open one.
     byId("tf-gate-comments-carry")?.fire("click");
     await settle();
+    // Both calls name the card (`via`, the id of its ui.show event): the node tells the manager that showed it.
+    const via = `card:${card.id}`;
     expect(fake.calls.check).toEqual([
       {
         ref: { kind: "gate", node: "plan-approval", attempt: 1, prompt: "", command: "" },
         decision: "approve",
         comments: "carry",
         project: PROJECT,
+        via,
       },
     ]);
-    expect(fake.calls.decide).toEqual([{ flow: 7, project: PROJECT }]);
+    expect(fake.calls.decide).toEqual([{ flow: 7, project: PROJECT, via }]);
     expect(byClass("uc")?.getAttribute("data-state")).toBe("approved");
     expect(text()).toContain("approved by you");
     expect(text()).toContain("1 comment sent to the agent");
@@ -447,5 +463,20 @@ describe("deciding from the card, as at the gate pin", () => {
     expect(fake.calls.check.map((c) => c.comments)).toEqual([undefined, "drop"]);
     expect(fake.calls.decide).toHaveLength(1);
     expect(text()).not.toContain("sent to the agent");
+  });
+});
+
+describe("notes of cards in the conversation", () => {
+  test("cards_notes_kodels_words_are_a_quiet_line_of_kodels_never_the_persons", () => {
+    const text =
+      "Kodel: from your card, the person approved plan-approval of r_0mxaxhwbv_3och (demo-shop) at 12:40 UTC. Read manager_inbox before you act on anything else it showed.";
+    const state = reduce([
+      event({ type: "turn.started", turn: 2, origin: "wake" }),
+      event({ type: "message.kodel", turn: 2, text }),
+    ]);
+    expect(state.lines.map((l) => [l.kind, l.text])).toEqual([
+      ["turn", "Told of a decision"],
+      ["note", text],
+    ]);
   });
 });

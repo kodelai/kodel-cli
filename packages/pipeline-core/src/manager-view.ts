@@ -566,6 +566,8 @@ export function sessionEventLine(event: SessionEvent): { kind: string; text: str
       return { kind: "turn", text: `turn ${event.turn} started (${event.origin})` };
     case "message.person":
       return { kind: "person", text: event.text };
+    case "message.kodel":
+      return { kind: "kodel", text: event.text };
     case "message.completed":
       return { kind: "agent", text: event.text };
     case "tool.started":

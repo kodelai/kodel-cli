@@ -27,8 +27,11 @@ import {
   ATTACH_PROTOCOL_VERSION,
   type AttachStream,
   type ByeMessage,
+  CARD_NOTE_BATCH_MS,
+  type CardNote,
   type CardShow,
   capEventsLog,
+  cardNotesText,
   createFrameDecoder,
   decodeEvents,
   decodeRecord,
@@ -36,6 +39,7 @@ import {
   encodeBye,
   encodeEventFrame,
   encodeNative,
+  encodeNoted,
   encodeRecord,
   encodeSdkWelcome,
   encodeSent,
@@ -46,6 +50,7 @@ import {
   type Frame,
   isFeedEvent,
   type NativeLaunch,
+  parseCardNote,
   parseHello,
   parseSend,
   parseSetModel,
@@ -420,6 +425,11 @@ export interface SdkServerOptions {
    * why it was not kept. A session without it keeps no cards.
    */
   show?(card: CardShow): { seq: number } | { refused: string };
+  /**
+   * What the person did through a card of this session (`CARD_NOTE`, the node's facts), checked already: taken to
+   * be told to the agent, or why not. A session without it takes no notes.
+   */
+  note?(note: CardNote): true | { refused: string };
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
@@ -577,6 +587,20 @@ export class SdkServer {
         if (client.state === "ready") client.stream.write(encodeUiShown(kept.seq));
         return;
       }
+      case FRAME.CARD_NOTE: {
+        const note = parseCardNote(frame.payload);
+        if (!note.ok) {
+          this.drop(client, { reason: "protocol", text: `the note is refused: ${note.message}` });
+          return;
+        }
+        const taken = this.options.note?.(note.value) ?? { refused: "this session takes no notes" };
+        if (taken !== true) {
+          this.drop(client, { reason: "protocol", text: taken.refused });
+          return;
+        }
+        if (client.state === "ready") client.stream.write(encodeNoted());
+        return;
+      }
       default:
         this.drop(client, { reason: "protocol", text: "a client may not send this frame" });
     }
@@ -638,6 +662,8 @@ export interface SdkHolderParts {
   watch?: { spawn?: WatchSpawner; timers?: WatchTimers };
   /** The process groups of the engine's descendants (`descendantGroupsOf`); a test gives its own. */
   descendantGroups?: (pid: number) => number[];
+  /** How long notes of cards are gathered before they are told (`CARD_NOTE_BATCH_MS`). */
+  noteBatchMs?: number;
 }
 
 export interface SdkHolderContext {
@@ -691,6 +717,13 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   let turn = 0;
   let inTurn: { origin: "start" | "person" | "wake"; calledKodel: boolean } | undefined;
   const queue: { text: string; shown?: string }[] = [];
+  /**
+   * Notes of the person's decisions through this session's cards: gathered for `CARD_NOTE_BATCH_MS`, then told after
+   * the turn that runs, as a turn of their own when the session is idle (`docs/plans/agent_cards.md`).
+   */
+  const notes: CardNote[] = [];
+  let notesTimer: (() => void) | undefined;
+  let notesDue = false;
   let lastCall: number | undefined;
   let lastOutputAt: number | undefined;
   let engine: EngineSession | undefined;
@@ -950,6 +983,11 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     idleCancel = timers.setTimeout(() => {
       idleCancel = undefined;
       if (over || inTurn !== undefined || queue.length > 0) return;
+      // Notes not told yet keep the session: told by its next turn, never lost to its end.
+      if (notes.length > 0) {
+        armIdle();
+        return;
+      }
       // A manager stays while an agent it started still works: its wake-up needs this holder.
       if (managerWatcher?.holding() === true) {
         armIdle();
@@ -958,13 +996,22 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       finish({ code: 0 });
     }, after);
   };
-  /** `shown`: the person's words the feed shows, when the engine gets more than them. */
-  const beginTurn = (text: string, origin: "start" | "person" | "wake", shown?: string): void => {
+  /**
+   * `shown`: the person's words the feed shows, when the engine gets more than them. `kodel`: kodel's own words at the
+   * head of the text (notes of cards), shown as kodel's and never as the person's.
+   */
+  const beginTurn = (
+    text: string,
+    origin: "start" | "person" | "wake",
+    shown?: string,
+    kodel?: string,
+  ): void => {
     if (over || engine === undefined) return;
     clearIdle();
     turn++;
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
+    if (kodel !== undefined) out({ ...head(), type: "message.kodel", turn, ...done(kodel) });
     if (origin === "person") personSaid(shown ?? text);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
     else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
@@ -1004,6 +1051,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       });
       return;
     }
+    if (tellNotes()) return;
     const next = queue.shift();
     if (next !== undefined) beginTurn(next.text, "person", next.shown);
     else {
@@ -1011,6 +1059,33 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       managerWatcher?.idle();
       armIdle();
     }
+  };
+
+  /**
+   * Tells the gathered notes once they are due and no turn runs: at the head of a person's message that waits, or as
+   * a turn of their own. Whether a turn began.
+   */
+  const tellNotes = (): boolean => {
+    if (!notesDue || notes.length === 0 || over || !started || inTurn !== undefined) return false;
+    const text = cardNotesText(notes.splice(0));
+    notesDue = false;
+    const next = queue.shift();
+    if (next !== undefined)
+      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text);
+    else beginTurn(text, "wake", undefined, text);
+    return true;
+  };
+  const takeNote = (note: CardNote): true | { refused: string } => {
+    if (over) return { refused: "the session is ending" };
+    notes.push(note);
+    if (notesTimer === undefined && !notesDue) {
+      notesTimer = timers.setTimeout(() => {
+        notesTimer = undefined;
+        notesDue = true;
+        tellNotes();
+      }, parts.noteBatchMs ?? CARD_NOTE_BATCH_MS);
+    }
+    return true;
   };
 
   const server = new SdkServer({
@@ -1089,6 +1164,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     // Only a manager of the node shows cards; its server is a child of this holder (`findOwnManagerSession`).
     ...(sdk.wake?.kind === "children"
       ? {
+          note: takeNote,
           show: (card: CardShow) => {
             if (over) return { refused: "the session is ending" };
             const scrub = (value: unknown): unknown => {
@@ -1196,6 +1272,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (how.error !== undefined) out({ ...head(), type: "error", message: done(how.error).text });
     endAs = { state: "exited", exitCode: how.code };
     clearIdle();
+    notesTimer?.();
     watcher?.stop();
     managerWatcher?.stop();
     stopEngine();
@@ -1475,6 +1552,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
             sdk.prompt,
             sdk.person_first === true ? "person" : "start",
             sdk.person_first === true ? sdk.personText : undefined,
+            sdk.kodelText,
           );
         else {
           const next = queue.shift();

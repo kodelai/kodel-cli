@@ -426,7 +426,8 @@ What the folder holds besides the common files:
   `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`; `wake` is a turn kodel began: the holder's watcher after a
   decision, or the host's step to an agent it drives), `message.person` (the
   text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when
-  the engine took it there), `message.completed`,
+  the engine took it there), `message.kodel` (kodel's own words to a manager, never the person's: the notes of what
+  the person did through its cards, at the head of the turn that tells them), `message.completed`,
   `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
   `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
   so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine
@@ -464,7 +465,9 @@ holder answers `NATIVE {"argv":[…],"env":{…}}` where the engine's `nativeAtt
 <url> --session <id>` and, in `env`, the password of its server and its config folder), else `NATIVE
 {"refused":"…"}`. It is the one frame that carries a secret of an engine: `kodel agent attach` gives it to the
 program it starts and to nothing else. Any process of the same user can ask it, as it can read the server's own
-environment (TASK-3BXC). The session's folder holds `opencode-config/` (an empty config folder opencode is pointed
+environment (TASK-3BXC). A manager of the node's holder also takes `UI_SHOW` (a card to keep as `ui.show`, answered
+`UI_SHOWN {"seq"}`) and `CARD_NOTE` (what the person did through one of its cards: ids, an outcome and counts, strict;
+answered `NOTED {}`); any other session drops a client that sends them. The session's folder holds `opencode-config/` (an empty config folder opencode is pointed
 at) for an opencode session, and `tmp/` for a codex one.
 
 **Builds of different age.** A build from before `mode: sdk` cannot read the record: the session is one

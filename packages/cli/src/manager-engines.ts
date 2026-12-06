@@ -130,6 +130,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           ...(model === undefined ? {} : { model }),
           prompt: input.prompt,
           personText: input.personText,
+          ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           // an idle conversation frees its process; the next message continues it
           idle_stop_ms: sessionIdleStopMs(deps.environment),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
