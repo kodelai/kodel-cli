@@ -156,6 +156,7 @@ import {
   DeadlineError,
   deadlineIn,
   type FileStat,
+  FULL_CONTEXT,
   GitSnapshotter,
   readHead,
   readRunCommits,
@@ -594,6 +595,13 @@ export type ChangeReport =
 export interface StepRef {
   node: string;
   attempt: number;
+}
+
+/** How a file's diff is read: from where the run reached the gate `since` (its start when absent), whole (`full`). */
+export interface DiffOptions {
+  since?: StepRef;
+  /** Every line of the file as context: the diff then holds the whole new text too. */
+  full?: boolean;
 }
 
 /**
@@ -2472,15 +2480,19 @@ export class LocalRun {
    */
   async diffOf(
     path: string,
-    since?: StepRef,
+    options: DiffOptions = {},
   ): Promise<{ text: string; truncated: boolean } | undefined> {
+    const { since, full } = options;
     const snapshots = await this.host.store.readSnapshots(this.runId);
     // From where the run reached a gate (`since`), when asked: what changed after the person last looked there.
     const tree = since ? snapshots[`gate:${since.node}:${since.attempt}`] : snapshots.run;
     if (tree === undefined) return undefined;
     // Redacted before it is cut, so that no part of a secret is shown at the cut.
-    return (await this.snapshotter()).patchSince(tree, path, (text) =>
-      redactText(text, this.host.rules),
+    return (await this.snapshotter()).patchSince(
+      tree,
+      path,
+      (text) => redactText(text, this.host.rules),
+      full ? FULL_CONTEXT : undefined,
     );
   }
 
@@ -4511,6 +4523,7 @@ export class LocalRun {
   async attachmentDiff(
     name: string,
     version?: number,
+    options: { full?: boolean } = {},
   ): Promise<{ text: string; truncated: boolean } | undefined> {
     const history = attachmentHistory(await this.attachmentRecords(), name);
     const at =
@@ -4528,6 +4541,7 @@ export class LocalRun {
     return diffTexts(await verified(history[at - 1]), now, {
       name,
       ...(git === undefined ? {} : { git }),
+      ...(options.full ? { context: FULL_CONTEXT } : {}),
     });
   }
 

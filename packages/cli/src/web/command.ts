@@ -69,7 +69,7 @@ export function projectApi(
     project: root.split(/[\\/]/).filter(Boolean).pop() ?? root,
     sessions: () => loadSessions(host, Date.now()),
     detail: (runId, pick) => loadRunCard(host, runId, Date.now(), pick),
-    diff: (runId, path, since) => loadDiff(host, runId, path, since),
+    diff: (runId, path, options) => loadDiff(host, runId, path, options),
     addComment: (runId, node, attempt, comment) => addComment(host, runId, node, attempt, comment),
     deleteComment: (runId, node, attempt, index) =>
       removeComment(host, runId, node, attempt, index),

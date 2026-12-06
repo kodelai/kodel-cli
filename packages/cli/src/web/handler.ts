@@ -50,6 +50,7 @@ import type {
   Comment,
   DecisionOutcome,
   DecisionRef,
+  DiffOptions,
   DiffState,
   GateDetail,
   Session,
@@ -134,8 +135,8 @@ export interface WebApi {
   project: string;
   sessions(): Promise<{ sessions: Session[]; proposals: number }>;
   detail(runId: string, pick?: DecisionRef): Promise<GateDetail | undefined>;
-  /** One file's diff from the run's start, or from where it reached the gate `since`. */
-  diff(runId: string, path: string, since?: { node: string; attempt: number }): Promise<DiffState>;
+  /** One file's diff from the run's start, or from where it reached the gate `since`; `full`: the whole file. */
+  diff(runId: string, path: string, options?: DiffOptions): Promise<DiffState>;
   addComment?(runId: string, node: string, attempt: number, comment: Comment): Promise<void>;
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
@@ -930,9 +931,12 @@ function projectRoutes(
         const sinceText = request.query.get("since");
         const since = sinceText ? stepRefOf(sinceText) : undefined;
         if (sinceText && !since) return fail(400, "bad_request", "Since which gate?");
+        // `full=1`: every line of the file as context, so the page can show the whole new text from the one diff.
+        const full = request.query.get("full") === "1";
+        const options = { ...(since ? { since } : {}), ...(full ? { full } : {}) };
         return json(200, {
           ok: true,
-          diff: diffRows(path, await api.diff(runId, path, since), redact),
+          diff: diffRows(path, await api.diff(runId, path, options), redact),
         });
       }
       case "POST /v1/projects/{id}/runs/{run}/comments": {

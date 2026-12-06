@@ -805,12 +805,12 @@ describe("run_feed the node's routes", () => {
     expect((await get(`/runs/${RUN}/feed`, "")).status).toBe(401);
   });
 
-  test("run_feed_route_a_diff_since_a_gate_is_asked_by_node_and_attempt", async () => {
+  test("run_feed_route_a_diff_since_a_gate_is_asked_by_node_and_attempt_and_whole_with_full", async () => {
     const asked: unknown[] = [];
     const api: WebApi = {
       ...(await demoApi(Date.now())),
-      diff: async (_run, _path, since) => {
-        asked.push(since);
+      diff: async (_run, _path, options) => {
+        asked.push(options);
         return { kind: "missing" };
       },
     };
@@ -829,7 +829,8 @@ describe("run_feed the node's routes", () => {
     expect(await diff("path=a.ts&since=plan-approval:2")).toBe(200);
     expect(await diff("path=a.ts&since=plan-approval")).toBe(400);
     expect(await diff("path=a.ts&since=../x:1")).toBe(400);
-    expect(asked).toEqual([undefined, { node: "plan-approval", attempt: 2 }]);
+    expect(await diff("path=a.ts&full=1")).toBe(200);
+    expect(asked).toEqual([{}, { since: { node: "plan-approval", attempt: 2 } }, { full: true }]);
   });
 
   portTest("run_feed_stream_over_http_sends_named_frames_redacted", async () => {

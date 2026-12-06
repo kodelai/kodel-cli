@@ -246,6 +246,9 @@ export async function readRunCommits(
 /** The most of a file's diff that is read for display; a larger one is cut and says so. */
 const MAX_PATCH_BYTES = 512 * 1024;
 
+/** Context lines that make a diff hold the whole file: every line, changed or not, in one hunk. */
+export const FULL_CONTEXT = 1_000_000;
+
 /** One path changed between two snapshots: its lines added and removed, or that it is binary (no counts then). */
 export interface FileStat {
   path: string;
@@ -444,6 +447,8 @@ export class GitSnapshotter {
     path: string,
     maxBytes = MAX_PATCH_BYTES,
     redact: (text: string) => string = (text) => text,
+    /** Lines of context around each change; `FULL_CONTEXT` gives the whole file. */
+    context = 3,
   ): Promise<{ text: string; truncated: boolean }> {
     if (path === "" || path.startsWith("/") || path.split("/").includes("..")) {
       throw new Error(`not a path inside the repository: ${path}`);
@@ -456,7 +461,7 @@ export class GitSnapshotter {
         "--no-ext-diff",
         "--no-color",
         "--relative",
-        "-U3",
+        `-U${Math.max(0, Math.min(Math.trunc(context), FULL_CONTEXT))}`,
         from,
         to,
         "--",
@@ -475,7 +480,8 @@ export class GitSnapshotter {
     baseline: string,
     path: string,
     redact?: (text: string) => string,
+    context?: number,
   ): Promise<{ text: string; truncated: boolean }> {
-    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact);
+    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact, context);
   }
 }
