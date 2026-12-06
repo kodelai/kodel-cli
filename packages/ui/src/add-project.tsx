@@ -2,12 +2,22 @@
 /**
  * Adding a project to the node: open a folder of the node's machine, or clone a repository into one. The node checks
  * the folder (`POST /v1/projects/check`), clones it (`POST /v1/projects/clone`, with a token for a private
- * repository) and adds it (`POST /v1/projects`); a paired device may do so on a node on another machine too
- * (TASK-PSBC, `docs/web.md`).
+ * repository, or with the node's own GitHub sign-in) and adds it (`POST /v1/projects`); a paired device may do so on
+ * a node on another machine too (TASK-PSBC, `docs/web.md`).
  */
-import type { ProjectCheck, ProjectView } from "@kodel-ai/node-client";
+import {
+  folderFor,
+  type GitHubRepo,
+  type NodeSettingsView,
+  type ProjectCheck,
+  type ProjectView,
+  repositoryName,
+  splitFolder,
+  sshAsHttps,
+  tokenSecretName,
+} from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
-import { cloneName, preparationOf } from "./add-project-model";
+import { filterRepos, preparationOf } from "./add-project-model";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
 import { PLAIN_TEXT } from "./prompt";
@@ -104,8 +114,8 @@ function CheckView(props: { check: ProjectCheck }) {
  */
 type AddProjectProps = { onAdded?: (id: string) => void };
 
-/** The variable a clone's agents push with by default: what `gh` and most GitHub tools read. */
-const DEFAULT_TOKEN_ENV = "GITHUB_TOKEN";
+/** What the project keeps of the token a clone used: its value, or a copy of the node's GitHub token. */
+type CloneSecret = { name: string; value: string } | { name: string; from: "github" };
 
 export function AddProject(props: AddProjectProps) {
   const api = useClient();
@@ -115,18 +125,8 @@ export function AddProject(props: AddProjectProps) {
   const [mode, setMode] = useState<Mode>("choose");
   const [path, setPath] = useState("");
   const [check, setCheck] = useState<ProjectCheck | undefined>(undefined);
-  const [url, setUrl] = useState("");
-  const [parent, setParent] = useState("");
-  const [name, setName] = useState("");
-  const [nameTouched, setNameTouched] = useState(false);
-  const [token, setToken] = useState("");
-  const [tokenEnv, setTokenEnv] = useState(DEFAULT_TOKEN_ENV);
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
-
-  useEffect(() => {
-    if (!nameTouched) setName(cloneName(url));
-  }, [url, nameTouched]);
 
   const reset = (to: Mode) => {
     setMode(to);
@@ -148,7 +148,7 @@ export function AddProject(props: AddProjectProps) {
     }
   };
 
-  const add = async (folder: string, secret?: { name: string; value: string }) => {
+  const add = async (folder: string, secret?: CloneSecret) => {
     setBusy("Adding the project…");
     setError(undefined);
     try {
@@ -156,7 +156,7 @@ export function AddProject(props: AddProjectProps) {
       // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC).
       if (secret !== undefined) {
         setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
-        await api.setSecret(project.id, { name: secret.name, value: secret.value, agents: true });
+        await api.setSecret(project.id, { ...secret, agents: true });
       }
       // The board shows it once the node has opened it, within a few seconds.
       setBusy(`Opening ${project.id}…`);
@@ -168,28 +168,39 @@ export function AddProject(props: AddProjectProps) {
     }
   };
 
-  const cloneAndAdd = async () => {
+  const cloneAndAdd = async (input: {
+    url: string;
+    folder: string;
+    token?: string;
+    github?: boolean;
+  }) => {
     setBusy("Cloning the repository… (up to two minutes)");
     setError(undefined);
-    let folder: string;
-    const secret = token.trim();
-    const secretName = tokenEnv.trim() || DEFAULT_TOKEN_ENV;
+    const { parent, name } = splitFolder(input.folder);
+    let cloned: { path: string; secret?: string };
     try {
-      folder = await api.cloneProject(
-        url.trim(),
-        parent.trim(),
-        name.trim() === "" ? undefined : name.trim(),
-        secret === "" ? undefined : { token: secret, tokenEnv: secretName },
-      );
-      // The token is the node's from here: the form keeps no copy.
-      setToken("");
+      cloned = await api.cloneProject({
+        url: input.url,
+        path: parent,
+        ...(name === "" ? {} : { name }),
+        ...(input.token === undefined ? {} : { token: input.token }),
+        ...(input.github === true ? { github: true } : {}),
+      });
     } catch (e) {
       setError(messageOf(e));
       setBusy(undefined);
       return;
     }
-    setPath(folder);
-    await add(folder, secret === "" ? undefined : { name: secretName, value: secret });
+    setPath(cloned.path);
+    const secret: CloneSecret | undefined =
+      cloned.secret === undefined
+        ? undefined
+        : input.github === true
+          ? { name: cloned.secret, from: "github" }
+          : input.token === undefined
+            ? undefined
+            : { name: cloned.secret, value: input.token };
+    await add(cloned.path, secret);
   };
 
   return (
@@ -321,118 +332,11 @@ export function AddProject(props: AddProjectProps) {
           </div>
         </form>
       ) : (
-        <form
-          class="ws-ap-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void cloneAndAdd();
-          }}
-        >
-          <label class="ws-ap-field">
-            <span class="ws-ap-lbl">Repository</span>
-            <input
-              {...PLAIN_TEXT}
-              id="ws-ap-url"
-              class="ws-ap-input ws-mono"
-              type="text"
-              spellcheck={false}
-              autocomplete="off"
-              placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git"
-              value={url}
-              disabled={busy !== undefined}
-              onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
-            />
-          </label>
-          <FolderField
-            id="ws-ap-parent"
-            label="Clone into"
-            value={parent}
-            title="Choose where to clone the repository"
-            disabled={busy !== undefined}
-            onInput={setParent}
-          />
-          <label class="ws-ap-field">
-            <span class="ws-ap-lbl">Folder name</span>
-            <input
-              {...PLAIN_TEXT}
-              id="ws-ap-name"
-              class="ws-ap-input ws-mono"
-              type="text"
-              spellcheck={false}
-              autocomplete="off"
-              value={name}
-              disabled={busy !== undefined}
-              onInput={(e) => {
-                setNameTouched(true);
-                setName((e.target as HTMLInputElement).value);
-              }}
-            />
-          </label>
-          <label class="ws-ap-field">
-            <span class="ws-ap-lbl">Token (for a private repository)</span>
-            <input
-              {...PLAIN_TEXT}
-              id="ws-ap-token"
-              class="ws-ap-input ws-mono"
-              type="password"
-              spellcheck={false}
-              autocomplete="off"
-              placeholder="github_pat_… — leave empty if the node's git has access"
-              value={token}
-              disabled={busy !== undefined}
-              onInput={(e) => setToken((e.target as HTMLInputElement).value)}
-            />
-          </label>
-          {token.trim() !== "" ? (
-            <label class="ws-ap-field">
-              <span class="ws-ap-lbl">Keep it as the secret</span>
-              <input
-                {...PLAIN_TEXT}
-                id="ws-ap-token-env"
-                class="ws-ap-input ws-mono"
-                type="text"
-                spellcheck={false}
-                autocomplete="off"
-                value={tokenEnv}
-                disabled={busy !== undefined}
-                onInput={(e) => setTokenEnv((e.target as HTMLInputElement).value)}
-              />
-            </label>
-          ) : null}
-          {parent.trim() !== "" && name.trim() !== "" ? (
-            <p class="ws-faint">
-              Into <code>{`${parent.trim().replace(/[/\\]+$/, "")}/${name.trim()}`}</code>.{" "}
-              {token.trim() === "" ? (
-                "The node's git needs access to the repository: it asks for no password."
-              ) : (
-                <>
-                  The token is kept as the project's secret{" "}
-                  <code>{tokenEnv.trim() || DEFAULT_TOKEN_ENV}</code>, given to its agents, so they
-                  push with it; a plugin that reads that name uses it too. It is in no file of the
-                  repository.
-                </>
-              )}
-            </p>
-          ) : null}
-          <div class="ws-ap-acts">
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy !== undefined}
-              onClick={() => reset("choose")}
-            >
-              Back
-            </button>
-            <button
-              type="submit"
-              class="ws-btn primary"
-              id="ws-ap-clone-go"
-              disabled={busy !== undefined || url.trim() === "" || parent.trim() === ""}
-            >
-              Clone and add
-            </button>
-          </div>
-        </form>
+        <CloneForm
+          busy={busy !== undefined}
+          onBack={() => reset("choose")}
+          onClone={(input) => void cloneAndAdd(input)}
+        />
       )}
       {busy !== undefined ? <p class="ws-faint ws-ap-status">{busy}</p> : null}
       {error !== undefined ? (
@@ -441,6 +345,255 @@ export function AddProject(props: AddProjectProps) {
         </p>
       ) : null}
     </div>
+  );
+}
+
+type Source = "github" | "address";
+
+/**
+ * The form of a clone: a repository of the node's GitHub account, or any address with a token. The folder is the
+ * node's projects folder and the repository's name, until the person changes it.
+ */
+function CloneForm(props: {
+  busy: boolean;
+  onBack: () => void;
+  onClone: (input: { url: string; folder: string; token?: string; github?: boolean }) => void;
+}) {
+  const api = useClient();
+  const [settings, setSettings] = useState<NodeSettingsView | undefined>(undefined);
+  const [source, setSource] = useState<Source>("address");
+  const [url, setUrl] = useState("");
+  const [folder, setFolder] = useState("");
+  const [folderTouched, setFolderTouched] = useState(false);
+  const [token, setToken] = useState("");
+  const [repos, setRepos] = useState<GitHubRepo[] | undefined>(undefined);
+  const [reposError, setReposError] = useState<string | undefined>(undefined);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    api.nodeSettings().then(
+      (s) => {
+        if (!live) return;
+        setSettings(s);
+        if (s.github.connected) setSource("github");
+      },
+      // An older node has no settings: the folder is typed in full.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const connected = settings?.github.connected === true;
+  useEffect(() => {
+    if (!connected || source !== "github" || repos !== undefined) return;
+    let live = true;
+    api.githubRepos().then(
+      (r) => live && setRepos(r),
+      (e) => live && setReposError(messageOf(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [connected, source]);
+
+  // The folder follows the repository until the person types one of their own.
+  useEffect(() => {
+    if (folderTouched) return;
+    const name = repositoryName(url);
+    setFolder(
+      name === "" || settings === undefined ? "" : folderFor(settings.projects_folder, name),
+    );
+  }, [url, settings, folderTouched]);
+
+  const switchTo = (to: Source) => {
+    setSource(to);
+    setUrl("");
+    setToken("");
+    setFolderTouched(false);
+  };
+
+  const fromGitHub = source === "github" && connected;
+  const typedToken = fromGitHub ? "" : token.trim();
+  const overHttps = typedToken === "" ? undefined : sshAsHttps(url);
+  const ready = url.trim() !== "" && folder.trim() !== "" && !props.busy;
+  const shown = repos === undefined ? [] : filterRepos(repos, query);
+
+  return (
+    <form
+      class="ws-ap-form"
+      id="ws-ap-clone-form"
+      data-source={fromGitHub ? "github" : "address"}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!ready) return;
+        props.onClone({
+          url: url.trim(),
+          folder: folder.trim(),
+          ...(fromGitHub ? { github: true } : typedToken === "" ? {} : { token: typedToken }),
+        });
+        setToken("");
+      }}
+    >
+      {connected ? (
+        <fieldset class="ws-seg ws-ap-seg" aria-label="Where the repository comes from">
+          <button
+            type="button"
+            id="ws-ap-src-github"
+            aria-pressed={source === "github"}
+            disabled={props.busy}
+            onClick={() => switchTo("github")}
+          >
+            From GitHub
+          </button>
+          <button
+            type="button"
+            id="ws-ap-src-address"
+            aria-pressed={source === "address"}
+            disabled={props.busy}
+            onClick={() => switchTo("address")}
+          >
+            By address
+          </button>
+        </fieldset>
+      ) : null}
+      {fromGitHub ? (
+        <div class="ws-ap-field">
+          <span class="ws-ap-lbl">
+            Repository of <b>{settings?.github.login}</b>
+          </span>
+          <input
+            {...PLAIN_TEXT}
+            id="ws-ap-repo-search"
+            class="ws-ap-input"
+            type="search"
+            spellcheck={false}
+            autocomplete="off"
+            placeholder="Search your repositories"
+            value={query}
+            disabled={props.busy}
+            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+          />
+          <div class="ws-ap-repos" id="ws-ap-repos" role="listbox" aria-label="Repositories">
+            {reposError !== undefined ? (
+              <p class="ws-bad">{reposError}</p>
+            ) : repos === undefined ? (
+              <p class="ws-faint">Asking GitHub for your repositories…</p>
+            ) : shown.length === 0 ? (
+              <p class="ws-faint">{repos.length === 0 ? "No repositories." : "Nothing matches."}</p>
+            ) : (
+              shown.map((r) => (
+                <button
+                  key={r.full_name}
+                  type="button"
+                  role="option"
+                  class="ws-ap-repo"
+                  aria-selected={url === r.clone_url}
+                  data-repo={r.full_name}
+                  disabled={props.busy}
+                  onClick={() => {
+                    setUrl(r.clone_url);
+                    setFolderTouched(false);
+                  }}
+                >
+                  <span class="ws-ap-repo-name">
+                    {r.full_name}
+                    {r.private ? <span class="ws-ap-repo-tag">private</span> : null}
+                  </span>
+                  {r.description ? <span class="ws-faint">{r.description}</span> : null}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      ) : (
+        <label class="ws-ap-field">
+          <span class="ws-ap-lbl">Repository</span>
+          <input
+            {...PLAIN_TEXT}
+            id="ws-ap-url"
+            class="ws-ap-input ws-mono"
+            type="text"
+            spellcheck={false}
+            autocomplete="off"
+            placeholder="https://github.com/owner/repo or git@github.com:owner/repo.git"
+            value={url}
+            disabled={props.busy}
+            onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
+          />
+        </label>
+      )}
+      {fromGitHub && url === "" ? null : (
+        <FolderField
+          id="ws-ap-folder"
+          label="Folder"
+          value={folder}
+          title="Choose the folder to clone into"
+          disabled={props.busy}
+          onInput={(p) => {
+            setFolderTouched(true);
+            setFolder(p);
+          }}
+        />
+      )}
+      {fromGitHub ? null : (
+        <label class="ws-ap-field">
+          <span class="ws-ap-lbl">Token (for a private repository)</span>
+          <input
+            {...PLAIN_TEXT}
+            id="ws-ap-token"
+            class="ws-ap-input ws-mono"
+            type="password"
+            spellcheck={false}
+            autocomplete="off"
+            placeholder="github_pat_… — leave empty if the node's git has access"
+            value={token}
+            disabled={props.busy}
+            onInput={(e) => setToken((e.target as HTMLInputElement).value)}
+          />
+        </label>
+      )}
+      <p class="ws-faint" id="ws-ap-hint">
+        {fromGitHub ? (
+          url === "" ? (
+            "Pick a repository."
+          ) : (
+            <>
+              Cloned with the node's GitHub sign-in. The project keeps that token as{" "}
+              <code>GITHUB_TOKEN</code> for its agents; change it in Project → Secrets.
+            </>
+          )
+        ) : typedToken === "" ? (
+          "Without a token the node's own git needs access to the repository."
+        ) : (
+          <>
+            The token is kept with the project as <code>{tokenSecretName(url)}</code> for its
+            agents; change it in Project → Secrets.
+          </>
+        )}
+      </p>
+      {overHttps !== undefined ? (
+        <p class="ws-faint" id="ws-ap-https">
+          A token works over https only: the node clones <code>{overHttps}</code>.
+        </p>
+      ) : null}
+      {settings !== undefined && settings.github.available && !connected ? (
+        <p class="ws-faint" id="ws-ap-github-offer">
+          To pick from your GitHub repositories, <a href="#/readiness">connect GitHub</a> in the
+          node's settings.
+        </p>
+      ) : null}
+      <div class="ws-ap-acts">
+        <button type="button" class="ws-btn" disabled={props.busy} onClick={props.onBack}>
+          Back
+        </button>
+        <button type="submit" class="ws-btn primary" id="ws-ap-clone-go" disabled={!ready}>
+          Clone and add
+        </button>
+      </div>
+    </form>
   );
 }
 

@@ -26,6 +26,9 @@ autostart: true                # optional, default true: the node starts the rea
 paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
+projects_folder: ~/Projects    # optional, default ~/Projects: where a clone from the window goes; ~ is the home folder
+github:
+  client_id: Ov23liExample0000 # optional: the GitHub OAuth app the node signs in with (Connect GitHub, below)
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
     uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b  # the project's global id, the same as in its settings
@@ -288,10 +291,41 @@ local sign-in: /home/me/.kodel/run/node.sock
 
 `kodel daemon status` and `stop` are below.
 
+## Connect GitHub
+
+The node can sign in to GitHub once, so a clone from the window is a pick from your repositories, with no token to
+copy. It is the OAuth **device flow** of a GitHub OAuth app that you register yourself; kodel ships no app of its own.
+
+1. On GitHub, open Settings → Developer settings → OAuth Apps → New OAuth App (for an organization: the organization's
+   settings, Developer settings). Any name and homepage will do; the callback URL is not used (give the homepage).
+2. In the app's settings tick **Enable Device Flow** and save. Without it GitHub refuses the sign-in, and the window
+   says so.
+3. Copy the app's **Client ID** (it is not a secret; the app needs no client secret for this flow) and give it to the
+   node, either as `KODEL_GITHUB_CLIENT_ID` in the node's environment (on a server, the unit's `EnvironmentFile=`) or
+   as `github.client_id` in `projects.yaml` (the registry, above). The environment wins when both are set; the node
+   reads the registry's at the next call.
+4. In the window open the node's settings (the node in the left column) and press **Connect GitHub**. The window shows
+   a code and a link to `github.com/login/device`: open it, type the code and authorize the app. The node waits for
+   GitHub and keeps the token. Until a client id is set, the button is shown disabled with one line that says why.
+
+What the node does with it:
+
+- It asks for the scope `repo`: read and push to the repositories the account can reach, private ones included.
+- The token is kept in `<state base>/secrets/node/github.json`, mode 0600, beside the projects' secrets and outside
+  every repository and the history base. No answer of the API holds it, it is not in the audit, and the node redacts
+  it, as a literal, from everything it writes, as it does a project's secret.
+- The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
+  you pick over https with the token. The project then gets a **copy** of the token as its `GITHUB_TOKEN` secret, given
+  to its agents, so they can push and the GitHub Issues plugin reads it. A copy, not a link: it is a secret like any
+  other in Project → Secrets, it stays when the node disconnects, and replacing it there changes only that project.
+- **Disconnect GitHub** in the node's settings deletes the node's token; the copies in projects stay. To take the
+  access away everywhere, revoke the app on GitHub (Settings → Applications → Authorized OAuth Apps).
+- A clone by address with a token of your own stays the way for every other host.
+
 ## Projects from the window
 
 The desktop app adds a project without a terminal: it opens a folder (the system's folder chooser, or a path typed
-in) or clones a repository into one, checks it and adds it. Eight calls of the API (`docs/web.md`, "Projects of this machine")
+in) or clones a repository into one, checks it and adds it. The calls of "Projects of this machine" (`docs/web.md`)
 do it. They are open to the socket above and to every paired device, from anywhere (TASK-PSBC): the desktop app paired
 with a node on a server adds, clones and sets up projects there as on this machine, and every call is audited with
 where it came from.
@@ -304,9 +338,13 @@ where it came from.
   is on, which pipelines the folder has, whether it is registered, and what `add` would do. The window must show
   that before it adds.
 - **Clone** (`POST /v1/projects/clone`) runs `git clone` of a network address into a new folder and registers
-  nothing; the window then adds that folder. git asks for no password there: the clone needs access that git on
-  the node's machine already has, or a token given with the call, which git gets for that clone only and which is
-  kept nowhere (`docs/web.md`).
+  nothing; the window then adds that folder. The folder is the node's **projects folder** and the repository's name
+  (`~/Projects/<repo>` unless you change it in the node's settings in the window, which write `projects_folder` into
+  the registry); you may type another, and `~` is the home folder of the node's machine. git asks for no password
+  there: the clone needs access that git on the node's machine already has, a token given with the call, or the
+  node's GitHub sign-in ("Connect GitHub", above). git gets the token for that clone only; the window then keeps
+  it as the project's secret, named by the host (`GITHUB_TOKEN`, `GITLAB_TOKEN`, else `GIT_TOKEN`), for its agents
+  to push with. An ssh address given with a token is cloned over https (`docs/web.md`).
 - **Add** (`POST /v1/projects`) does what `kodel project add` does, and first the basic setup of a folder that is
   not ready. The folder must exist; the call never creates it. If it is not in a git repository the node runs
   `git init` (an empty repository, no commit; a folder inside a repository, even a parent one, is not given another).

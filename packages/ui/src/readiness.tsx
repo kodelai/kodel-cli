@@ -8,6 +8,7 @@
 import type { NodeReadiness, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import { NodeSettingsSections } from "./node-settings";
 import { readinessSummary } from "./readiness-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -119,6 +120,7 @@ export function ReadinessScreen() {
           ))
         )}
         <PairDevice />
+        <NodeSettingsSections />
         {platform.nodeSettings}
       </div>
     </div>

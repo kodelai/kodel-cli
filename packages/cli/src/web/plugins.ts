@@ -13,6 +13,7 @@ import {
   parseFromSafe,
   pluginPlace,
   pluginStatuses,
+  readGitHubCredential,
   readRegistry,
   removePluginSource,
   type SecretView,
@@ -61,6 +62,8 @@ export interface ProjectSecretView {
 export interface SecretInput {
   name: string;
   value?: string;
+  /** In place of `value`: a copy of the node's GitHub token (`docs/daemon.md`, "Connect GitHub"). */
+  from?: "github";
   expires_at?: number | null;
   agents?: boolean;
 }
@@ -147,7 +150,12 @@ export async function refreshWithheldVariables(
   }
   setWithheldVariables(await withheldRulesOf(places));
   setSuppliedVariables(await suppliedValuesOf(places));
-  setKnownSecrets(await secretValuesOf(places));
+  // The node's own GitHub token is redacted like every secret of a project.
+  const github = await readGitHubCredential(base).catch(() => undefined);
+  setKnownSecrets([
+    ...(await secretValuesOf(places)),
+    ...(github === undefined ? [] : [github.token]),
+  ]);
 }
 
 /** The secrets of a project with who uses each: set ones, and names a plugin reads that are not set. */
@@ -273,11 +281,26 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
     secrets: (project) =>
       guarded(project, async (p) => ({ ok: true, secrets: await secretViews(p) })),
     setSecret: (project, input, by) =>
-      guarded(project, async (p) => {
+      guarded<{ secret: ProjectSecretView }>(project, async (p) => {
         const problem = secretNameProblem(input.name);
         if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
+        let value = input.value;
+        if (input.from === "github") {
+          // A copy, not a link: the project keeps working with it after the node disconnects GitHub, and the
+          // person sees and replaces it on the project's Secrets screen like any other.
+          const github = await readGitHubCredential(o.base);
+          if (github === undefined) {
+            return {
+              ok: false,
+              status: 409,
+              code: "github_not_connected",
+              message: "the node is not signed in to GitHub: connect GitHub in the node's settings",
+            };
+          }
+          value = github.token;
+        }
         await p.secrets.set(input.name, {
-          ...(input.value === undefined ? {} : { value: input.value }),
+          ...(value === undefined ? {} : { value }),
           ...(input.expires_at === undefined ? {} : { expires_at: input.expires_at }),
           ...(input.agents === undefined ? {} : { agents: input.agents }),
           by,

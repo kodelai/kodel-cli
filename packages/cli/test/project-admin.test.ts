@@ -205,7 +205,11 @@ describe("check", () => {
 
     const cases: [string, RegExp][] = [
       ["relative/path", /not absolute/],
-      ["~/code", /starts with ~/],
+      // `~` is the node's home folder: `~/code` is read as such, `~other` is not.
+      ["~other/code", /starts with ~ and a name/],
+      ["~/code", /no folder/],
+      ["~", /home folder/],
+      ["~/.kodel", /keeps its own state/],
       [join(work, "nope"), /no folder/],
       [file, /a file, not a folder/],
       [`${work}/a\u0007b`, /control character/],
@@ -1011,7 +1015,11 @@ describe("clone", () => {
       url: "https://github.com/owner/repo.git",
       path: work,
     });
-    expect(answer).toEqual({ ok: true, path: join(work, "repo") });
+    expect(answer).toEqual({
+      ok: true,
+      path: join(work, "repo"),
+      url: "https://github.com/owner/repo.git",
+    });
     const call = seen.find((c) => c.args.includes("clone"));
     expect(call?.cwd).toBe(work);
     expect(call?.args.slice(-3)).toEqual(["--", "https://github.com/owner/repo.git", "repo"]);
@@ -1026,7 +1034,11 @@ describe("clone", () => {
       path: work,
       name: "other",
     });
-    expect(named).toEqual({ ok: true, path: join(work, "other") });
+    expect(named).toEqual({
+      ok: true,
+      path: join(work, "other"),
+      url: "https://github.com/owner/repo.git",
+    });
   });
 
   test("clone_refuses_before_git_runs", async () => {
@@ -1037,7 +1049,7 @@ describe("clone", () => {
       [{ url: "file:///x/y", path: work }, 422, "bad_url"],
       [{ url: "https://h/o/r", path: work, name: "../up" }, 422, "bad_name"],
       [{ url: "https://h/o/r", path: "relative/dir" }, 422, "path_not_usable"],
-      [{ url: "https://h/o/r", path: join(work, "nope") }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: join(work, "file", "below") }, 422, "path_not_usable"],
       [{ url: "https://h/o/r", path: join(work, "file") }, 422, "path_not_usable"],
       [{ url: "https://h/o/r", path: base }, 422, "path_not_usable"],
       [{ url: "https://h/o/r" }, 400, "bad_request"],
@@ -1058,7 +1070,12 @@ describe("clone", () => {
       path: work,
       token,
     });
-    expect(answer).toEqual({ ok: true, path: join(work, "private") });
+    expect(answer).toEqual({
+      ok: true,
+      path: join(work, "private"),
+      url: "https://github.com/owner/private.git",
+      secret: "GITHUB_TOKEN",
+    });
     const call = seen.find((c) => c.args.includes("clone"));
     // The machine's helpers are set aside, ours reads the variable; the token is in no argument.
     const helpers = (call?.args ?? []).filter((a) => a.startsWith("credential.helper="));
@@ -1066,8 +1083,10 @@ describe("clone", () => {
     expect(helpers[1]).toBe(`credential.helper=${envCredentialHelper("KODEL_CLONE_TOKEN")}`);
     expect(JSON.stringify(call?.args)).not.toContain(token);
     expect(call?.env?.KODEL_CLONE_TOKEN).toBe(token);
-    // Nothing else ran: no config was written without `token_env`.
-    expect(seen.filter((c) => c.args[0] === "config")).toEqual([]);
+    // The checkout's config names the variable of the host's secret, never the token.
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args.at(-1))).toEqual(["", envCredentialHelper("GITHUB_TOKEN")]);
+    expect(JSON.stringify(config)).not.toContain(token);
   });
 
   test("psbc_clone_records_a_helper_that_names_the_agents_variable_never_its_value", async () => {
@@ -1114,7 +1133,7 @@ describe("clone", () => {
 
   test("psbc_clone_refuses_a_token_it_cannot_keep_out_of_the_address", async () => {
     const cases: [Record<string, unknown>, string][] = [
-      [{ url: "git@github.com:o/r.git", path: work, token: "t" }, "only over https"],
+      [{ url: "git://h/o/r", path: work, token: "t" }, "only over https"],
       [{ url: "http://h/o/r", path: work, token: "t" }, "only over https"],
       [{ url: "https://u:p@h/o/r", path: work, token: "t" }, "its own field"],
       [{ url: "https://h/o/r", path: work, token: "" }, "one word"],

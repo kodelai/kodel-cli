@@ -16,6 +16,9 @@
  *   time, and `r-gate`, whose final approval waits; with the run's detail, its agent (a message to it is answered
  *   with one fixed line), the comments recorded at its waiting gate (`comments`) and the decisions of its gate
  *   (`decisions/check`, then `decisions`); what was sent is kept in order (`received`, `GET /__test/received`).
+ * - the node's settings (`/v1/node/settings`, a projects folder of `~/Projects`) and its GitHub sign-in
+ *   (`/v1/node/github…`): a sign-in waits for its code until `POST /__test` says `github: "connected"`; a clone
+ *   (`/v1/projects/clone`) makes no folder and answers where it would be; adding it and its secret are taken.
  *
  * With `remote`, it also listens on a loopback TCP port as a node on another machine does (`address`): there
  * `POST /v1/pair` takes the given code from the node's own origin and sets the device's credential as its cookie,
@@ -180,6 +183,33 @@ export type FakeReceived =
     };
 
 /** What `POST /__test` changes: `sessions` replaces the runs of the projects it names and sends `event: runs` for them. */
+/** The repositories of the fake GitHub account. */
+const FAKE_REPOS = [
+  {
+    full_name: "octo/kodel-demo-shop",
+    name: "kodel-demo-shop",
+    owner: "octo",
+    private: true,
+    description: "A small shop to try Kodel on",
+    clone_url: "https://github.com/octo/kodel-demo-shop.git",
+  },
+  {
+    full_name: "octo/notes",
+    name: "notes",
+    owner: "octo",
+    private: false,
+    clone_url: "https://github.com/octo/notes.git",
+  },
+  {
+    full_name: "acme/api-gateway",
+    name: "api-gateway",
+    owner: "acme",
+    private: true,
+    description: "Edge routing for the acme services",
+    clone_url: "https://github.com/acme/api-gateway.git",
+  },
+];
+
 export interface FakeChange {
   mode?: FakeMode;
   /** A remote node no longer takes its credential (`kodel web revoke`), or takes it again. */
@@ -188,6 +218,8 @@ export interface FakeChange {
   sessions?: Record<string, FakeSession[]>;
   /** The feeds of the runs as they started (a gate decided is waiting again); `sessions` puts the runs back too. */
   feeds?: "reset";
+  /** The node's GitHub sign-in: no client id, not signed in, or signed in as `octo`. */
+  github?: "unavailable" | "off" | "connected";
 }
 
 export interface FakeNode {
@@ -353,6 +385,14 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     address: undefined as string | undefined,
     paired: [] as string[],
     revoked: false,
+    projectsFolder: "~/Projects",
+    github: {
+      available: true,
+      connected: false,
+      flow: undefined as
+        | { state: "waiting"; user_code: string; verification_uri: string; expires_at: number }
+        | undefined,
+    },
   };
 
   const send = (res: ServerResponse, event: string, data: unknown) => {
@@ -480,6 +520,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (body?.revoked !== undefined) state.revoked = body.revoked;
       if (body?.mode) state.mode = body.mode;
       if (body?.projects) state.projects = body.projects;
+      if (body?.github) {
+        state.github.available = body.github !== "unavailable";
+        state.github.connected = body.github === "connected";
+        state.github.flow = undefined;
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
       if (body?.feeds === "reset") {
@@ -562,6 +607,83 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     }
     if (req.method === "GET" && path === "/v1/projects") {
       return json(200, { ok: true, projects: state.projects });
+    }
+    const githubView = () => ({
+      available: state.github.available,
+      connected: state.github.connected,
+      ...(state.github.connected ? { login: "octo", connected_at: Date.now() } : {}),
+      ...(state.github.flow ? { flow: state.github.flow } : {}),
+    });
+    const nodeSettings = () => ({
+      projects_folder: state.projectsFolder,
+      projects_folder_path: state.projectsFolder.replace(/^~/, "/Users/me"),
+      projects_folder_default: state.projectsFolder === "~/Projects",
+      github: githubView(),
+    });
+    if (path === "/v1/node/settings" && req.method === "GET") {
+      return json(200, { ok: true, settings: nodeSettings() });
+    }
+    if (path === "/v1/node/settings" && req.method === "POST") {
+      const body = (await readBody(req)) as { projects_folder?: string | null } | undefined;
+      state.projectsFolder = body?.projects_folder ?? "~/Projects";
+      return json(200, { ok: true, settings: nodeSettings() });
+    }
+    if (path === "/v1/node/github" && req.method === "GET") {
+      return json(200, { ok: true, github: githubView() });
+    }
+    if (path === "/v1/node/github/connect" && req.method === "POST") {
+      if (!state.github.available) {
+        return fail(409, "github_unavailable", "the node has no GitHub app to sign in with");
+      }
+      state.github.flow = state.github.flow ?? {
+        state: "waiting",
+        user_code: "WDJB-MJHT",
+        verification_uri: "https://github.com/login/device",
+        expires_at: Date.now() + 15 * 60_000,
+      };
+      return json(200, { ok: true, flow: state.github.flow });
+    }
+    if (path === "/v1/node/github/disconnect" && req.method === "POST") {
+      state.github.connected = false;
+      state.github.flow = undefined;
+      return json(200, { ok: true, github: githubView() });
+    }
+    if (path === "/v1/node/github/repos" && req.method === "GET") {
+      if (!state.github.connected) return fail(409, "github_not_connected", "not signed in");
+      return json(200, { ok: true, repos: FAKE_REPOS });
+    }
+    if (path === "/v1/projects/clone" && req.method === "POST") {
+      const body = (await readBody(req)) as
+        | { url?: string; path?: string; name?: string; token?: string; github?: boolean }
+        | undefined;
+      const url = String(body?.url ?? "");
+      const ssh = /^[\w.-]+@([\w.-]+):(.+?)(\.git)?$/.exec(url);
+      const cloned =
+        (body?.token !== undefined || body?.github === true) && ssh
+          ? `https://${ssh[1]}/${ssh[2]}.git`
+          : url;
+      const name =
+        body?.name ??
+        cloned
+          .split("/")
+          .pop()
+          ?.replace(/\.git$/, "") ??
+        "repo";
+      const host = /^https:\/\/([^/]+)/.exec(cloned)?.[1];
+      const secret =
+        body?.token === undefined && body?.github !== true
+          ? undefined
+          : host === "github.com"
+            ? "GITHUB_TOKEN"
+            : host === "gitlab.com"
+              ? "GITLAB_TOKEN"
+              : "GIT_TOKEN";
+      return json(200, {
+        ok: true,
+        path: `${String(body?.path ?? "").replace(/^~/, "/Users/me")}/${name}`,
+        url: cloned,
+        ...(secret === undefined ? {} : { secret }),
+      });
     }
     // The pause of a queue (TASK-ZDXQ): the node's, or one project's; the fake device is the one that paused it.
     const queue = /^\/v1\/(?:node|projects\/([^/]+))\/autostart$/.exec(path);

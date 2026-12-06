@@ -6,6 +6,7 @@
  */
 import {
   type EventHandlers,
+  type Fetch,
   type NodeClient,
   type Session,
   waitsForPerson,
@@ -54,6 +55,33 @@ export function teeHandlers(handlers: EventHandlers, watch: NodeWatch): EventHan
       watch.changed();
       handlers.error?.();
     },
+  };
+}
+
+/** The shell's codes of a call that found nobody there (`ipc-fetch.ts`), as against a refusal of the node. */
+const GONE = new Set(["NODE_UNREACHABLE", "NODE_TIMEOUT", "NODE_BAD_ANSWER"]);
+
+/** How long after one call that found nobody another one does not make the shell check the node again. */
+export const GONE_QUIET_MS = 1_000;
+
+/**
+ * `doFetch`, whose calls that find nobody there also tell the shell (`changed`). The stream tells it of a node that
+ * goes away while it is open; this covers a node that goes before the screens opened it (their first reads fail,
+ * and no stream ever opens), which would otherwise leave the window on a ready node that is gone.
+ */
+export function watchedFetch(doFetch: Fetch, watch: NodeWatch, now = Date.now): Fetch {
+  let told = Number.NEGATIVE_INFINITY;
+  return async (input, init) => {
+    try {
+      return await doFetch(input, init);
+    } catch (e) {
+      const code = (e as { code?: unknown } | undefined)?.code;
+      if (typeof code === "string" && GONE.has(code) && now() - told >= GONE_QUIET_MS) {
+        told = now();
+        watch.changed();
+      }
+      throw e;
+    }
   };
 }
 

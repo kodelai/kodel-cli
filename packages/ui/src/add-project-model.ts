@@ -1,5 +1,5 @@
 /** What the screen of adding a project says, apart from the screen (`add-project.tsx`). */
-import type { ProjectCheck } from "@kodel-ai/node-client";
+import type { GitHubRepo, ProjectCheck } from "@kodel-ai/node-client";
 
 /** What the node will do to the folder, in words; empty when it adds it as it is. */
 export function preparationOf(check: ProjectCheck): string[] {
@@ -9,12 +9,15 @@ export function preparationOf(check: ProjectCheck): string[] {
   return steps;
 }
 
-/** The folder name a clone takes when none is given: the last part of the address, without `.git`. */
-export function cloneName(url: string): string {
-  const tail = url
-    .trim()
-    .replace(/[/\\]+$/, "")
-    .split(/[/:]/)
-    .pop();
-  return (tail ?? "").replace(/\.git$/i, "");
+/** The repositories whose name or description has every word of `query`, in the order GitHub gave them. */
+export function filterRepos(repos: GitHubRepo[], query: string): GitHubRepo[] {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w !== "");
+  if (words.length === 0) return repos;
+  return repos.filter((r) => {
+    const text = `${r.full_name} ${r.description ?? ""}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
 }
