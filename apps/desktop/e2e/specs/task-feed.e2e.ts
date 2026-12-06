@@ -227,36 +227,16 @@ describe("the task screen", () => {
     // A range of code: a click on a line, Shift+click on another.
     await $('.rv-item[data-file="src/cart.js"]').click();
     await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="10"]').click();
-    // One sequence holds Shift down through the click: WebKitGTK drops a key held by an earlier sequence.
-    const eight = await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]');
-    await eight.scrollIntoView();
-    const origin = { "element-6066-11e4-a23d-4f8e1df48d8b": eight.elementId };
-    await browser.performActions([
-      {
-        type: "key",
-        id: "kb",
-        actions: [
-          { type: "keyDown", value: "\uE008" },
-          { type: "pause" },
-          { type: "pause" },
-          { type: "pause" },
-          { type: "keyUp", value: "\uE008" },
-        ],
-      },
-      {
-        type: "pointer",
-        id: "mouse",
-        parameters: { pointerType: "mouse" },
-        actions: [
-          { type: "pause" },
-          { type: "pointerMove", origin, x: 0, y: 0 },
-          { type: "pointerDown", button: 0 },
-          { type: "pointerUp", button: 0 },
-          { type: "pause" },
-        ],
-      },
-    ]);
-    await browser.releaseActions();
+    // Shift+click as the page receives it: WebKitGTK's driver neither keeps a held key into a later click nor takes an
+    // element as the origin of a pointer, so the click is dispatched with Shift in the page itself.
+    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]').scrollIntoView();
+    await browser.execute(() => {
+      document
+        .querySelector('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]')
+        ?.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }),
+        );
+    });
     await $('[data-editor="lines 8–10"] textarea').setValue("Let the caller round.");
     await $("[data-save-comment]").click();
     await expect($("#rv-summary")).toHaveText(expect.stringContaining("2 comments"));
