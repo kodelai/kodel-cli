@@ -358,10 +358,7 @@ mod tests {
 
     /// The person's commands (`ADMIN_ROUTES` in scope.ts) the window does not make yet: it checks, clones and adds a
     /// project and reads and changes its settings, and takes the others in with TASK-WAMV.
-    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &[
-        "GET /v1/engines",
-        "DELETE /v1/projects/{id}",
-    ];
+    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines", "DELETE /v1/projects/{id}"];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
