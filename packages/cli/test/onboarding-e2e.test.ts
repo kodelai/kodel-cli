@@ -221,6 +221,7 @@ describe("onboard the desktop's first steps against a real node", () => {
             default_create: "local",
           },
           agents: { max_runs: 1, max_parallel: 8 },
+          pipelines: { store: "home", chosen: false },
         },
       ]);
       const set = await call(socket, "POST", "/v1/projects/app/settings", {

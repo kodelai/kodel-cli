@@ -203,6 +203,13 @@ export async function makeStates(tmp: string): Promise<States> {
     "orphan",
   );
   writer.stop();
+  // The stopped command still writes what it printed when its process is gone (a second or two later);
+  // wait for that file, or it lands in the middle of a test that checks nothing is written.
+  const printed = join(root, ".kodel", "runs", orphan.runId, "artifacts", "slow-1-command.txt");
+  for (let waited = 0; waited < 10_000; waited += 100) {
+    if (await stat(printed).catch(() => undefined)) break;
+    await new Promise((done) => setTimeout(done, 100));
+  }
   await new Promise((done) => setTimeout(done, 300));
   must(
     (await orphan.state()).active.some((v) => v.phase === "engine"),

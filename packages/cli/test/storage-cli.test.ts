@@ -583,8 +583,10 @@ describe("the place is never built by hand", () => {
       { file: "packages/cli/src/elicit.ts", contains: ".kodel/runs/" },
       // Addresses of the node's API (TASK-JEGN), not folders: `/v1/projects/{id}/runs`.
       { file: "packages/cli/src/web/scope.ts", contains: "${P}/runs" },
+      { file: "packages/cli/src/web/scope.ts", contains: "${P}/proposals/" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi()}/runs" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/runs" },
+      { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/proposals/" },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

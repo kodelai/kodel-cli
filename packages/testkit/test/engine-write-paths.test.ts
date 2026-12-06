@@ -168,14 +168,14 @@ describe("t42 a host that does not run engine steps", () => {
   });
 
   test("t42_proposals_apply_refused_before_write", async () => {
-    const pipelines = join(dir, ".kodel", "pipelines");
-    await mkdir(pipelines, { recursive: true });
     // a host that runs engine steps keeps the proposal; one that does not refuses to put it in place
     const on = new LocalPipelineHost({
       root: dir,
       integrityDir: join(dir, "integrity"),
       engine: MCP,
     });
+    // where an accepted pipeline goes: the project's folder of the node, as nothing was chosen
+    const pipelines = (await on.pipelinePlace()).dir;
     const proposed = await on.proposePipeline({ yaml: TEXT, summary: "a new pipeline" });
     expect(proposed.ok).toBe(true);
     const view = await on.pipelineProposal("eng");

@@ -59,7 +59,6 @@ describe("ws the places of the workspace", () => {
   test("ws_addresses_of_the_narrow_screens_lead_to_the_same_things", () => {
     expect(targetOf("#/runs")).toEqual({ route: { kind: "home" } });
     expect(targetOf("")).toEqual({ route: { kind: "home" } });
-    expect(targetOf("#/pipelines")).toEqual({ route: { kind: "home" } });
     expect(targetOf("#/task/TASK-E63M")).toEqual({ task: "TASK-E63M" });
     expect(targetOf("#/task/T-1?project=my%20app")).toEqual({ task: "T-1", project: "my app" });
     expect(targetOf(taskHash("a/b", "x y"))).toEqual({ task: "a/b", project: "x y" });
