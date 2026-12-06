@@ -369,6 +369,17 @@ const columnsSchema = z.record(nonEmpty, columnType).refine((c) => Object.keys(c
   message: "at least one column is required",
 });
 
+/**
+ * The comments of a human step whose pipeline declares no `results`: the person comments on any gate from the window,
+ * so every gate takes them, in the columns the window writes.
+ */
+export const DEFAULT_GATE_COMMENT_COLUMNS = { location: "location", description: "text" } as const;
+
+const gateResults = (params: Record<string, unknown>): Record<string, unknown> =>
+  (params.results as Record<string, unknown> | undefined) ?? {
+    columns: { ...DEFAULT_GATE_COMMENT_COLUMNS },
+  };
+
 const humanNode: NodeHandler = {
   kind: "human",
   shape: {
@@ -395,9 +406,9 @@ const humanNode: NodeHandler = {
     ...(params.instructions === undefined
       ? {}
       : { instructions: render(String(params.instructions)) }),
-    ...(params.results === undefined ? {} : { results: params.results as Record<string, unknown> }),
+    results: gateResults(params),
   }),
-  resultsSpec: (params) => params.results as Record<string, unknown> | undefined,
+  resultsSpec: gateResults,
 };
 
 const diffCheck: CheckHandler = {

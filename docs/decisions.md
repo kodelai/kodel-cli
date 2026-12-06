@@ -26,10 +26,11 @@ can turn on for itself protects nothing.
 
 ## Comments at a gate
 
-A gate that declares `results` takes comments while it waits: rows of its columns, recorded by the
-person from the web page or the TUI, or by the agent in the person's name with `pipeline_report_result`.
-The web page and the TUI record a comment as `location` (`path:8-10`, `path`,
-`attachment:plan.md@1:7-9`) and `description`, so a gate that takes theirs declares those two columns:
+Every gate takes comments while it waits: rows of its `results` columns, recorded by the person from the
+web page or the TUI, or by the agent in the person's name with `pipeline_report_result`. The web page and
+the TUI record a comment as `location` (`path:8-10`, `path`, `attachment:plan.md@1:7-9`) and
+`description`; a gate that declares no `results` takes exactly those two columns, and a gate that declares
+its own takes theirs only if it has those two:
 
 ```yaml
 results:

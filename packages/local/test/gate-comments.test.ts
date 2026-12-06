@@ -446,14 +446,16 @@ describe("gate_comments: the pipeline file", () => {
     expect(validatePipeline(withResults("      columns: { place: text }")).ok).toBe(true);
   });
 
-  test("gate_comments_a_human_step_without_results_takes_no_report", async () => {
+  test("gate_comments_a_human_step_without_results_takes_the_window_comments", async () => {
     const spec = parsePipeline(
       SOURCE.replace("    results:\n      columns: { place: text, problem: longtext }\n", ""),
     );
     const run = await atGate(host(spec));
-    expect(await run.reportResult("approval", 1, { rows: [] })).toMatchObject({
-      ok: false,
-      code: "PIPELINE_INVALID",
-    });
+    expect(
+      await run.reportResult("approval", 1, {
+        rows: [{ location: "plan.md:7", description: "pin 24.19" }],
+      }),
+    ).toMatchObject({ ok: true });
+    expect((await run.gateResults("approval"))?.count).toBe(1);
   });
 });
