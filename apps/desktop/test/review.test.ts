@@ -6,8 +6,10 @@ import { pendingGate, type RunView } from "@kodel-ai/run-feed";
 import { readDraft, writeDraft } from "@kodel-ai/ui/draft-store";
 import {
   addComment,
+  approvalComments,
   canSendBack,
   commentsEndingAt,
+  commentsQuestion,
   diffItemsOf,
   dropComment,
   EMPTY_REVIEW,
@@ -25,6 +27,7 @@ import {
   reviewArtifactsOf,
   reviewDraftKey,
   reviewFilesOf,
+  sendDrafted,
 } from "@kodel-ai/ui/review-model";
 import { hashOf, reviewHash, targetOf } from "@kodel-ai/ui/workspace-model";
 import { FAKE_PLAN, FAKE_PLAN_KEY, FAKE_PLAN_PATH, fakeRunFeed } from "./fake-feed.ts";
@@ -143,6 +146,29 @@ describe("run_feed the review's comments", () => {
       ),
     ).toBe("No.\n\nComments:\n- src/cart.js:7 (major): round later");
     expect(reasonWith(undefined, [])).toBeUndefined();
+  });
+});
+
+describe("t_approve_comments what an Approve asks about the gate's comments", () => {
+  test("t_approve_comments_the_count_holds_the_recorded_and_the_drafted_not_sent", () => {
+    const d = markSent(
+      draftWith(
+        { id: "a", path: "a.ts", from: 1, to: 1, text: "one", severity: "minor" },
+        { id: "b", path: "a.ts", text: "two", severity: "major" },
+        { id: "c", path: "a.ts", text: "  ", severity: "info" },
+      ),
+      ["a"],
+    );
+    // "a" is recorded already (counted by the node), "c" is empty: only "b" is a draft to send.
+    expect(approvalComments(0, d)).toBe(1);
+    expect(approvalComments(2, d)).toBe(3);
+    expect(approvalComments(0, undefined)).toBe(0);
+    expect(approvalComments(0, { ...EMPTY_REVIEW, overall: "fine" })).toBe(0);
+  });
+
+  test("t_approve_comments_the_question_names_how_many", () => {
+    expect(commentsQuestion(1)).toBe("1 comment on this gate. What to do with them?");
+    expect(commentsQuestion(3)).toBe("3 comments on this gate. What to do with them?");
   });
 });
 
@@ -314,5 +340,59 @@ describe("run_feed the fake node receives a review", () => {
     ).rejects.toThrow();
     await setFakeNode(node.socket, { feeds: "reset" });
     expect(node.received).toEqual([]);
+  });
+
+  const gateRef = { kind: "gate" as const, node: "review", attempt: 1, prompt: "", command: "" };
+
+  test("t_approve_comments_an_approval_of_a_gate_with_comments_says_what_becomes_of_them", async () => {
+    await setFakeNode(node.socket, { feeds: "reset" });
+    const api = client();
+    const draft = draftWith({
+      id: "a",
+      path: "src/cart.js",
+      from: 10,
+      to: 10,
+      text: "round later",
+      severity: "minor",
+    });
+    // The drafts are recorded first when they go to the agent.
+    const out = await sendDrafted(api, "r-gate", "review", 1, draft);
+    expect(out).toEqual({ sent: ["a"], folded: [], reason: undefined });
+    // Without a choice the node asks for one, and nothing is decided.
+    const undecided = await api.check("r-gate", gateRef, "approve");
+    expect(undecided.result).toMatchObject({
+      ok: false,
+      code: "GATE_COMMENTS_UNDECIDED",
+      comments: 1,
+    });
+    const { flow, result } = await api.check("r-gate", gateRef, "approve", undefined, "carry");
+    expect(result.ok).toBe(true);
+    expect((await api.decide("r-gate", flow)).ok).toBe(true);
+    expect(node.received.slice(1)).toEqual([
+      { kind: "check", run: "r-gate", decision: "approve" },
+      { kind: "check", run: "r-gate", decision: "approve", comments: "carry" },
+      { kind: "decision", run: "r-gate", decision: "approve", comments: "carry" },
+    ]);
+    await setFakeNode(node.socket, { feeds: "reset" });
+  });
+
+  test("t_approve_comments_dropped_with_the_approval", async () => {
+    await setFakeNode(node.socket, { feeds: "reset" });
+    const api = client();
+    await api.addComment("r-gate", "review", 1, {
+      severity: "info",
+      location: "src/cart.js:3",
+      description: "nit",
+    });
+    const { flow, result } = await api.check("r-gate", gateRef, "approve", undefined, "drop");
+    expect(result.ok).toBe(true);
+    expect((await api.decide("r-gate", flow)).ok).toBe(true);
+    expect(node.received.at(-1)).toEqual({
+      kind: "decision",
+      run: "r-gate",
+      decision: "approve",
+      comments: "drop",
+    });
+    await setFakeNode(node.socket, { feeds: "reset" });
   });
 });

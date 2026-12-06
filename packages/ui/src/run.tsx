@@ -9,6 +9,7 @@ import {
   type AskRef,
   type CancelAnswer,
   type Comment,
+  type CommentsChoice,
   type DecisionRef,
   formatAge,
   type GateDetail,
@@ -26,6 +27,7 @@ import { ChatPanel } from "./chat";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { commentsQuestion } from "./review-model";
 import { RestartButton } from "./start";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
@@ -804,6 +806,8 @@ const tabs = new Map<string, RunTab>();
 
 type Asking =
   | { step: "reason"; reason: string }
+  /** An Approve of a gate with comments: what becomes of them. */
+  | { step: "comments"; count: number }
   | {
       step: "confirm";
       decision: "approve" | "reject" | "resume";
@@ -925,7 +929,11 @@ export function RunScreen(props: {
     }
   };
 
-  const ask = async (decision: "approve" | "reject" | "resume", reason?: string) => {
+  const ask = async (
+    decision: "approve" | "reject" | "resume",
+    reason?: string,
+    comments?: CommentsChoice,
+  ) => {
     if (!picked) return;
     setBusy(true);
     try {
@@ -936,8 +944,12 @@ export function RunScreen(props: {
         picked.attempt === undefined
           ? { ...picked, attempt: detail.attempt }
           : picked;
-      const { flow, result } = await api.check(id, ref, decision, reason);
+      const { flow, result } = await api.check(id, ref, decision, reason, comments);
       if (!result.ok) {
+        if (result.code === "GATE_COMMENTS_UNDECIDED") {
+          setAsking({ step: "comments", count: result.comments ?? 0 });
+          return;
+        }
         if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
         else setAsking(undefined);
         props.notify(result.message, false);
@@ -1514,6 +1526,45 @@ export function RunScreen(props: {
             value={asking.reason}
             onInput={(r) => setAsking({ step: "reason", reason: r })}
           />
+        </Modal>
+      ) : null}
+
+      {asking?.step === "comments" ? (
+        <Modal
+          title="Approve"
+          onClose={() => setAsking(undefined)}
+          actions={
+            <>
+              <button
+                type="button"
+                class="btn"
+                id="run-comments-cancel"
+                onClick={() => setAsking(undefined)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn"
+                id="run-comments-drop"
+                disabled={busy}
+                onClick={() => ask("approve", undefined, "drop")}
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                class="btn primary"
+                id="run-comments-carry"
+                disabled={busy}
+                onClick={() => ask("approve", undefined, "carry")}
+              >
+                Send to the agent
+              </button>
+            </>
+          }
+        >
+          <p>{commentsQuestion(asking.count)}</p>
         </Modal>
       ) : null}
 

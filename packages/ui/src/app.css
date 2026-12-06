@@ -3815,6 +3815,11 @@ body:has(.ws) {
   padding-left: 18px;
   font-size: 12.5px;
 }
+/* An Approve that asks what becomes of the gate's comments. */
+.tf-pin-comments {
+  display: grid;
+  gap: 8px;
+}
 .tf-pin-acts {
   display: flex;
   gap: 8px;

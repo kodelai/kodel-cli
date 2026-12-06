@@ -3,7 +3,7 @@
  * attachments), the person's comments on a line or a range, a file or the whole, kept as a draft until they are sent,
  * and what goes to the node on Approve or Send back. Pure, so a test reads it without a browser.
  */
-import type { Comment, WebDiffRow } from "@kodel-ai/node-client";
+import { ApiError, type Comment, type NodeClient, type WebDiffRow } from "@kodel-ai/node-client";
 import { changeWindowOf, type RunFeedChanges, type RunView } from "@kodel-ai/run-feed";
 import { type Block, blocksOf } from "./md";
 
@@ -167,6 +167,43 @@ export function markSent(draft: ReviewDraft, ids: readonly string[]): ReviewDraf
     comments: draft.comments.map((c) => (done.has(c.id) ? { ...c, sent: true } : c)),
   };
 }
+
+/**
+ * Records the drafted comments at the gate, one by one. A gate that records no comments refuses them: they come back
+ * as `folded`, for the decision's reason. `sent` are the ids recorded, for `markSent`.
+ */
+export async function sendDrafted(
+  api: Pick<NodeClient, "addComment">,
+  runId: string,
+  gate: string,
+  attempt: number,
+  draft: ReviewDraft,
+): Promise<{ sent: string[]; folded: Comment[]; reason: string | undefined }> {
+  const out = outgoingOf(draft);
+  const sent: string[] = [];
+  const folded: Comment[] = [];
+  for (const { id, comment } of out.comments) {
+    try {
+      await api.addComment(runId, gate, attempt, comment);
+      sent.push(id);
+    } catch (e) {
+      if (e instanceof ApiError && e.status >= 500) throw e;
+      folded.push(comment);
+    }
+  }
+  return { sent, folded, reason: out.reason };
+}
+
+/**
+ * How many comments an Approve decides about: those recorded at the gate (`recorded`, as the node counts them) and
+ * the drafts not sent yet.
+ */
+export const approvalComments = (recorded: number, draft: ReviewDraft | undefined): number =>
+  recorded + (draft === undefined ? 0 : outgoingOf(draft).comments.length);
+
+/** The question an Approve asks when the gate has comments, recorded or drafted. */
+export const commentsQuestion = (count: number): string =>
+  `${count} ${count === 1 ? "comment" : "comments"} on this gate. What to do with them?`;
 
 // What to review.
 
