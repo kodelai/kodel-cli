@@ -375,6 +375,12 @@ where it came from.
 - **Remove** (`DELETE /v1/projects/<project>`) takes the project out of the registry as `kodel project rm` does, with no
   confirmation (the window asks you; the API answers one request). Files, `.git`, `.kodel` and the history stay;
   the agents that work go on.
+- **Remove and delete the files** (`DELETE /v1/projects/<project>?files=1`, the box "Also delete the folder from the
+  node's disk" in Project settings): the node also deletes the project's folder and the worktrees it made for the
+  project's runs and sessions outside it, once it no longer serves the project. It refuses, and removes nothing, while
+  an agent of the project is at work, and for a folder it never deletes: the root, your home folder or one above it,
+  its state base, a link, a folder with no `.git`, or one that holds another registered project (`docs/web.md`,
+  "Remove a project and its files"). What it deleted cannot be restored.
 - **An add and a remove answer once the node is done.** `POST /v1/projects` and `DELETE /v1/projects/<project>`
   write the registry and make the node look at once, then wait, about 15 seconds at most, until it serves the project
   (`status: served`), cannot open it (`error`, with its reason) or no longer has it (`gone`); when the wait runs out

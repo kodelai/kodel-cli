@@ -112,6 +112,14 @@ function fakeAdmin(over: Partial<NodeAdmin> = {}) {
       registry.delete(id);
       return { ok: true };
     },
+    planDelete: async (id) => {
+      writes.push(`plan delete ${id}`);
+      return { ok: true, plan: { id, root: `/work/${id}`, worktrees: [`/wt/${id}/r_1`] } };
+    },
+    deleteFiles: async (plan) => {
+      writes.push(`delete files ${plan.id}`);
+      return { ok: true, deleted: [...plan.worktrees, plan.root] };
+    },
     settings: async () => ({ ok: true, ...SETTINGS_VIEW }),
     setSettings: async (id, patch) => {
       writes.push(`settings ${id} ${patch.tasks?.store}`);
@@ -213,6 +221,7 @@ const SETTINGS_VIEW = {
     agents: { max_runs: 1, max_parallel: 8 },
     pipelines: { store: "home" as const, chosen: false },
   },
+  folder: "~/k",
   tasks_folder: "~/.kodel/checkouts/k/tasks",
   pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
   adapters: ["local"],
@@ -1143,5 +1152,83 @@ describe("psbc a remote node set up from the window", () => {
       }),
     );
     expect(foreign.status).toBe(403);
+  });
+});
+
+describe("remove with the files", () => {
+  test("rmfiles_the_files_go_after_the_remove_and_the_answer_and_audit_say_so", async () => {
+    const n = await node();
+    n.registry.set("new-app", false);
+    const answer = await n.handler.handle(
+      req("DELETE", "/v1/projects/new-app?files=1", { cookie: n.cookie }),
+    );
+    expect(answer.status).toBe(200);
+    expect(bodyOf(answer)).toEqual({
+      ok: true,
+      status: "gone",
+      deleted: ["/wt/new-app/r_1", "/work/new-app"],
+    });
+    expect(n.writes).toEqual(["plan delete new-app", "remove new-app", "delete files new-app"]);
+    // Who, and that files were deleted; the lines name no path.
+    expect(n.audit).toEqual([
+      `device ${n.deviceId} (this machine) removed project new-app`,
+      `device ${n.deviceId} (this machine) deleted the files of removed project new-app from the node's disk: its folder and 1 worktree`,
+    ]);
+    // Without the flag nothing is planned or deleted; a flag of another value is not understood.
+    n.registry.set("other", false);
+    n.writes.splice(0);
+    const plain = await n.handler.handle(req("DELETE", "/v1/projects/other", { local: true }));
+    expect(bodyOf(plain)).toEqual({ ok: true, status: "gone" });
+    expect(n.writes).toEqual(["remove other"]);
+    n.registry.set("other", false);
+    const odd = await n.handler.handle(
+      req("DELETE", "/v1/projects/other?files=yes", { local: true }),
+    );
+    expect(odd.status).toBe(400);
+  });
+
+  test("rmfiles_a_refused_plan_removes_nothing_and_says_why", async () => {
+    const f = fakeAdmin({
+      planDelete: async () => ({
+        ok: false,
+        status: 409,
+        code: "agents_at_work",
+        message: "agents of the project are at work (kw-r_1)",
+      }),
+    });
+    const n = await node({ admin: f.admin });
+    f.registry.set("busy", false);
+    const answer = await n.handler.handle(
+      req("DELETE", "/v1/projects/busy?files=1", { local: true }),
+    );
+    expect(answer.status).toBe(409);
+    expect(bodyOf(answer)).toMatchObject({ code: "agents_at_work" });
+    expect(String(bodyOf(answer).message)).toContain("kw-r_1");
+    expect(f.writes).toEqual([]);
+    expect(f.registry.has("busy")).toBe(true);
+    expect(n.audit).toEqual(["local was refused: agents_at_work (remove project busy)"]);
+  });
+
+  test("rmfiles_a_delete_that_fails_after_the_remove_says_the_project_is_removed", async () => {
+    const f = fakeAdmin({
+      deleteFiles: async () => ({
+        ok: false,
+        status: 500,
+        code: "delete_failed",
+        message: "/work/x could not be deleted",
+      }),
+    });
+    const n = await node({ admin: f.admin });
+    f.registry.set("x", false);
+    const answer = await n.handler.handle(req("DELETE", "/v1/projects/x?files=1", { local: true }));
+    expect(answer.status).toBe(500);
+    expect(bodyOf(answer).message).toBe(
+      "the project is removed from the node, but its files were not deleted: /work/x could not be deleted",
+    );
+    expect(f.registry.has("x")).toBe(false);
+    expect(n.audit).toEqual([
+      "local removed project x",
+      "local was refused: delete_failed (remove project x)",
+    ]);
   });
 });
