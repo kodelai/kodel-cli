@@ -4,6 +4,7 @@
  * bytes. Everything a peer sends is untrusted: an unknown type or an oversize length ends the decoding for good
  * (fail closed).
  */
+import { type CardCheck, type CardShow, checkCardShow } from "./cards";
 import {
   type DecodeEventResult,
   decodeEvent,
@@ -29,6 +30,8 @@ export const FRAME = {
   NATIVE_ASK: 0x06,
   /** sdk: the model of the next turns (an engine whose `setModel` is declared). */
   SET_MODEL: 0x07,
+  /** sdk: a card a manager's server shows the person (`ui.show`); the holder checks it and keeps it in the feed. */
+  UI_SHOW: 0x08,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -36,6 +39,8 @@ export const FRAME = {
   EVENT: 0x14,
   /** sdk: the answer to `NATIVE_ASK`. */
   NATIVE: 0x15,
+  /** sdk: the answer to `UI_SHOW`: the `seq` the card took in the feed. */
+  UI_SHOWN: 0x16,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -50,6 +55,7 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.INTERRUPT,
   FRAME.NATIVE_ASK,
   FRAME.SET_MODEL,
+  FRAME.UI_SHOW,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
@@ -57,6 +63,7 @@ export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.SENT,
   FRAME.EVENT,
   FRAME.NATIVE,
+  FRAME.UI_SHOWN,
   FRAME.BYE,
 ]);
 
@@ -446,6 +453,26 @@ export const encodeEventFrame = (event: SessionEvent): Uint8Array =>
 export const parseEventFrame = (payload: Uint8Array): DecodeEventResult => {
   const value = parse(payload);
   return value === undefined ? { ok: false, code: "SKIP", why: "not JSON" } : decodeEvent(value);
+};
+
+/** A card for the holder to keep. Throws for one that does not fit a frame (the snapshot is bounded far below). */
+export const encodeUiShow = (show: CardShow): Uint8Array => encodeFrame(FRAME.UI_SHOW, json(show));
+
+/** The card a `UI_SHOW` carries, checked against the schemas of its tool; a refusal says why. */
+export const parseUiShow = (payload: Uint8Array): CardCheck<CardShow> => {
+  const value = parse(payload);
+  if (value === undefined) {
+    return { ok: false, message: "not JSON", issues: [{ path: [], message: "not JSON" }] };
+  }
+  return checkCardShow(value);
+};
+
+export const encodeUiShown = (seq: number): Uint8Array =>
+  encodeFrame(FRAME.UI_SHOWN, json({ seq }));
+
+export const parseUiShown = (payload: Uint8Array): { seq: number } | undefined => {
+  const seq = (parse(payload) as { seq?: unknown } | null | undefined)?.seq;
+  return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? { seq } : undefined;
 };
 
 /** What an sdk holder answers a terminal's hello with. */

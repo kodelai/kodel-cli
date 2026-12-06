@@ -27,6 +27,7 @@ import {
   ATTACH_PROTOCOL_VERSION,
   type AttachStream,
   type ByeMessage,
+  type CardShow,
   capEventsLog,
   createFrameDecoder,
   decodeEvents,
@@ -38,6 +39,7 @@ import {
   encodeRecord,
   encodeSdkWelcome,
   encodeSent,
+  encodeUiShown,
   eventLine,
   eventText,
   FRAME,
@@ -47,6 +49,7 @@ import {
   parseHello,
   parseSend,
   parseSetModel,
+  parseUiShow,
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
@@ -412,6 +415,11 @@ export interface SdkServerOptions {
   setModel?(model: string): void;
   /** How a person's own program of the engine joins the session (`NATIVE_ASK`), or why not. */
   native?(): NativeLaunch;
+  /**
+   * A card the server of a manager shows the person (`UI_SHOW`), checked already: the `seq` it took in the feed, or
+   * why it was not kept. A session without it keeps no cards.
+   */
+  show?(card: CardShow): { seq: number } | { refused: string };
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
@@ -550,6 +558,23 @@ export class SdkServer {
           refused: "this session's engine takes no program of its own beside the holder",
         };
         if (client.state === "ready") client.stream.write(encodeNative(launch));
+        return;
+      }
+      case FRAME.UI_SHOW: {
+        // Closed: a card that does not hold to its tool's schemas, or a session that keeps none, appends nothing.
+        const card = parseUiShow(frame.payload);
+        if (!card.ok) {
+          this.drop(client, { reason: "protocol", text: `the card is refused: ${card.message}` });
+          return;
+        }
+        const kept = this.options.show?.(card.value) ?? {
+          refused: "this session keeps no cards",
+        };
+        if ("refused" in kept) {
+          this.drop(client, { reason: "protocol", text: kept.refused });
+          return;
+        }
+        if (client.state === "ready") client.stream.write(encodeUiShown(kept.seq));
         return;
       }
       default:
@@ -1061,6 +1086,40 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         }
       }
     },
+    // Only a manager of the node shows cards; its server is a child of this holder (`findOwnManagerSession`).
+    ...(sdk.wake?.kind === "children"
+      ? {
+          show: (card: CardShow) => {
+            if (over) return { refused: "the session is ending" };
+            const scrub = (value: unknown): unknown => {
+              if (typeof value === "string") return done(value).text;
+              if (Array.isArray(value)) return value.map(scrub);
+              if (typeof value === "object" && value !== null) {
+                return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+              }
+              return value;
+            };
+            const event: SessionEvent = {
+              ...head(),
+              type: "ui.show",
+              turn,
+              tool: card.tool,
+              uri: card.uri,
+              args: scrub(card.args) as Record<string, unknown>,
+              snapshot: scrub(card.snapshot) as Record<string, unknown>,
+              at: card.at,
+            };
+            try {
+              eventLine(event);
+            } catch (error) {
+              // the seq it took stays unused, as a refused event of an adapter leaves it
+              return { refused: `the card is refused: ${(error as Error).message}` };
+            }
+            out(event);
+            return { seq: event.seq };
+          },
+        }
+      : {}),
     setModel: (model) => {
       if (over || engine === undefined || !adapter.capabilities.setModel) return;
       if (engine.setModel === undefined) return;
