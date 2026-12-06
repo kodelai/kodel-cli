@@ -57,7 +57,6 @@ export const ERROR_CODES = [
   "PLUGIN_API_UNSUPPORTED",
   "PLUGIN_INVALID",
   "PLUGIN_FAILED",
-  "PLUGIN_TRUST_NOT_ALLOWED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

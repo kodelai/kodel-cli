@@ -130,7 +130,7 @@ export interface NodeWebOptions {
   localSignIn?: { platform?: NodeJS.Platform; uid?: number };
   /**
    * The person's commands about the projects of this machine (`GET /v1/engines`, `POST /v1/projects`, ...), answered
-   * to a call from this machine only. Absent for `--demo`: those routes are then not found.
+   * to the socket and to every paired device (TASK-PSBC). Absent for `--demo`: those routes are then not found.
    */
   admin?: NodeAdmin;
   /** The plugins of the projects (TASK-PC62). Absent for `--demo`: those routes are then not found. */

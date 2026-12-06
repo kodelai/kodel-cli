@@ -5,7 +5,7 @@
  * `Authorization: Bearer` on every call and stream, through `@kodel-ai/node-client`'s `bearer` auth. The person at
  * that machine adds the project over its socket (as `kodel project add` does); from afar a task is created, its
  * pipeline started, a session opened on it and its stream read, the node's stream read; the person's local commands
- * are refused (`local_only`), an MCP token opens nothing, and a revoked device is refused at its next call. Skipped
+ * answer it too (TASK-PSBC), an MCP token opens nothing, and a revoked device is refused at its next call. Skipped
  * with its reason where a socket or a port cannot be bound or inside a kodel agent session; `KODEL_REQUIRE_NODE=1`
  * makes a skip a failure.
  */
@@ -236,9 +236,11 @@ describe("the desktop window's path against a remote node", () => {
         stream.close();
       }
 
-      // The person's local commands are the machine's own: refused to a remote device.
-      const refused = await node.engines().catch((e: unknown) => e);
-      expect(refused instanceof ApiError && refused.code).toBe("local_only");
+      // A paired device has the rights of the socket (TASK-PSBC): the person's commands answer it, and it brings in
+      // another device with a code of its own.
+      expect(Array.isArray(await node.engines())).toBe(true);
+      const issued = await node.pairingCode();
+      expect(issued.code.length).toBeGreaterThan(10);
       // An MCP token is no device.
       const token = await fetch(`${address}/v1/projects`, {
         headers: { authorization: "Bearer kodel_abc_def" },

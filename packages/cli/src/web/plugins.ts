@@ -1,9 +1,9 @@
 /**
  * The plugins of a project as the window manages them (TASK-PC62, docs/plans/plugin_design.md,
  * "Installing from the window"): the node's side of `/v1/projects/{id}/plugins…`. Adding, updating,
- * options and secrets change only data on the node, so a paired device may do them; trust is the one
- * step that lets code run, open to a call from this machine, or to any paired device when the person set
- * `plugins.trust_from_devices` on the node.
+ * options and secrets change only data on the node; trust is the one step that lets code run. A paired
+ * device has the rights of a call from this machine (TASK-PSBC), so it may do all of them; the trust
+ * record and the audit name the device.
  */
 
 import {
@@ -17,7 +17,9 @@ import {
   removePluginSource,
   setPluginOptions,
   setPluginSecret,
+  setSuppliedVariables,
   setWithheldVariables,
+  suppliedValuesOf,
   trustPluginSource,
   untrustPluginSource,
   withheldRulesOf,
@@ -29,8 +31,6 @@ import type { AdminResult } from "./admin";
 
 export interface PluginsView {
   plugins: PluginStatus[];
-  /** Whether a paired device may trust a plugin on this node (`kodel plugin trust-from-devices`). */
-  trust_from_devices: boolean;
 }
 
 export interface AddPluginBody {
@@ -78,7 +78,6 @@ const STATUS: Partial<Record<string, number>> = {
   PLUGIN_NOT_FOUND: 404,
   PLUGIN_INVALID: 422,
   PLUGIN_UNTRUSTED: 409,
-  PLUGIN_TRUST_NOT_ALLOWED: 403,
   CONFIG_INVALID: 422,
   INVALID_ARGUMENTS: 400,
   UNSUPPORTED_FORMAT: 422,
@@ -122,6 +121,7 @@ export async function refreshWithheldVariables(
     }
   }
   setWithheldVariables(await withheldRulesOf(places));
+  setSuppliedVariables(await suppliedValuesOf(places, env));
 }
 
 export function nodePlugins(o: NodePluginsOptions): NodePlugins {
@@ -158,12 +158,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
   return {
     list: (project) =>
       guarded(project, async (p) => {
-        const registry = await readRegistry(o.base);
-        return {
-          ok: true,
-          plugins: await pluginStatuses(p),
-          trust_from_devices: registry.plugins?.trust_from_devices === true,
-        };
+        return { ok: true, plugins: await pluginStatuses(p) };
       }),
     add: (project, body) =>
       guarded(project, async (p) => {
@@ -225,21 +220,14 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         return { ok: true, plugin };
       }),
     secret: (project, id, name, value) =>
-      guarded(project, async (p) => ({
-        ok: true,
-        secrets: await setPluginSecret(p, id, name, value ?? undefined),
-      })),
+      guarded(project, async (p) => {
+        const secrets = await setPluginSecret(p, id, name, value ?? undefined);
+        // A value the project passes on reaches its next agent (TASK-PSBC).
+        await changed();
+        return { ok: true, secrets };
+      }),
     trust: (project, id, hashes, caller) =>
       guarded(project, async (p) => {
-        const registry = await readRegistry(o.base);
-        if (!caller.local && registry.plugins?.trust_from_devices !== true) {
-          throw new KodelError(
-            "PLUGIN_TRUST_NOT_ALLOWED",
-            `this node lets a plugin be trusted only from its own machine; run there: kodel plugin trust ${id} (or let devices trust: kodel plugin trust-from-devices on)`,
-            undefined,
-            { plugin: id, command: `kodel plugin trust ${id}` },
-          );
-        }
         const via: TrustVia = caller.local
           ? { kind: "local" }
           : { kind: "device", device: caller.device };

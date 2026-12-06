@@ -33,14 +33,47 @@ export function setWithheldVariables(
   }
 }
 
+const inside = (cwd: string, root: string) =>
+  cwd === root || cwd.startsWith(root.endsWith("/") ? root : `${root}/`);
+
 /** The names withheld from an agent that works in `cwd` (all of them when `cwd` is not known). */
 export function withheldIn(cwd: string | undefined): Set<string> {
   const out = new Set<string>();
   for (const [name, under] of withheld) {
-    const passed =
-      cwd !== undefined &&
-      under.some((root) => cwd === root || cwd.startsWith(root.endsWith("/") ? root : `${root}/`));
+    const passed = cwd !== undefined && under.some((root) => inside(cwd, root));
     if (!passed) out.add(name);
+  }
+  return out;
+}
+
+/**
+ * The values of the names a project passes on (`pass_env` of a plugin source, TASK-PSBC): the plugin's secret
+ * store, else the node's environment, given to an agent that works under that project's root and to no other. A
+ * value set in the window reaches the agents without touching the node's environment, and an agent started with an
+ * environment of its own (a worker) gets it too. The node fills this with the withheld names; nothing else does.
+ */
+const supplied = new Map<string, { root: string; value: string }[]>();
+
+export function setSuppliedVariables(
+  values: readonly { name: string; root: string; value: string }[],
+): void {
+  supplied.clear();
+  for (const v of values) {
+    if (v.name.startsWith("KODEL_") || v.value === "") continue;
+    supplied.set(v.name, [...(supplied.get(v.name) ?? []), { root: v.root, value: v.value }]);
+  }
+}
+
+/** The passed-on values for an agent that works in `cwd`; none when `cwd` is not known. */
+export function suppliedIn(cwd: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (cwd === undefined) return out;
+  for (const [name, places] of supplied) {
+    // The deepest root wins: a project inside another one passes its own value.
+    const found = places
+      .filter((p) => inside(cwd, p.root))
+      .sort((a, b) => b.root.length - a.root.length)[0];
+    if (found !== undefined) out[name] = found.value;
   }
   return out;
 }
@@ -61,6 +94,7 @@ export function sessionEnv(
       env[key] = value;
     }
   }
+  Object.assign(env, suppliedIn(cwd));
   for (const [key, value] of Object.entries(specEnv ?? {})) {
     if (!key.startsWith("KODEL_")) env[key] = value;
   }

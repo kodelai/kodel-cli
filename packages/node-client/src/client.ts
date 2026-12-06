@@ -209,7 +209,7 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
     /**
      * The person's commands about the projects of the node's machine (`kodel agent doctor`, `kodel project
-     * add|rm|serve`, the project's settings): answered to a call from that machine only, else `local_only` (403).
+     * add|rm|serve`, the project's settings): open to every paired device, as to the node's socket (TASK-PSBC).
      */
     engines: () => call<{ engines: EngineView[] }>("GET", "/v1/engines").then((r) => r.engines),
     /** What the folder is and what adding it would do; writes nothing. */
@@ -219,11 +219,23 @@ export function createNodeClient(options: NodeClientOptions) {
      * `git clone` of `url` into a new folder in `path` (`name`, or the repository's own name), on the node's machine;
      * answers the folder, which is not registered yet: add it with `addProject`. It may take up to two minutes.
      */
-    cloneProject: (url: string, path: string, name?: string) =>
+    cloneProject: (
+      url: string,
+      path: string,
+      name?: string,
+      access?: { token: string; tokenEnv?: string },
+    ) =>
       call<{ path: string }>(
         "POST",
         "/v1/projects/clone",
-        { url, path, ...(name === undefined ? {} : { name }) },
+        {
+          url,
+          path,
+          ...(name === undefined ? {} : { name }),
+          // Given to git for this clone only; `tokenEnv` names the variable the project's agents push with.
+          ...(access === undefined ? {} : { token: access.token }),
+          ...(access?.tokenEnv === undefined ? {} : { token_env: access.tokenEnv }),
+        },
         CLONE_WAIT_MS,
       ).then((r) => r.path),
     /** The project is listed once the node has looked at it (`event: node`) and its pages answer once it is open: ask again until they do. */
@@ -313,6 +325,12 @@ export function createNodeClient(options: NodeClientOptions) {
     nodeEvents: (handlers: EventHandlers) => events("/v1/events", handlers),
     me: () => call<Me & { ok: true }>("GET", `${projectApi()}/me`),
     pair: (code: string, name: string) => call<{ ok: true }>("POST", "/v1/pair", { code, name }),
+    /** A one-time code that pairs another device with this node, for five minutes (TASK-PSBC). */
+    pairingCode: () =>
+      call<{ code: string; expires_at: number }>("POST", "/v1/pair/code", {}).then((r) => ({
+        code: r.code,
+        expiresAt: r.expires_at,
+      })),
     sessions: () => call<{ sessions: Session[]; proposals: number }>("GET", `${projectApi()}/runs`),
     detail: (id: string, pick?: DecisionRef) => {
       const q = pick ? `?kind=${pick.kind}&node=${encodeURIComponent(pick.node)}` : "";

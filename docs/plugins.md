@@ -70,10 +70,10 @@ A plugin runs only after a person trusted its **exact code, manifest and source 
 `create`, `transition`, `pass_env`). Any change of any of them turns it off until it is trusted again; `trust` then
 shows what changed, and the files that changed.
 
-- From a terminal on the node's machine: `kodel plugin trust <id>`. From the window on that machine: the button.
-- From a paired device (the desktop app against a server): only where the person allowed it on the node, once, in
-  a terminal there: `kodel plugin trust-from-devices on`. The record and the audit name the device. With it on, a
-  stolen device token can run code on the node; revoking the device (`kodel web revoke`) ends that.
+- From a terminal on the node's machine: `kodel plugin trust <id>`. From the window: the button, on this machine's
+  node or a remote one. A paired device has the rights of the node's socket (TASK-PSBC, `docs/web.md`); the record
+  and the audit name the device. A stolen device credential can therefore run code on the node; revoking the device
+  (`kodel web revoke`) ends that.
 - The window sends back the hashes it showed; a plugin that changed in between is refused, not trusted.
 - The records are in `<state base>/trust/`, the copies that run in `<state base>/verified/`, beside and never inside
   the history base `<state base>/projects/`. An agent's sandbox opens `<state base>/projects/<project_id>/` only: one
@@ -92,10 +92,27 @@ of a systemd unit is the other way (`docs/daemon.md`, "Running it as a service")
 EnvironmentFile=%h/.config/kodel/plugins.env     # mode 0600, outside the state base and every repository
 ```
 
-The node drops every variable of a trusted plugin from the environment of every agent it starts. A variable the agents
-need as well (`GITHUB_TOKEN` for `gh`) goes into the source's `pass_env`, which trust pins, and reaches only the agents
-of that project. An interactive agent you start yourself has whatever your shell has: keep a tracker's token in the
-node's store, not in your shell.
+The node drops every variable of a trusted plugin from the environment of every agent it starts. An interactive agent
+you start yourself has whatever your shell has: keep a tracker's token in the node's store, not in your shell.
+
+### Secrets for the agents
+
+A variable the agents need as well (`GITHUB_TOKEN` for `git push` and `gh pr create`) goes into the source's
+`pass_env`, which trust pins. Each such name of a trusted plugin is given to the agents **of that project only** (an
+agent whose folder is under the project's root: its runs' worktrees too), with the value of the plugin's secret store,
+else of the node's environment (TASK-PSBC). So a token typed in the window (Settings → Plugins → the secret) reaches
+the agents without a file on the server and without a restart of the node: the node takes a change of a secret, a
+source or a trust at once; one made with `kodel plugin secret set` in a terminal reaches the agents at the node's next
+start or next change of a plugin.
+
+- An agent started with an environment of its own (a worker of `kodel daemon`, `worker: sdk` or in a terminal) gets
+  the value too; what a profile sets itself (`env:` of an engine profile) wins.
+- The value is redacted, as a literal, from everything the agent's session writes (its output, its feed, its
+  records), besides the built-in rules (a GitHub token is caught by them anyway). It is never written to the history.
+- For `git push`, the checkout needs a credential helper that reads the variable: clone the repository from the
+  window with a token and "Agents push with the variable" set (`docs/web.md`, `POST /v1/projects/clone`), or add one
+  yourself: `git config credential.https://github.com.helper '!f() { test "$1" = get && test -n "$GITHUB_TOKEN" &&
+  echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f'`.
 
 ## Writing a plugin
 
@@ -175,7 +192,6 @@ export default {
 | --- | --- |
 | `PLUGIN_NOT_FOUND` | the folder or the commit is not on the node; git could not fetch it |
 | `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it |
-| `PLUGIN_TRUST_NOT_ALLOWED` | a paired device asked to trust on a node that does not allow it |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `tools`, `events`) |
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |

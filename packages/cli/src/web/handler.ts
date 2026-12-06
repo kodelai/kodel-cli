@@ -16,10 +16,11 @@
  * Whoever can open the socket is the person at this machine (`docs/daemon.md`, "Local sign-in"); a TCP request is
  * never local, and the marker is set by the server alone, never read from a header.
  *
- * The person's commands as calls (`LOCAL_ONLY_ROUTES`: the engines, a folder's check, a clone, adding and
- * removing a project, its serve and its settings) answer only a call from this machine: the socket, or a TCP call whose raw
- * peer is the loopback, that no proxy forwarded, to a node opened at no outside address (`--url`). Anyone else gets
- * `local_only`, after the device is known and before any project is looked up (`docs/web.md`).
+ * The person's commands as calls (`ADMIN_ROUTES`: the engines, a folder's check, a clone, adding and
+ * removing a project, its serve and its settings) answer every paired device, as they answer the socket
+ * (TASK-PSBC): a device is the person. Each call is audited with where it came from: the socket, this machine (a
+ * TCP call whose raw peer is the loopback, that no proxy forwarded, to a node opened at no outside address), or
+ * remote (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
 import type {
@@ -70,8 +71,8 @@ import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource } from "./node-web";
 import type { AddPluginBody, NodePlugins } from "./plugins";
 import {
+  ADMIN_ROUTES,
   isMcpRoute,
-  LOCAL_ONLY_ROUTES,
   matchRoute,
   PLUGIN_ROUTES,
   type RouteKey,
@@ -214,7 +215,7 @@ export interface HandlerOptions {
   admin?: NodeAdmin;
   /** The plugins of the projects (TASK-PC62); without it the plugin routes answer 404. */
   plugins?: NodePlugins;
-  /** The node runs with `--url`: opened from outside, so no TCP call to it is taken as one from this machine. */
+  /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
   readiness?: { check(): Promise<NodeReadiness> };
@@ -351,7 +352,13 @@ const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
 
 const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
-  .object({ url: z.string(), path: z.string(), name: z.string().optional() })
+  .object({
+    url: z.string(),
+    path: z.string(),
+    name: z.string().optional(),
+    token: z.string().optional(),
+    token_env: z.string().optional(),
+  })
   .strict();
 const addBody = z
   .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
@@ -1258,8 +1265,6 @@ const LOCAL_NO_TOKEN =
 const NOT_PAIRED = "This device is not paired. Run `kodel web pair`.";
 const TOKEN_IS_NO_DEVICE =
   "An MCP token opens only the MCP endpoint; this needs a paired device (`kodel web pair`).";
-const LOCAL_ONLY =
-  "Projects of this machine are changed only from this machine: by the desktop app or the page opened at its own address (docs/web.md)";
 const NO_ADMIN = "This node does not change its projects.";
 const NO_PROJECT = "No project is registered under this id.";
 
@@ -1328,11 +1333,10 @@ export function createHandler(options: HandlerOptions): Handler {
       : `device ${device.id} (${isLocalCall(request) ? "this machine" : "remote"})`;
 
   /**
-   * A person's command, once the device is known: refused to a call from elsewhere before anything is looked up,
-   * so a remote device learns nothing of the registry; then the project, by the registry and not by the runtimes,
-   * so a project the node has not opened (or cannot) is still removed, served or set.
+   * A person's command, once the device is known: the project, by the registry and not by the runtimes, so a
+   * project the node has not opened (or cannot) is still removed, served or set.
    */
-  const localOnly = async (
+  const personCommand = async (
     request: WebRequest,
     key: RouteKey,
     params: Record<string, string>,
@@ -1346,7 +1350,6 @@ export function createHandler(options: HandlerOptions): Handler {
       );
       return { ok: false, response: fail(status, code, redactText(message)) };
     };
-    if (!isLocalCall(request)) return refused(403, "local_only", LOCAL_ONLY);
     if (params.id !== undefined) {
       if (!PROJECT_ID_PATTERN.test(params.id)) return refused(404, "unknown_project", NO_PROJECT);
       const known = await admin.has(params.id);
@@ -1605,7 +1608,7 @@ export function createHandler(options: HandlerOptions): Handler {
     if (route.auth === "none") return { ok: true, key, params };
     const device = await authenticate(request.headers, local);
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
-    if (LOCAL_ONLY_ROUTES.has(key)) return await localOnly(request, key, params, device);
+    if (ADMIN_ROUTES.has(key)) return await personCommand(request, key, params, device);
     if (params.id === undefined) return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
@@ -1623,7 +1626,7 @@ export function createHandler(options: HandlerOptions): Handler {
     };
   };
 
-  /** A person's command, past `localOnly`: the admin does it, the answer and its line say what was done. */
+  /** A person's command, past `personCommand`: the admin does it, the answer and its line say what was done. */
   const command = async (
     key: RouteKey,
     request: WebRequest,
@@ -1669,6 +1672,8 @@ export function createHandler(options: HandlerOptions): Handler {
             url: body.url,
             path: body.path,
             ...(body.name === undefined ? {} : { name: body.name }),
+            ...(body.token === undefined ? {} : { token: body.token }),
+            ...(body.token_env === undefined ? {} : { token_env: body.token_env }),
           });
           // The line names neither the address nor the folder: an address may carry a secret.
           return r.ok ? done("cloned a repository", { path: r.path }) : refused(r);
@@ -1729,9 +1734,8 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   /**
-   * The plugins of a project (TASK-PC62). Every step but trust changes data only; trust is checked by the port
-   * against the node's switch, with whether the call came from this machine. A secret's value is never echoed
-   * and never in the audit.
+   * The plugins of a project (TASK-PC62). Every step but trust changes data only; trust records whether the call
+   * came from this machine or which device made it. A secret's value is never echoed and never in the audit.
    */
   const pluginRoute = async (
     key: RouteKey,
@@ -1842,10 +1846,16 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":
           return await inbox();
+        case "POST /v1/pair/code": {
+          // A device brings another one in (TASK-PSBC): the code is shown once, and the line names who asked.
+          const issued = await devices.createPairing();
+          options.audit(`${callerOf(device, request)} issued a pairing code`);
+          return json(200, { ok: true, code: issued.code, expires_at: issued.expiresAt });
+        }
       }
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;
-      if (LOCAL_ONLY_ROUTES.has(key)) return await command(key, request, device, params);
+      if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;

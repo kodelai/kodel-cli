@@ -62,7 +62,6 @@ describe("kodel plugin", () => {
       ["plugin", "add", plugin, "--prefix", "ACM"],
       ["plugin", "trust", "acme"],
       ["plugin", "secret", "set", "acme", "ACME_TOKEN"],
-      ["plugin", "trust-from-devices", "on"],
       ["plugin", "rm", "acme"],
     ]) {
       const r = await cli(args);
@@ -100,17 +99,5 @@ describe("kodel plugin", () => {
     expect((await cli(["plugin", "ls"])).out).toContain("acme  0.1.0  trusted\n");
     const doctor = await cli(["plugin", "doctor"]);
     expect(doctor.out).toContain("verify: ok");
-  });
-
-  test("pc62_trust_from_devices_switch_changed_only_on_node", async () => {
-    const r = await cli(["plugin", "trust-from-devices", "on"], { interactive: true });
-    expect(r.code).toBe(0);
-    expect(await readFile(join(state, "projects.yaml"), "utf8")).toContain(
-      "trust_from_devices: true",
-    );
-    await cli(["plugin", "trust-from-devices", "off"], { interactive: true });
-    expect(await readFile(join(state, "projects.yaml"), "utf8")).not.toContain(
-      "trust_from_devices",
-    );
   });
 });

@@ -1,7 +1,7 @@
 /**
  * `kodel plugin …` (TASK-PC62, docs/plans/plugin_design.md, "Commands"). `ls` and `doctor` only read
  * and run only trusted code; everything that changes what runs or what a plugin may do is the
- * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`, `trust-from-devices`.
+ * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`.
  */
 
 import {
@@ -18,7 +18,6 @@ import {
   setPluginSecret,
   trustPluginSource,
   untrustPluginSource,
-  updateRegistry,
 } from "@kodel-ai/local";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
@@ -32,7 +31,6 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin secret",
   "plugin trust",
   "plugin untrust",
-  "plugin trust-from-devices",
 ] as const;
 
 export interface PluginContext {
@@ -399,28 +397,5 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       await ctx.mustConfirm(`Stop running plugin "${id}" for this project?`);
       const removed = await untrustPluginSource(await place(), id);
       ctx.out(removed ? `${id} is no longer trusted\n` : `${id} was not trusted\n`);
-    });
-
-  plugin
-    .command("trust-from-devices <on|off>")
-    .description(
-      "Whether a paired device may trust a plugin from the window (the node's registry; off by default)",
-    )
-    .action(async (value: string) => {
-      ctx.requireHuman();
-      if (value !== "on" && value !== "off") ctx.fail("say on or off");
-      const p = await place();
-      if (value === "on") {
-        await ctx.mustConfirm(
-          "Let every paired device trust plugins on this node? A stolen device token could then run code here; revoking the device ends it.",
-        );
-      }
-      await updateRegistry(p.base, (r) => {
-        const next = { ...r };
-        if (value === "on") next.plugins = { trust_from_devices: true };
-        else delete next.plugins;
-        return next;
-      });
-      ctx.out(`trust from devices is ${value} on this node\n`);
     });
 }

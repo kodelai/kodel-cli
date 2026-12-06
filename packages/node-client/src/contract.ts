@@ -719,8 +719,6 @@ export interface PluginOptionsSchema {
 
 export interface PluginsView {
   plugins: PluginView[];
-  /** Whether a paired device may trust a plugin on this node; else only a call from its own machine. */
-  trust_from_devices: boolean;
 }
 
 /** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */

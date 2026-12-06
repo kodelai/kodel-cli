@@ -23,6 +23,7 @@ import {
   processIdentity,
   systemProcesses,
 } from "../src/process-table";
+import { setSuppliedVariables } from "../src/session-env";
 import { ensurePrivateDir } from "../src/session-paths";
 import { PipesSessionAdapter } from "../src/session-pipes";
 import {
@@ -104,6 +105,25 @@ describe("pipes adapter, real processes", () => {
     expect(existsSync(join(root, "here.txt"))).toBe(true);
     const { text } = await adapter.tail(id);
     expect(text).toContain("engine=1 state=unset own=yes");
+  });
+
+  test("tA_psbc_a_stored_value_reaches_the_child_and_never_its_output", async () => {
+    const value = "plain-stored-value-0123456789";
+    setSuppliedVariables([{ name: "DEMO_PASS", root, value }]);
+    try {
+      const { id } = await adapter.start(
+        sh('test "$DEMO_PASS" = plain-stored-value-0123456789 && echo "same; $DEMO_PASS"', {
+          inheritEnv: false,
+          env: { PATH: process.env.PATH ?? "/bin" },
+        }),
+      );
+      await adapter.wait(id, { timeoutMs: 15_000 });
+      const { text } = await adapter.tail(id);
+      expect(text).toContain("same;");
+      expect(text).not.toContain(value);
+    } finally {
+      setSuppliedVariables([]);
+    }
   });
 
   test("tA_pipes_timeout_kills_with_reason", async () => {
