@@ -43,6 +43,7 @@ import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
+import type { GateQuestionResult } from "../gate-question";
 import { ManagerError, type ManagerService } from "../manager-service";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
@@ -201,6 +202,11 @@ export interface WebApi {
   /** A message to that agent and an interrupt of its turn (D-9: no flag, no confirmation); absent where nothing is written. */
   agentInterrupt?: WebAgent["agentInterrupt"];
   agentSend?: WebAgent["agentSend"];
+  /**
+   * A person's question to the agent of a run that waits at a gate (`gate-question.ts`): answered in the run's feed,
+   * and the gate keeps waiting. Absent where nothing is written.
+   */
+  agentQuestion?(runId: string, question: string, via: WebVia): Promise<GateQuestionResult>;
   /**
    * One run's feed (`@kodel-ai/run-feed`): its rail and the events of every agent session of it, and its stream
    * (served by `server.ts`). Absent where the server reads no run (the demo).
@@ -1289,6 +1295,26 @@ function projectRoutes(
           `${whoOf(device)} sent a message to the agent of ${runId} (${body.text.length} characters)`,
         );
         return json(200, { ok: true });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/agent/question": {
+        const question = api.agentQuestion;
+        if (!question) return fail(403, "read_only", "The agent cannot be asked here.");
+        const body = parse(agentSendBody, request.body);
+        if (!body) {
+          return fail(
+            400,
+            "bad_request",
+            `The question is not understood (at most ${AGENT_TEXT_LIMIT} characters).`,
+          );
+        }
+        if (body.text.trim() === "") return fail(400, "bad_request", "The question is empty.");
+        const done = await question(runId, body.text, doorOf(device));
+        if (!done.ok) return fail(409, done.why, redact(done.reason));
+        // The words stay out of the log: only who, to which run, and how long.
+        audit(
+          `${whoOf(device)} asked the agent of ${runId} at its gate (${body.text.length} characters)`,
+        );
+        return json(200, { ok: true, how: done.how });
       }
       case "GET /v1/projects/{id}/workers": {
         if (!api.workers) return fail(403, "read_only", "Sessions cannot be listed here.");

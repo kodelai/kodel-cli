@@ -478,6 +478,38 @@ describe("v13 the launcher starts an agent the host drives one step at a time", 
     });
     expect(resumed?.sdk?.wake).toBeUndefined();
   });
+
+  test("t_gate_question_a_session_that_ended_at_a_gate_is_continued_for_the_question", async () => {
+    // The scripted adapter takes a name over as the real one does (`takeName`).
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const first = adapter.only();
+    // A live agent is asked in its own session, never continued beside it.
+    await expect(
+      launcher.ask?.({ runId: RUN, workdir: WORKTREE, text: "q", shown: "q", via: "web" }) ??
+        Promise.resolve(),
+    ).rejects.toThrow("is alive");
+    // It ended at the gate (the holder's end, not a person's stop).
+    first.status = { state: "exited", exitCode: 0 };
+    await launcher.ask?.({
+      runId: RUN,
+      workdir: WORKTREE,
+      text: "Kodel run …: the person's question. Why?",
+      shown: "Why?",
+      via: "web",
+    });
+    const asked = adapter.specs[1] as SessionSpec;
+    expect(validateSpec(asked)).toBeUndefined();
+    // The same name, the same conversation, the question as a person's first turn, and still the host's to drive.
+    expect(asked.name).toBe(first.name);
+    expect(asked.sdk?.resume).toBe(UUID);
+    expect(asked.sdk?.person_first).toBe(true);
+    expect(asked.sdk?.personText).toBe("Why?");
+    expect(asked.sdk?.prompt).toContain("the person's question. Why?");
+    expect(asked.agent).toMatchObject({ engine: "claude", resumes: first.id, driver: "host" });
+    expect(asked.startedBy).toEqual({ by: "person", via: "web" });
+  });
 });
 
 /** The records of one sdk worker as the launcher reads them. */

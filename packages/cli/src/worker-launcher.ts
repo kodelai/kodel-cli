@@ -229,6 +229,17 @@ export interface RestartInput {
   startedBy?: Started;
 }
 
+/** A person's question at a gate, for an agent whose session ended there (`WorkerLauncher.ask`). */
+export interface AskInput {
+  runId: string;
+  workdir: string;
+  /** What the engine gets: the question with what the agent may and may not do. */
+  text: string;
+  /** What the feed shows: the person's question. */
+  shown: string;
+  via: "web" | "local";
+}
+
 /** What the loop asks of a launcher. Nothing here decides anything about a run. */
 export interface WorkerLauncher {
   preflight(input: PreflightInput): Promise<PreflightResult>;
@@ -245,6 +256,12 @@ export interface WorkerLauncher {
    * is alive, any other error with the reason it was not started. Absent where a launcher cannot.
    */
   restart?(input: RestartInput): Promise<{ name: string }>;
+  /**
+   * Continues the conversation of a run's agent whose sdk session ended, under the name of its latest record, with a
+   * person's question at a gate as its first turn; the session stays at the gate after its answer. Throws
+   * `SessionError` `NAME_TAKEN` when the latest record is alive. Absent where a launcher cannot.
+   */
+  ask?(input: AskInput): Promise<{ name: string }>;
   /**
    * Starts the session of a person's own, `kx-<wid>`, with no run: the agent has the tools of a worker and no wake.
    * Throws `SessionError` or a plain `Error` with the reason (refused before anything is spawned, or the start failed).

@@ -55,6 +55,7 @@ import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
 import { sessionIdleStopMs } from "./session-idle";
 import {
+  type AskInput,
   type ContinueSessionInput,
   type PreflightInput,
   type PreflightResult,
@@ -573,8 +574,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     startedBy?: Started;
     /** The session that started this run's agent; a resume carries the previous record's. */
     parent?: string;
-    /** The prompt is a person's own message (a session started by hand). */
+    /** The prompt is a person's own message (a session started by hand, a question at a gate). */
     personFirst?: boolean;
+    /** What the feed shows of that first message, when the prompt wraps the person's words. */
+    personText?: string;
     worker?: SessionWorker;
     /** The finished session whose name this one takes (a continued conversation). */
     takeName?: string;
@@ -655,6 +658,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     ? { resume: id }
                     : { session: id }),
                 ...(input.personFirst === true ? { person_first: true } : {}),
+                ...(input.personText === undefined ? {} : { personText: input.personText }),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
@@ -813,6 +817,57 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           ? {}
           : { sessionId: own.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+      ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
+    });
+  };
+
+  /**
+   * A person's question at a gate to the agent of a run whose session ended there (decision V13: the host drives it,
+   * and a session may end at a wait): its conversation continued under the name of its latest record, with the
+   * question as a person's first turn. A person's turn never ends a session, so the agent answers and stays at the
+   * gate, idle, as one that waits does: its watcher (when it has one) tells it of the decision, or the host gives it
+   * the next step. The same engine, an sdk session only.
+   */
+  const ask = async (input: AskInput) => {
+    const names = await served();
+    // Read again by a caller that holds the start lock: one live agent a run.
+    const latest = (await statuses([input.runId])).get(input.runId);
+    if (latest === undefined) throw new Error("the run has no agent of kodel");
+    if (latest.state === "unknown") throw new Error("the record of the run's agent cannot be read");
+    if (latest.childAlive === true) {
+      throw new Error(
+        `${latest.name}: its process still runs without a holder; stop it: kodel agent stop ${latest.id}`,
+      );
+    }
+    if (isLive(latest)) {
+      throw new SessionError("NAME_TAKEN", `the agent ${latest.name} of the run is alive`);
+    }
+    if (latest.mode !== "sdk") {
+      throw new Error(
+        `${latest.name} is not driven over its engine's protocol: it takes no question`,
+      );
+    }
+    if (latest.sessionId === undefined)
+      throw new Error("the id of the agent's conversation is not known");
+    const own = profileFor(latest.engine);
+    const allowed = own.allowlist(names);
+    const found = await settingsNow(own);
+    if (!found.ok) throw new Error(found.reason);
+    return launch({
+      profile: own,
+      runId: input.runId,
+      name: latest.name,
+      takeName: latest.id,
+      workdir: input.workdir,
+      prompt: input.text,
+      personFirst: true,
+      personText: input.shown,
+      mechanism: "sdk",
+      settings: found.settings,
+      allowed,
+      conversation: { resume: latest.sessionId, resumes: latest.id },
+      startedBy: { by: "person", via: input.via },
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
       ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
     });
@@ -1064,6 +1119,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     start,
     resume,
     restart,
+    ask,
     startSession,
     continueSession,
     statuses,
