@@ -28,7 +28,7 @@ executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
 projects_folder: ~/Projects    # optional, default ~/Projects: where a clone from the window goes; ~ is the home folder
 github:
-  client_id: Ov23liExample0000 # optional: the GitHub OAuth app the node signs in with (Connect GitHub, below)
+  client_id: Ov23liExample0000 # optional: a GitHub OAuth app of your own in place of Kodel's (Connect GitHub, below)
 projects:
   - id: etude                  # [a-z0-9][a-z0-9-]{0,39}; by default the folder's name in lower case
     uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b  # the project's global id, the same as in its settings
@@ -294,19 +294,27 @@ local sign-in: /home/me/.kodel/run/node.sock
 ## Connect GitHub
 
 The node can sign in to GitHub once, so a clone from the window is a pick from your repositories, with no token to
-copy. It is the OAuth **device flow** of a GitHub OAuth app that you register yourself; kodel ships no app of its own.
+copy. It is the OAuth **device flow** of Kodel's own GitHub OAuth app (registered by kodelai, client id
+`Ov23liEXrPgNv90S0mcc`): every node signs in with it, each with its person's own account, and nothing has to be set.
 
-1. On GitHub, open Settings → Developer settings → OAuth Apps → New OAuth App (for an organization: the organization's
-   settings, Developer settings). Any name and homepage will do; the callback URL is not used (give the homepage).
+An organization that wants its own app (one whose OAuth app policy does not allow Kodel's, say) registers one and gives
+the node its client id:
+
+1. On GitHub, open the organization's Settings → Developer settings → OAuth Apps → New OAuth App. Any name and
+   homepage will do; the callback URL is not used (give the homepage).
 2. In the app's settings tick **Enable Device Flow** and save. Without it GitHub refuses the sign-in, and the window
    says so.
 3. Copy the app's **Client ID** (it is not a secret; the app needs no client secret for this flow) and give it to the
    node, either as `KODEL_GITHUB_CLIENT_ID` in the node's environment (on a server, the unit's `EnvironmentFile=`) or
-   as `github.client_id` in `projects.yaml` (the registry, above). The environment wins when both are set; the node
-   reads the registry's at the next call.
-4. In the window open the node's settings (the node in the left column) and press **Connect GitHub**. The window shows
+   as `github.client_id` in `projects.yaml` (the registry, above). The environment wins over the registry, and the
+   registry over Kodel's app; the node reads the registry's at the next call.
+
+To sign in:
+
+1. In the window open the node's settings (the node in the left column) and press **Connect GitHub**. The window shows
    a code and a link to `github.com/login/device`: open it, type the code and authorize the app. The node waits for
-   GitHub and keeps the token. Until a client id is set, the button is shown disabled with one line that says why.
+   GitHub and keeps the token. When `KODEL_GITHUB_CLIENT_ID` is set to something that is not a client id, the button is
+   shown disabled with one line that says why.
 
 What the node does with it:
 

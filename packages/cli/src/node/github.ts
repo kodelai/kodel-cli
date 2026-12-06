@@ -1,6 +1,6 @@
 /**
  * The node's sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): the OAuth device flow of a GitHub OAuth app
- * whose client id the node is given (`KODEL_GITHUB_CLIENT_ID`, else `github.client_id` in its registry), the token
+ * whose client id the node is given (`KODEL_GITHUB_CLIENT_ID`, else `github.client_id` in its registry, else Kodel's own app), the token
  * kept as a node credential (`@kodel-ai/local`, `github-credential.ts`), and the list of the account's repositories
  * for the window's clone form. The node polls GitHub itself; a client only asks how the sign-in stands. The token
  * never leaves the node: no answer holds it, and every message here is kodel's own words, never GitHub's text.
@@ -54,7 +54,16 @@ export interface GitHubAccount {
   settled(): Promise<void>;
 }
 
-/** The client id the node uses: the environment's first, then the registry's; undefined when neither is right. */
+/**
+ * The client id of Kodel's own GitHub OAuth app (kodelai), with the device flow on. It is not a secret: the device flow
+ * needs no client secret, so every node may sign in with it, each with its person's own account.
+ */
+export const KODEL_GITHUB_APP_CLIENT_ID = "Ov23liEXrPgNv90S0mcc";
+
+/**
+ * The client id the node uses: the environment's first, then the registry's, then Kodel's own app. An environment
+ * value that is not a client id gives none, so a typo is said rather than passed over.
+ */
 export function githubClientId(
   environment: Record<string, string | undefined>,
   registry: { github?: { client_id: string } } | undefined,
@@ -63,7 +72,7 @@ export function githubClientId(
   if (fromEnv !== undefined && fromEnv !== "") {
     return GITHUB_CLIENT_ID.test(fromEnv) ? fromEnv : undefined;
   }
-  return registry?.github?.client_id;
+  return registry?.github?.client_id ?? KODEL_GITHUB_APP_CLIENT_ID;
 }
 
 const fail = (status: number, code: string, message: string): AdminFailure => ({
@@ -76,7 +85,7 @@ const fail = (status: number, code: string, message: string): AdminFailure => ({
 const UNAVAILABLE = fail(
   409,
   "github_unavailable",
-  "the node has no GitHub app to sign in with: set KODEL_GITHUB_CLIENT_ID on the node, or github.client_id in its projects.yaml",
+  "the node has no GitHub app to sign in with: KODEL_GITHUB_CLIENT_ID on the node is not a client id",
 );
 const NOT_CONNECTED = fail(
   409,

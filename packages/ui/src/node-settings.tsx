@@ -167,7 +167,7 @@ function GitHubSection(props: { github: GitHubView; onChange: (g: GitHubView) =>
       {!github.available ? (
         <>
           <p class="ws-faint" id="ws-gh-unavailable">
-            Needs a GitHub app: set <code>KODEL_GITHUB_CLIENT_ID</code> on the node.
+            <code>KODEL_GITHUB_CLIENT_ID</code> on the node is not a GitHub client id.
           </p>
           <div>
             <button type="button" class="ws-btn" disabled>

@@ -22,7 +22,12 @@ import {
 } from "@kodel-ai/node-client";
 import { redactText, setKnownSecrets } from "@kodel-ai/pipeline-core";
 import { filterRepos } from "../../ui/src/add-project-model";
-import { createGitHubAccount, type GitHubOptions, githubClientId } from "../src/node/github";
+import {
+  createGitHubAccount,
+  type GitHubOptions,
+  githubClientId,
+  KODEL_GITHUB_APP_CLIENT_ID,
+} from "../src/node/github";
 import { createNodeAdmin, type GitAnswer, type GitRun } from "../src/node/project-admin";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -421,7 +426,7 @@ describe("the node's sign-in to GitHub", () => {
     ).toBe("Ov23liAbCdEf");
     expect(githubClientId({}, { github: { client_id: "Iv1.registry00" } })).toBe("Iv1.registry00");
     expect(githubClientId({ KODEL_GITHUB_CLIENT_ID: "a b" }, undefined)).toBeUndefined();
-    expect(githubClientId({}, undefined)).toBeUndefined();
+    expect(githubClientId({}, undefined)).toBe(KODEL_GITHUB_APP_CLIENT_ID);
   });
 
   test("t_clone_lists_the_repositories_page_by_page_only_on_github", async () => {
