@@ -44,6 +44,7 @@ import {
   agentProfile,
   settingsFor,
   terminalRefusal,
+  versionOlder,
   workerEngines,
   workerMechanismOf,
   workerProgramOf,
@@ -57,6 +58,7 @@ import {
   type ContinueSessionInput,
   type PreflightInput,
   type PreflightResult,
+  type RestartInput,
   type ResumeInput,
   type StartInput,
   type StartSessionInput,
@@ -264,6 +266,14 @@ interface NamedRecord {
   name: { runId: string; decisionSeq?: number };
 }
 
+/** Whether `a` is a later record of a run than `b`: by its decision, then, for one name, by when it started. */
+function newer(a: NamedRecord, b: NamedRecord): boolean {
+  const seq = (a.name.decisionSeq ?? -1) - (b.name.decisionSeq ?? -1);
+  if (seq !== 0) return seq > 0;
+  const at = startedOf(a.entry.id) - startedOf(b.entry.id);
+  return at !== 0 ? at > 0 : a.entry.id > b.entry.id;
+}
+
 /**
  * The id of the conversation of a run's worker. It is the one the launcher chose and the starter wrote
  * into the `agent` record: the newest record that has one names it. The argv of such a record is never
@@ -274,9 +284,7 @@ function conversationOf(
   records: readonly NamedRecord[],
   profile: AgentProfile,
 ): string | undefined {
-  const newestFirst = [...records].sort(
-    (a, b) => (b.name.decisionSeq ?? -1) - (a.name.decisionSeq ?? -1),
-  );
+  const newestFirst = [...records].sort((a, b) => (newer(a, b) ? -1 : newer(b, a) ? 1 : 0));
   for (const { entry } of newestFirst) {
     if (entry.agent?.engine === profile.name && entry.agent.session !== undefined) {
       return entry.agent.session;
@@ -313,13 +321,13 @@ export function workerStatusOf(
     }))
     .filter((r): r is NamedRecord => r.name !== undefined);
   if (records.length === 0) return undefined;
-  const resumed = records
-    .map((r) => r.name.decisionSeq)
-    .filter((seq): seq is number => seq !== undefined)
-    .sort((a, b) => a - b);
-  const latest = records.reduce((best, r) =>
-    (r.name.decisionSeq ?? -1) > (best.name.decisionSeq ?? -1) ? r : best,
-  );
+  const resumed = [
+    ...new Set(
+      records.map((r) => r.name.decisionSeq).filter((seq): seq is number => seq !== undefined),
+    ),
+  ].sort((a, b) => a - b);
+  // Of two records with one name (a restart takes over its name), the newer one is the latest.
+  const latest = records.reduce((best, r) => (newer(r, best) ? r : best));
   const { entry } = latest;
   // The conversation is the one of the engine the latest record names: a run keeps its engine.
   const engine = entry.agent?.engine;
@@ -760,6 +768,56 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     });
   };
 
+  const restart = async (input: RestartInput) => {
+    const names = await served();
+    // Read again by a caller that holds the start lock: one live agent a run.
+    const latest = (await statuses([input.runId])).get(input.runId);
+    if (latest === undefined) throw new Error("the run has no agent of kodel to start again");
+    if (latest.state === "unknown") throw new Error("the record of the run's agent cannot be read");
+    if (latest.childAlive === true) {
+      throw new Error(
+        `${latest.name}: its process still runs without a holder; stop it: kodel agent stop ${latest.id}`,
+      );
+    }
+    if (isLive(latest)) {
+      throw new SessionError("NAME_TAKEN", `the agent ${latest.name} of the run is alive`);
+    }
+    // The run keeps the engine its agent started with, and the mechanism it ran by, as a resume does.
+    const own = profileFor(latest.engine);
+    const allowed = own.allowlist(names);
+    const found = await settingsNow(own);
+    if (!found.ok) throw new Error(found.reason);
+    const [only, ...more] = own.mechanisms;
+    const mechanism: WorkerMechanism =
+      only !== undefined && more.length === 0
+        ? only
+        : latest.mode === "sdk"
+          ? "sdk"
+          : latest.terminal === true
+            ? "terminal"
+            : "print";
+    // A new conversation: the one that ended may never have begun (an engine that refused its flags), and the run
+    // itself says where it stands to an agent that calls pipeline_next_step.
+    return launch({
+      profile: own,
+      runId: input.runId,
+      name: latest.name,
+      takeName: latest.id,
+      workdir: input.workdir,
+      prompt: own.startPrompt(input.runId, input.title, input.workdir),
+      mechanism,
+      settings: found.settings,
+      allowed,
+      conversation:
+        own.namesConversation === true
+          ? {}
+          : { sessionId: own.conversationId?.(deps.uuid()) ?? deps.uuid() },
+      ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+      ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
+    });
+  };
+
   /**
    * The agent of a session a person asked for by hand (the web UI's Worker mode): no run, so no wake and no watcher.
    * Its settings are the ones the caller compared with the commit and had confirmed, and nothing here reads the file
@@ -883,6 +941,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
       return refuse(`${program} was not found on PATH`);
     }
+    const tooOld = await sdkVersionProblem(profile, mechanism, program, deps.exec);
+    if (tooOld !== undefined) return refuse(tooOld);
     const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
       return refuse(
@@ -1003,6 +1063,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     preflight,
     start,
     resume,
+    restart,
     startSession,
     continueSession,
     statuses,
@@ -1082,4 +1143,23 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       return answer.ok ? { ok: true, id: latest.id } : answer;
     },
   };
+}
+
+/**
+ * Why the engine is too old for a worker of `worker: sdk`, or nothing: its `--version` is older than the profile's
+ * `sdkMinVersion`. A version it does not print, or that cannot be read, lets the start go on.
+ */
+export async function sdkVersionProblem(
+  profile: AgentProfile,
+  mechanism: WorkerMechanism,
+  program: string,
+  exec: Exec,
+): Promise<string | undefined> {
+  const min = profile.sdkMinVersion;
+  if (mechanism !== "sdk" || min === undefined) return undefined;
+  const printed = await exec(program, ["--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  const version =
+    printed === undefined ? undefined : /\d+\.\d+(?:\.\d+)?/.exec(printed.stdout)?.[0];
+  if (version === undefined || versionOlder(version, min.version) !== true) return undefined;
+  return `${profile.name} ${version} is older than ${min.version}, which a background agent (worker: sdk) needs: run \`${min.update}\` on the node`;
 }

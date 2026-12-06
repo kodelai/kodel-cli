@@ -7,7 +7,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { bindNodeSocket } from "@kodel-ai/local";
-import type { NodeReadiness } from "@kodel-ai/node-client";
+import type { AutostartView, NodeReadiness } from "@kodel-ai/node-client";
 import {
   type InboxItem,
   type Repository as RepositoryView,
@@ -27,7 +27,8 @@ import {
   webDir,
 } from "./command";
 import { DeviceStore } from "./devices";
-import { type Assets, createHandler, sameSite, type WebApi } from "./handler";
+import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
+import type { NodePlugins } from "./plugins";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
 
@@ -55,8 +56,8 @@ export interface NodeProjectView {
   state: "active" | "idle" | "off" | "error" | "missing";
   /** Why a project is `error` or `missing`, in the node's own fixed words. */
   reason?: string;
-  /** Whether the node starts the project's tasks on its own. */
-  serve?: boolean;
+  /** Whether and why the node starts the project's tasks on its own. */
+  autostart?: AutostartView;
   serving_since?: number;
   counts?: { runs?: number; waiting?: number; agents?: number };
 }
@@ -129,11 +130,15 @@ export interface NodeWebOptions {
   localSignIn?: { platform?: NodeJS.Platform; uid?: number };
   /**
    * The person's commands about the projects of this machine (`GET /v1/engines`, `POST /v1/projects`, ...), answered
-   * to a call from this machine only. Absent for `--demo`: those routes are then not found.
+   * to the socket and to every paired device (TASK-PSBC). Absent for `--demo`: those routes are then not found.
    */
   admin?: NodeAdmin;
+  /** The plugins of the projects (TASK-PC62). Absent for `--demo`: those routes are then not found. */
+  plugins?: NodePlugins;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
+  /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
+  autostart?: HandlerOptions["autostart"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -154,7 +159,6 @@ export function adminOnceReady(admin: NodeAdmin, ready: () => boolean): NodeAdmi
     add: (input) => (ready() ? admin.add(input) : Promise.resolve(NOT_YET)),
     clone: (input) => (ready() ? admin.clone(input) : Promise.resolve(NOT_YET)),
     remove: (id) => (ready() ? admin.remove(id) : Promise.resolve(NOT_YET)),
-    serve: (id, on) => (ready() ? admin.serve(id, on) : Promise.resolve(NOT_YET)),
     settings: (id) => (ready() ? admin.settings(id) : Promise.resolve(NOT_YET)),
     setSettings: (id, patch) => (ready() ? admin.setSettings(id, patch) : Promise.resolve(NOT_YET)),
     has: (id) => (ready() ? admin.has(id) : Promise.resolve(NOT_YET)),
@@ -251,7 +255,9 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     secureCookie: publicUrl?.protocol === "https:",
     audit,
     ...(options.admin === undefined ? {} : { admin: options.admin }),
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
+    ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     remoteUrl: options.url !== undefined,
   });
   const tokens = new TokenStore(dir);

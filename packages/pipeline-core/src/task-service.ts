@@ -11,6 +11,13 @@
  * other input (an id, a URL) is asked of every source, and must be known to exactly one. A list with
  * several sources is the sources one after another, in the order of the settings, each in its own
  * order; its cursor names the source it stops in (`<source>:<that source's cursor>`).
+ *
+ * Who may do what in a source (`create`, `transition`: `off | person | agent`) is checked here too, by who calls:
+ * a call marked as the agent's (`created_by`, `by_agent`, set by the tools, never by their input) or the engine's
+ * own move of a run's task needs `agent`; a person's command needs anything but `off`. What a source forces
+ * (`TaskAdapter.forced`) no agent writes. A source that keeps no provenance gets kodel's own record of what an
+ * agent made or changed there (`TaskProvenanceStore`), read back onto its tasks, so an agent's task waits for a
+ * person's approval in every source alike.
  */
 import { KodelError } from "./errors";
 import { redactDeep, redactText } from "./redact";
@@ -24,6 +31,7 @@ import {
   type FieldValue,
   LINK_LISTS,
   type NewTask,
+  needsApproval,
   OPEN_STATES,
   TASK_LIMITS,
   type Task,
@@ -33,7 +41,10 @@ import {
   type TaskLinks,
   type TaskPatch,
   type TaskProblem,
+  type TaskProvenanceRecord,
+  type TaskProvenanceStore,
   type TaskSchema,
+  type TaskSourcePolicy,
   type TaskState,
   type TaskSummary,
   validateFilter,
@@ -50,6 +61,8 @@ export interface TaskServiceOptions {
   schemaTtlMs?: number;
   /** The source `create` uses when it names none; the first source by default. */
   defaultCreate?: string;
+  /** Where kodel keeps the provenance of the tasks of a source that does not keep it itself. */
+  provenance?: TaskProvenanceStore;
 }
 
 /** One source of tasks: its name in the settings, the adapter that keeps it and the prefix of its keys. */
@@ -58,7 +71,18 @@ export interface TaskSource {
   adapter: TaskAdapter;
   /** The part of its keys before the dash; a key with it is routed here without asking the others. */
   prefix?: string;
+  /** Who may create tasks here; `agent` when absent. */
+  create?: TaskSourcePolicy;
+  /** Who may move the status of its tasks; `agent` when absent. */
+  transition?: TaskSourcePolicy;
 }
+
+/** Who asks: a person's command or screen, or an agent's tool (and the engine's own move of a run's task). */
+export type TaskActor = "person" | "agent";
+
+/** Whether `actor` may do what `policy` guards. */
+export const policyAllows = (policy: TaskSourcePolicy | undefined, actor: TaskActor): boolean =>
+  (policy ?? "agent") === "agent" || (policy === "person" && actor === "person");
 
 /** What a source says about itself (`task_schema` with several sources, the settings view). */
 export interface TaskSourceInfo {
@@ -67,6 +91,10 @@ export interface TaskSourceInfo {
   prefix?: string;
   capabilities: TaskAdapterCapabilities;
   default_create: boolean;
+  create: TaskSourcePolicy;
+  transition: TaskSourcePolicy;
+  /** What the source sets itself (`type`, `priority`, `fields.<name>`); absent when nothing. */
+  forced?: string[];
 }
 
 const RUNS_ORDER = ["none", "attach", "full"] as const;
@@ -121,6 +149,15 @@ function cleanProblems(problems: TaskProblem[]): TaskProblem[] {
   }
   return out;
 }
+
+/** The changes that mark a task as changed by an agent (`agent_edited_at`). */
+const agentEdits = (patch: TaskPatch): boolean =>
+  patch.title !== undefined ||
+  patch.body !== undefined ||
+  patch.status !== undefined ||
+  patch.priority !== undefined ||
+  patch.parent !== undefined ||
+  (patch.clear ?? []).some((name) => ["body", "priority", "parent"].includes(name));
 
 /** Field names are names, not values: one that redaction would change is a secret in the wrong place. */
 function redactFields(fields: Record<string, FieldValue>): Record<string, FieldValue> {
@@ -209,7 +246,7 @@ export class TaskService {
 
   /** What any source can do (the tools are built from it); each call is checked against its own source. */
   get capabilities(): TaskAdapterCapabilities {
-    return unionCapabilities(this.sources.map((source) => source.adapter.capabilities));
+    return unionCapabilities(this.sources.map((source) => this.capsOf(source)));
   }
 
   /** The sources as a caller is told of them. */
@@ -218,14 +255,37 @@ export class TaskService {
       name: source.name,
       kind: source.adapter.kind,
       ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
-      capabilities: source.adapter.capabilities,
+      capabilities: this.capsOf(source),
       default_create: source.name === this.defaultCreate,
+      create: source.create ?? "agent",
+      transition: source.transition ?? "agent",
+      ...(source.adapter.forced?.length ? { forced: [...source.adapter.forced] } : {}),
     }));
   }
 
   /** The capabilities of one source; `undefined` for a name that is not one. */
   capabilitiesOf(name: string): TaskAdapterCapabilities | undefined {
-    return this.sources.find((source) => source.name === name)?.adapter.capabilities;
+    const source = this.sources.find((s) => s.name === name);
+    return source === undefined ? undefined : this.capsOf(source);
+  }
+
+  /**
+   * What a source can do as the service offers it: a source that keeps no provenance has kodel's record of it when
+   * the host gave a store, and then answers `provenance` like one that keeps it.
+   */
+  private capsOf(source: TaskSource): TaskAdapterCapabilities {
+    const own = source.adapter.capabilities;
+    return this.kept(source) ? { ...own, provenance: true } : own;
+  }
+
+  /** Whether kodel keeps the provenance of this source's tasks, the tracker not keeping it. */
+  private kept(source: TaskSource): boolean {
+    return source.adapter.capabilities.provenance !== true && this.options.provenance !== undefined;
+  }
+
+  /** Whether the engine may move the status of this task by itself (`tasks.on_run`): its source's `transition`. */
+  async engineMoves(task: Task): Promise<boolean> {
+    return policyAllows((await this.ownerOf(task)).transition, "agent");
   }
 
   private get several(): boolean {
@@ -304,6 +364,122 @@ export class TaskService {
 
   private unsupported(source: TaskSource, what: string): KodelError {
     return new KodelError("TASK_UNSUPPORTED", `${this.label(source)} does not support ${what}`);
+  }
+
+  private who(policy: TaskSourcePolicy | undefined): string {
+    return policy === "off" ? "nobody through kodel" : "only the person";
+  }
+
+  /** `create` of the source lets this caller make a task there. */
+  private requireCreate(source: TaskSource, actor: TaskActor): void {
+    if (policyAllows(source.create, actor)) return;
+    const others = this.sources.filter((s) => policyAllows(s.create, actor)).map((s) => s.name);
+    throw new KodelError(
+      "TASK_UNSUPPORTED",
+      `${this.who(source.create)} may create tasks in the task source "${source.name}" (its create is ${source.create})${
+        actor === "agent"
+          ? others.length > 0
+            ? `; you may create in ${others.join(", ")} (pass source), or ask the person to create it there`
+            : "; ask the person to create the task"
+          : ""
+      }`,
+    );
+  }
+
+  /** `transition` of the source lets this caller move the status of its tasks. */
+  private requireTransition(source: TaskSource, actor: TaskActor, key: string): void {
+    if (policyAllows(source.transition, actor)) return;
+    throw new KodelError(
+      "TASK_TRANSITION_REFUSED",
+      `${this.who(source.transition)} may move the status of ${redactText(key)} (the task source "${source.name}" has transition ${source.transition})${
+        actor === "agent" ? "; tell the person which status it should have" : ""
+      }`,
+    );
+  }
+
+  /** An agent does not write what the source sets itself. */
+  private requireNotForced(
+    source: TaskSource,
+    input: {
+      type?: string;
+      priority?: string;
+      fields?: Record<string, unknown>;
+      clear?: string[];
+    },
+  ): void {
+    const forced = source.adapter.forced ?? [];
+    if (forced.length === 0) return;
+    const touched = [
+      ...(input.type === undefined ? [] : ["type"]),
+      ...(input.priority === undefined ? [] : ["priority"]),
+      ...Object.keys(input.fields ?? {}).map((name) => `fields.${name}`),
+      ...(input.clear ?? []),
+    ];
+    const hit = touched.find((name) => forced.includes(name));
+    if (hit !== undefined) {
+      throw new KodelError(
+        "INVALID_TASK",
+        `${hit} is set by the task source "${source.name}" itself (its options); leave it out`,
+      );
+    }
+  }
+
+  // ── kodel's record of provenance ──────────────────────────────────────────
+
+  private async record(source: TaskSource, key: string): Promise<TaskProvenanceRecord | undefined> {
+    const store = this.options.provenance;
+    if (store === undefined || !this.kept(source)) return undefined;
+    return store.read(source.name, key);
+  }
+
+  /** A task of a source without provenance, with kodel's marks of it. */
+  private async withRecord(source: TaskSource, task: Task): Promise<Task> {
+    const record = await this.record(source, task.key);
+    if (record === undefined) return task;
+    const out: Task = { ...task };
+    if (record.created_by === "agent") out.created_by = "agent";
+    if (record.created_in_run !== undefined) out.created_in_run = record.created_in_run;
+    if (record.agent_edited_at !== undefined) out.agent_edited_at = record.agent_edited_at;
+    if (record.approved_at !== undefined) out.approved_at = record.approved_at;
+    return out;
+  }
+
+  private async summaryWithRecord(source: TaskSource, task: TaskSummary): Promise<TaskSummary> {
+    const record = await this.record(source, task.key);
+    if (record === undefined) return task;
+    const out: TaskSummary = { ...task };
+    if (record.created_in_run !== undefined) out.created_in_run = record.created_in_run;
+    const marks = {
+      created_at: task.created_at ?? record.created_at ?? "",
+      ...(record.created_by === undefined ? {} : { created_by: record.created_by }),
+      ...(record.agent_edited_at === undefined ? {} : { agent_edited_at: record.agent_edited_at }),
+      ...(record.approved_at === undefined ? {} : { approved_at: record.approved_at }),
+    };
+    if (needsApproval(marks)) out.needs_approval = true;
+    else delete out.needs_approval;
+    return out;
+  }
+
+  /**
+   * Note what an agent did in a source kodel keeps the provenance of. A note that cannot be written fails the call:
+   * the change is made, but without its mark the task would not wait for an approval, and the agent must say so.
+   */
+  private async mark(
+    source: TaskSource,
+    key: string,
+    write: (store: TaskProvenanceStore) => Promise<void>,
+  ): Promise<void> {
+    const store = this.options.provenance;
+    if (store === undefined || !this.kept(source)) return;
+    try {
+      await write(store);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new KodelError(
+        "TASK_ADAPTER_FAILED",
+        `${redactText(key)} was written to the task source "${source.name}", but kodel could not note that an agent did it (${message}); tell the person it does not wait for their approval`,
+      );
+    }
   }
 
   /**
@@ -487,10 +663,18 @@ export class TaskService {
         throw this.unsupported(source, "task types");
       }
       const schema = limitSchema(await this.loadSchema(source, located?.key, type));
+      const forced = source.adapter.forced ?? [];
+      if (forced.length > 0) {
+        schema.fields = schema.fields.map((field) =>
+          forced.includes(`fields.${field.name}`)
+            ? { ...field, readonly: true, forced: true }
+            : field,
+        );
+      }
       return ok({
         adapter: source.adapter.kind,
         ...(this.several ? { source: source.name } : {}),
-        capabilities: source.adapter.capabilities,
+        capabilities: this.capsOf(source),
         ...schema,
         ...(this.several ? { sources: this.sourceInfo() } : {}),
       });
@@ -525,6 +709,9 @@ export class TaskService {
       const { source: named, ...task } = input;
       validateNewTask(task);
       const source = this.named("source", named ?? this.defaultCreate);
+      const actor: TaskActor = task.created_by === "agent" ? "agent" : "person";
+      this.requireCreate(source, actor);
+      if (actor === "agent") this.requireNotForced(source, task);
       this.requireCapabilities(source, task);
       const next: NewTask = { ...task, title: redactText(task.title) };
       if (task.body !== undefined) next.body = redactText(task.body);
@@ -535,7 +722,12 @@ export class TaskService {
       await this.resolveLinkPatch(source, task, next);
       try {
         const made = await this.call(source, (o) => source.adapter.create(next, o));
-        return ok({ task: this.withBlocked(source, made) });
+        if (actor === "agent") {
+          await this.mark(source, made.key, (store) =>
+            store.created(source.name, made.key, next.run),
+          );
+        }
+        return ok({ task: this.withBlocked(source, await this.withRecord(source, made)) });
       } catch (error) {
         this.dropSchema(error);
         throw error;
@@ -616,10 +808,12 @@ export class TaskService {
     const answer = await this.call(source, (o) => source.adapter.list(own, o));
     // An adapter that hands back more than it was asked for is bounded, not trusted.
     const over = answer.tasks.length > filter.limit;
+    const kept = over ? answer.tasks.slice(0, filter.limit) : answer.tasks;
+    const marked = this.kept(source)
+      ? await Promise.all(kept.map((task) => this.summaryWithRecord(source, task)))
+      : kept;
     return {
-      tasks: (over ? answer.tasks.slice(0, filter.limit) : answer.tasks).map((task) =>
-        this.withBlocked(source, task),
-      ),
+      tasks: marked.map((task) => this.withBlocked(source, task)),
       truncated: answer.truncated || over,
       problems: [...answer.problems],
       ...(answer.next !== undefined && !over ? { next: answer.next } : {}),
@@ -680,7 +874,7 @@ export class TaskService {
       const { source, key } = await this.resolve("key", input.key);
       const found = await this.call(source, (o) => source.adapter.get(key, o));
       if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-      const task = this.withBlocked(source, { ...found.task });
+      const task = this.withBlocked(source, await this.withRecord(source, { ...found.task }));
       if (task.comments && task.comments.length > TASK_LIMITS.comments) {
         task.comments = task.comments.slice(-TASK_LIMITS.comments);
         task.comments_truncated = true;
@@ -700,6 +894,9 @@ export class TaskService {
       const { key: typed, ...patch } = input;
       validatePatch(patch);
       const { source, key } = await this.resolve("key", typed);
+      const actor: TaskActor = patch.by_agent === true ? "agent" : "person";
+      if (patch.status !== undefined) this.requireTransition(source, actor, key);
+      if (actor === "agent") this.requireNotForced(source, patch);
       this.requireCapabilities(source, patch);
       const next: TaskPatch = { ...patch };
       if (patch.title !== undefined) next.title = redactText(patch.title);
@@ -713,7 +910,14 @@ export class TaskService {
       try {
         const done = await this.call(source, (o) => source.adapter.update(key, next, o));
         if (!done) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-        const out: Record<string, unknown> = { task: this.withBlocked(source, done.task) };
+        if (actor === "agent" && agentEdits(patch)) {
+          await this.mark(source, done.task.key, (store) =>
+            store.edited(source.name, done.task.key),
+          );
+        }
+        const out: Record<string, unknown> = {
+          task: this.withBlocked(source, await this.withRecord(source, done.task)),
+        };
         if (done.open_subtasks !== undefined && done.open_subtasks > 0) {
           out.open_subtasks = done.open_subtasks;
         }
@@ -734,7 +938,7 @@ export class TaskService {
     const { source, key } = await this.resolve("task_key", typed);
     const found = await this.call(source, (o) => source.adapter.get(key, o));
     if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
-    return this.stamp(source, found.task);
+    return this.stamp(source, await this.withRecord(source, found.task));
   }
 
   /** The source of a task read through this service, or the one its key routes to. */
@@ -748,6 +952,7 @@ export class TaskService {
    * Move a task to a state and note the run on it. The status is picked by `state` from the schema,
    * never by its name: a tracker names its statuses as it likes. A status the task already has is
    * not sent again; without `state` only the note is added. With a schema that lists the moves allowed, one of those is taken.
+   * A source whose `transition` is not `agent` gets only the note: the engine moves no status there.
    */
   async advanceForRun(
     task: Task,
@@ -759,7 +964,7 @@ export class TaskService {
     const patch: TaskPatch = {};
     if (caps.comment !== "none") patch.comment = redactText(note.comment);
     if (note.add_run !== undefined && caps.runs !== "none") patch.add_run = note.add_run;
-    if (state !== undefined && task.state !== state) {
+    if (state !== undefined && task.state !== state && policyAllows(source.transition, "agent")) {
       const schema = await this.loadSchema(source, task.key, undefined);
       const allowed = schema.transitions?.map((t) => t.to);
       const candidates = schema.statuses.filter(
@@ -779,7 +984,7 @@ export class TaskService {
     }
     const done = await this.call(source, (o) => source.adapter.update(task.key, patch, o));
     if (!done) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(task.key)}"`);
-    return this.stamp(source, done.task);
+    return this.stamp(source, await this.withRecord(source, done.task));
   }
 
   /**
@@ -793,6 +998,19 @@ export class TaskService {
       }
       const { source, key } = await this.resolve("key", input.key);
       const adapter = source.adapter;
+      const store = this.options.provenance;
+      if (store !== undefined && this.kept(source)) {
+        const found = await this.call(source, (o) => adapter.get(key, o));
+        if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
+        if (found.task.updated_at !== input.seen) {
+          throw new KodelError(
+            "TASK_TRANSITION_REFUSED",
+            `${redactText(key)} changed while you were reading; look again`,
+          );
+        }
+        await store.approve(source.name, found.task.key, Date.parse(found.task.created_at) || 0);
+        return ok({ task: this.stamp(source, await this.withRecord(source, found.task)) });
+      }
       const approve = adapter.approve;
       if (adapter.capabilities.provenance !== true || approve === undefined) {
         throw this.unsupported(source, "approving tasks");

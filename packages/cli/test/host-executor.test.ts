@@ -131,8 +131,8 @@ describe("ph1exec the executor in the node's process", () => {
     const records: { agents?: unknown; projects?: { id: string; working?: number }[] }[] = [];
     const registry: { entries: RegistryEntry[] } = {
       entries: [
-        { id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a", serve: true },
-        { id: "b", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b", path: "/code/b", serve: false },
+        { id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a" },
+        { id: "b", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b", path: "/code/b" },
       ],
     };
     const reported: string[] = [];
@@ -140,7 +140,7 @@ describe("ph1exec the executor in the node's process", () => {
       platform: "darwin",
       now: () => 1_000,
       sleep: async () => undefined,
-      readRegistry: async () => registry.entries,
+      readRegistry: async () => ({ projects: registry.entries, autostart: true }),
       exists: async () => true,
       stamp: async () => "s",
       queue,
@@ -149,6 +149,8 @@ describe("ph1exec the executor in the node's process", () => {
           ({
             plan: async () => ({ config: "error", reason: "-" }),
             cycle: async (): Promise<ServeCycleResult> => {
+              // b's config does not load: its cycle is idle and reports nothing.
+              if (entry.id === "b") return { kind: "idle", reason: "the config does not load" };
               queue.report(entry.id, { working: 2, wanted: 0 });
               return { kind: "active" };
             },
@@ -162,7 +164,7 @@ describe("ph1exec the executor in the node's process", () => {
             }),
           }) as ServeDaemon,
         close: async () => undefined,
-        // A project with its serve off still tells what a person started there.
+        // A project whose cycle is idle still tells what a person started there.
         report: async () => {
           reported.push(entry.id);
           queue.report(entry.id, { working: 1, wanted: 0 });
@@ -190,9 +192,7 @@ describe("ph1exec the executor in the node's process", () => {
       ["b", 1],
     ]);
     // Taken out of the registry: its places are free.
-    registry.entries = [
-      { id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a", serve: true },
-    ];
+    registry.entries = [{ id: "a", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/a" }];
     await node.tick();
     expect(queue.load().projects.b).toBeUndefined();
     await node.stop();
@@ -261,21 +261,24 @@ describe("v13 the node drives its background runs", () => {
     expect(starts).toEqual([{ runId: "r_1", workdir: "/w", title: "t" }]);
   });
 
-  test("v13_the_node_drives_every_project_at_each_look_whether_serve_is_on_or_not", async () => {
+  test("v13_the_node_drives_every_project_at_each_look_whether_its_queue_is_paused_or_not", async () => {
     const driven: string[] = [];
     const node = createNodeDaemon({
       platform: "darwin",
       now: () => 1_000,
       sleep: async () => undefined,
-      readRegistry: async () => [
-        { id: "on", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/on", serve: true },
-        {
-          id: "off",
-          uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b",
-          path: "/code/off",
-          serve: false,
-        },
-      ],
+      readRegistry: async () => ({
+        autostart: true,
+        projects: [
+          { id: "on", uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000a", path: "/code/on" },
+          {
+            id: "off",
+            uuid: "0190a1b2-c3d4-7e5f-8a6b-00000000000b",
+            path: "/code/off",
+            paused: { by: "laptop", at: 1 },
+          },
+        ],
+      }),
       exists: async () => true,
       stamp: async () => "s",
       open: async (entry) => ({

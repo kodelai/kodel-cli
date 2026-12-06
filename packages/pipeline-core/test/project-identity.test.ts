@@ -139,9 +139,7 @@ describe("ph1ids a project has a global id and its repositories", () => {
     const registry = parseRegistry(
       parse(`version: 3\nprojects:\n  - id: etude\n    uuid: ${P}\n    path: /code/etude\n`),
     );
-    expect(registry.projects).toEqual([
-      { id: "etude", uuid: P, path: "/code/etude", serve: false },
-    ]);
+    expect(registry.projects).toEqual([{ id: "etude", uuid: P, path: "/code/etude" }]);
     expect(
       refusal(() => parseRegistry(parse("version: 3\nprojects:\n  - id: a\n    path: /a\n")))
         .message,

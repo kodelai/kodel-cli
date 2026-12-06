@@ -120,6 +120,7 @@ import {
   standingOf,
   summarizeRun,
   type TakeOutcome,
+  type TaskSourcePolicy,
   TELL_ATTACHMENTS,
   TELL_CHANGES_NOTE,
   unheldCheckFeature,
@@ -155,6 +156,8 @@ import {
   checkTreeId,
   DeadlineError,
   deadlineIn,
+  type FileStat,
+  FULL_CONTEXT,
   GitSnapshotter,
   readHead,
   readRunCommits,
@@ -173,6 +176,7 @@ import { ensureProjectIdentity, newUuid } from "./project-identity";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
+import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
 import { type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
@@ -409,9 +413,11 @@ export function engineEnv(
   base: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
+  const drop = withheldIn(step.workdir);
   for (const [key, value] of Object.entries(base)) {
-    if (!key.startsWith("KODEL_")) env[key] = value;
+    if (!key.startsWith("KODEL_") && !drop.has(key)) env[key] = value;
   }
+  Object.assign(env, suppliedIn(step.workdir));
   env.KODEL_ENGINE = "1";
   env.KODEL_RUN_ID = step.runId;
   env.KODEL_NODE = step.node;
@@ -588,6 +594,45 @@ export type ChangeReport =
     }
   | { kind: "unavailable"; reason: string }
   | { kind: "no_repo" };
+
+/** A step of the run and the try at it: `<node>:<attempt>`. */
+export interface StepRef {
+  node: string;
+  attempt: number;
+}
+
+/** How a file's diff is read: from where the run reached the gate `since` (its start when absent), whole (`full`). */
+export interface DiffOptions {
+  since?: StepRef;
+  /** Every line of the file as context: the diff then holds the whole new text too. */
+  full?: boolean;
+}
+
+/**
+ * The files one window of the run changed: from the tree of `since` (the run's start when absent) to the tree of
+ * `node`/`attempt`. For a gate the window ends where the run reached it, for an attempt at its hand-in. `files` is
+ * absent when the window cannot be told, and `unavailable` says why; it is never shown as "nothing changed".
+ */
+export interface ChangeWindow extends StepRef {
+  since?: StepRef;
+  files?: FileStat[];
+  unavailable?: string;
+  /** Other branches of a fork worked in the same tree: the list may hold their writes. */
+  note?: string;
+}
+
+/**
+ * The windows of a run: one per gate the run reached (since the gate before), one per agent hand-in (only where the
+ * run keeps the patches of its hand-ins, `history.changes`).
+ */
+export interface RunChangeWindows {
+  gates: ChangeWindow[];
+  attempts: ChangeWindow[];
+}
+
+/** Numstats between two trees, by `<from>..<to>`: a tree never changes, so neither does its answer. */
+const numstatMemo = new Map<string, FileStat[]>();
+const NUMSTAT_MEMO_MAX = 512;
 
 /** The most files a gate answer lists; the rest are only counted. */
 export const MAX_CHANGES_SHOWN = 200;
@@ -2437,12 +2482,21 @@ export class LocalRun {
    * The unified diff of one changed file, from where the run began to the files as they are now.
    * Read-only; the secrets the rules know are taken out. The path must be one the change list named.
    */
-  async diffOf(path: string): Promise<{ text: string; truncated: boolean } | undefined> {
-    const tree = (await this.host.store.readSnapshots(this.runId)).run;
+  async diffOf(
+    path: string,
+    options: DiffOptions = {},
+  ): Promise<{ text: string; truncated: boolean } | undefined> {
+    const { since, full } = options;
+    const snapshots = await this.host.store.readSnapshots(this.runId);
+    // From where the run reached a gate (`since`), when asked: what changed after the person last looked there.
+    const tree = since ? snapshots[`gate:${since.node}:${since.attempt}`] : snapshots.run;
     if (tree === undefined) return undefined;
     // Redacted before it is cut, so that no part of a secret is shown at the cut.
-    return (await this.snapshotter()).patchSince(tree, path, (text) =>
-      redactText(text, this.host.rules),
+    return (await this.snapshotter()).patchSince(
+      tree,
+      path,
+      (text) => redactText(text, this.host.rules),
+      full ? FULL_CONTEXT : undefined,
     );
   }
 
@@ -3363,13 +3417,22 @@ export class LocalRun {
           ? "The changes of the run are still being recorded: do not remove the run's worktree or branch yet. This note goes away by itself once they are written; there is nothing to poll for."
           : doneHint(this.host.options.root, where.path, where.branch);
       }
-      if (state.taskKey !== undefined && (await this.host.taskLink())?.mode === "ask") {
-        const served = this.host.options.servedTools;
-        const closes = served === undefined || served.includes("task_update");
-        const ask = closes
-          ? `The run was started for task ${state.taskKey} and the engine does not close it by itself (tasks.on_run.mode is ask): ask the person whether to close it, and if they agree call task_update with the done status from task_schema.`
-          : `The run was started for task ${state.taskKey} and the engine does not close it by itself (tasks.on_run.mode is ask): tell the person the task is still open; they close it (\`kodel task set\`, or through a manager).`;
-        step.tell_the_person = step.tell_the_person ? `${step.tell_the_person}\n\n${ask}` : ask;
+      const link = state.taskKey === undefined ? undefined : await this.host.taskLink();
+      if (state.taskKey !== undefined && link !== undefined) {
+        // The source's `transition` says who moves the status: the engine and the agent only with `agent`.
+        const transition =
+          link.manualSources?.length && link.transitionOf
+            ? await link.transitionOf(state.taskKey)
+            : "agent";
+        const ask = openTaskHint(
+          state.taskKey,
+          link.mode,
+          transition,
+          this.host.options.servedTools,
+        );
+        if (ask !== undefined) {
+          step.tell_the_person = step.tell_the_person ? `${step.tell_the_person}\n\n${ask}` : ask;
+        }
       }
     }
     if ("waiting" in step && step.waiting.reason === "gate") {
@@ -3668,6 +3731,96 @@ export class LocalRun {
       })),
     );
     return { ...report, nodes };
+  }
+
+  /**
+   * The files each gate and each agent hand-in of the run changed (`RunChangeWindows`), from the trees the run kept:
+   * a gate from the gate before it (whose tree was kept) to where the run reached it, a hand-in from the hand-in
+   * before it, whatever node it was, the run's start for the first. A hand-in whose base has no tree is unavailable,
+   * never measured from an older one (as its patch is). Read-only; empty where the run kept no trees (no git).
+   */
+  async changeWindows(): Promise<RunChangeWindows> {
+    const { store } = this.host;
+    const [snapshots, journal] = await Promise.all([
+      store.readSnapshots(this.runId),
+      store.readJournal(this.runId),
+    ]);
+    const out: RunChangeWindows = { gates: [], attempts: [] };
+    if (snapshots.run === undefined && snapshots["run!"] === undefined) return out;
+    const snapshotter = await this.snapshotter();
+    const between = async (from: string, to: string): Promise<FileStat[]> => {
+      const key = `${from}..${to}`;
+      const kept = numstatMemo.get(key);
+      if (kept) return kept;
+      const found = await snapshotter.numstat(from, to);
+      if (numstatMemo.size >= NUMSTAT_MEMO_MAX) {
+        const first = numstatMemo.keys().next().value;
+        if (first !== undefined) numstatMemo.delete(first);
+      }
+      numstatMemo.set(key, found);
+      return found;
+    };
+    const window = async (
+      ref: StepRef,
+      from: string | undefined,
+      to: string | undefined,
+      since: StepRef | undefined,
+      missing: string,
+    ): Promise<ChangeWindow> => {
+      const base: ChangeWindow = { ...ref, ...(since ? { since } : {}) };
+      if (!isTreeId(from) || !isTreeId(to)) return { ...base, unavailable: missing };
+      try {
+        return { ...base, files: await between(from, to) };
+      } catch (error) {
+        return {
+          ...base,
+          unavailable: scrubHome(describeError(error), this.host.options.storage),
+        };
+      }
+    };
+    const runTree = snapshots.run;
+    let gateBase: { tree: string; ref?: StepRef } | undefined = isTreeId(runTree)
+      ? { tree: runTree }
+      : undefined;
+    let handInBase: { tree?: string; ref?: StepRef } = isTreeId(runTree) ? { tree: runTree } : {};
+    // A run that keeps no patches (`history.changes` off) keeps no tree at a hand-in: it has no attempt windows,
+    // which is not the same as each one being unavailable.
+    const handInTrees = journal.some((r) => r.event === "agent_completed" && isTreeId(r.tree));
+    for (const r of journal) {
+      if (typeof r.node !== "string" || typeof r.attempt !== "number") continue;
+      const ref: StepRef = { node: r.node, attempt: r.attempt };
+      if (r.event === "gate_waiting") {
+        const tree = snapshots[`gate:${ref.node}:${ref.attempt}`];
+        const why = snapshots[`gate:${ref.node}:${ref.attempt}!`];
+        out.gates.push(
+          await window(
+            ref,
+            gateBase?.tree,
+            tree,
+            gateBase?.ref,
+            isTreeId(tree)
+              ? "the files were not recorded when the run began"
+              : `the files were not recorded when the run reached this step${why ? ` (${why})` : ""}`,
+          ),
+        );
+        if (isTreeId(tree)) gateBase = { tree, ref };
+      } else if (r.event === "agent_completed" && handInTrees) {
+        const tree = isTreeId(r.tree) ? r.tree : undefined;
+        const found = await window(
+          ref,
+          handInBase.tree,
+          tree,
+          handInBase.ref,
+          tree === undefined
+            ? "the files were not recorded at this hand-in"
+            : "the files were not recorded at the hand-in before this one",
+        );
+        const note = typeof r.changes_note === "string" ? r.changes_note : undefined;
+        out.attempts.push(note ? { ...found, note } : found);
+        handInBase = { ...(tree === undefined ? {} : { tree }), ref };
+      }
+    }
+    return out;
   }
 
   /** Files changed since the run started, with the lines changed, or why that cannot be told. */
@@ -4370,6 +4523,11 @@ export class LocalRun {
     return { attachment, content, path: file.path };
   }
 
+  /** What a command of the run printed, by the `output.ref` of its journal record; stored redacted. */
+  async keptOutput(ref: string): Promise<string | undefined> {
+    return this.host.store.readArtifact(this.runId, ref);
+  }
+
   /**
    * A text version as the diff from the version before it (the whole text for a first version, or when
    * the one before does not verify). `undefined` for an image, a version that is not there, and one
@@ -4378,6 +4536,7 @@ export class LocalRun {
   async attachmentDiff(
     name: string,
     version?: number,
+    options: { full?: boolean } = {},
   ): Promise<{ text: string; truncated: boolean } | undefined> {
     const history = attachmentHistory(await this.attachmentRecords(), name);
     const at =
@@ -4395,6 +4554,7 @@ export class LocalRun {
     return diffTexts(await verified(history[at - 1]), now, {
       name,
       ...(git === undefined ? {} : { git }),
+      ...(options.full ? { context: FULL_CONTEXT } : {}),
     });
   }
 
@@ -4838,4 +4998,27 @@ function builtinCheckRunners(host: LocalHost): Record<string, CheckRunner> {
         : { passed: false, reason: valid.message };
     },
   };
+}
+
+/**
+ * What the agent tells the person of the task of a completed run the engine did not close: `tasks.on_run.mode: ask`,
+ * or a source whose status only the person moves (`transition: person`) or nobody through kodel (`off`).
+ */
+export function openTaskHint(
+  key: string,
+  mode: string,
+  transition: TaskSourcePolicy,
+  served: readonly string[] | undefined,
+): string | undefined {
+  if (mode === "disabled") return undefined;
+  if (transition === "agent") {
+    if (mode !== "ask") return undefined;
+    const closes = served === undefined || served.includes("task_update");
+    return closes
+      ? `The run was started for task ${key} and the engine does not close it by itself (tasks.on_run.mode is ask): ask the person whether to close it, and if they agree call task_update with the done status from task_schema.`
+      : `The run was started for task ${key} and the engine does not close it by itself (tasks.on_run.mode is ask): tell the person the task is still open; they close it (\`kodel task set\`, or through a manager).`;
+  }
+  return transition === "person"
+    ? `The run was started for task ${key}, and its task source lets only the person move its status (transition: person): tell the person the task is still open; they close it (\`kodel task set\`, or in the tracker).`
+    : `The run was started for task ${key}, and its task source lets nobody move its status through kodel (transition: off): tell the person the task is still open in the tracker; they close it there.`;
 }

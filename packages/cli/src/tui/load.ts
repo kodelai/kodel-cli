@@ -12,7 +12,8 @@ import {
   SAFE_SESSION_ID,
 } from "@kodel-ai/pipeline-core";
 import { NOT_A_SIGN_OF_LIFE } from "@kodel-ai/pipeline-core/serve";
-import { workerNotesOf } from "../worker-launcher";
+import { agentExitedOf, type RunAgents } from "../agent-exited";
+import { type WorkerStatus, workerNotesOf } from "../worker-launcher";
 import type { PipeEntry } from "./pipelines";
 import { canReadPipelines, loadPipelines } from "./pipes-load";
 import {
@@ -91,12 +92,28 @@ const PIPELINES_EVERY_MS = 10_000;
 
 const pipelinesKept = new WeakMap<object, { at: number; key: string; entries: PipeEntry[] }>();
 
-export async function loadSessions(source: SessionSource, now: number): Promise<Loaded> {
+/**
+ * The runs of a project. With `agents`, a running run whose background agent ended outside a wait carries
+ * `agentExited`: the records are listed once for every open run, and only when one is open.
+ */
+export async function loadSessions(
+  source: SessionSource,
+  now: number,
+  agents?: RunAgents,
+): Promise<Loaded> {
   const [summaries, proposals] = await Promise.all([
     source.runSummaries(),
     source.pipelineProposals().catch(() => []),
   ]);
-  const sessions = await Promise.all(summaries.map((s) => buildSession(source, s, now)));
+  const open = summaries
+    .filter((s) => s.state !== undefined && !ENDED.includes(s.state.status))
+    .map((s) => s.meta.runId);
+  const workers =
+    agents === undefined || open.length === 0
+      ? new Map<string, WorkerStatus>()
+      : await agents.statuses(open).catch(() => new Map<string, WorkerStatus>());
+  const exited = agents === undefined ? undefined : { agents, workers };
+  const sessions = await Promise.all(summaries.map((s) => buildSession(source, s, now, exited)));
   if (!canReadPipelines(source)) return { sessions, proposals: proposals.length, pipelines: [] };
   // What is read again at once is what a person is waiting to see: a proposal, or a change of a run's
   // pipeline, that appeared or went. The rest can be a few seconds old.
@@ -115,10 +132,13 @@ export async function loadSessions(source: SessionSource, now: number): Promise<
 
 type Summary = Awaited<ReturnType<SessionSource["runSummaries"]>>[number];
 
+const ENDED: readonly string[] = ["completed", "failed", "canceled"];
+
 async function buildSession(
   source: SessionSource,
   { meta, state }: Summary,
   now: number,
+  exited?: { agents: RunAgents; workers: ReadonlyMap<string, WorkerStatus> },
 ): Promise<Session> {
   const foreignRoot = source.foreignRootOf?.(meta);
   const base = {
@@ -210,7 +230,18 @@ async function buildSession(
     });
     return { ...stood, stopAfterStep: "stopped" };
   }
-  const session = running(full, state, journal, "running" in next, now);
+  const ran = running(full, state, journal, "running" in next, now);
+  const worker = exited?.workers.get(meta.runId);
+  const dead =
+    worker === undefined ? undefined : agentExitedOf(meta.runId, journal, worker, decided);
+  const line =
+    dead === undefined || worker === undefined
+      ? undefined
+      : await exited?.agents.lastError(worker.id).catch(() => undefined);
+  const session: Session =
+    dead === undefined
+      ? ran
+      : { ...ran, agentExited: { ...dead, ...(line === undefined ? {} : { line }) } };
   // Besides what the run does, a person is wanted: the answer names it with an open agent step
   // (`node`) or with the engine's own work (`running`).
   const others =

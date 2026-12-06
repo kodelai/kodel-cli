@@ -29,7 +29,7 @@ import {
   TASK_ON_RUN_MODES,
   type TaskOnRunMode,
 } from "@kodel-ai/pipeline-core";
-import type { ServeConfig } from "@kodel-ai/pipeline-core/serve";
+import { NO_START_RULE, type ServeConfig } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { z } from "zod";
 import { canBeWorkerEngine, type EngineProfile, enginesSchema } from "./engines";
@@ -137,8 +137,8 @@ export interface ProjectConfig {
    */
   engines: Record<string, EngineProfile>;
   /**
-   * What `kodel serve` may do (TASK-G8KM, T-44): the person's block, off by default. Without `start`
-   * rules the daemon starts nothing and only resumes and watches.
+   * By which rules the node starts the project's tasks (TASK-G8KM, T-44): the person's block. Without `start` the
+   * node makes the rule from the pipelines (one pipeline: its ready tasks); `start: []` starts nothing on its own.
    */
   serve: ServeConfig;
   /**
@@ -163,10 +163,12 @@ export interface ProjectConfig {
  * config that still has one opens; the key is not read.
  */
 export const MOVED_TO_HOST: Readonly<Record<string, string>> = {
+  "serve.enabled":
+    "the node starts tasks by its own autostart setting (projects.yaml), and a person pauses its queue from the board",
   "serve.max_workers":
-    "executor.max_agents in the node's projects.yaml, and agents.max in the project's settings at the host",
-  "serve.max_runs": "agents.max_runs in the project's settings at the host",
-  "agents.max_parallel": "agents.max_parallel in the project's settings at the host",
+    "the limit is executor.max_agents in the node's projects.yaml, and agents.max in the project's settings at the host",
+  "serve.max_runs": "the limit is agents.max_runs in the project's settings at the host",
+  "agents.max_parallel": "the limit is agents.max_parallel in the project's settings at the host",
 };
 
 /** The words for keys that moved to the host. */
@@ -174,16 +176,17 @@ export const movedWords = (keys: readonly string[]): string =>
   keys
     .map(
       (key) =>
-        `${key} in .kodel/config.yaml is no longer read: the limit is ${MOVED_TO_HOST[key] ?? "the host's"}`,
+        `${key} in .kodel/config.yaml is no longer read: ${MOVED_TO_HOST[key] ?? "the host decides it"}`,
     )
     .join("; ");
 
 export { DEFAULT_AGENTS };
 
+/** A config that writes no `serve.start`: the node makes the rule from the pipelines (`withDefaultRules`). */
 export const DEFAULT_SERVE: ServeConfig = {
-  enabled: false,
   stalled_after_s: 1800,
   start: [],
+  no_rule: NO_START_RULE,
 };
 
 export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto", dir: DEFAULT_WORKTREE_DIR };
@@ -306,8 +309,8 @@ const names = z.array(z.string().min(1).max(64)).max(64);
 // Strict at every level: a misspelled key of a rule must not widen what the daemon starts.
 export const serveSchema = z
   .object({
-    enabled: z.boolean().optional(),
-    // Moved to the host (`MOVED_TO_HOST`): accepted and not read.
+    // Moved to the node and the host (`MOVED_TO_HOST`): accepted and not read.
+    enabled: z.unknown().optional(),
     max_workers: z.unknown().optional(),
     max_runs: z.unknown().optional(),
     stalled_after_s: z.number().int().min(0).max(86_400).optional(),
@@ -350,11 +353,11 @@ export const serveSchema = z
   })
   .strict();
 
-/** The `serve` block with its defaults. */
+/** The `serve` block with its defaults; a block with no `start` gets its rules from the pipelines (`defaultStartRules`). */
 export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): ServeConfig {
   return {
-    enabled: given?.enabled ?? DEFAULT_SERVE.enabled,
     stalled_after_s: given?.stalled_after_s ?? DEFAULT_SERVE.stalled_after_s,
+    ...(given?.start === undefined ? { no_rule: NO_START_RULE } : {}),
     start: (given?.start ?? []).map((rule) => ({
       pipeline: rule.pipeline,
       ...(rule.engine === undefined ? {} : { engine: rule.engine }),
@@ -673,6 +676,7 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
   );
   if (engineProblem !== undefined) throw refused(engineProblem);
   const moved = [
+    ...(parsed.data.serve?.enabled === undefined ? [] : ["serve.enabled"]),
     ...(parsed.data.serve?.max_workers === undefined ? [] : ["serve.max_workers"]),
     ...(parsed.data.serve?.max_runs === undefined ? [] : ["serve.max_runs"]),
     ...(parsed.data.agents?.max_parallel === undefined ? [] : ["agents.max_parallel"]),

@@ -103,7 +103,7 @@ describe("the desktop window's path against a real node", () => {
       mkdirSync(bin);
       writeFileSync(
         join(bin, "claude"),
-        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.330 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.335 (Claude Code)"; exit 0; fi\nexec sleep 20\n',
         { mode: 0o755 },
       );
       // bun alone from its folder: other engines may be installed beside it.
@@ -141,7 +141,9 @@ describe("the desktop window's path against a real node", () => {
       expect((await node.projectSettings("app")).settings).toEqual({
         tasks: {
           store: "home",
-          sources: [{ kind: "local", name: "local", options: {} }],
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
           default_create: "local",
         },
         agents: { max_runs: 1, max_parallel: 8 },
@@ -151,7 +153,14 @@ describe("the desktop window's path against a real node", () => {
         tasks: { sources: [{ kind: "local", prefix: "APP" }] },
       });
       expect(set.settings.tasks.sources).toEqual([
-        { kind: "local", name: "local", prefix: "APP", options: {} },
+        {
+          kind: "local",
+          name: "local",
+          prefix: "APP",
+          options: {},
+          create: "agent",
+          transition: "agent",
+        },
       ]);
       expect(set.tasks_folder).not.toContain(folder);
       await until("the project is open", async () => {

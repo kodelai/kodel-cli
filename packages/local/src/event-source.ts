@@ -259,7 +259,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
   let known: { n: Set<string>; h: number } | undefined;
   let looked = false;
   let lookAt = 0;
-  let link: { asks: boolean; linked: boolean } | undefined;
+  let link: { asks: boolean; linked: boolean; manual: readonly string[] } | undefined;
   let proposals: { facts: MonitorFact[]; off?: string } = { facts: [] };
   let tracker: { state: MonitorPartState; off?: string; readAt?: number } = {
     state: { read: tasks === undefined ? "full" : "none", facts: [] },
@@ -540,11 +540,24 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         const key = run.taskKey;
         if (key === undefined) continue;
         const failed = run.status === "failed";
-        if (!failed && !(run.status === "completed" && link?.asks === true)) continue;
+        const manual = link?.manual ?? [];
+        if (
+          !failed &&
+          !(run.status === "completed" && (link?.asks === true || manual.length > 0))
+        ) {
+          continue;
+        }
         const time = runIdTime(run.runId) ?? 0;
         if (failed && (newest.get(key) ?? 0) > time) continue;
         const task = await taskOf(key);
         if (task === undefined || task.state === "done") continue;
+        if (
+          !failed &&
+          link?.asks !== true &&
+          !(task.source !== undefined && manual.includes(task.source))
+        ) {
+          continue;
+        }
         if (failed) {
           // The task's own list knows a run this store does not have (another machine, a removed folder).
           if (task.runs.some((runId) => (runIdTime(runId) ?? 0) > time)) continue;
@@ -611,7 +624,12 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
 
     if (link === undefined) {
       const found = await host.taskLink?.().catch(() => undefined);
-      link = { linked: found !== undefined, asks: found?.mode === "ask" };
+      link = {
+        linked: found !== undefined,
+        asks: found?.mode === "ask",
+        // the sources whose tasks the engine leaves open for the person, whatever the mode
+        manual: found === undefined || found.mode === "disabled" ? [] : (found.manualSources ?? []),
+      };
     }
     const named = new Set(typeof part === "object" ? (part.runs ?? []) : []);
     const first = !looked;
