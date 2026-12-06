@@ -25,6 +25,7 @@ import {
   narrowSpan,
   pathLabel,
   placeLabel,
+  popupOf,
   quoteOf,
   type ReviewFile,
   type SourceSpan,
@@ -171,6 +172,9 @@ type Popup =
   | { kind: "button"; at: At; span: SourceSpan | undefined; quote: string }
   | { kind: "edit"; at: At; span: SourceSpan | undefined; quote: string }
   | { kind: "show"; at: At; span: SourceSpan | undefined };
+
+/** A popup with the text it was made over (`Commentable`'s `version`): it shows over that text only. */
+type HeldPopup = Popup & { version: string };
 
 function CommentEditor(props: {
   initial?: string;
@@ -373,7 +377,13 @@ function Commentable(props: {
 }) {
   const { at } = props;
   const box = useRef<HTMLDivElement>(null);
-  const [popup, setPopup] = useState<Popup | undefined>();
+  // A popup belongs to the text it was made over and is shown only while that text is drawn. It is not cleared by an
+  // effect after a new text renders: that effect runs after the paint, so a selection made in between (as soon as the
+  // text shows) would have its Comment button taken away again.
+  const [held, hold] = useState<HeldPopup | undefined>();
+  const popup = popupOf(held, props.version);
+  const setPopup = (next: Popup | undefined) =>
+    hold(next === undefined ? undefined : { ...next, version: props.version });
   const self = useRef({});
 
   // The marks of the comments that quote text, laid again whenever the text or the comments change.
@@ -393,7 +403,6 @@ function Commentable(props: {
     },
     [],
   );
-  useEffect(() => setPopup(undefined), [props.version]);
 
   /** Where a popup `width` wide goes below `rect`, kept inside the view. */
   const where = (rect: DOMRect | { left: number; bottom: number }, width = POPUP_W): At => {
