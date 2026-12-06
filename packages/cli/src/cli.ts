@@ -1355,6 +1355,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...api,
       ...webActing({
         platform: env.platform ?? process.platform,
+        restartHost: h,
         acting: {
           host: h,
           launcher: () => (launcher ??= scope.openWorkerLauncher()),
@@ -1380,22 +1381,28 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The chat with an agent of `worker: sdk` (D-9): its holder, reached as `kodel agent` reaches it.
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
+      const { runAgentsOver } = await import("./agent-exited");
+      const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
+      const adapter = pipesAdapter({
+        root,
+        environment,
+        launcher: env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [process.argv[1] ?? "kodel"],
+        },
+      });
+      // A run whose agent ended outside a wait is read from the records as `kodel status` reads them.
+      const agents = runAgentsOver(adapter, (text) => h.historyRedact(text));
       api = {
         ...api,
+        sessions: () => loadSessions(h, Date.now(), agents),
         ...webAgent({
           statuses: async (ids) => {
             launcher ??= scope.openWorkerLauncher();
             return (await launcher).statuses(ids);
           },
-          adapter: pipesAdapter({
-            root,
-            environment,
-            launcher: env.sessionLauncher ?? {
-              exec: process.execPath,
-              args: [process.argv[1] ?? "kodel"],
-            },
-          }),
+          adapter,
           redact: (text) => h.historyRedact(text),
         }),
       };

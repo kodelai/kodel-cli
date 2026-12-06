@@ -116,6 +116,8 @@ export interface Session {
   moved?: boolean;
   /** The latest background worker of the run that `kodel serve` saw gone (`worker_note`). */
   workerGone?: WorkerGone;
+  /** Set on a `running` run whose latest background agent ended outside a wait: it waits for the person. */
+  agentExited?: AgentExited;
   /**
    * The run was asked to stop after its current step (`kodel run stop`): `marked` while a step still
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
@@ -283,6 +285,23 @@ export interface WorkerGone {
   /** When it was seen gone (milliseconds). */
   at: number;
   exit_code?: number;
+}
+
+/**
+ * The latest background agent of a running run ended outside a wait (not at a gate or a pause), read from its
+ * session record as `kodel status` and `kodel agent ls` read it: nothing drives the run until a person restarts the
+ * agent or cancels the run.
+ */
+export interface AgentExited {
+  /** The record's name (`kw-<run>`, or `kw-<run>-d<seq>`). */
+  agent: string;
+  /** The words of `kodel agent ls` for its state: `exited (1)`, `killed (SIGKILL)`, `lost (holder gone)`. */
+  label: string;
+  code?: number;
+  /** The last error line of the agent's log, redacted and cut short; absent when the log has none. */
+  line?: string;
+  /** When it ended (milliseconds), when the record says. */
+  at?: number;
 }
 
 // The tasks.
@@ -532,6 +551,8 @@ export interface Me {
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;
+  /** Start the agent of a run again where the run stands, after it ended outside a wait. */
+  canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
@@ -563,6 +584,9 @@ export type StartResultView =
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
   | { status: "refused"; code: string; reason: string };
+export type RestartResultView =
+  | { status: "restarted"; agent: string; run_id: string }
+  | { status: "refused"; why: string; reason: string; retry?: true };
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };

@@ -127,7 +127,7 @@ lets it go on. Each stop is a line of the server's audit log.
 
 ## Starting a task and stopping an agent
 
-Two buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
+Three buttons act on the machine the server runs on, through the same functions as `s` in `kodel tui` and the manager's
 tools (`docs/mcp-roles.md`):
 
 - **Start** on a task's card (with a choice of pipeline when there are several) starts the task's run and a background
@@ -140,12 +140,20 @@ tools (`docs/mcp-roles.md`):
 - **Stop agent** in the head of a run stops the run's background agent, after a confirmation, also kept by the server.
   The run is not cancelled: it stays open with its task. The agent of a run you are attached to in a terminal
   (`kodel agent attach`) is stopped with its terminal.
+- **Restart agent** on a run whose background agent ended outside a wait (`agentExited` in the list of runs: the run
+  stands `running` and nothing drives it, say an engine that refused its flags at once) starts the agent again where
+  the run stands, after a confirmation kept by the server (`POST /v1/projects/<project>/runs/<id>/agent/restart`, first
+  without `flow`, then with it). It is the same engine and mechanism, in a new conversation told to go on with the run
+  (`pipeline_next_step`), under the name of the record that ended; the run and its task are kept, and nothing is
+  written to the journal. The engine's preflight is asked first, so a refusal (an engine too old, not signed in) comes
+  back in its words. A run that waits for a decision, an agent that is alive, one that ended at a wait (the decision
+  resumes it) and one a person stopped are refused. The card and the run's screen offer it beside **Cancel run**.
 
-Neither button needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
+None of these buttons needs a key of `decisions.agent`: those keys (`start_task`, `stop_agent`, `docs/decisions.md`) are for an
 agent, and a paired person is not one. The buttons work with the keys off, and the keys do not change them. They are
-absent on Windows, where no agents run, and in `--demo`. Every start and stop is printed and appended to the audit log
-with the device (`device <id> started <key> (run <run>)`, `device <id> stopped the agent of <run>`, and a line for a
-refusal), and the request obeys the rules below (`Origin`, JSON, a paired device).
+absent on Windows, where no agents run, and in `--demo`. Every start, stop and restart is printed and appended to the
+audit log with the device (`device <id> started <key> (run <run>)`, `device <id> stopped the agent of <run>`,
+`device <id> restarted the agent of <run> (<agent>)`, and a line for a refusal), and the request obeys the rules below (`Origin`, JSON, a paired device).
 
 ## The agent of a run: its stream, Interrupt and messages (`worker: sdk`)
 
@@ -345,7 +353,7 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop` | POST | a device |
@@ -510,7 +518,8 @@ The page is the same code the desktop app will use, in two packages of this repo
   not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
   not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
   board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,
-  pauses, failed runs) and Done (the newest finished runs), with the input of a new session below; a worker's
+  pauses, failed runs, and running runs whose agent ended outside a wait, red like a failed run, with
+  `agent exited (1): <its last error>` and Restart agent on the card) and Done (the newest finished runs), with the input of a new session below; a worker's
   text makes a task in the project picked there (its first line is the title). A card about a task (a task, or a
   run that works on one) opens the task's card in a window beside the board (`task-panel.tsx`), read from the
   task's own project (`#/task/<key>?project=<id>`); a run of no task opens the run. A task is started from its card
