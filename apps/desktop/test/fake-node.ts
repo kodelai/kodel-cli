@@ -11,7 +11,11 @@
  *   `event: runs`), and per project `me`, `runs` and `tasks` (read, and `POST` to create one; a project without
  *   tasks answers `off`); the manager sessions of `/v1/managers` (TASK-W6WY), whose agent answers each message with
  *   one fixed line; and per project the sessions started by hand (`workers`, the Worker mode), the same way. A
- *   session on task `T-1` asks first: its engine's settings are not the committed ones.
+ *   session on task `T-3` asks first: its engine's settings are not the committed ones.
+ * - the feed of a run (`runs/{run}/feed` and its stream, `fake-feed.ts`) for `r-feed`, which implements a second
+ *   time, and `r-gate`, whose final approval waits; with the run's detail, its agent (a message to it is answered
+ *   with one fixed line), the comments recorded at its waiting gate (`comments`) and the decisions of its gate
+ *   (`decisions/check`, then `decisions`); what was sent is kept in order (`received`, `GET /__test/received`).
  *
  * With `remote`, it also listens on a loopback TCP port as a node on another machine does (`address`): there
  * `POST /v1/pair` takes the given code from the node's own origin and sets the device's credential as its cookie,
@@ -32,6 +36,14 @@ import {
 } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  decideFakeGate,
+  type FakeFeed,
+  fakeAgentTurn,
+  fakeRunDetail,
+  fakeRunDiff,
+  fakeRunFeed,
+} from "./fake-feed.ts";
 
 export type FakeMode = "ok" | "down" | "no-header" | "other-version" | "not-local";
 
@@ -137,6 +149,20 @@ export interface FakeNodeOptions {
   remote?: FakeRemote;
 }
 
+/** One thing a screen sent about a run's gate: a comment recorded at it, a decision checked, or one made. */
+export type FakeReceived =
+  | {
+      kind: "comment";
+      run: string;
+      node: string;
+      attempt: number;
+      severity: string;
+      location: string;
+      description: string;
+    }
+  | { kind: "check"; run: string; decision: "approve" | "reject"; reason?: string }
+  | { kind: "decision"; run: string; decision: "approve" | "reject"; reason?: string };
+
 /** What `POST /__test` changes: `sessions` replaces the runs of the projects it names and sends `event: runs` for them. */
 export interface FakeChange {
   mode?: FakeMode;
@@ -144,6 +170,8 @@ export interface FakeChange {
   revoked?: boolean;
   projects?: FakeProject[];
   sessions?: Record<string, FakeSession[]>;
+  /** The feeds of the runs as they started (a gate decided is waiting again); `sessions` puts the runs back too. */
+  feeds?: "reset";
 }
 
 export interface FakeNode {
@@ -159,6 +187,8 @@ export interface FakeNode {
   sessions: Map<string, FakeSession[]>;
   /** The tasks of the projects that have them on. */
   tasks: Map<string, FakeTask[]>;
+  /** What the screens sent about the runs' gates, in order: comments, decisions checked and made. */
+  received: FakeReceived[];
   /** Sends `event: runs` for a project to every open stream. */
   emitRuns(project: string): void;
   /** Sends `event: node` to every open stream (its projects changed). */
@@ -203,6 +233,7 @@ export function fakeSessions(now = Date.now()): Map<string, FakeSession[]> {
           taskKey: "T-1",
         },
         run("r-work", "Fix the login timeout", "running", "implement"),
+        run("r-feed", "Discount code SAVE10", "running", "implement"),
       ],
     ],
     ["notes", []],
@@ -237,7 +268,7 @@ function me(project: string) {
     device: { id: "local", name: "This computer" },
     project,
     source: "project",
-    canDecide: false,
+    canDecide: true,
     canComment: false,
     canAsk: false,
     canCommentTask: false,
@@ -245,7 +276,7 @@ function me(project: string) {
     canCancel: false,
     canStartTask: false,
     canStopAgent: false,
-    canChat: false,
+    canChat: true,
   };
 }
 
@@ -285,6 +316,16 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     managers: new Map<string, FakeManager>(),
     /** By `<project>/<wid>`. */
     workers: new Map<string, FakeWorker>(),
+    /** The feeds of the runs that have one, and their open streams, by run id. */
+    feeds: new Map<string, FakeFeed>([
+      ["r-feed", fakeRunFeed("r-feed", "running")],
+      ["r-gate", fakeRunFeed("r-gate", "gate", Date.now(), "T-1")],
+    ]),
+    feedStreams: new Map<string, Set<ServerResponse>>(),
+    /** The decisions checked and not made yet, by their flow. */
+    flows: new Map<number, { run: string; decision: "approve" | "reject"; reason?: string }>(),
+    /** What the screens sent about the runs' gates, in order: the tests read it (`GET /__test/received`). */
+    received: [] as FakeReceived[],
     address: undefined as string | undefined,
     paired: [] as string[],
     revoked: false,
@@ -405,6 +446,11 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (tcp && options.remote && (await asRemote(req, res, path, options.remote))) return;
 
     // The handle of the tests, outside the API and its modes.
+    if (path === "/__test/received" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, received: state.received }));
+      return;
+    }
     if (path === "/__test" && req.method === "POST") {
       const body = (await readBody(req)) as FakeChange | undefined;
       if (body?.revoked !== undefined) state.revoked = body.revoked;
@@ -412,6 +458,12 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
       if (body?.projects) state.projects = body.projects;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      if (body?.feeds === "reset") {
+        state.feeds.set("r-feed", fakeRunFeed("r-feed", "running"));
+        state.feeds.set("r-gate", fakeRunFeed("r-gate", "gate", Date.now(), "T-1"));
+        state.flows.clear();
+        state.received.length = 0;
+      }
       if (body?.sessions) {
         for (const [project, sessions] of Object.entries(body.sessions)) {
           state.sessions.set(project, sessions);
@@ -702,7 +754,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         if (body.task !== undefined && !state.tasks.get(id)?.some((x) => x.key === body.task)) {
           return fail(404, "not_found", `there is no task ${body.task}`);
         }
-        if (body.task === "T-1" && body.flow === undefined) {
+        if (body.task === "T-3" && body.flow === undefined) {
           return json(200, {
             ok: true,
             step: "confirm",
@@ -897,6 +949,158 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           return json(200, { ok: true, key });
         }
       }
+      const fr = /^runs\/([^/]+)(?:\/(.+))?$/.exec(project[2]);
+      const feed = fr?.[1] === undefined ? undefined : state.feeds.get(decodeURIComponent(fr[1]));
+      if (fr?.[1] && feed) {
+        const runId = decodeURIComponent(fr[1]);
+        const what = fr[2];
+        const frame = (event: string, data: unknown, id?: string) => {
+          for (const s of state.feedStreams.get(runId) ?? []) {
+            s.write(
+              `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+            );
+          }
+        };
+        if (what === undefined && req.method === "GET") {
+          return json(200, { ok: true, detail: fakeRunDetail(feed) });
+        }
+        if (what === "diff" && req.method === "GET") {
+          const file = url.searchParams.get("path");
+          if (!file) return fail(400, "bad_request", "Which file?");
+          return json(200, { ok: true, diff: fakeRunDiff(file) });
+        }
+        if (what === "feed" && req.method === "GET") return json(200, feed.answer);
+        if (what === "feed/events" && req.method === "GET") {
+          res.writeHead(200, {
+            ...headers,
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+          });
+          res.write(": following\n\n");
+          const set = state.feedStreams.get(runId) ?? new Set();
+          set.add(res);
+          state.feedStreams.set(runId, set);
+          req.on("close", () => set.delete(res));
+          return;
+        }
+        const live = feed.answer.run.status === "running";
+        const agent = {
+          id: `a_kw-${runId}`,
+          name: `kw-${runId}`,
+          mode: "sdk",
+          engine: "claude",
+          state: live ? "running" : "exited",
+          capabilities: { interrupt: true, steer: false, usageLimits: false },
+        };
+        if (what === "agent" && req.method === "GET") {
+          return json(200, { ok: true, agentSession: agent });
+        }
+        if (what === "agent/send" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as { text?: string };
+          if (!body.text?.trim()) return fail(400, "bad_request", "An empty message.");
+          if (!live) return fail(409, "not_running", "The run's agent is not running.");
+          const added = fakeAgentTurn(feed, body.text.trim(), fakeWorkerAnswer(body.text.trim()));
+          frame("turns", { turns: feed.answer.turns });
+          frame("events", { events: added.events }, feed.answer.cursor);
+          return json(200, { ok: true });
+        }
+        if (what === "comments" && req.method === "POST") {
+          // As the node records a person's comments at a gate that takes them: a row of the attempt's report.
+          const body = ((await readBody(req)) ?? {}) as {
+            node?: string;
+            attempt?: number;
+            severity?: string;
+            location?: string;
+            description?: string;
+          };
+          const gate = feed.answer.run.steps.find(
+            (s) => s.status === "waiting" && s.slug === body.node && s.attempt === body.attempt,
+          );
+          if (!gate) return fail(409, "not_waiting", "The run does not wait at this step.");
+          if (!body.location || !body.description?.trim() || !body.severity) {
+            return fail(400, "bad_request", "The comment is not understood.");
+          }
+          state.received.push({
+            kind: "comment",
+            run: runId,
+            node: gate.slug,
+            attempt: gate.attempt,
+            severity: body.severity,
+            location: body.location,
+            description: body.description.trim(),
+          });
+          return json(200, { ok: true });
+        }
+        if (what === "decisions/check" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as {
+            decision?: "approve" | "reject";
+            reason?: string;
+          };
+          const decision = body.decision === "reject" ? "reject" : "approve";
+          state.received.push({
+            kind: "check",
+            run: runId,
+            decision,
+            ...(body.reason?.trim() ? { reason: body.reason.trim() } : {}),
+          });
+          // As the engine: a rejection with no reason of its own carries the comments recorded at the gate.
+          const commented = state.received.some((r) => r.kind === "comment" && r.run === runId);
+          if (decision === "reject" && !body.reason?.trim() && !commented) {
+            return json(200, {
+              ok: true,
+              flow: 0,
+              result: { ok: false, needsReason: true, message: "Say why it goes back." },
+            });
+          }
+          const flow = state.flows.size + 100;
+          state.flows.set(flow, {
+            run: runId,
+            decision,
+            ...(body.reason?.trim() ? { reason: body.reason.trim() } : {}),
+          });
+          return json(200, { ok: true, flow, result: { ok: true, questions: [] } });
+        }
+        if (what === "decisions" && req.method === "POST") {
+          const body = ((await readBody(req)) ?? {}) as { flow?: number };
+          const asked = body.flow === undefined ? undefined : state.flows.get(body.flow);
+          if (body.flow === undefined || asked === undefined || asked.run !== runId) {
+            return fail(409, "flow_unknown", "Check the decision again.");
+          }
+          state.flows.delete(body.flow);
+          state.received.push({
+            kind: "decision",
+            run: runId,
+            decision: asked.decision,
+            ...(asked.reason === undefined ? {} : { reason: asked.reason }),
+          });
+          const added = decideFakeGate(feed, asked.decision, asked.reason);
+          const row = (state.sessions.get(id) ?? []).find((s) => s.id === runId);
+          if (row) {
+            delete row.need;
+            row.status = asked.decision === "approve" ? "done" : "running";
+            row.step = asked.decision === "approve" ? "completed" : "implement";
+            row.since = Date.now();
+          }
+          for (const s of streams) send(s, "runs", runsOf(id));
+          frame("run", feed.answer.run);
+          frame("events", { events: added }, feed.answer.cursor);
+          if (feed.answer.run.status !== "running") {
+            frame("end", { status: feed.answer.run.status });
+            for (const s of state.feedStreams.get(runId) ?? []) s.end();
+            state.feedStreams.delete(runId);
+          }
+          return json(200, {
+            ok: true,
+            outcome: {
+              ok: true,
+              message: asked.decision === "approve" ? "Approved: the run completes." : "Sent back.",
+            },
+          });
+        }
+      }
+      if (fr?.[1] && !feed && fr[2] === "agent" && req.method === "GET") {
+        return fail(404, "no_agent", "This run has no agent of `worker: sdk`.");
+      }
       if (req.method === "GET" && project[2] === "runs") {
         const { sessions, proposals } = runsOf(id);
         return json(200, { ok: true, sessions, proposals });
@@ -922,6 +1126,8 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     close() {
       for (const s of streams) s.end();
       streams.clear();
+      for (const set of state.feedStreams.values()) for (const s of set) s.end();
+      state.feedStreams.clear();
       if (tcpServer) {
         tcpServer.closeAllConnections();
         tcpServer.close();
@@ -936,6 +1142,31 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         server.closeAllConnections();
       });
     },
+  });
+}
+
+/** What a fake node in another process (the e2e specs) received about the runs' gates, through its test handle. */
+export function fakeNodeReceived(socket: string): Promise<FakeReceived[]> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { socketPath: socket, path: "/__test/received", method: "GET" },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        res.on("end", () => {
+          try {
+            resolve((JSON.parse(text) as { received: FakeReceived[] }).received);
+          } catch (e) {
+            reject(e);
+          }
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
   });
 }
 

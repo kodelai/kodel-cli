@@ -67,6 +67,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
+    // A run as a person follows it (`@kodel-ai/run-feed`): the task screen.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
     stream("/v1/projects/{id}/runs/{run}/agent/events"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
@@ -231,6 +234,16 @@ mod tests {
         );
         assert_eq!(
             check("GET", "/v1/managers/km-1/events").unwrap().kind,
+            Kind::Stream
+        );
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed").unwrap().kind,
+            Kind::Json
+        );
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed/events?from=kw-b%3A12")
+                .unwrap()
+                .kind,
             Kind::Stream
         );
         assert_eq!(
@@ -408,6 +421,14 @@ mod tests {
         }
     }
 
+    /// The routes of the window the node does not serve yet: the feed of a run, whose side of the node is written
+    /// beside the task screen. Each one either is not in scope.ts, or is there as the window has it; once the node
+    /// serves them all, this list goes.
+    const IN_THE_WINDOW_BEFORE_THE_NODE: &[&str] = &[
+        "GET /v1/projects/{id}/runs/{run}/feed",
+        "GET /v1/projects/{id}/runs/{run}/feed/events",
+    ];
+
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {
         let Some((device, streams)) = device_routes_of_the_node() else {
@@ -424,16 +445,26 @@ mod tests {
             .into_iter()
             .filter(|r| !LOCAL_ONLY_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
             .collect();
+        // A route the node does not serve yet is left out of the window's side; one it serves is compared as any
+        // other.
+        let early = |r: &str| IN_THE_WINDOW_BEFORE_THE_NODE.contains(&r) && !device.contains(r);
+        let early_streams: Vec<String> = IN_THE_WINDOW_BEFORE_THE_NODE
+            .iter()
+            .filter(|r| !streams.contains(**r))
+            .map(|r| (*r).to_owned())
+            .collect();
         let ours: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.path != "/healthz")
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early(r))
             .collect();
         assert_eq!(ours, device, "the allow-list and scope.ts part");
         let our_streams: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.kind == Kind::Stream)
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early_streams.contains(r))
             .collect();
         assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");
     }

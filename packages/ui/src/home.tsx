@@ -20,6 +20,7 @@ import {
   type Column,
   cardError,
   cardNote,
+  cardTone,
   type QueueHead,
   queueHead,
   taskOfCard,
@@ -33,7 +34,13 @@ import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
-import { type ProjectFilter, taskHash, workerHash } from "./workspace-model";
+import {
+  type ProjectFilter,
+  runWindowHash,
+  taskHash,
+  workerHash,
+  workHash,
+} from "./workspace-model";
 
 /** How long the board waits after a change of the runs before it reads the tasks again. */
 const TASKS_SETTLE_MS = 1_500;
@@ -133,17 +140,29 @@ function CardView(props: {
         <RestartButton runId={card.run.id} project={card.project} notify={props.notify} />
       </span>
     ) : null;
+  // A run opens on its task screen, its feed in the centre; its status opens its panel beside the board.
+  const open =
+    card.kind === "run" ? (
+      <a
+        class="ws-btn"
+        href={workHash(card.project, card.run.id)}
+        data-open={card.run.id}
+        title="Follow the run: its feed and its steps"
+      >
+        Open
+      </a>
+    ) : null;
   if (props.row) {
     return (
       <div class="ws-lrow" data-card={id} data-project={card.project}>
-        <span class={`ws-dot d-${card.column}`} />
+        <span class={`ws-dot d-${cardTone(card)}`} />
         <a class="ws-cmain" href={href}>
           {task ? <span class="ws-mono ws-faint">{task}</span> : null}
           <span class="ws-ct">{title}</span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${card.column}${err}`}>{cardNote(card)}</span>
-        {start ?? <span />}
+        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+        {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
   }
@@ -159,10 +178,25 @@ function CardView(props: {
           <span class="ws-faint">{card.project}</span>
         </span>
         <span class="ws-ct">{title}</span>
-        <span class="ws-foot">
-          <span class={`ws-pill p-${card.column}${err}`}>{cardNote(card)}</span>
-        </span>
+        {card.kind === "task" ? (
+          <span class="ws-foot">
+            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+          </span>
+        ) : null}
       </a>
+      {card.kind === "run" ? (
+        <div class="ws-cfoot">
+          <a
+            class={`ws-pill ws-cstat p-${cardTone(card)}`}
+            href={runWindowHash(card.project, card.run.id)}
+            data-status-of={card.run.id}
+            title="The run's window beside the board: its steps, changes and time"
+          >
+            {cardNote(card)}
+          </a>
+          {open}
+        </div>
+      ) : null}
       {start}
       {pick !== undefined && task !== undefined ? (
         <button

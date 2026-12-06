@@ -190,7 +190,7 @@ function anchorOf(location: string): string {
   return `${range[1]}:${range[3]}${range[4] === " (removed lines)" ? " (removed line)" : ""}`;
 }
 
-function DiffRows(props: {
+export function DiffRows(props: {
   diff: WebDiff | undefined;
   comments: Comment[];
   picked?: Map<number, WebDiffRow> | undefined;
