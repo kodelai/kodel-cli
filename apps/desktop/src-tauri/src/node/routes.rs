@@ -55,6 +55,9 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    // The run's feed (`@kodel-ai/run-feed`): its rail and agent sessions, and its stream.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/comments"),
