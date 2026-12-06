@@ -3,7 +3,7 @@
 // run's panel is a window of the right column that the header's Run button folds and opens, its rail scrolls the
 // feed to an attempt and opens it, the status of a card opens the run's window beside the board, and the gate that
 // waits is pinned above the composer and decided there, or reviewed in the centre (comments on lines, then a decision).
-import { $, browser, expect } from "@wdio/globals";
+import { $, $$, browser, expect } from "@wdio/globals";
 import { fakeNodeReceived, fakeSessions, setFakeNode } from "../../test/fake-node.ts";
 
 const socket = () => process.env.KODEL_DESKTOP_NODE_SOCKET ?? "";
@@ -20,7 +20,7 @@ const fileWindow = (path: string) => $(`[data-window="file:${path}"]`);
 /** The run's window opens with the feed where the centre keeps room; on a narrow window the Run button opens it. */
 async function openRunWindow(run: string) {
   const win = runWindow(run);
-  if (!(await win.isExisting()) || (await win.getAttribute("class")).includes("folded")) {
+  if (!(await win.isExisting()) || ((await win.getAttribute("class")) ?? "").includes("folded")) {
     await $("#tf-run-toggle").click();
   }
   await expect(win.$("#tf-panel")).toBeDisplayed();
@@ -83,10 +83,11 @@ describe("the task screen", () => {
     );
     await expect(plan.$(".tf-art")).toHaveText("plan.md");
     // The files the attempt changed, from the node, open in a window on the right: the new plan reads as Markdown.
-    const chip = plan.$('[data-files="attempt"]').$('button=discount-code.md');
+    const chip = plan.$('[data-files="attempt"]').$("button=discount-code.md");
     await chip.click();
     const doc = fileWindow("docs/plans/discount-code.md");
-    await expect(doc.$(".rv-md h1")).toHaveText("Discount codes");
+    // The Markdown's headings are drawn a step smaller than the window's title.
+    await expect(doc.$(".rv-md h3")).toHaveText("Discount codes");
     await expect(doc.$(".ws-wt")).toHaveText(expect.stringContaining("discount-code.md"));
     // The same file again is the same window.
     await chip.click();
@@ -196,6 +197,12 @@ describe("the task screen", () => {
   });
 
   it("reviews a gate in the centre: comments on a plan's block and a code range, then sends it back", async () => {
+    // The run's screens share one stream, which ended when the test before approved the gate: close them all, so
+    // the feed reads the node again once the gate waits again.
+    await go("#/");
+    await expect($("#ws-board")).toBeDisplayed();
+    if (await runWindow("r-gate").isExisting()) await runWindow("r-gate").$(".ws-wx").click();
+    await expect(runWindow("r-gate")).not.toBeExisting();
     await setFakeNode(socket(), {
       feeds: "reset",
       sessions: { etude: fakeSessions().get("etude") ?? [] },

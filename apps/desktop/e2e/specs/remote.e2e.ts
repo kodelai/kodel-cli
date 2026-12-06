@@ -81,10 +81,10 @@ describe("a remote node", () => {
   });
 
   it("opens a session on a task there, and its stream answers", async () => {
-    await go("#/task/T-2?project=etude");
-    const win = $('[data-window="task:T-2"]');
-    await expect(win.$(".ws-tp-title")).toBeDisplayed();
-    await win.$('[data-session-start="T-2"]').click();
+    // From the task's card on the board: the task's window starts no session.
+    await go("#/");
+    await expect($("#ws-board")).toBeDisplayed();
+    await $('[data-card="T-2"] [data-session-start="T-2"]').click();
     await expect($("#ws-worker")).toBeDisplayed();
     await expect($("#ws-worker-feed")).toHaveText(
       expect.stringContaining("Fake agent: working on"),
@@ -94,7 +94,6 @@ describe("a remote node", () => {
     await expect($("#ws-worker-feed")).toHaveText(
       expect.stringContaining('Fake agent: working on "From afar."'),
     );
-    await win.$(".ws-wx").click();
   });
 
   it("starts a manager session there", async () => {
