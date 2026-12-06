@@ -1,6 +1,13 @@
 import { createInterface } from "node:readline/promises";
 import type { Choice } from "./init";
 
+// A kodel an agent runs (its MCP server, a hook) redacts the secrets the agent's project gave it (TASK-PSBC): the
+// node names them in KODEL_SECRET_NAMES, and the values are in this process's own environment.
+if (process.env.KODEL_SECRET_NAMES) {
+  const { setKnownSecrets } = await import("@kodel-ai/pipeline-core");
+  setKnownSecrets(process.env.KODEL_SECRET_NAMES.split(",").map((n) => process.env[n] ?? ""));
+}
+
 // `kodel hook` runs on every event of an agent: it must not wait for the rest of the CLI to load.
 if (process.argv[2] === "hook") {
   const { runHookEntry } = await import("./hook-main");

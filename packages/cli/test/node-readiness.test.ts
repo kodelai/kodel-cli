@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pluginPlace } from "@kodel-ai/local";
 import type { EngineView, NodeReadiness, ReadinessItem } from "@kodel-ai/node-client";
 import type { Exec } from "../src/claude-worker";
 import type { GitAnswer, GitRun } from "../src/node/project-admin";
@@ -51,7 +52,7 @@ const CLAUDE: EngineView = {
   name: "claude",
   found: true,
   path: "/usr/bin/claude",
-  version: "2.1.0",
+  version: "2.1.335",
 };
 const NO_CODEX: EngineView = { name: "codex", found: false, problem: "not on PATH" };
 
@@ -100,12 +101,24 @@ const items = (r: NodeReadiness): ReadinessItem[] => r.groups.flatMap((g) => g.i
 const byId = (r: NodeReadiness, id: string) => items(r).find((i) => i.id === id);
 
 describe("the readiness of a node", () => {
+  test("task_fhxb_server_node_an_engine_too_old_for_a_background_agent_is_a_problem", async () => {
+    const r = await checkReadiness(
+      options({ probe: async () => [{ ...CLAUDE, version: "2.1.259" }, NO_CODEX] }),
+    );
+    expect(r.ready).toBe(false);
+    expect(byId(r, "engine:claude")).toMatchObject({
+      state: "problem",
+      value: "2.1.259: older than 2.1.332, which a background agent needs",
+      fix: "on the node: `claude update`",
+    });
+  });
+
   test("server_node_ready_when_git_an_engine_and_every_project_hold", async () => {
     const r = await checkReadiness(options());
     expect(r.ready).toBe(true);
     expect(r.groups.map((g) => g.title)).toEqual(["This machine", "Engines", "app"]);
     expect(byId(r, "git")).toMatchObject({ state: "ok", value: "2.43.0" });
-    expect(byId(r, "engine:claude")).toMatchObject({ state: "ok", value: "2.1.0" });
+    expect(byId(r, "engine:claude")).toMatchObject({ state: "ok", value: "2.1.335" });
     expect(byId(r, "signed_in:claude")?.state).toBe("ok");
     // An engine that is not installed is not set up, not a problem.
     expect(byId(r, "engine:codex")).toMatchObject({ state: "off", value: "not installed" });
@@ -232,6 +245,59 @@ describe("the readiness of a node", () => {
       value: "the folder /srv/gone is gone",
     });
     expect(byId(r, "start:app")?.state).toBe("ok");
+  });
+
+  test("psbc_a_secret_near_or_past_its_end_is_a_row_of_its_project", async () => {
+    const state = await mkdtemp(join(tmpdir(), "kodel-ready-secrets-"));
+    const root = await mkdtemp(join(tmpdir(), "kodel-ready-root-"));
+    try {
+      const environment = { HOME, PATH: "/usr/bin", KODEL_STATE_DIR: state };
+      const place = await pluginPlace(root, environment);
+      const day = 24 * 60 * 60 * 1000;
+      const now = 100 * day;
+      await place.secrets.set("OLD_TOKEN", {
+        value: "v1-old-value",
+        expires_at: now - day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("SOON_TOKEN", {
+        value: "v2-soon-value",
+        expires_at: now + 3 * day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("FAR_TOKEN", {
+        value: "v3-far-value",
+        expires_at: now + 90 * day,
+        by: "local",
+        at: 1,
+      });
+      await place.secrets.set("NO_END", { value: "v4-no-end-value", by: "local", at: 1 });
+      const open: ReadinessProject = {
+        id: "app",
+        open: async () => ({
+          root,
+          worktreesDir: join(root, ".kodel/worktrees"),
+          preflight: async () => ({ ok: true }),
+        }),
+      };
+      const r = await checkReadiness(
+        options({ environment, now: () => now, projects: async () => [open] }),
+      );
+      expect(byId(r, "secret:app:OLD_TOKEN")).toMatchObject({ state: "problem" });
+      expect(byId(r, "secret:app:OLD_TOKEN")?.value).toContain("expired on");
+      expect(byId(r, "secret:app:SOON_TOKEN")).toMatchObject({ state: "unknown" });
+      expect(byId(r, "secret:app:FAR_TOKEN")).toBeUndefined();
+      expect(byId(r, "secret:app:NO_END")).toBeUndefined();
+      for (const v of ["v1-old-value", "v2-soon-value", "v3-far-value", "v4-no-end-value"]) {
+        expect(JSON.stringify(r)).not.toContain(v);
+      }
+      expect(r.ready).toBe(false);
+    } finally {
+      await rm(state, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("server_node_windows_runs_no_agents", async () => {

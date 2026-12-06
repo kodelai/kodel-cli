@@ -118,9 +118,52 @@ export function ReadinessScreen() {
             </section>
           ))
         )}
+        <PairDevice />
         {platform.nodeSettings}
       </div>
     </div>
+  );
+}
+
+/** A one-time code for another device (TASK-PSBC): any paired device may bring in another one, for five minutes. */
+function PairDevice() {
+  const api = useClient();
+  const [code, setCode] = useState<{ code: string; expiresAt: number } | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const issue = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setCode(await api.pairingCode());
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="ws-set-sec" id="ws-pair-device">
+      <h2 class="ws-set-h">Another device</h2>
+      <p class="ws-faint">
+        A code pairs one more device with this node: the desktop app (Connect a remote node) or a
+        browser at the node's address. It works once, for five minutes.
+      </p>
+      {code !== undefined ? (
+        <p>
+          <code id="ws-pair-code" class="ws-mono">
+            {code.code}
+          </code>{" "}
+          <span class="ws-faint">
+            until {new Date(code.expiresAt).toLocaleTimeString([], { timeStyle: "short" })}
+          </span>
+        </p>
+      ) : null}
+      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+      <button type="button" class="ws-btn" id="ws-pair-issue" disabled={busy} onClick={issue}>
+        {code === undefined ? "Make a pairing code" : "Make another"}
+      </button>
+    </section>
   );
 }
 

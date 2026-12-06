@@ -89,3 +89,31 @@ describe("the placeholders a run gives", () => {
     expect(context.run).toEqual({ slug: "fix-login", startDate: "2026-01-02" });
   });
 });
+
+describe("{{task.key}}", () => {
+  test("bj8k_task_key_is_filled_with_the_key_of_the_runs_task", () => {
+    expect(
+      renderTemplate("git switch {{task.key}} && echo '{{ task.key }}: x'", {
+        task: "t",
+        taskKey: "MDA-123",
+      }),
+    ).toBe("git switch MDA-123 && echo 'MDA-123: x'");
+  });
+
+  test("bj8k_a_run_without_a_task_leaves_task_key_as_written", () => {
+    expect(renderTemplate("{{task.key}}", { task: "t" })).toBe("{{task.key}}");
+  });
+
+  test("bj8k_a_key_the_shell_could_read_as_code_is_never_filled", () => {
+    for (const taskKey of ["A;rm -rf ~", "$(id)", "A B", "`x`", "-flag", "a'b", ""]) {
+      expect(renderTemplate("{{task.key}}", { task: "t", taskKey })).toBe("{{task.key}}");
+    }
+  });
+
+  test("bj8k_renderContextOf_takes_the_key_from_the_run_state", () => {
+    const context = renderContextOf({ task: "t", taskKey: "TASK-AB12", startedAt: 0 });
+    expect(renderDeep({ command: "test {{task.key}}" }, context)).toEqual({
+      command: "test TASK-AB12",
+    });
+  });
+});

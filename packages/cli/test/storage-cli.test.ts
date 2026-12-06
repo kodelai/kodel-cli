@@ -584,6 +584,7 @@ describe("the place is never built by hand", () => {
       // Addresses of the node's API (TASK-JEGN), not folders: `/v1/projects/{id}/runs`.
       { file: "packages/cli/src/web/scope.ts", contains: "${P}/runs" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi()}/runs" },
+      { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/runs" },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

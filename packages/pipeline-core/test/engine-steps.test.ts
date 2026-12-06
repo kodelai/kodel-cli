@@ -584,7 +584,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     // The contract the agent sees did not change with engine steps: its version, and a hash of every
     // tool's name, description, read-only mark and arguments (with and without the task link). The
     // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write),
-    // with the words of `pipeline_next_step` that name the `stopped` answer (stop after the step).
+    // with the words of `pipeline_next_step` that name the `stopped` answer (stop after the step), and the
+    // `summary` of `pipeline_complete_step` as a note to the person (the task feed shows it at the gate).
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
@@ -593,8 +594,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("40b4b89daca2699220d007690e9d33840ce6c7060ad043800ed0688837486826");
-    expect(hash(true)).toBe("163583fd8244677359f7fc277184d388b813c4a6fdaef7fa70850a9f85b3039f");
+    expect(hash(false)).toBe("e6ad7736cb5257942f724c0416d50e929e93a5c589c2e25b9f18a32c3ff9e25b");
+    expect(hash(true)).toBe("4bed1da3eac97e416483cd848009ab57c87c0db6b92559e3c608b15330488561");
   });
 
   test("t42_error_codes_unchanged", async () => {
@@ -650,6 +651,11 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "SECRET_IN_RECORD",
       "STALE_EPOCH",
       "ARCHIVE_INVALID",
+      "PLUGIN_NOT_FOUND",
+      "PLUGIN_UNTRUSTED",
+      "PLUGIN_API_UNSUPPORTED",
+      "PLUGIN_INVALID",
+      "PLUGIN_FAILED",
     ]);
   });
 });

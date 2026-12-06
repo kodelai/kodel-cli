@@ -1,7 +1,8 @@
 /** @jsxImportSource preact */
 /**
  * The workspace of a wide screen: the projects, the places and the sessions on the left, the place itself in the
- * centre, and the windows the person opened (tasks for now) on the right. A narrow screen keeps the tabs of `App`.
+ * centre, and the windows the person opened (tasks, the panels of runs) on the right. A narrow screen keeps the tabs of
+ * `App`.
  */
 
 import type { Me } from "@kodel-ai/node-client";
@@ -9,14 +10,24 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
 import { usePlatform } from "./context";
+import { FileWindow } from "./file-window";
 import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
+import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
+import {
+  FILE_WINDOW_EVENT,
+  type FileWindowDetail,
+  RunPanel,
+  type RunWindowToggle,
+  runWindowTitle,
+  TaskFeedScreen,
+} from "./task-feed";
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
@@ -24,17 +35,27 @@ import { Toast } from "./ui";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
+  dotOf,
+  fileRefOf,
+  fileWinId,
+  flipWindow,
   hashOf,
   leftColumnOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
+  roomForWindow,
+  runStateText,
   settingsHash,
   targetOf,
   toggleWindow,
   type Win,
+  type WinRef,
   type WsRoute,
+  windowOf,
+  windowState,
   workerHash,
+  workHash,
 } from "./workspace-model";
 
 /** The widths of the side columns, as a person drags them; kept on this device. */
@@ -320,8 +341,8 @@ function Left(props: {
 }) {
   const { data, route, filter } = props;
   const column = useMemo(
-    () => leftColumnOf(data.managers, data.workers, filter),
-    [data.managers, data.workers, filter],
+    () => leftColumnOf(data.managers, data.workers, filter, data.runs),
+    [data.managers, data.workers, filter, data.runs],
   );
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
@@ -330,9 +351,11 @@ function Left(props: {
   const current =
     route.kind === "run" || route.kind === "step" || route.kind === "manager"
       ? route.id
-      : route.kind === "worker"
-        ? `${route.project}/${route.wid}`
-        : undefined;
+      : route.kind === "work"
+        ? route.run
+        : route.kind === "worker"
+          ? `${route.project}/${route.wid}`
+          : undefined;
   const platform = usePlatform();
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
@@ -375,6 +398,34 @@ function Left(props: {
             <span class="ws-t">{manager.title}</span>
           </a>
         ))}
+        {column.work.length > 0 ? (
+          <GroupHead
+            id="ws-group-work"
+            label="Work"
+            folded={isFolded("work")}
+            count={column.work.length}
+            onToggle={() => toggle("work")}
+          />
+        ) : null}
+        {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
+          const state = runStateText(run);
+          return (
+            <a
+              key={`r:${project}:${run.id}`}
+              class="ws-sess"
+              href={workHash(project, run.id)}
+              data-run={run.id}
+              data-project={project}
+              data-task={run.taskKey}
+              aria-current={run.id === current}
+              title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
+            >
+              <span class={`ws-dot d-${dotOf(run)}`} />
+              <span class="ws-t">{run.title}</span>
+              {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
+            </a>
+          );
+        })}
         <GroupHead
           id="ws-group-sessions"
           label="Sessions"
@@ -406,10 +457,23 @@ function Left(props: {
                   data-worker={worker.wid}
                   data-project={group.project}
                   aria-current={`${group.project}/${worker.wid}` === current}
-                  title={`${group.project} · ${worker.title}`}
+                  title={[
+                    group.project,
+                    worker.title,
+                    group.folded[worker.wid]
+                      ? `${group.folded[worker.wid]} earlier on ${worker.task}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 >
                   <span class={`ws-dot d-run${worker.state === "running" ? "" : " d-off"}`} />
                   <span class="ws-t">{worker.title}</span>
+                  {group.folded[worker.wid] ? (
+                    <span class="ws-a" data-folded={group.folded[worker.wid]}>
+                      +{group.folded[worker.wid]}
+                    </span>
+                  ) : null}
                 </a>
               ),
             )}
@@ -433,12 +497,24 @@ function Left(props: {
   );
 }
 
-function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: ProjectFilter }) {
+function Center(props: {
+  data: NodeData & { me: Me };
+  route: WsRoute;
+  filter: ProjectFilter;
+  /** The run's window of the task screen in the centre, and its toggle. */
+  runWindow: RunWindowToggle;
+}) {
   const { data, route } = props;
   const { me, runs, project, choose } = data;
   const platform = usePlatform();
   const runId = route.kind === "run" || route.kind === "step" ? route.id : undefined;
-  const runProject = runId === undefined ? undefined : projectOfRun(runs, runId);
+  // The task screen names its project; a run's address does not, and its project is looked up.
+  const runProject =
+    route.kind === "work"
+      ? route.project
+      : runId === undefined
+        ? undefined
+        : projectOfRun(runs, runId);
   // A run is read from its own project: the client's calls go there first.
   useEffect(() => {
     if (runProject !== undefined && runProject !== project) choose(runProject);
@@ -475,6 +551,28 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
         </div>
       );
     }
+    case "work":
+      if (route.project !== project) return <p class="ws-faint ws-pad">Opening…</p>;
+      if (route.review !== undefined) {
+        return (
+          <ReviewScreen
+            key={`${route.project}:${route.run}:${route.review}`}
+            project={route.project}
+            runId={route.run}
+            gate={route.review}
+            data={data}
+          />
+        );
+      }
+      return (
+        <TaskFeedScreen
+          key={`${route.project}:${route.run}`}
+          project={route.project}
+          runId={route.run}
+          data={data}
+          runWindow={props.runWindow}
+        />
+      );
     case "manager":
       return <ManagerScreen key={route.id} id={route.id} data={data} />;
     case "worker":
@@ -527,20 +625,24 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
 }
 
 function Windows(props: {
-  data: NodeData;
+  data: NodeData & { me: Me };
+  route: WsRoute;
   wins: Win[];
   onClose: (w: Win) => void;
   onToggle: (w: Win) => void;
+  onOpenRun: (project: string, run: string) => void;
 }) {
+  const { data, route } = props;
   return (
     <aside class="ws-right" id="ws-windows" aria-label="Windows">
-      {props.wins.map((w) => (
-        <section
-          key={`${w.kind}:${w.project ?? ""}:${w.id}`}
-          class={`ws-win${w.folded ? " folded" : ""}`}
-          data-window={`${w.kind}:${w.id}`}
-          data-project={w.project}
-        >
+      {props.wins.map((w) => {
+        const project = w.project ?? data.project ?? "";
+        const run =
+          w.kind === "run"
+            ? data.runs.get(project)?.sessions.find((s) => s.id === w.id)
+            : undefined;
+        const file = w.kind === "file" ? fileRefOf(w.id) : undefined;
+        const bar = (title: ComponentChildren, tip: string) => (
           <div class="ws-wbar">
             <button
               type="button"
@@ -551,32 +653,58 @@ function Windows(props: {
             >
               {w.folded ? "▸" : "▾"}
             </button>
-            <span class="ws-wk">Task</span>
-            <span class="ws-wt">{w.id}</span>
+            <span class="ws-wk">
+              {w.kind === "run" ? "Run" : w.kind === "file" ? "File" : "Task"}
+            </span>
+            <span class="ws-wt" title={tip}>
+              {title}
+            </span>
             <button type="button" class="ws-wx" aria-label="Close" onClick={() => props.onClose(w)}>
               ×
             </button>
           </div>
-          {w.folded ? null : (
-            <div class="ws-wbody">
-              <TaskPanel
-                taskKey={w.id}
-                project={w.project}
-                sessions={props.data.runs.get(w.project ?? props.data.project ?? "")?.sessions}
-                workers={props.data.workers.get(w.project ?? props.data.project ?? "")}
-                onOpened={(worker) => {
-                  const project = w.project ?? props.data.project;
-                  if (project === undefined) return;
-                  props.data.refreshWorkers(project);
-                  location.hash = workerHash(project, worker.wid);
-                }}
-                now={props.data.now}
-                notify={props.data.notify}
-              />
-            </div>
-          )}
-        </section>
-      ))}
+        );
+        return (
+          <section
+            key={`${w.kind}:${w.project ?? ""}:${w.id}`}
+            class={`ws-win${w.folded ? " folded" : ""}${w.kind === "file" ? " file" : ""}`}
+            data-window={file ? `file:${file.path}` : `${w.kind}:${w.id}`}
+            data-project={w.project}
+          >
+            {file ? (
+              <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
+            ) : (
+              bar(
+                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
+                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
+              )
+            )}
+            {w.folded || file ? null : w.kind === "run" ? (
+              <div class="ws-wbody">
+                <RunPanel
+                  project={project}
+                  runId={w.id}
+                  feedOpen={
+                    route.kind === "work" && route.project === project && route.run === w.id
+                  }
+                  data={data}
+                />
+              </div>
+            ) : (
+              <div class="ws-wbody">
+                <TaskPanel
+                  taskKey={w.id}
+                  project={w.project}
+                  sessions={data.runs.get(project)?.sessions}
+                  onOpenRun={(run) => props.onOpenRun(project, run)}
+                  now={data.now}
+                  notify={data.notify}
+                />
+              </div>
+            )}
+          </section>
+        );
+      })}
     </aside>
   );
 }
@@ -594,40 +722,83 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
     props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
       ? { kind: "onboarding" }
       : chosen;
-  const [wins, setWins] = useState<Win[]>(
-    "task" in start
-      ? openWindow([], {
-          kind: "task",
-          id: start.task,
-          ...(start.project === undefined ? {} : { project: start.project }),
-        })
-      : [],
-  );
+  const [wins, setWins] = useState<Win[]>(() => {
+    const first = windowOf(start);
+    return first === undefined ? [] : openWindow([], first);
+  });
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const [widths, setWidth] = usePanelWidths();
   const routeRef = useRef(route);
   routeRef.current = route;
+  const winsRef = useRef(wins);
+  winsRef.current = wins;
+  const widthsRef = useRef(widths);
+  widthsRef.current = widths;
+
+  // A run's window acts on the open project: opening one opens its project, as its feed does.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const openRunProject = (win: WinRef | undefined) => {
+    const now = dataRef.current;
+    if (win?.kind === "run" && win.project !== undefined && win.project !== now.project) {
+      now.choose(win.project);
+    }
+  };
+  useEffect(() => openRunProject(windowOf(start)), []);
+
+  // A file of a run opens in a window of its own, on top; the same file again comes to the top.
+  useEffect(() => {
+    const onFile = (e: Event) => {
+      const d = (e as CustomEvent<FileWindowDetail>).detail;
+      if (!d) return;
+      setWins((old) =>
+        openWindow(old, { kind: "file", id: fileWinId(d.file), project: d.project }),
+      );
+      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+    };
+    window.addEventListener(FILE_WINDOW_EVENT, onFile);
+    return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
+  }, []);
 
   useEffect(() => {
     const onHash = () => {
       const target = targetOf(location.hash);
-      if ("route" in target) {
-        setRoute(target.route);
+      const win = windowOf(target);
+      if (win === undefined) {
+        if ("route" in target) setRoute(target.route);
         return;
       }
-      // A task opens beside the place, which stays: the address goes back to it.
-      setWins((old) =>
-        openWindow(old, {
-          kind: "task",
-          id: target.task,
-          ...(target.project === undefined ? {} : { project: target.project }),
-        }),
-      );
+      // A task or a run's panel opens beside the place, which stays: the address goes back to it.
+      setWins((old) => openWindow(old, win));
+      openRunProject(win);
       history.replaceState(null, "", hashOf(routeRef.current));
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  // The task screen opens its run's window beside it, where the centre keeps room for the feed.
+  const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
+  useEffect(() => {
+    if (route.kind !== "work") return;
+    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    if (windowState(winsRef.current, win) === "open") return;
+    if (!roomForWindow(winsRef.current, window.innerWidth, widthsRef.current)) return;
+    setWins((old) => openWindow(old, win));
+  }, [workKey]);
+  const runWindow: RunWindowToggle = (() => {
+    if (route.kind !== "work") return { state: "closed", flip: () => undefined };
+    const win: WinRef = { kind: "run", id: route.run, project: route.project };
+    return {
+      state: windowState(wins, win),
+      flip: () => setWins((old) => flipWindow(old, win)),
+    };
+  })();
+  // A task's window opens the feed of one of its runs, with the run's window.
+  const openRun = (project: string, run: string) => {
+    setWins((old) => openWindow(old, { kind: "run", id: run, project }));
+    location.hash = workHash(project, run);
+  };
 
   const setFilter = (f: ProjectFilter) => {
     setFilterState(f);
@@ -651,12 +822,14 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
         <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
       ) : null}
       <main class="ws-center" aria-label="Place">
-        <Center data={data} route={route} filter={filter} />
+        <Center data={data} route={route} filter={filter} runWindow={runWindow} />
       </main>
       {wins.length > 0 ? (
         <Windows
           data={data}
+          route={route}
           wins={wins}
+          onOpenRun={openRun}
           onClose={(w) => setWins((old) => closeWindow(old, w))}
           onToggle={(w) => setWins((old) => toggleWindow(old, w))}
         />

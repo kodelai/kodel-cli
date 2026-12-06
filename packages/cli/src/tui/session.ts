@@ -48,6 +48,15 @@ export const QUIET_MS = 5 * 60_000;
 /** Engine work that has not shown a sign of life for this long is not "working". */
 export const HEARTBEAT_STALE_MS = 60_000;
 
+/**
+ * How a file's diff is read: from where the run reached the gate `since` (the run's start when absent), and with
+ * every line of the file as context (`full`), so the new text can be read from it.
+ */
+export interface DiffOptions {
+  since?: { node: string; attempt: number };
+  full?: boolean;
+}
+
 /** A file's diff, once it has been read. */
 export type DiffState =
   | { kind: "text"; text: string; truncated: boolean }

@@ -1,19 +1,20 @@
 /** @jsxImportSource preact */
 /**
  * The card of a task in a window of the workspace's right column: what it is, where it stands, what it waits for,
- * its runs, its subtasks and its comments. It reads the task from its own project, whichever project is open, and
- * reads it again when the project's runs change. From here a person runs its pipeline, opens a session on it, or
- * comments on it.
+ * its subtasks and its comments, and one way on: Open, the feed of its latest run (with that run's window), or Start
+ * when it has none. Its earlier runs are folded into one quiet line. It reads the task from its own project, whichever
+ * project is open, and reads it again when the project's runs change.
  */
-import { type CardSlot, formatAge, type Session, type WorkerView } from "@kodel-ai/node-client";
+import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Markdown } from "./md";
 import { PLAIN_TEXT } from "./prompt";
 import { PublishButton } from "./publish";
 import { nameOf } from "./run";
-import { SessionButton, StartButton, sessionText } from "./start";
-import { dotOf, taskHash, workerHash } from "./workspace-model";
+import { StartButton } from "./start";
+import { clockOf } from "./task-feed-model";
+import { dotOf, runStateText, systemCommentOf, taskHash, taskRunsOf } from "./workspace-model";
 
 function LinkList(props: {
   title: string;
@@ -38,19 +39,14 @@ function LinkList(props: {
   );
 }
 
-const sessionsOf = (workers: readonly WorkerView[] | undefined, key: string): WorkerView[] =>
-  (workers ?? []).filter((w) => w.task === key);
-
 export function TaskPanel(props: {
   taskKey: string;
   /** The task's project; absent: the open one. */
   project: string | undefined;
   /** The runs of that project, as the node's stream keeps them: what makes the card read again. */
   sessions: Session[] | undefined;
-  /** The sessions started by hand in that project: the ones on this task are listed. */
-  workers?: readonly WorkerView[] | undefined;
-  /** A session the person opened on the task from here. */
-  onOpened?: (worker: WorkerView) => void;
+  /** Opens the feed of one of the task's runs, and that run's window. */
+  onOpenRun?: (run: string) => void;
   now: number;
   notify: (text: string, ok: boolean) => void;
 }) {
@@ -60,6 +56,7 @@ export function TaskPanel(props: {
   const [asked, setAsked] = useState(0);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
+  const [earlierOpen, setEarlierOpen] = useState(false);
   useEffect(() => {
     let live = true;
     api
@@ -74,11 +71,9 @@ export function TaskPanel(props: {
   if (slot.status === "loading") return <p class="ws-faint">Loading…</p>;
   if (slot.status === "failed") return <p class="ws-bad">{slot.message}</p>;
   const card = slot.card;
-  // A run of the task that is going (not finished) is where the task is worked: no second start from here.
-  const working = card.runs.some((id) => {
-    const s = props.sessions?.find((x) => x.id === id);
-    return s !== undefined && (s.status === "running" || s.status === "waiting");
-  });
+  const { latest, earlier, ended } = taskRunsOf(card.runs, props.sessions);
+  const latestSession = props.sessions?.find((s) => s.id === latest);
+  const open = (run: string) => props.onOpenRun?.(run);
   const save = async () => {
     if (comment.trim() === "" || busy) return;
     setBusy(true);
@@ -103,23 +98,28 @@ export function TaskPanel(props: {
         {card.priority ? <span>{card.priority}</span> : null}
         {project ? <span class="ws-faint">{project}</span> : null}
         <span class="ws-sp" />
-        {card.state !== "done" ? (
-          <SessionButton
-            taskKey={card.key}
-            project={project}
-            text={sessionText(card.key, card.title, card.body)}
-            notify={props.notify}
-            onOpened={(w) => props.onOpened?.(w)}
-          />
-        ) : null}
-        {card.state !== "done" && !working ? (
+        {latest !== undefined ? (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="ws-tp-open"
+            data-open-run={latest}
+            title="The feed of the task's latest run, and its window"
+            onClick={() => open(latest)}
+          >
+            Open
+          </button>
+        ) : card.state !== "done" ? (
           <StartButton
             taskKey={card.key}
             project={project}
             notify={props.notify}
-            label="Run pipeline"
+            label="Start"
             class="ws-btn primary"
-            onDone={() => setAsked((n) => n + 1)}
+            onDone={(r) => {
+              setAsked((n) => n + 1);
+              if (r.status === "started") open(r.run_id);
+            }}
           />
         ) : null}
         {card.publishTo !== undefined ? (
@@ -142,6 +142,47 @@ export function TaskPanel(props: {
           </a>
           : it goes on there.
         </p>
+      ) : null}
+      {latest !== undefined ? (
+        <div class="ws-tp-latest ws-faint" data-run={latest}>
+          <span class={`ws-dot d-${latestSession ? dotOf(latestSession) : "done"}`} />
+          <span class="ws-t">{latestSession ? runStateText(latestSession) : latest}</span>
+        </div>
+      ) : null}
+      {earlier.length > 0 ? (
+        <div class="ws-tp-earlier">
+          <button
+            type="button"
+            class="ws-tp-fold"
+            id="ws-tp-earlier"
+            aria-expanded={earlierOpen}
+            onClick={() => setEarlierOpen(!earlierOpen)}
+          >
+            <span class="ws-fold">{earlierOpen ? "▾" : "▸"}</span>
+            {earlier.length} earlier {earlier.length === 1 ? "run" : "runs"}
+            {ended ? ` · ${ended}` : ""}
+          </button>
+          {earlierOpen
+            ? earlier.map((id) => {
+                const s = props.sessions?.find((x) => x.id === id);
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    class="ws-tp-run"
+                    data-run={id}
+                    onClick={() => open(id)}
+                  >
+                    <span class={`ws-dot d-${s ? dotOf(s) : "done"}`} />
+                    <span class="ws-t">{nameOf(s) ?? s?.title ?? id}</span>
+                    <span class="ws-a">
+                      {s?.status === "done" ? "completed" : (s?.status ?? "")}
+                    </span>
+                  </button>
+                );
+              })
+            : null}
+        </div>
       ) : null}
       {waits.map((w) => (
         <p key={w} class="ws-tp-wait">
@@ -166,37 +207,6 @@ export function TaskPanel(props: {
           <LinkList title="Conflicts with" keys={card.conflictsWith} project={project} />
         </div>
       ) : null}
-      {card.runs.length > 0 ? (
-        <div class="ws-tp-sec">
-          <div class="ws-tp-h">
-            Runs <span class="ws-faint">{card.runs.length}</span>
-          </div>
-          {card.runs.map((id) => {
-            const s = props.sessions?.find((x) => x.id === id);
-            return (
-              <a key={id} class="ws-tp-run" href={`#/run/${encodeURIComponent(id)}`} data-run={id}>
-                <span class={`ws-dot d-${s ? dotOf(s) : "done"}`} />
-                <span class="ws-t">{nameOf(s) ?? s?.title ?? id}</span>
-                <span class="ws-a">{s ? s.step : ""}</span>
-              </a>
-            );
-          })}
-        </div>
-      ) : null}
-      {sessionsOf(props.workers, card.key).length > 0 && project !== undefined ? (
-        <div class="ws-tp-sec">
-          <div class="ws-tp-h">
-            Sessions <span class="ws-faint">{sessionsOf(props.workers, card.key).length}</span>
-          </div>
-          {sessionsOf(props.workers, card.key).map((w) => (
-            <a key={w.wid} class="ws-tp-run" href={workerHash(project, w.wid)} data-worker={w.wid}>
-              <span class={`ws-dot d-run${w.state === "running" ? "" : " d-off"}`} />
-              <span class="ws-t">{w.title}</span>
-              <span class="ws-a">{w.engine ?? ""}</span>
-            </a>
-          ))}
-        </div>
-      ) : null}
       {card.subtasks.length > 0 ? (
         <div class="ws-tp-sec">
           <div class="ws-tp-h">
@@ -213,16 +223,31 @@ export function TaskPanel(props: {
       {card.comments.length > 0 ? (
         <div class="ws-tp-sec">
           <div class="ws-tp-h">
-            Comments <span class="ws-faint">{card.comments.length}</span>
+            Comments{" "}
+            <span class="ws-faint">
+              {card.comments.filter((c) => systemCommentOf(c) === undefined).length || ""}
+            </span>
           </div>
-          {card.comments.map((c, i) => (
-            <div key={`${i}:${c.at}`} class="ws-tp-comment">
-              <div class="ws-faint">
-                {c.by ?? "someone"} · {formatAge(Math.max(0, props.now - Date.parse(c.at)))} ago
+          {card.comments.map((c, i) => {
+            const system = systemCommentOf(c);
+            if (system !== undefined) {
+              const clock = clockOf(c.at);
+              return (
+                <div key={`${i}:${c.at}`} class="ws-tp-sys" data-system-comment="">
+                  {system}
+                  {clock ? ` · ${clock}` : ""}
+                </div>
+              );
+            }
+            return (
+              <div key={`${i}:${c.at}`} class="ws-tp-comment">
+                <div class="ws-faint">
+                  {c.by ?? "someone"} · {formatAge(Math.max(0, props.now - Date.parse(c.at)))} ago
+                </div>
+                <Markdown text={c.text} />
               </div>
-              <Markdown text={c.text} />
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
       <div class="ws-tp-sec ws-tp-say">

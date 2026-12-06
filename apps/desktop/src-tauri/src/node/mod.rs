@@ -32,12 +32,6 @@ pub enum Target {
     },
 }
 
-impl Target {
-    pub fn is_remote(&self) -> bool {
-        matches!(self, Target::Remote { .. })
-    }
-}
-
 /// Names the socket itself: for development and the tests, which run a fake node in a temporary folder.
 pub const SOCKET_ENV: &str = "KODEL_DESKTOP_NODE_SOCKET";
 /// The state base of `kodel` (`packages/local/src/storage-paths.ts`, `resolveBase`).

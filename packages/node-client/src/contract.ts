@@ -116,6 +116,8 @@ export interface Session {
   moved?: boolean;
   /** The latest background worker of the run that `kodel serve` saw gone (`worker_note`). */
   workerGone?: WorkerGone;
+  /** Set on a `running` run whose latest background agent ended outside a wait: it waits for the person. */
+  agentExited?: AgentExited;
   /**
    * The run was asked to stop after its current step (`kodel run stop`): `marked` while a step still
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
@@ -283,6 +285,23 @@ export interface WorkerGone {
   /** When it was seen gone (milliseconds). */
   at: number;
   exit_code?: number;
+}
+
+/**
+ * The latest background agent of a running run ended outside a wait (not at a gate or a pause), read from its
+ * session record as `kodel status` and `kodel agent ls` read it: nothing drives the run until a person restarts the
+ * agent or cancels the run.
+ */
+export interface AgentExited {
+  /** The record's name (`kw-<run>`, or `kw-<run>-d<seq>`). */
+  agent: string;
+  /** The words of `kodel agent ls` for its state: `exited (1)`, `killed (SIGKILL)`, `lost (holder gone)`. */
+  label: string;
+  code?: number;
+  /** The last error line of the agent's log, redacted and cut short; absent when the log has none. */
+  line?: string;
+  /** When it ended (milliseconds), when the record says. */
+  at?: number;
 }
 
 // The tasks.
@@ -553,6 +572,8 @@ export interface Me {
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;
+  /** Start the agent of a run again where the run stands, after it ended outside a wait. */
+  canRestartAgent?: boolean;
   /** Stop a run after its current step (`kodel run stop`): off in the demo and where the server writes nothing. */
   canStopRun?: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
@@ -584,6 +605,9 @@ export type StartResultView =
 export type RunStopView =
   | { status: "marked" | "stopped" | "already"; run_id: string; at: string[] }
   | { status: "refused"; code: string; reason: string };
+export type RestartResultView =
+  | { status: "restarted"; agent: string; run_id: string }
+  | { status: "refused"; why: string; reason: string; retry?: true };
 export type StopResultView =
   | { status: "stopped"; agent: string; run_id: string; note: string }
   | { status: "refused"; why: string; reason: string; retry?: true };
@@ -609,9 +633,35 @@ export interface ProjectView {
   repositories?: RepositoryView[];
   state: "active" | "idle" | "off" | "error" | "missing";
   reason?: string;
-  serve?: boolean;
+  /** Whether and why the node starts the project's ready tasks on its own (`docs/daemon.md`, "Autostart"). */
+  autostart?: AutostartView;
+  /** Since when the node starts the project's tasks on its own; absent while it does not. */
   serving_since?: number;
   counts?: { runs?: number; waiting?: number; agents?: number };
+}
+
+/** Who paused a queue (a paired device's name, `local`, or `terminal`) and when (milliseconds). */
+export interface AutostartPause {
+  by: string;
+  at: number;
+}
+
+/** Whether and why the node starts a project's ready tasks on its own. */
+export interface AutostartView {
+  /** The node starts them now. */
+  on: boolean;
+  /** The node's setting (`autostart` in its `projects.yaml`, on by default). */
+  setting: boolean;
+  /** The pause of the node's queue, every project's. */
+  node_paused?: AutostartPause;
+  /** The pause of this project's queue. */
+  paused?: AutostartPause;
+  /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
+  why?: string;
+  /** The tasks the node would start, in their order, as its last cycle saw them. */
+  queue?: string[];
+  /** The limits that hold the queue back, when they do. */
+  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
 }
 
 /** One engine the node can start on this machine (`GET /v1/engines`); `problem` is in kodel's own words. */
@@ -679,6 +729,103 @@ export interface TaskSourceSettings {
   create: TaskSourcePolicy;
   /** Who may move the status of its tasks (the agent's value lets the engine's `tasks.on_run` move it too). */
   transition: TaskSourcePolicy;
+  /** For a plugin's source: where its code is, a folder or `git:<url>#<commit>`. */
+  from?: string;
+}
+
+/** What a person reads before trusting a plugin (TASK-PC62); the window sends `hashes` back with its trust. */
+export interface PluginSummaryView {
+  plugin: string;
+  version: string;
+  from: string;
+  surfaces: string[];
+  capabilities?: string[];
+  reads: string[];
+  talks_to: string[];
+  receives: string[];
+  options: Record<string, unknown>;
+  source: Record<string, unknown>;
+  hashes: { tree: string; manifest: string; config: string };
+  files: number;
+  bytes: number;
+}
+
+/** One plugin source of a project as the window shows it (`GET /v1/projects/{id}/plugins`). */
+export interface PluginView {
+  id: string;
+  source: string;
+  from: string;
+  state: "trusted" | "changed" | "untrusted" | "broken";
+  changed?: ("code" | "manifest" | "config")[];
+  problem?: { code: string; message: string };
+  summary?: PluginSummaryView;
+  record?: { trusted_at: string; via: { kind: string; device?: string }; version: string };
+  /** For each variable the plugin reads: whether the node's secret store holds it. Never the values. */
+  secrets?: Record<string, boolean>;
+  /** The schema of its options from the manifest (a subset of JSON Schema), for the form. */
+  options_schema?: PluginOptionsSchema;
+  /** The options the settings hold now. */
+  options?: Record<string, unknown>;
+}
+
+/** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
+export interface PluginOptionsSchema {
+  type: "object";
+  description?: string;
+  properties: Record<
+    string,
+    {
+      type: "string" | "number" | "integer" | "boolean" | "array";
+      description?: string;
+      enum?: (string | number)[];
+      default?: unknown;
+      format?: string;
+      items?: { type: string; enum?: (string | number)[] };
+    }
+  >;
+  required?: string[];
+}
+
+export interface PluginsView {
+  plugins: PluginView[];
+}
+
+/** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
+export interface AddPluginInput {
+  git?: { url: string; ref?: string; path?: string };
+  folder?: string;
+  prefix: string;
+  name?: string;
+  options?: Record<string, unknown>;
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+}
+
+/**
+ * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
+ * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command
+ * steps of its runs get it.
+ */
+export interface ProjectSecretView {
+  name: string;
+  set: boolean;
+  /** `local` or `device <id>`. */
+  set_by?: string;
+  /** Milliseconds since the epoch. */
+  set_at?: number;
+  /** When it stops working, where the person said so; milliseconds since the epoch. */
+  expires_at?: number;
+  agents: boolean;
+  used_by: string[];
+}
+
+/** A new value, or a change of what is known about a secret; a new secret needs its value. */
+export interface ProjectSecretInput {
+  name: string;
+  value?: string;
+  /** `null` takes the expiry away. */
+  expires_at?: number | null;
+  agents?: boolean;
 }
 
 /** Who may create or move the tasks of a source (`docs/tasks.md`, "Who may create and move"). */
@@ -695,6 +842,7 @@ export interface ProjectSettingsPatch {
       options?: Record<string, unknown>;
       create?: TaskSourcePolicy;
       transition?: TaskSourcePolicy;
+      from?: string;
     }[];
     default_create?: string;
   };

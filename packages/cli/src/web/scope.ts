@@ -6,10 +6,11 @@
  * - `device`: a paired device, by its cookie or its credential as `Authorization: Bearer`: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
- * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
- * terminal. The seven routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
- * add|rm|serve`, `kodel agent doctor`, a `git clone` of a project, and the one project setting the window may change): only a call from this
- * machine reaches them (the node's socket, or the page at its own loopback address; `docs/web.md`).
+ * Nothing here changes the devices or the tokens: those are a person's commands at a terminal. A paired device
+ * may issue a pairing code for another device (`POST /v1/pair/code`). The routes of `ADMIN_ROUTES` are the
+ * person's own commands as calls (`kodel project add|rm|pause|resume`, `kodel agent doctor`, a `git clone` of a project,
+ * and the one project setting the window may change): a paired device has the rights of the node's socket
+ * (TASK-PSBC), so they are open to it from anywhere, and every call is audited (`docs/web.md`).
  */
 
 export type RouteAuth = "none" | "device" | "token";
@@ -34,10 +35,15 @@ export const SCOPE = [
   { method: "GET", path: "/icon.svg", auth: "none" },
   { method: "GET", path: "/healthz", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
+  // A paired device brings another one in from the window (TASK-PSBC): a one-time code, shown once.
+  { method: "POST", path: "/v1/pair/code", auth: "device" },
   { method: "GET", path: "/v1/node", auth: "device" },
   // Whether the node can work on its own (`node/readiness.ts`): it only reads, so every paired device may ask.
   { method: "GET", path: "/v1/node/readiness", auth: "device" },
   { method: "GET", path: "/v1/projects", auth: "device" },
+  // A pause of the node's queue, or of a project's: any paired device, from here or from afar; never a token.
+  { method: "POST", path: "/v1/node/autostart", auth: "device" },
+  { method: "POST", path: "/v1/projects/{id}/autostart", auth: "device" },
   { method: "GET", path: "/v1/inbox", auth: "device" },
   { method: "GET", path: "/v1/events", auth: "device" },
   // Conversations with a manager of the node (stage 4): the node's, not a project's. `engines` is a literal and
@@ -56,13 +62,27 @@ export const SCOPE = [
   { method: "POST", path: "/v1/projects/clone", auth: "device" },
   { method: "POST", path: "/v1/projects", auth: "device" },
   { method: "DELETE", path: P, auth: "device" },
-  { method: "POST", path: `${P}/serve`, auth: "device" },
   { method: "GET", path: `${P}/settings`, auth: "device" },
   { method: "POST", path: `${P}/settings`, auth: "device" },
+  // The plugins of a project (TASK-PC62): data on the node until trust, which the node checks itself.
+  { method: "GET", path: `${P}/plugins`, auth: "device" },
+  { method: "POST", path: `${P}/plugins`, auth: "device" },
+  { method: "DELETE", path: `${P}/plugins/{plugin}`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/update`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
+  { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
+  { method: "GET", path: `${P}/secrets`, auth: "device" },
+  { method: "POST", path: `${P}/secrets`, auth: "device" },
+  { method: "DELETE", path: `${P}/secrets/{name}`, auth: "device" },
   { method: "GET", path: `${P}/me`, auth: "device" },
   { method: "GET", path: `${P}/runs`, auth: "device" },
   { method: "GET", path: R, auth: "device" },
   { method: "GET", path: `${R}/diff`, auth: "device" },
+  // The run's feed (`@kodel-ai/run-feed`): its rail and every agent session of it, and its stream. Reading only.
+  { method: "GET", path: `${R}/feed`, auth: "device" },
+  { method: "GET", path: `${R}/feed/events`, auth: "device" },
   { method: "GET", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/ask`, auth: "device" },
   { method: "POST", path: `${R}/comments`, auth: "device" },
@@ -75,6 +95,7 @@ export const SCOPE = [
   { method: "GET", path: `${R}/agent`, auth: "device" },
   { method: "GET", path: `${R}/agent/events`, auth: "device" },
   { method: "POST", path: `${R}/agent/stop`, auth: "device" },
+  { method: "POST", path: `${R}/agent/restart`, auth: "device" },
   { method: "POST", path: `${R}/agent/interrupt`, auth: "device" },
   { method: "POST", path: `${R}/agent/send`, auth: "device" },
   { method: "GET", path: `${P}/workers`, auth: "device" },
@@ -114,18 +135,31 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
   "GET /v1/managers/{manager}/events",
   `GET ${R}/agent/events`,
+  `GET ${R}/feed/events`,
   `GET ${W}/events`,
 ]);
-/** The person's commands as calls: answered to a call from this machine only (`handler.ts`, `local_only`). */
-export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+/** The person's commands as calls: audited, with the project looked up in the registry (`handler.ts`). */
+export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
   "POST /v1/projects/check",
   "POST /v1/projects/clone",
   "POST /v1/projects",
   `DELETE ${P}`,
-  `POST ${P}/serve`,
   `GET ${P}/settings`,
   `POST ${P}/settings`,
+]);
+/** The routes of a project's plugins and its secrets: answered by the node's plugins port, `web/plugins.ts`. */
+export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/plugins`,
+  `POST ${P}/plugins`,
+  `DELETE ${P}/plugins/{plugin}`,
+  `POST ${P}/plugins/{plugin}/update`,
+  `POST ${P}/plugins/{plugin}/options`,
+  `POST ${P}/plugins/{plugin}/trust`,
+  `POST ${P}/plugins/{plugin}/untrust`,
+  `GET ${P}/secrets`,
+  `POST ${P}/secrets`,
+  `DELETE ${P}/secrets/{name}`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

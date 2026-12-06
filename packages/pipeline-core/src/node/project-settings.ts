@@ -55,6 +55,8 @@ export interface TaskSourceSettings {
   create: TaskSourcePolicy;
   /** Who may move the status of its tasks; the defaults of `create`. */
   transition: TaskSourcePolicy;
+  /** For a `plugin:<id>` source: where its code is, a folder or `git:<url>#<commit>` (TASK-PC62). */
+  from?: string;
 }
 
 export interface TaskSettings {
@@ -140,6 +142,7 @@ const sourceSchema = z
     options: blockSchema.optional(),
     create: z.enum(TASK_SOURCE_POLICIES).optional(),
     transition: z.enum(TASK_SOURCE_POLICIES).optional(),
+    from: z.string().min(1).max(2_000).optional(),
   })
   .strict();
 
@@ -257,17 +260,27 @@ function taskSources(
         options?: Record<string, unknown>;
         create?: TaskSourcePolicy;
         transition?: TaskSourcePolicy;
+        from?: string;
       }[]
     | undefined,
 ): TaskSourceSettings[] {
-  const listed: TaskSourceSettings[] = (raw ?? []).map((source) => ({
-    kind: source.kind,
-    name: source.name ?? sourceNameOfKind(source.kind),
-    ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
-    options: source.options ?? {},
-    create: source.create ?? defaultSourcePolicy(source.kind),
-    transition: source.transition ?? defaultSourcePolicy(source.kind),
-  }));
+  const listed: TaskSourceSettings[] = (raw ?? []).map((source) => {
+    const plugin = source.kind.startsWith("plugin:");
+    if (!plugin && source.from !== undefined) {
+      throw invalid(
+        `tasks.sources: from is for a plugin's source (kind: plugin:<id>), not ${source.kind}`,
+      );
+    }
+    return {
+      kind: source.kind,
+      name: source.name ?? sourceNameOfKind(source.kind),
+      ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+      options: source.options ?? {},
+      create: source.create ?? defaultSourcePolicy(source.kind),
+      transition: source.transition ?? defaultSourcePolicy(source.kind),
+      ...(source.from === undefined ? {} : { from: source.from }),
+    };
+  });
   const locals = listed.filter((source) => source.kind === LOCAL_SOURCE);
   if (locals.length > 1) {
     throw invalid("tasks.sources: the local source is listed twice; a project has one");
@@ -335,6 +348,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
         ...(source.transition === defaultSourcePolicy(source.kind)
           ? {}
           : { transition: source.transition }),
+        ...(source.from === undefined ? {} : { from: source.from }),
       })),
       default_create: checked.tasks.default_create,
     },

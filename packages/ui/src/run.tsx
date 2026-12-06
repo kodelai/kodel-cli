@@ -21,10 +21,12 @@ import {
 } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AskNoteSheet, AskPanel } from "./ask";
+import { agentExitedText } from "./board-model";
 import { ChatPanel } from "./chat";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { RestartButton } from "./start";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
 
@@ -188,7 +190,7 @@ function anchorOf(location: string): string {
   return `${range[1]}:${range[3]}${range[4] === " (removed lines)" ? " (removed line)" : ""}`;
 }
 
-function DiffRows(props: {
+export function DiffRows(props: {
   diff: WebDiff | undefined;
   comments: Comment[];
   picked?: Map<number, WebDiffRow> | undefined;
@@ -1151,6 +1153,18 @@ export function RunScreen(props: {
             gate or a pause that waits stays as it is. Resume the run to go on.
           </p>
         </Modal>
+      ) : null}
+
+      {session?.status === "running" && session.agentExited !== undefined ? (
+        <div class="warn-line bad" id="run-agent-exited">
+          <span>
+            The run's agent ended outside a wait ({agentExitedText(session)}). Nothing goes on with
+            the run until its agent is started again or the run is canceled.
+          </span>
+          {me.canRestartAgent === true ? (
+            <RestartButton runId={id} project={undefined} notify={props.notify} class="text-btn" />
+          ) : null}
+        </div>
       ) : null}
 
       {session?.stopAfterStep === "marked" ? (

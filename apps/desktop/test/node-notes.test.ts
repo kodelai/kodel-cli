@@ -105,3 +105,29 @@ test("each project has its own first look", () => {
   expect(notes.next("etude", [gate("n1")])).toHaveLength(1);
   expect(notes.next("notes", [gate("n1")])).toEqual([]);
 });
+
+test("task_zdxq_a_run_whose_agent_exited_is_told_once_with_its_last_error", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", [run("r1")]);
+  const dead = run("r1", {
+    step: "plan",
+    agentExited: {
+      agent: "kw-r1",
+      label: "exited (1)",
+      code: 1,
+      at: 3_000,
+      line: "unknown option",
+    },
+  });
+  expect(notes.next("etude", [dead])).toEqual([
+    { title: "Agent exited (1): Run r1", body: "etude · plan\nunknown option", runId: "r1" },
+  ]);
+  expect(notes.next("etude", [dead])).toEqual([]);
+  // Started again, and ended again later: a new end.
+  notes.next("etude", [run("r1")]);
+  expect(
+    notes.next("etude", [
+      run("r1", { agentExited: { agent: "kw-r1", label: "exited (1)", at: 9_000 } }),
+    ]),
+  ).toHaveLength(1);
+});
