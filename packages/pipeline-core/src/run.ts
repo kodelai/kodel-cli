@@ -262,11 +262,24 @@ export interface NodeRun {
   /** The node is no longer in the pipeline; its attempts stay in the history. */
   removed?: boolean;
   /**
+   * Comments a person approved a gate with and carried on to this step (`comments: carry`): its next
+   * attempt is handed them, and they are dropped when that attempt finishes.
+   */
+  gateComments?: GateComments[];
+  /**
    * A worker's hold on the node's open agent step. It sits on the node, not on the attempt, so it
    * outlives a restart of the step (an accepted change, a recheck, a resume): the worker that holds
    * it goes on with the new attempt, and no second worker is handed the step meanwhile.
    */
   claim?: StepClaim;
+}
+
+/** The comments of one approved gate, carried to a step that follows it. */
+export interface GateComments {
+  /** The gate. */
+  from: string;
+  /** The rows, as CSV with a header line. */
+  csv: string;
 }
 
 export type Phase = "agent" | "engine" | "checks" | "human";
@@ -814,6 +827,14 @@ export type RunEvent =
       byAgent?: AgentDecision;
       /** The person decided over the node's local socket. */
       source?: DecidedVia;
+      /**
+       * What an approval does with the comments recorded at the gate: `carry` hands them (`carried`,
+       * as CSV, `commentCount` rows) to every step the approval leads into, `drop` leaves them behind.
+       * Absent when there were none, and for a rejection (its `reason` carries them).
+       */
+      comments?: "carry" | "drop";
+      commentCount?: number;
+      carried?: string;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -1504,7 +1525,12 @@ class Machine {
       .filter((text): text is string => typeof text === "string" && text !== "");
     return {
       ...begin.spec,
-      prompt: enginePrompt(begin.spec.prompt, instructions, this.run(visit.node).lastFailure),
+      prompt: enginePrompt(
+        begin.spec.prompt,
+        instructions,
+        this.run(visit.node).lastFailure,
+        this.run(visit.node).gateComments,
+      ),
       ...(node.timeout === undefined ? {} : { timeout: node.timeout }),
     };
   }
@@ -1683,6 +1709,8 @@ class Machine {
     this.s.active = this.s.active.filter((v) => v !== visit);
     run.outcome = label;
     delete visit.heartbeatAt;
+    // The comments of a gate were for the attempt that has just ended.
+    delete run.gateComments;
     if (failure === undefined) {
       run.status = "passed";
       run.consecutiveFailures = 0;
@@ -1702,6 +1730,13 @@ class Machine {
       ...(failure ? { source: failure.source, reason: failure.reason } : {}),
     });
     this.route(node, label, failure !== undefined);
+  }
+
+  /** The steps an approval of the gate leads into, as `route` takes them. */
+  private approvedTargets(gate: string): string[] {
+    const matching = this.spec.edges.filter((e) => e.from === gate && e.when === "approved");
+    const edges = this.spec.firstDuplicateEdgeWins ? matching.slice(0, 1) : matching;
+    return [...new Set(edges.map((e) => e.to))];
   }
 
   private route(node: NodeSpec, label: string, failure: boolean) {
@@ -2488,13 +2523,38 @@ class Machine {
       case "human_decided": {
         const visit = this.visitFor(event.node, undefined, ["human"]);
         const approved = event.decision === "approved";
+        const carried =
+          approved && event.comments === "carry" && event.carried !== undefined
+            ? event.carried
+            : undefined;
+        const to = carried === undefined ? [] : this.approvedTargets(event.node);
         this.log("gate_decided", {
           node: event.node,
           decision: event.decision,
           reason: event.reason ?? null,
+          ...(approved && event.comments !== undefined
+            ? {
+                comments: {
+                  count: event.commentCount ?? 0,
+                  choice: event.comments === "carry" ? "carried" : "dropped",
+                  ...(carried === undefined ? {} : { to }),
+                },
+              }
+            : {}),
           ...decidedBy(event.byAgent, this.caps.executorRole),
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
         });
+        // Put on the steps before they are entered: the approval enters them right below.
+        if (carried !== undefined) {
+          for (const slug of to) {
+            const next = this.s.nodes[slug];
+            if (next)
+              next.gateComments = [
+                ...(next.gateComments ?? []),
+                { from: event.node, csv: carried },
+              ];
+          }
+        }
         this.finish(
           visit,
           approved ? "approved" : "rejected",

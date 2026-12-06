@@ -52,6 +52,7 @@ export const ERROR_CODES = [
   "SECRET_IN_RECORD",
   "STALE_EPOCH",
   "ARCHIVE_INVALID",
+  "GATE_COMMENTS_UNDECIDED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

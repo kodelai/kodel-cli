@@ -651,6 +651,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "SECRET_IN_RECORD",
       "STALE_EPOCH",
       "ARCHIVE_INVALID",
+      "GATE_COMMENTS_UNDECIDED",
     ]);
   });
 });
