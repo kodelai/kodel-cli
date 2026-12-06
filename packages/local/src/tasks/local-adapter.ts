@@ -108,6 +108,7 @@ const CAPABILITIES: TaskAdapterCapabilities = {
   types: false,
   provenance: true,
   links: true,
+  moves: true,
 };
 
 const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -162,6 +163,7 @@ const recordSchema = z
     created_in_run: z.string().optional(),
     agent_edited_at: z.string().optional(),
     approved_at: z.string().optional(),
+    moved_to: z.string().min(1).max(TASK_LIMITS.key).optional(),
   })
   // Keys a later minor of the format adds are kept when a task is rewritten.
   .passthrough();
@@ -186,6 +188,7 @@ const FIELD_ORDER = [
   "created_in_run",
   "agent_edited_at",
   "approved_at",
+  "moved_to",
 ];
 
 /** The file as a person reads it: the usual fields in a fixed order, anything extra after them. */
@@ -572,6 +575,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (record.agent_edited_at !== undefined)
       task.agent_edited_at = clip(record.agent_edited_at, 40);
     if (record.approved_at !== undefined) task.approved_at = clip(record.approved_at, 40);
+    if (record.moved_to !== undefined) task.moved_to = record.moved_to;
     return Object.assign(task, links);
   }
 
@@ -594,6 +598,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (parent !== undefined) s.parent = parent;
     if (needsApproval(record)) s.needs_approval = true;
     if (record.created_in_run !== undefined) s.created_in_run = clip(record.created_in_run, 40);
+    if (record.moved_to !== undefined) s.moved_to = record.moved_to;
     const kids = loaded.children.get(record.key) ?? [];
     if (kids.length > 0) {
       s.subtasks = {
@@ -979,6 +984,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (patch.priority !== undefined) record.priority = this.checkPriority(patch.priority);
     if (patch.title !== undefined) record.title = patch.title;
     if (patch.body !== undefined) record.body = patch.body;
+    if (patch.moved_to !== undefined) record.moved_to = patch.moved_to;
     const at = this.now();
     if (patch.comment !== undefined)
       record.comments = [...(record.comments ?? []), { at, text: patch.comment }];

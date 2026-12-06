@@ -57,7 +57,7 @@ import type {
   GateDetail,
   Session,
 } from "../tui/session";
-import type { CardSlot, NewTaskInput, TaskRow, TasksLoad } from "../tui/tasks-load";
+import type { CardSlot, NewTaskInput, PublishedTask, TaskRow, TasksLoad } from "../tui/tasks-load";
 import { LOOPBACK } from "./address";
 import type { AdminFailure, AdminResult, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
@@ -153,6 +153,8 @@ export interface WebApi {
   task?(key: string): Promise<CardSlot>;
   addTaskComment?(key: string, text: string): Promise<void>;
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
+  /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
+  publishTask?(key: string, to: string): Promise<PublishedTask>;
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
   cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
   /**
@@ -269,6 +271,8 @@ const askBody = z.object({
 });
 
 const taskCommentBody = z.object({ text: z.string().trim().min(1).max(10_000) });
+
+const publishTaskBody = z.object({ to: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/) });
 
 const newTaskBody = z.object({
   title: z.string().trim().min(1).max(300),
@@ -890,6 +894,7 @@ function projectRoutes(
           canAsk: api.ask !== undefined,
           canCommentTask: api.addTaskComment !== undefined,
           canCreateTask: api.createTask !== undefined,
+          canPublishTask: api.publishTask !== undefined,
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
@@ -929,6 +934,7 @@ function projectRoutes(
       }
       case "GET /v1/projects/{id}/tasks/{key}":
       case "POST /v1/projects/{id}/tasks/{key}/comments":
+      case "POST /v1/projects/{id}/tasks/{key}/publish":
       case "POST /v1/projects/{id}/tasks/{key}/start": {
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
@@ -937,6 +943,19 @@ function projectRoutes(
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
+        }
+        if (key === "POST /v1/projects/{id}/tasks/{key}/publish") {
+          if (!api.publishTask) return fail(403, "read_only", "Tasks cannot be published here.");
+          const body = parse(publishTaskBody, request.body);
+          if (!body) return fail(400, "bad_request", "Where to?");
+          try {
+            const published = await api.publishTask(taskKey, body.to);
+            audit(`${whoOf(device)} published task ${taskKey} to ${body.to} as ${published.key}`);
+            return json(200, { ok: true, published: redactAll(published, redact) });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return fail(409, "refused", redact(message));
+          }
         }
         if (!api.addTaskComment) return fail(403, "read_only", "Comments cannot be written here.");
         const body = parse(taskCommentBody, request.body);

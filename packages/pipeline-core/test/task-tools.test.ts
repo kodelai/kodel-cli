@@ -96,6 +96,7 @@ describe("the task tool surface", () => {
         "fields",
         "clear",
       ],
+      task_publish: ["key", "to"],
     });
   });
 
@@ -106,6 +107,7 @@ describe("the task tool surface", () => {
       task_list: ["state", "status", "limit", "cursor"],
       task_get: ["key"],
       task_update: ["key", "status", "title", "body", "clear"],
+      task_publish: ["key", "to"],
     });
   });
 
@@ -125,7 +127,7 @@ describe("the task tool surface", () => {
     expect(names.task_update).toContain("add_run");
   });
 
-  test("the tools exist in this order and only task_update and task_create write", () => {
+  test("the tools exist in this order and only task_update, task_create and task_publish write", () => {
     const tools = buildTaskTools(FULL);
     expect(tools.map((t) => t.name)).toEqual([
       "task_schema",
@@ -133,10 +135,12 @@ describe("the task tool surface", () => {
       "task_list",
       "task_get",
       "task_update",
+      "task_publish",
     ]);
     expect(tools.filter((t) => !t.readOnly).map((t) => t.name)).toEqual([
       "task_create",
       "task_update",
+      "task_publish",
     ]);
     // A comment is always added again, so an update cannot be called idempotent.
     expect(tools.every((t) => !t.idempotent || t.readOnly)).toBe(true);
@@ -235,6 +239,7 @@ describe("over MCP", () => {
       "task_list",
       "task_get",
       "task_update",
+      "task_publish",
     ]);
     const create = tools.find((t) => t.name === "task_create");
     expect(create?.inputSchema.additionalProperties).toBe(false);

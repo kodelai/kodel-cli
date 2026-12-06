@@ -39,6 +39,7 @@ import {
   type TaskAdapterCapabilities,
   type TaskFilter,
   type TaskLinks,
+  type TaskMoveStore,
   type TaskPatch,
   type TaskProblem,
   type TaskProvenanceRecord,
@@ -63,6 +64,8 @@ export interface TaskServiceOptions {
   defaultCreate?: string;
   /** Where kodel keeps the provenance of the tasks of a source that does not keep it itself. */
   provenance?: TaskProvenanceStore;
+  /** Where the host notes a task published to another source; without it `publish` is refused. */
+  moves?: TaskMoveStore;
 }
 
 /** One source of tasks: its name in the settings, the adapter that keeps it and the prefix of its keys. */
@@ -119,6 +122,7 @@ export function unionCapabilities(
   };
   if (any((c) => c.provenance)) out.provenance = true;
   if (any((c) => c.links)) out.links = true;
+  if (any((c) => c.moves)) out.moves = true;
   return out;
 }
 
@@ -892,6 +896,12 @@ export class TaskService {
   update(input: { key: string } & TaskPatch): Promise<ToolResult> {
     return this.guarded(async () => {
       const { key: typed, ...patch } = input;
+      if (patch.moved_to !== undefined) {
+        throw new KodelError(
+          "INVALID_TASK",
+          "moved_to is set by publishing a task, not by a change",
+        );
+      }
       validatePatch(patch);
       const { source, key } = await this.resolve("key", typed);
       const actor: TaskActor = patch.by_agent === true ? "agent" : "person";
@@ -927,6 +937,172 @@ export class TaskService {
         throw error;
       }
     });
+  }
+
+  // ── publishing a task to another source ───────────────────────────────────
+
+  /**
+   * Publish a task to another source (`kodel task publish`, the `task_publish` tool): a task is made there from
+   * this one (title, body, and the priority and type where the target has the same names), the runs of this one
+   * are attached to it, the move is noted where the host keeps them (the history then reads the old key as the new
+   * one), and this task gets `moved_to` and a note and is closed. The target's `create` decides who may do it
+   * (an agent: `agent`; a person: anything but `off`), and the source's `transition` who may close the old task.
+   * What cannot be carried (a parent, links, fields, a value the target does not have) is listed in `left`;
+   * a step that fails once the new task exists is listed in `problems`, never undone.
+   */
+  publish(input: { key: string; to: string; by_agent?: boolean }): Promise<ToolResult> {
+    return this.guarded(async () => {
+      const moves = this.options.moves;
+      if (moves === undefined) {
+        throw new KodelError("TASK_UNSUPPORTED", "this kodel keeps no record of published tasks");
+      }
+      const actor: TaskActor = input.by_agent === true ? "agent" : "person";
+      const { source, key } = await this.resolve("key", input.key);
+      const target = this.named("to", input.to);
+      if (target === source) {
+        throw new KodelError(
+          "INVALID_TASK",
+          `${redactText(key)} is already in the task source "${source.name}"`,
+        );
+      }
+      this.requireCreate(target, actor);
+      this.requireTransition(source, actor, key);
+      if (source.adapter.capabilities.moves !== true) {
+        throw this.unsupported(source, "publishing its tasks to another source (moved_to)");
+      }
+      const found = await this.call(source, (o) => source.adapter.get(key, o));
+      if (!found) throw new KodelError("TASK_NOT_FOUND", `there is no task "${redactText(key)}"`);
+      const old = found.task;
+      if (old.moved_to !== undefined) {
+        throw new KodelError(
+          "INVALID_TASK",
+          `${redactText(old.key)} was already published to ${redactText(old.moved_to)}`,
+        );
+      }
+      if (old.state === "done") {
+        throw new KodelError(
+          "INVALID_TASK",
+          `${redactText(old.key)} is closed; only an open task is published`,
+        );
+      }
+      const caps = target.adapter.capabilities;
+      const left: string[] = [];
+      const made: NewTask = { title: old.title };
+      if (old.body !== undefined && old.body !== "") made.body = old.body;
+      const schema =
+        (old.priority !== undefined && caps.priority) || (old.type !== undefined && caps.types)
+          ? await this.loadSchema(target, undefined, undefined)
+          : undefined;
+      const same = (names: { name: string }[] | undefined, name: string) =>
+        names?.find((n) => n.name.toLowerCase() === name.toLowerCase())?.name;
+      const forced = target.adapter.forced ?? [];
+      if (old.priority !== undefined) {
+        const name =
+          caps.priority && !forced.includes("priority")
+            ? same(schema?.priorities, old.priority)
+            : undefined;
+        if (name !== undefined) made.priority = name;
+        else left.push(`priority ${old.priority}`);
+      }
+      if (old.type !== undefined) {
+        const name =
+          caps.types && !forced.includes("type") ? same(schema?.types, old.type) : undefined;
+        if (name !== undefined) made.type = name;
+        else left.push(`type ${old.type}`);
+      }
+      if (old.parent !== undefined) left.push(`parent ${old.parent}`);
+      for (const list of LINK_LISTS) {
+        if ((old[list] ?? []).length > 0) left.push(`${list} ${(old[list] ?? []).join(", ")}`);
+      }
+      if (old.fields !== undefined && Object.keys(old.fields).length > 0) {
+        left.push(`fields ${Object.keys(old.fields).join(", ")}`);
+      }
+      if (caps.comment !== "none")
+        made.comment = `Published from ${old.key} (task source "${source.name}").`;
+      if (actor === "agent") made.created_by = "agent";
+      const created = await this.create({ ...made, source: target.name });
+      if (!created.ok) {
+        throw new KodelError(created.code as never, String(created.message));
+      }
+      const task = created.task as Task;
+      const problems: string[] = [];
+      try {
+        await moves.moved({
+          from: { source: source.name, key: old.key },
+          to: { source: target.name, key: task.key },
+          by: actor,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push(
+          `the move could not be noted, so the history still shows ${old.key} (${message})`,
+        );
+      }
+      const runs: string[] = [];
+      if (old.runs.length > 0 && caps.runs === "none") {
+        left.push(`runs ${old.runs.join(", ")} (the task source "${target.name}" keeps no runs)`);
+      } else {
+        for (const run of old.runs) {
+          try {
+            const done = await this.call(target, (o) =>
+              target.adapter.update(task.key, { add_run: run }, o),
+            );
+            if (done === undefined) throw new Error(`${task.key} is gone`);
+            runs.push(run);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            problems.push(`run ${run} was not attached to ${task.key}: ${message}`);
+          }
+        }
+      }
+      try {
+        await this.closeMoved(source, old, task.key, actor);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push(`${old.key} was not closed: ${message}`);
+      }
+      const final = await this.call(target, (o) => target.adapter.get(task.key, o)).catch(
+        () => undefined,
+      );
+      return ok({
+        task: this.withBlocked(target, await this.withRecord(target, final?.task ?? task)),
+        from: { source: source.name, key: old.key },
+        runs,
+        ...(left.length > 0 ? { left: left.map((l) => redactText(l)) } : {}),
+        ...(problems.length > 0 ? { problems: problems.map((p) => redactText(p)) } : {}),
+      });
+    });
+  }
+
+  /** The old task of a publish: `moved_to`, a note, and a status in the state `done`. */
+  private async closeMoved(
+    source: TaskSource,
+    old: Task,
+    to: string,
+    actor: TaskActor,
+  ): Promise<void> {
+    const caps = source.adapter.capabilities;
+    const patch: TaskPatch = { moved_to: to };
+    if (caps.comment !== "none") patch.comment = `Published to ${to}; it goes on there.`;
+    const schema = await this.loadSchema(source, old.key, undefined);
+    const allowed = schema.transitions?.map((t) => t.to);
+    const candidates = schema.statuses.filter(
+      (s) => s.state === "done" && (allowed === undefined || allowed.includes(s.name)),
+    );
+    const chosen = candidates.find((s) => s.name.toLowerCase() === "done") ?? candidates[0];
+    if (chosen === undefined) {
+      throw new KodelError(
+        "TASK_TRANSITION_REFUSED",
+        `the tracker offers no status in state "done" for ${old.key}`,
+      );
+    }
+    patch.status = chosen.name;
+    if (actor === "agent") patch.by_agent = true;
+    const done = await this.call(source, (o) => source.adapter.update(old.key, patch, o));
+    if (done === undefined) throw new KodelError("TASK_NOT_FOUND", `there is no task "${old.key}"`);
+    if (actor === "agent") {
+      await this.mark(source, old.key, (store) => store.edited(source.name, old.key));
+    }
   }
 
   // ── for the tie between a run and a task (see run-task.ts) ────────────────

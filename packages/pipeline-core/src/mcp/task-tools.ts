@@ -439,6 +439,22 @@ export function buildTaskTools(
       run: (service, input) =>
         service.update({ ...(input as unknown as { key: string } & TaskPatch), by_agent: true }),
     },
+    {
+      name: "task_publish",
+      title: "Publish a task to another source",
+      description:
+        "Publish a task to another task source (the team's tracker, say): a task is made there from this one (title, text, and the priority and type where that source has them), the runs of this one are attached to it, and this one is closed with a note and a link to the new key. The history then names the new key for the runs of the old one. With one task source there is nowhere to publish to. " +
+        "Do it only when the person asks. A source whose `create` (task_schema's `sources`) is not `agent` refuses you: tell the person to run `kodel task publish <key> --to <source>` themselves. " +
+        "What could not be carried (a parent, links, fields, a value the other source does not have) is listed in `left`; a step that failed after the new task was made is listed in `problems`: tell the person both, with the new key.",
+      shape: {
+        key: keyArg,
+        to: nameArg("The task source to publish the task to, as task_schema's `sources` names it."),
+      },
+      readOnly: false,
+      idempotent: false,
+      run: (service: TaskService, input: Record<string, unknown>) =>
+        service.publish({ ...(input as { key: string; to: string }), by_agent: true }),
+    },
   ];
 }
 

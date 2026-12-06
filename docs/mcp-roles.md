@@ -22,7 +22,7 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 `pipeline_report_result`, `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
-attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`. It has no history tool, cannot change a task (`task_update`) and is never given a tool that decides
+attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`. It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
 for the person, whatever `decisions.agent` says. When a run tied to a task ends and the engine does not close the
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).
@@ -523,7 +523,7 @@ differences are meant:
   outlived its holder gets a refusal with the reason;
 - the agents it starts, and the sessions it opens by hand, carry `parent` = the id of the manager session (the
   wake-up follows that link: a gate or the end of such a run, the turn end or the end of such a session);
-- the task tools (`task_schema`, `task_create`, `task_list`, `task_get`, `task_update`) are served as the manager of one
+- the task tools (`task_schema`, `task_create`, `task_list`, `task_get`, `task_update`, `task_publish`) are served as the manager of one
   project has them, each with `project`, in a project whose config turns tasks on (elsewhere the refusal says tasks
   are off there); `task_list` without `project` lists the tasks of every such project. They are registered with the
   parameters of every tracker, and a call is checked against its project's own tracker, which refuses what it lacks.

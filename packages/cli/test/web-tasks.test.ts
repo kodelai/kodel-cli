@@ -130,3 +130,45 @@ describe("tasks", () => {
     expect((await call("GET", "/tasks")).status).toBe(404);
   });
 });
+
+describe("task_h9st publishing a task from the page", () => {
+  test("task_h9st_the_page_publishes_through_the_node_and_the_answer_is_redacted", async () => {
+    const secret = `AKIA${"D".repeat(16)}`;
+    const asked: [string, string][] = [];
+    const api: WebApi = {
+      ...(await demoApi(Date.now())),
+      publishTask: async (key, to) => {
+        asked.push([key, to]);
+        if (to === "off") throw new Error("nobody through kodel may create tasks there");
+        return {
+          key: "MEM-1",
+          runs: ["r_000000000_abcd"],
+          left: [`parent ${secret}`],
+          problems: [],
+        };
+      },
+    };
+    const call = await paired(api);
+    expect(json(await call("GET", "/me")).canPublishTask).toBe(true);
+    const answer = await call("POST", "/tasks/KDL-AB2C/publish", { to: "tracker" });
+    expect(answer.status).toBe(200);
+    expect(json(answer).published).toMatchObject({ key: "MEM-1", runs: ["r_000000000_abcd"] });
+    expect(String(answer.body)).not.toContain(secret);
+    expect(asked).toEqual([["KDL-AB2C", "tracker"]]);
+    // A refusal of the service is the page's message, not a crash.
+    const refused = await call("POST", "/tasks/KDL-AB2C/publish", { to: "off" });
+    expect(refused.status).toBe(409);
+    expect(json(refused).message).toContain("nobody through kodel");
+    // A source name is a name.
+    expect((await call("POST", "/tasks/KDL-AB2C/publish", { to: "../x" })).status).toBe(400);
+    expect((await call("POST", "/tasks/KDL-AB2C/publish", {})).status).toBe(400);
+  });
+
+  test("task_h9st_a_server_that_writes_nothing_has_no_publish", async () => {
+    const api: WebApi = { ...(await demoApi(Date.now())) };
+    delete api.publishTask;
+    const call = await paired(api);
+    expect(json(await call("GET", "/me")).canPublishTask).toBe(false);
+    expect((await call("POST", "/tasks/KDL-AB2C/publish", { to: "tracker" })).status).toBe(403);
+  });
+});

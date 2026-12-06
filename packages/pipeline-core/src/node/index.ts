@@ -7,4 +7,5 @@ export * from "./executor";
 export * from "./project-settings";
 export * from "./record";
 export * from "./registry";
+export * from "./task-move";
 export * from "./task-provenance";

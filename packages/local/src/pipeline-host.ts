@@ -72,6 +72,7 @@ import {
   type StoreOptions,
 } from "./store";
 import { openTaskService } from "./tasks";
+import { projectTaskMoves } from "./tasks/move-store";
 import { outsideSpans } from "./usage";
 
 export interface LocalPipelineHostOptions extends HostOptions {
@@ -256,6 +257,7 @@ export class LocalPipelineHost implements PipelineHost {
       ...(options.storage ? { place: options.storage } : {}),
       ...(options.rules ? { rules: options.rules } : {}),
       ...options.workerStartLock,
+      taskMoves: projectTaskMoves(options.root, options.environment ?? process.env),
     });
     this.guardEntryPoints();
     this.agentLog =

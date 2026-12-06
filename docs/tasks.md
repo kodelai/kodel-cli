@@ -130,6 +130,39 @@ approve` writes your approval there. A task read from that source carries these 
 like a local one, and `kodel daemon` treats the source as one that keeps the mark. A record that cannot be read counts
 as an agent's task that waits. A task you made there has no record and does not wait.
 
+### Publishing a task to another source: `kodel task publish`
+
+A task you wrote down for yourself in the local tracker can become a task of the team's tracker without losing its
+history:
+
+```bash
+kodel task publish KDL-7K3Q --to tracker
+```
+
+It is a person's command: it refuses without a terminal, under `KODEL_ENGINE` and inside a kodel agent session, and it
+shows the task and asks before it changes anything. The page has the same as **Publish to…** on a task's card (the web
+UI and the desktop app, `POST /v1/projects/{id}/tasks/{key}/publish`); the button is there only for an open task of a
+source that can keep the link, and lists the sources a person may create in. What it does, in this order:
+
+1. A task is made in the target from this one: the title, the text, and the priority and type where the target has a
+   value of the same name (in any case; the target's spelling is kept). It gets a note `Published from KDL-7K3Q`.
+2. The move is noted where kodel keeps them: one small file per old key in `task-moves/` of the project's folder under
+   the state base, never in the repository (`docs/history.md`, "A task published to another source").
+3. Every run of the old task is attached to the new one (`add_run`).
+4. The old task gets `moved_to: <new key>`, a note `Published to <new key>` and a status in the state `done`.
+
+What cannot go with it is listed as `not carried` (in the tool's answer, `left`): a parent and the links (they name
+tasks of the old source, and tasks of two sources are not tied to each other), the fields, a priority or type the
+target does not have, and the runs when the target keeps none. Once the new task is made nothing is undone: a step
+after it that fails (a run not attached, the old task not closed) is printed as a `problem`, and the new key is
+printed all the same. A task that is closed, or was published already, is refused.
+
+**Who may publish** is the target's `create`: you may unless it is `off`; the agent may, through `task_publish`,
+only where it is `agent`, and its task then waits for your approval there like any task an agent made. Closing the
+old task is a move of its status, so the old source's `transition` must allow the caller too. `moved_to` is written
+by a publish only: a change that names it is refused. The local tracker keeps it (its capability `moves`); a source
+whose adapter does not keep it cannot be published from.
+
 ## What the project's config says of tasks
 
 What stays in `.kodel/config.yaml` belongs to the project and its pipelines, the same for everyone who works
@@ -254,7 +287,7 @@ If two runs are tied to one task, the task is closed when the first of them comp
 ## What you do: `kodel task`
 
 The same service the tools use, so you and the agent get the same rules. Tasks carry no trust decision,
-so unlike `gate` these commands need no terminal, except `kodel task approve` (below).
+so unlike `gate` these commands need no terminal, except `kodel task approve` (below) and `kodel task publish` (above).
 
 ```bash
 kodel task add "Fix the off-by-one in report durations" --priority high --body "seen in report.ts"
@@ -453,7 +486,7 @@ approval is not a warning there. `pipeline_start` with a `task_key` in a session
   agent runs with `--permission-mode dontAsk`, an allowlist (the kodel tools its server serves, `Read`, `Write`,
   `Edit`, `Glob`, `Grep`, `Bash`, `Agent`) and a deny list (the two decision tools; `Bash` patterns for `gate`,
   `ack`, `seal`, `resume`, `migrate`, `pipeline changes apply|discard|restore`, `pipeline proposals
-  apply|discard`, `task approve` and `agent stop|rm|exec|forget-name|attach|start|prune` in the three spellings
+  apply|discard`, `task approve|publish` and `agent stop|rm|exec|forget-name|attach|start|prune` in the three spellings
   of the binary, and `wait r_*` for a print agent; `Edit` of
   `.kodel/runs`, `.kodel/pipelines`, `.kodel/tasks`, `.kodel/config.yaml`, `.kodel/proposals`, `.mcp.json` and
   `.claude/settings*.json`, relative and absolute, and of the state base: a terminal agent gets the `Edit(...)`
@@ -592,6 +625,7 @@ created_by: agent           # only on a task an agent made
 created_in_run: r_0mvimyn54_tc9o   # the run it was made in, when one was named
 agent_edited_at: 2026-10-23T10:02:41.000Z   # the last edit by an agent of the title, body, status, priority or parent
 approved_at: 2026-10-22T12:00:00.000Z       # the last `kodel task approve` (here before the agent's edit: it waits again)
+moved_to: MDA-20763         # only on a task published to another source (`kodel task publish`)
 ```
 
 - The last four keys are optional and are the mark (see above); a file without them is a person's task. An

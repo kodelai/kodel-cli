@@ -216,20 +216,21 @@ function sampleMarkdownDiff(path: string): string {
 /** What the terminal reads and writes of tasks (`tuiTaskOptions`). */
 export type TaskReaders = Pick<
   TuiOptions,
-  "loadTasks" | "loadTask" | "addTaskComment" | "createTask"
+  "loadTasks" | "loadTask" | "addTaskComment" | "createTask" | "publishTask"
 >;
 
 /** The tasks part of the web API, from the terminal's readers. */
 function webTasks(
   t: TaskReaders,
-): Pick<WebApi, "tasks" | "task" | "addTaskComment" | "createTask"> {
-  const { loadTasks, loadTask, addTaskComment, createTask } = t;
+): Pick<WebApi, "tasks" | "task" | "addTaskComment" | "createTask" | "publishTask"> {
+  const { loadTasks, loadTask, addTaskComment, createTask, publishTask } = t;
   if (!loadTasks || !loadTask) return {};
   return {
     tasks: loadTasks,
     task: loadTask,
     ...(addTaskComment ? { addTaskComment } : {}),
     ...(createTask ? { createTask } : {}),
+    ...(publishTask ? { publishTask } : {}),
   };
 }
 

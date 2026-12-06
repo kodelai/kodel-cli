@@ -38,6 +38,7 @@ const ARGS: Record<string, string[]> = {
   "pipeline proposals apply": ["pipeline", "proposals", "apply", "none"],
   "pipeline proposals discard": ["pipeline", "proposals", "discard", "none"],
   "task approve": ["task", "approve", "KDL-NONE"],
+  "task publish": ["task", "publish", "KDL-NONE", "--to", "none"],
   "web pair": ["web", "pair"],
   "web revoke": ["web", "revoke", "none"],
   "web token add": ["web", "token", "add", "--name", "laptop"],

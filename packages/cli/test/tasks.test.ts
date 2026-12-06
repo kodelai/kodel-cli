@@ -496,7 +496,7 @@ describe("tasks over MCP", () => {
   const text = (result: unknown) =>
     ((result as { content: { text: string }[] }).content[0] as { text: string }).text;
 
-  test("task_scvh_the_agent_always_has_the_five_tools_and_the_instructions", async () => {
+  test("task_scvh_the_agent_always_has_the_task_tools_and_the_instructions", async () => {
     await config(ENABLED);
     await useKdl();
     const { client } = await connect();
@@ -507,6 +507,7 @@ describe("tasks over MCP", () => {
       "task_list",
       "task_get",
       "task_update",
+      "task_publish",
     ]);
     expect(tools.some((t) => t.name === "pipeline_start")).toBe(true);
     const instructions = client.getInstructions() ?? "";
