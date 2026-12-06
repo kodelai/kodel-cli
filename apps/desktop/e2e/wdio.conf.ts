@@ -5,8 +5,7 @@
 // change its mode over the same socket. A second fake node plays a node on another machine (a loopback TCP port, a
 // pairing code); the app keeps its list of nodes in a temporary data folder and their secrets in a file there
 // (`KODEL_DESKTOP_SECRET_STORE=file`), never in the keychain of whoever runs the tests.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browser } from "@wdio/globals";
@@ -54,18 +53,7 @@ export const config: WebdriverIO.Config = {
   specs: ["./specs/**/*.e2e.ts"],
   maxInstances: 1,
   capabilities: [{ browserName: "tauri" }],
-  services: [
-    [
-      "tauri",
-      {
-        appBinaryPath: binary,
-        driverProvider: "embedded",
-        // DIAGNOSTICS (temporary)
-        captureBackendLogs: process.env.KODEL_E2E_DIAG_DIR !== undefined,
-        backendLogLevel: "debug",
-      },
-    ],
-  ],
+  services: [["tauri", { appBinaryPath: binary, driverProvider: "embedded" }]],
   framework: "mocha",
   reporters: ["spec"],
   mochaOpts: { timeout: 60_000 },
@@ -76,30 +64,5 @@ export const config: WebdriverIO.Config = {
   // would wait 5 s for it. The app has one window: an explicit switch to it turns that probe off.
   before: async () => {
     await browser.switchToWindow(await browser.getWindowHandle());
-  },
-  // DIAGNOSTICS (temporary): on a failed test on macOS, what the app and WebKit's processes are doing.
-  afterTest: (test, _context, result) => {
-    if (result.passed || process.platform !== "darwin") return;
-    const dir = process.env.KODEL_E2E_DIAG_DIR;
-    if (!dir) return;
-    mkdirSync(dir, { recursive: true });
-    const run = (cmd: string, args: string[]) => {
-      try {
-        return execFileSync(cmd, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 64 << 20 });
-      } catch (e) {
-        return `${cmd} failed: ${String(e)}`;
-      }
-    };
-    const stamp = `${Date.now()}-${test.title.replace(/[^a-z0-9]+/gi, "_").slice(0, 40)}`;
-    const ps = run("ps", ["-axo", "pid,ppid,pcpu,rss,state,etime,command"]);
-    const lines = ps.split("\n").filter((l) => /kodel-desktop|WebKit|PID/.test(l));
-    console.log(`[diag] ${test.title}\n${lines.join("\n")}`);
-    writeFileSync(join(dir, `${stamp}-ps.txt`), ps);
-    for (const l of lines) {
-      const m = /^\s*(\d+)\s/.exec(l);
-      if (!m?.[1]) continue;
-      const out = join(dir, `${stamp}-sample-${m[1]}.txt`);
-      run("sample", [m[1], "3", "-file", out]);
-    }
   },
 };

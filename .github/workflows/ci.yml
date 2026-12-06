@@ -156,12 +156,3 @@ jobs:
       - name: End-to-end tests
         working-directory: apps/desktop/e2e
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}bun run test
-        # DIAGNOSTICS (temporary)
-        env:
-          KODEL_E2E_DIAG_DIR: ${{ runner.temp }}/e2e-diag
-      - if: failure() && runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-diag-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/e2e-diag
-          if-no-files-found: ignore
