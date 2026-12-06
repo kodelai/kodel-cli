@@ -3092,6 +3092,10 @@ body:has(.ws) {
   border: 1px solid var(--ws-line);
   color: var(--ws-ink);
 }
+/* The frame of the form while the node says which tab comes first: empty, the height of the shortest form. */
+.ws-ap-loading {
+  min-height: 132px;
+}
 .ws-ap-form {
   display: grid;
   gap: 14px;

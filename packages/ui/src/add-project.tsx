@@ -118,6 +118,30 @@ function CheckView(props: { check: ProjectCheck }) {
  */
 type AddProjectProps = { onAdded?: (id: string) => void };
 
+/** How long a call about a project just added waits for the node to open it (it opens within a few seconds). */
+const SERVED_WAIT_MS = 30_000;
+
+/**
+ * Runs a call about a project the node was just told to add: the node opens it a few seconds later, and until then
+ * answers `unknown_project`, so the call is made again until it is open or the wait is over.
+ */
+export async function whenServed<T>(
+  call: () => Promise<T>,
+  wait: number = SERVED_WAIT_MS,
+  pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<T> {
+  const until = Date.now() + wait;
+  for (;;) {
+    try {
+      return await call();
+    } catch (e) {
+      const code = (e as { code?: unknown } | undefined)?.code;
+      if (code !== "unknown_project" || Date.now() >= until) throw e;
+      await pause(1_000);
+    }
+  }
+}
+
 /** What the project keeps of the token a clone used: its value, or a copy of the node's GitHub token. */
 type CloneSecret = { name: string; value: string } | { name: string; from: "github" };
 
@@ -160,7 +184,7 @@ export function AddProject(props: AddProjectProps) {
       // The token of the clone is the project's secret from here, given to its agents (TASK-PSBC).
       if (secret !== undefined) {
         setBusy(`Keeping ${secret.name} as a secret of ${project.id}…`);
-        await api.setSecret(project.id, { ...secret, agents: true });
+        await whenServed(() => api.setSecret(project.id, { ...secret, agents: true }));
       }
       // The board shows it once the node has opened it, within a few seconds.
       setBusy(`Opening ${project.id}…`);
@@ -374,6 +398,9 @@ function CloneForm(props: {
   const [repos, setRepos] = useState<GitHubRepo[] | undefined>(undefined);
   const [reposError, setReposError] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState("");
+  // Which tab comes first is the node's to say: until it has, no tab is drawn, so the address form never shows for a
+  // moment before the GitHub one.
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -382,9 +409,10 @@ function CloneForm(props: {
         if (!live) return;
         setSettings(s);
         if (s.github.available) setSource("github");
+        setLoaded(true);
       },
       // An older node has no settings: the folder is typed in full.
-      () => undefined,
+      () => live && setLoaded(true),
     );
     return () => {
       live = false;
@@ -430,6 +458,9 @@ function CloneForm(props: {
   const overHttps = typedToken === "" ? undefined : sshAsHttps(url);
   const ready = url.trim() !== "" && folder.trim() !== "" && !props.busy;
   const shown = repos === undefined ? [] : filterRepos(repos, query);
+
+  if (!loaded)
+    return <div class="ws-ap-form ws-ap-loading" id="ws-ap-clone-form" aria-busy="true" />;
 
   return (
     <form
