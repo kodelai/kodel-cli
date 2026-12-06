@@ -48,10 +48,6 @@ export function projectToOpen(
   return p !== undefined && isServed(p) ? p.id : undefined;
 }
 
-/** The projects the node lists but cannot open (in error, or their folder gone), each with why. */
-export const brokenProjects = (projects: readonly ProjectView[]): ProjectView[] =>
-  projects.filter((p) => !isServed(p));
-
 /** The project to open: the one remembered if the node still serves it, else the first it serves. */
 export function pickProject(
   projects: readonly ProjectView[],

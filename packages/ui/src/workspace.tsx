@@ -7,13 +7,13 @@
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AddProject, BrokenProjects } from "./add-project";
+import { AddProject, BrokenProject } from "./add-project";
 import { usePlatform } from "./context";
 import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
-import { isWaiting } from "./projects";
+import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
@@ -520,7 +520,6 @@ function Center(props: { data: NodeData & { me: Me }; route: WsRoute; filter: Pr
     case "onboarding":
       return (
         <div class="ws-view ws-ap-place" id="ws-onboarding" data-tauri-drag-region>
-          <BrokenProjects projects={data.projects} />
           <AddProject />
         </div>
       );
@@ -630,9 +629,15 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // A project the node cannot open is shown as such and never becomes the one the calls go to.
+  const brokenOpen = filter.all
+    ? undefined
+    : data.projects.find((p) => p.id === filter.project && !isServed(p));
   const setFilter = (f: ProjectFilter) => {
     setFilterState(f);
-    if (!f.all) data.choose(f.project);
+    if (f.all) return;
+    const p = data.projects.find((x) => x.id === f.project);
+    if (p === undefined || isServed(p)) data.choose(f.project);
   };
 
   const waiting = data.inbox.filter(isWaiting).length;
@@ -652,7 +657,13 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
         <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} />
       ) : null}
       <main class="ws-center" aria-label="Place">
-        <Center data={data} route={route} filter={filter} />
+        {brokenOpen ? (
+          <div class="ws-view ws-ap-place">
+            <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />
+          </div>
+        ) : (
+          <Center data={data} route={route} filter={filter} />
+        )}
       </main>
       {wins.length > 0 ? (
         <Windows
