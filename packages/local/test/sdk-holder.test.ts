@@ -952,6 +952,74 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
     expect(readStatus(dir)).toMatchObject({ state: "exited", exitCode: 0 });
   });
 
+  /** A watcher that never answers: the run waits at its gate for the whole test. */
+  const quietWatcher = () => ({
+    argv: [process.execPath, "-e", "setTimeout(() => {}, 600000)"],
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  const QUESTION = "Why round in applyDiscount?";
+  const WRAPPED = `Kodel run ${RUN}: this is the person's question at the gate "review". ${QUESTION}`;
+
+  test("t_gate_question_a_live_agent_answers_and_stays_at_the_gate", async () => {
+    // The agent reached the gate (its first turn called kodel); the question is a person's turn, answered in words.
+    const world = start(
+      {
+        turns: [
+          { steps: [{ kind: "kodel" }] },
+          { steps: [{ kind: "message", text: "To keep the total in cents." }] },
+        ],
+      },
+      { sdk: { wake: quietWatcher() } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    await eventually(() => client.welcome !== undefined);
+    client.write(encodeSend({ text: WRAPPED, shown: QUESTION }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    await new Promise((r) => setTimeout(r, 200));
+    // The engine got the question with its rules; the feed shows the person's words and the answer.
+    expect(world.adapter.calls.flatMap((c) => (c.kind === "send" ? [c.text] : []))).toEqual([
+      "go",
+      WRAPPED,
+    ]);
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([QUESTION]);
+    expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["start", "person"]);
+    expect(world.feedText()).toContain("To keep the total in cents.");
+    // A turn without a call of kodel did not end the session: the agent still waits at the gate.
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    expect(ofType(world.feed(), "error")).toHaveLength(0);
+    // And it can be asked again.
+    client.write(encodeSend({ text: WRAPPED, shown: "And the tests?" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 3);
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([
+      QUESTION,
+      "And the tests?",
+    ]);
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    world.signal();
+    await world.done;
+  });
+
+  test("t_gate_question_a_session_continued_for_a_question_answers_and_stays", async () => {
+    // The session had ended at the gate (a run the host drives): its conversation is continued with the question as
+    // a person's first turn; it answers, calls no kodel tool, and is not ended for it.
+    const world = start(
+      { turns: [{ steps: [{ kind: "message", text: "To keep the total in cents." }] }] },
+      {
+        prompt: WRAPPED,
+        sdk: { person_first: true, personText: QUESTION, resume: EID, wake: quietWatcher() },
+      },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(world.adapter.calls[0]).toMatchObject({ kind: "start", resume: EID });
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([QUESTION]);
+    expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["person"]);
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    world.signal();
+    await world.done;
+  });
+
   test("fhxb_observed_conversation_id_is_written_once_by_the_holder: in this process", async () => {
     writeFileSync(join(dir, "agent.json"), JSON.stringify({ v: 2, engine: "codex" }));
     const world = start(

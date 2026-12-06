@@ -221,14 +221,14 @@ describe("the picture of a diff", () => {
 
   test("a comment is shown under its line, a removed line's under that one", () => {
     const comments = [
-      { severity: "major", location: "src/a.ts:2", description: "Why changed?" },
-      { severity: "minor", location: "src/a.ts:2 (removed line)", description: "Was fine." },
-      { severity: "info", location: "src/other.ts:2", description: "Not here." },
+      { location: "src/a.ts:2", description: "Why changed?" },
+      { location: "src/a.ts:2 (removed line)", description: "Was fine." },
+      { location: "src/other.ts:2", description: "Not here." },
     ];
     const plain = view({ comments }).v.lines.map(stripAnsi);
     const at = (needle: string) => plain.findIndex((l) => l.includes(needle));
-    expect(at("✎ minor")).toBe(at("2 - const a = 1;") + 1);
-    expect(at("✎ major")).toBe(at("2 + const a = 2;") + 1);
+    expect(at("✎ Was fine.")).toBe(at("2 - const a = 1;") + 1);
+    expect(at("✎ Why changed?")).toBe(at("2 + const a = 2;") + 1);
     expect(plain.join("\n")).toContain("Why changed?");
     expect(plain.join("\n")).not.toContain("Not here.");
   });

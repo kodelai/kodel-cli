@@ -349,7 +349,6 @@ export interface TaskInput {
 
 export interface Input {
   text: string;
-  severity: string;
   /** The file or the step the comment is about. */
   place: string;
   /** The model's clock when the input opened: Enter is ignored for `COMMENT_GUARD_MS` after it. */
@@ -2368,9 +2367,6 @@ function pipesUpdate(m: Model, key: string, size: Size): Model {
   return next;
 }
 
-/** Where a comment lands in the middle of being typed. */
-const SEVERITIES = ["blocker", "critical", "major", "minor", "info"];
-
 /**
  * A comment is being typed: every key is the comment's, except the few that end it. Enter saves it at once, but,
  * like the one on a task, only as the whole of its chunk and after `COMMENT_GUARD_MS`: Enter that comes with other
@@ -2389,7 +2385,7 @@ function typing(m: Model, key: string, alone: boolean): Model {
       const description = input.text.trim();
       const found = detailOf(m);
       if (description === "" || !found) return { ...m, input: null, notice: "" };
-      const comment = { severity: input.severity, location: input.place, description };
+      const comment = { location: input.place, description };
       const effect: Effect = {
         type: "add_comment",
         runId: found.s.id,
@@ -2398,10 +2394,6 @@ function typing(m: Model, key: string, alone: boolean): Model {
         comment,
       };
       return { ...m, input: null, notice: "", effects: [...m.effects, effect] };
-    }
-    case "tab": {
-      const next = SEVERITIES[(SEVERITIES.indexOf(input.severity) + 1) % SEVERITIES.length];
-      return { ...m, input: { ...input, severity: next ?? "major" } };
     }
     case "backspace":
       return { ...m, input: { ...input, text: [...input.text].slice(0, -1).join("") } };
@@ -2491,7 +2483,7 @@ function cardKey(m: Model, key: string, size: Size): Model | undefined {
     case "c": {
       if (found.d.kind !== "gate") return undefined;
       const place = commentPlace(found.d, tabState(m, found.d));
-      return { ...m, input: { text: "", severity: "major", place, openedAt: m.now }, notice: "" };
+      return { ...m, input: { text: "", place, openedAt: m.now }, notice: "" };
     }
     case "d":
       return m.tab === COMMENTS && onList && found.d.comments.length > 0
@@ -2595,7 +2587,7 @@ function readingKey(
       return row
         ? {
             ...m,
-            input: { text: "", severity: "major", place: reading.place(row), openedAt: m.now },
+            input: { text: "", place: reading.place(row), openedAt: m.now },
             notice: "",
           }
         : undefined;
@@ -3391,8 +3383,8 @@ function runHints(m: Model, current: Session | undefined): string {
 /** The line at the bottom while a comment is being typed. */
 function inputLine(input: Input, notice = ""): string {
   const place = input.place.length > 28 ? `…${input.place.slice(-27)}` : input.place;
-  const hint = notice === "" ? dim("Enter save · Tab severity · Esc cancel") : yellow(notice);
-  return `${bold("Comment")} on ${cyan(place)} [${yellow(input.severity)}]: ${input.text}${inverse(" ")}   ${hint}`;
+  const hint = notice === "" ? dim("Enter save · Esc cancel") : yellow(notice);
+  return `${bold("Comment")} on ${cyan(place)}: ${input.text}${inverse(" ")}   ${hint}`;
 }
 
 /** The end of a text that does not fit `room` columns, with a mark where the head was cut: what was typed last is what shows. */

@@ -133,6 +133,10 @@ This repository adds these rules:
   `waiting` answer you tell what waits and end your turn, and you stay alive. Your holder watches the run and, after the person's decision, gives you one message
   (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
   from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
+  While the run waits at a gate the person may ask you a question from the run's feed (`Kodel run <run>: this is
+  the person's question at the gate …`): answer it in words, change no file, call no tool that completes, reports or
+  decides a step, and end your turn. Such a turn never ends your session, and the gate keeps waiting; a session that
+  had ended at the gate is continued for the question and stays there after it.
   On a node (`kodel daemon`) the host drives such a run one step at a time instead (decision V13, `docs/daemon.md`):
   your first turn and each message of the node (`Kodel run <run>: your next step is …`) are one step each; do it, hand
   it in, and when `pipeline_complete_step` answers `host_drives`, end your turn: the node gives you the next step.

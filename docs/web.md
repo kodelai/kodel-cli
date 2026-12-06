@@ -182,6 +182,7 @@ The routes (a paired device's cookie; a token of the MCP endpoint opens none of 
 | `GET /v1/projects/<project>/runs/<id>/agent/events[?from=<session>:<seq>][&native=1]` | `text/event-stream` of the run's latest session: first `event: agent` (the same view), then each event with `id: <session>:<seq>`, and `event: end` when the session's stream ends. `Last-Event-ID` wins over `from`; a cursor of another session, or one older than the feed keeps, starts at its beginning (or at `log.truncated`). The engine's raw events only with `native=1`, and only those the holder releases (`docs/session-formats.md`). `404 no_agent` |
 | `POST /v1/projects/<project>/runs/<id>/agent/interrupt` | `{"ok":true}`; `409 not_running` when no session of the agent runs |
 | `POST /v1/projects/<project>/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
+| `POST /v1/projects/<project>/runs/<id>/agent/question` `{"text": "…"}` | A question to the agent of a run that waits at a gate: `{"ok":true,"how":"sent"}` (its live session), or `"resumed"` (its session had ended at the gate and was continued for the answer); `400 bad_request` as above; `409 not_at_gate`, `no_agent`, `busy` or `not_started` with the reason |
 
 Both writes answer `403 read_only` where the server cannot write, and obey the rules below (`Origin`, JSON, a paired
 device). Each one that went through is printed and appended to the audit log, and the words of a message never are
@@ -654,6 +655,21 @@ The page is the same code the desktop app will use, in two packages of this repo
   the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).
+
+A gate is reviewed where its files are read, not on a screen of its own. The gate's card in the run's feed
+(`task-feed.tsx`) lists what to decide, the person's comments so far and the files changed since the gate before;
+a file or an attachment opens in a window on the right (`file-window.tsx`, `viewer.tsx`: Rendered, Source, Diff).
+Selecting text there (a word, a sentence, lines) shows a Comment button at the end of the selection; the comment keeps
+the lines of the source the selection covers (in drawn Markdown, the blocks it spans) and the selected text as a quote.
+Comments are marked where they are, and a press on a mark shows them, to edit or delete; the window's bar counts
+them, and a comment in the card's list opens its file at its place. They stay a draft in the page's storage until a
+decision. Send back and Approve on the gate's pin first open a confirmation: every comment of the gate (each opening
+its place), an optional overall comment (required for a Send back when no file has a comment) and "Are you sure?". An
+Approve with comments is confirmed with "Approve and send the comments to the agent" or "Approve and delete the
+comments"; the drafts are recorded at the gate when the person confirms. While the gate waits, the composer of the
+feed asks the run's agent about the step (`POST .../agent/question`, `docs/engines.md`): it answers in the feed, under
+the gate's card, changes nothing, and the gate keeps waiting. The old address of the review screen
+(`#/work/<project>/<run>/review/<gate>`) opens the run's feed.
 
 The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
 `/v1/inbox`, `/v1/events`) is about that one.

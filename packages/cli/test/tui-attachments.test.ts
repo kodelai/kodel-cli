@@ -63,7 +63,6 @@ function planOpened(d: GateDetail = detail()): Model {
 }
 
 const comment = (location: string, description = "say more"): Comment => ({
-  severity: "major",
   location,
   description,
 });
@@ -216,7 +215,7 @@ describe("t45 comments on an attachment", () => {
     expect(shown).toContain("1 comment");
     const lines = shown.split("\n");
     const at = lines.findIndex((l) => l.includes("2. Add the age column."));
-    expect(lines[at + 1]).toContain("✎ major");
+    expect(lines[at + 1]).toContain("✎ why the age?");
     expect(lines[at + 1]).toContain("why the age?");
     // the list of the Code tab counts it for the attachment, not for a file
     expect(text(press(withCard(d), "enter", "right"))).toMatch(/plan\.md.*✎1/);
@@ -345,7 +344,7 @@ describe("t45 comments on an attachment", () => {
     const out = text(planOpened({ ...d, visits }));
     const lines = out.split("\n");
     const at = lines.findIndex((l) => l.includes("1. Read the status command and its table."));
-    expect(lines[at + 1]).toContain("✎ minor");
+    expect(lines[at + 1]).toContain("✎ which table?");
     expect(lines[at + 1]).toContain("which table?");
   });
 });

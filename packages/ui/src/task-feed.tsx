@@ -43,22 +43,28 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { readDraft, writeDraft } from "./draft-store";
-import { CommentsChoicePanel } from "./gate-comments";
+import { CommentList, type GateDecision, GateDecisionPanel } from "./gate-comments";
+import { readGateDraft, showFilePlace, useGateDraft, writeGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import {
   approvalComments,
+  canSendBack,
+  type GateComment,
+  gateCommentsOf,
+  isAttachmentKey,
   markSent,
-  type ReviewDraft,
+  outgoingOf,
+  placeLabel,
   type ReviewFile,
   type ReviewFiles,
   reasonWith,
   reviewDraftKey,
   reviewFilesOf,
   sendDrafted,
+  shortQuote,
 } from "./review-model";
 import {
   artifactsOf,
@@ -88,7 +94,7 @@ import {
   toolLabel,
   withoutDecisionHints,
 } from "./task-feed-model";
-import { type FileRef, pipelineHash, reviewHash, workHash } from "./workspace-model";
+import { type FileRef, fileWinId, pipelineHash, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -597,16 +603,72 @@ function AgentWords(props: { text: string }) {
   );
 }
 
-/** What a gate asks to look at, for its card: the notes that lead into it and the files changed since the gate before. */
+/**
+ * What a gate asks to look at, for its card: the notes that lead into it, the person's comments so far and the files
+ * changed since the gate before.
+ */
 export interface GateLook {
   notes: GateReview["notes"];
+  /** The gate's comments: the ones the node recorded and this page's drafts. */
+  comments: GateComment[];
   /** Nothing while the change windows are not read. */
   files: ReviewFiles | undefined;
+  /** What the run's steps kept with it that can be read (a plan), the latest of each name. */
+  artifacts: { name: string; fileId: string }[];
+}
+
+/** Opens a comment's file in its window, at the comment's lines. */
+function openComment(
+  project: string,
+  runId: string,
+  c: GateComment,
+  files: ReviewFiles | undefined,
+) {
+  // A file changed since the gate before opens over those changes, as the card's list opens it.
+  const recent =
+    !isAttachmentKey(c.path) &&
+    files?.since &&
+    files.files.some((f) => f.path === c.path && !f.earlier);
+  const ref: FileRef = {
+    run: runId,
+    path: c.path,
+    ...(recent && files?.since
+      ? { since: { node: files.since.node, attempt: files.since.attempt } }
+      : {}),
+  };
+  openFileWindow(project, ref);
+  showFilePlace({
+    winId: fileWinId(ref),
+    ...(c.from === undefined ? {} : { from: c.from, to: c.to ?? c.from }),
+  });
+}
+
+/** The gate's comments in its card: each with its place, the text it quotes and what it says; a press shows it. */
+function GateComments(props: { project: string; runId: string; look: GateLook }) {
+  const { comments } = props.look;
+  return (
+    <div class="tf-gcomments" id="tf-gate-comments" data-count={comments.length}>
+      <div class="tf-rh">
+        Comments{comments.length > 0 ? <span class="ws-faint"> · {comments.length}</span> : null}
+      </div>
+      {comments.length === 0 ? (
+        <p class="ws-faint tf-small">
+          None yet. Open a file below and select text in it to comment.
+        </p>
+      ) : (
+        <CommentList
+          comments={comments}
+          onOpen={(c) => openComment(props.project, props.runId, c, props.look.files)}
+        />
+      )}
+    </div>
+  );
 }
 
 /**
  * What a gate asks to look at: the notes of the steps that lead into it by the pipeline (one per branch after a join),
- * then the files changed since the gate before, and the ones changed earlier in the run on a press.
+ * the person's comments, then the files changed since the gate before, and the ones changed earlier in the run on a
+ * press.
  */
 function GateReviewView(props: { project: string; runId: string; look: GateLook | undefined }) {
   const { look } = props;
@@ -630,6 +692,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
       <div class="tf-rh">
         {files?.since ? `Changed since ${files.since.label}` : "Changed in this run"}
         {recent.length > 0 ? <span class="ws-faint"> · {recent.length}</span> : null}
@@ -661,6 +724,15 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           {earlierOpen ? (
             <FileRows at={{ project: props.project, runId: props.runId }} files={earlier} />
           ) : null}
+        </>
+      ) : null}
+      {look && look.artifacts.length > 0 ? (
+        <>
+          <div class="tf-rh">Artifacts</div>
+          <ArtifactChips
+            at={{ project: props.project, runId: props.runId }}
+            artifacts={look.artifacts}
+          />
         </>
       ) : null}
     </div>
@@ -927,57 +999,64 @@ function CardView(props: {
 
 /**
  * The gate the run waits at, pinned above the composer as one bar: its name and the decision's buttons. What to look
- * at is in the gate's card of the feed, which is open while the gate waits.
+ * at is in the gate's card of the feed, which is open while the gate waits, and the comments are made in the windows
+ * of the files. Send back and Approve open a confirmation here: every comment of the gate, an overall comment and
+ * "Are you sure?"; an Approve with comments says there whether they go to the agent or are deleted. The drafts are
+ * recorded at the gate only when the person confirms.
  */
 function GatePin(props: {
-  project: string;
   runId: string;
   gate: PendingGate;
   decision: DecisionRef;
+  /** Where the gate's draft is kept (`reviewDraftKey`). */
+  draftKey: string;
+  /** Every comment of the gate: the ones the node recorded and this page's drafts. */
+  comments: GateComment[];
+  onOpen: (c: GateComment) => void;
   canDecide: boolean;
   notify: Notify;
   onDecided: () => void;
-  onReview: () => void;
 }) {
   const api = useClient();
-  const [commenting, setCommenting] = useState(false);
-  const [comment, setComment] = useState("");
+  const [draft, setDraft] = useGateDraft(props.draftKey);
   const [busy, setBusy] = useState(false);
+  /** The decision being confirmed, while its panel is open. */
+  const [opening, setOpening] = useState<GateDecision | undefined>();
+  /** Comments the node recorded that this page did not know of when the person approved. */
+  const [unseen, setUnseen] = useState(0);
   const [confirm, setConfirm] = useState<
-    { decision: "approve" | "reject"; flow: number; questions: string[] } | undefined
+    { decision: GateDecision; flow: number; questions: string[] } | undefined
   >();
-  /** How many comments an Approve is asked about, while it is. */
-  const [choosing, setChoosing] = useState<number | undefined>();
-  // The comments drafted on the Review screen go with an Approve from here too.
-  const draftKey = reviewDraftKey(
-    props.project,
-    props.runId,
-    props.gate.slug,
-    props.decision.attempt ?? 1,
-  );
-  const decide = async (flow: number, decision: "approve" | "reject") => {
+  const attempt = props.decision.attempt ?? 1;
+  const close = () => {
+    setOpening(undefined);
+    setUnseen(0);
+    setConfirm(undefined);
+  };
+  const finish = async (flow: number) => {
     const outcome = await api.decide(props.runId, flow);
     props.notify(outcome.message, outcome.ok);
-    setConfirm(undefined);
-    setCommenting(false);
-    setComment("");
-    if (outcome.ok && decision === "approve") writeDraft(draftKey, undefined);
+    if (outcome.ok) {
+      writeGateDraft(props.draftKey, undefined);
+      close();
+    } else setConfirm(undefined);
     props.onDecided();
   };
-  const ask = async (decision: "approve" | "reject", comments?: CommentsChoice) => {
+  /**
+   * The confirmed decision. A Send back records the drafts first; an Approve records them only when they go to the
+   * agent (`carry`), and deletes them with the recorded ones (`drop`).
+   */
+  const decide = async (decision: GateDecision, comments?: CommentsChoice) => {
     setBusy(true);
     try {
-      let reason = decision === "reject" ? comment.trim() : undefined;
-      const draft = decision === "approve" ? readDraft<ReviewDraft>(draftKey) : undefined;
-      if (comments === "carry" && draft !== undefined) {
-        const out = await sendDrafted(
-          api,
-          props.runId,
-          props.gate.slug,
-          props.decision.attempt ?? 1,
-          draft,
-        );
-        if (out.sent.length > 0) writeDraft(draftKey, markSent(draft, out.sent));
+      const now = readGateDraft(props.draftKey);
+      let reason = outgoingOf(now).reason;
+      if (decision === "reject" || comments === "carry") {
+        const out = await sendDrafted(api, props.runId, props.gate.slug, attempt, now);
+        if (out.sent.length > 0) {
+          writeGateDraft(props.draftKey, markSent(readGateDraft(props.draftKey), out.sent));
+        }
+        // A gate that records no comments refuses them: they go in the decision's reason instead.
         reason = reasonWith(out.reason, out.folded);
       }
       const { flow, result } = await api.check(
@@ -989,22 +1068,15 @@ function GatePin(props: {
       );
       if (!result.ok) {
         if (result.code === "GATE_COMMENTS_UNDECIDED") {
-          setChoosing(approvalComments(result.comments ?? 0, draft));
+          // The node knows of comments this page had not read: the person says what becomes of them.
+          setUnseen(Math.max(1, (result.comments ?? 0) - props.comments.length));
           return;
         }
-        if (result.needsReason) setCommenting(true);
         props.notify(result.message, false);
         return;
       }
-      // Drafts not sent yet are comments too: the person says what becomes of them first.
-      const drafted = approvalComments(0, draft);
-      if (decision === "approve" && comments === undefined && drafted > 0) {
-        setChoosing(drafted);
-        return;
-      }
-      setChoosing(undefined);
       if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
-      else await decide(flow, decision);
+      else await finish(flow);
     } catch (e) {
       props.notify(e instanceof ApiError ? e.message : String(e), false);
     } finally {
@@ -1025,24 +1097,15 @@ function GatePin(props: {
         <span class="tf-pin-name" title={props.gate.name}>
           Waiting for you: <b>{props.gate.name}</b>
         </span>
-        {confirm || commenting || choosing !== undefined ? null : (
+        {opening !== undefined ? null : (
           <span class="tf-pin-acts">
-            <button
-              type="button"
-              class="ws-btn"
-              id="tf-gate-review"
-              title="Read the changes and the plan, comment on lines, then decide"
-              onClick={props.onReview}
-            >
-              Review
-            </button>
             <button
               type="button"
               class="ws-btn"
               id="tf-gate-reject"
               disabled={busy || cannot !== undefined}
-              title={cannot ?? "Send it back with a reason"}
-              onClick={() => setCommenting(true)}
+              title={cannot ?? "Send it back to the agent, with the comments"}
+              onClick={() => setOpening("reject")}
             >
               Send back
             </button>
@@ -1051,23 +1114,15 @@ function GatePin(props: {
               class="ws-btn primary"
               id="tf-gate-approve"
               disabled={busy || cannot !== undefined}
-              title={cannot}
-              onClick={() => void ask("approve")}
+              title={cannot ?? "Approve the gate"}
+              onClick={() => setOpening("approve")}
             >
               Approve
             </button>
           </span>
         )}
       </div>
-      {choosing !== undefined && !confirm ? (
-        <CommentsChoicePanel
-          prefix="tf-gate"
-          count={choosing}
-          busy={busy}
-          onChoose={(choice) => void ask("approve", choice)}
-          onCancel={() => setChoosing(undefined)}
-        />
-      ) : confirm ? (
+      {confirm ? (
         <>
           <ul class="tf-pin-q">
             {confirm.questions.map((q) => (
@@ -1079,10 +1134,7 @@ function GatePin(props: {
               type="button"
               class="ws-btn"
               disabled={busy}
-              onClick={() => {
-                setConfirm(undefined);
-                setChoosing(undefined);
-              }}
+              onClick={() => setConfirm(undefined)}
             >
               Back
             </button>
@@ -1091,44 +1143,24 @@ function GatePin(props: {
               class="ws-btn primary"
               id="tf-gate-confirm"
               disabled={busy}
-              onClick={() => run(() => decide(confirm.flow, confirm.decision))}
+              onClick={() => run(() => finish(confirm.flow))}
             >
               {confirm.decision === "approve" ? "Approve anyway" : "Send back anyway"}
             </button>
           </div>
         </>
-      ) : commenting ? (
-        <>
-          <textarea
-            class="tf-pin-text"
-            id="tf-gate-comment"
-            rows={2}
-            value={comment}
-            placeholder="What should change?"
-            aria-label="Why it goes back"
-            {...PLAIN_TEXT}
-            onInput={(e) => setComment((e.target as HTMLTextAreaElement).value)}
-          />
-          <div class="tf-pin-acts">
-            <button
-              type="button"
-              class="ws-btn"
-              disabled={busy}
-              onClick={() => setCommenting(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="tf-gate-send-back"
-              disabled={busy || comment.trim() === ""}
-              onClick={() => void ask("reject")}
-            >
-              Send back
-            </button>
-          </div>
-        </>
+      ) : opening !== undefined ? (
+        <GateDecisionPanel
+          decision={opening}
+          comments={props.comments}
+          overall={draft.overall}
+          onOverall={(overall) => setDraft((d) => ({ ...d, overall }))}
+          onOpen={props.onOpen}
+          busy={busy}
+          unseen={unseen}
+          onConfirm={(choice) => void decide(opening, choice)}
+          onCancel={close}
+        />
       ) : null}
     </div>
   );
@@ -1388,11 +1420,6 @@ export function gateRefOf(
   );
 }
 
-/** Opens the review of a gate in the centre, where the feed is. */
-export const openReview = (project: string, runId: string, gate: string): void => {
-  location.hash = reviewHash(project, runId, gate);
-};
-
 export function useRunState(project: string, runId: string, data: NodeData & { me: Me }) {
   const feed = useRunFeed(runId, project);
   const { run } = feed;
@@ -1629,7 +1656,6 @@ export function TaskFeedScreen(props: {
   const feedBox = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const cards = useRef(new Map<string, HTMLElement>());
-  useAutoGrow(field, text);
 
   const items = useMemo<FeedItem[]>(
     () => (run ? feedItems(run, start, view) : []),
@@ -1641,10 +1667,25 @@ export function TaskFeedScreen(props: {
     : undefined;
   const gateCard = run && gateStep ? cardIdOf(run.runId, gateStep) : undefined;
   const windows = useChanges(runId, project, stepsKey);
+  // The review of the gate that waits: the comments on the files, and the overall one the composer takes.
+  const draftKey = gateStep
+    ? reviewDraftKey(project, runId, gateStep.slug, gateStep.attempt)
+    : undefined;
+  const [draft, setDraft] = useGateDraft(draftKey);
+  const recorded =
+    gate && detail?.kind === "gate" && detail.node === gate.slug ? detail.comments : undefined;
+  const gateComments = useMemo(
+    () => (draftKey === undefined ? [] : gateCommentsOf(draft, recorded)),
+    [draftKey, draft, recorded],
+  );
+  // While a gate waits the composer asks the run's agent a question about the step; the gate keeps waiting.
+  const atGate = gate !== null && draftKey !== undefined;
+  useAutoGrow(field, text);
   const look = useMemo<GateLook | undefined>(() => {
     if (!run || !gateStep) return undefined;
     return {
       notes: gateReviewOf(run, view, gate, detail)?.notes ?? [],
+      comments: gateComments,
       files: windows.read
         ? reviewFilesOf(
             windows.changes,
@@ -1653,8 +1694,9 @@ export function TaskFeedScreen(props: {
             changes?.files,
           )
         : undefined,
+      artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
     };
-  }, [run, view, gateCard, detail, windows, changes]);
+  }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
     () => (run ? filesOfAttempts(run, view, changes) : new Map<string, string[]>()),
     [run, view, changes],
@@ -1719,12 +1761,14 @@ export function TaskFeedScreen(props: {
 
   const agentLive =
     agent !== undefined && (agent.state === "running" || agent.state === "starting");
-  const canSend = agentLive && me.canChat && !sending && text.trim() !== "";
+  // At a gate the agent may have ended there: the node continues its session for the question.
+  const canSend = (atGate || agentLive) && me.canChat && !sending && text.trim() !== "";
   const send = async () => {
     if (!canSend) return;
     setSending(true);
     try {
-      await api.agentSend(runId, text.trim());
+      if (atGate) await api.agentQuestion(runId, text.trim());
+      else await api.agentSend(runId, text.trim());
       setText("");
       pinned.current = true;
       if (!api.canStream) reload();
@@ -1893,17 +1937,18 @@ export function TaskFeedScreen(props: {
       </div>
       <div class="ws-composer tf-dock">
         <div class="ws-comp">
-          {gate && ref ? (
+          {gate && ref && draftKey ? (
             <GatePin
-              key={`${gate.slug}`}
-              project={project}
+              key={draftKey}
               runId={runId}
               gate={gate}
               decision={ref}
+              draftKey={draftKey}
+              comments={gateComments}
+              onOpen={(c) => openComment(project, runId, c, look?.files)}
               canDecide={me.canDecide}
               notify={data.notify}
               onDecided={reload}
-              onReview={() => openReview(project, runId, gate.slug)}
             />
           ) : stopped && agent ? (
             <AgentPin
@@ -1925,36 +1970,42 @@ export function TaskFeedScreen(props: {
               ) : null}
             </AgentPin>
           ) : null}
-          <div class="ws-cbox tf-cbox">
+          <div class={`ws-cbox tf-cbox${atGate ? " gate" : ""}`}>
             <textarea
               ref={field}
               id="tf-text"
               rows={1}
               value={text}
-              disabled={!agentLive || !me.canChat}
+              disabled={!(atGate || agentLive) || !me.canChat}
               placeholder={
                 !live
                   ? "The run is over."
-                  : !agentLive
-                    ? "No agent works this run now."
-                    : !me.canChat
-                      ? "This device may not write to the agent."
-                      : "Message the agent…"
+                  : !me.canChat
+                    ? "This device may not write to the agent."
+                    : atGate
+                      ? "Ask the agent about this step"
+                      : !agentLive
+                        ? "No agent works this run now."
+                        : "Message the agent…"
               }
-              aria-label="Message to the run's agent"
+              aria-label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
               {...PLAIN_TEXT}
               onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
               onKeyDown={sendOnEnter(() => void send())}
             />
             <div class="ws-cbar">
-              <span class="ws-hint">
-                {agentLive ? "It reaches the agent at the end of its turn." : ""}
+              <span class="ws-hint" id="tf-text-hint">
+                {atGate
+                  ? "The agent answers here; it changes nothing, and the gate keeps waiting."
+                  : agentLive
+                    ? "It reaches the agent at the end of its turn."
+                    : ""}
               </span>
               <button
                 type="button"
                 id="tf-send"
                 class="ws-send"
-                aria-label="Send"
+                aria-label={atGate ? "Ask" : "Send"}
                 title={SEND_KEYS}
                 disabled={!canSend}
                 onClick={() => void send()}

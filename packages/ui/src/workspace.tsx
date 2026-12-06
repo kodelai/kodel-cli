@@ -27,7 +27,6 @@ import {
 } from "./pipelines";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
-import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
 import {
@@ -639,17 +638,6 @@ function Center(props: {
     }
     case "work":
       if (route.project !== project) return <p class="ws-faint ws-pad">Opening…</p>;
-      if (route.review !== undefined) {
-        return (
-          <ReviewScreen
-            key={`${route.project}:${route.run}:${route.review}`}
-            project={route.project}
-            runId={route.run}
-            gate={route.review}
-            data={data}
-          />
-        );
-      }
       return (
         <TaskFeedScreen
           key={`${route.project}:${route.run}`}

@@ -1,4 +1,5 @@
 /** Why a try failed, as the engine words it, read into something a person can look at. */
+import { GATE_COMMENTS_HEADING } from "@kodel-ai/pipeline-core";
 import type { Finding } from "./session";
 
 /** The first line of a reason, without the JSON the engine appends to it. */
@@ -97,23 +98,19 @@ function csvRows(text: string): string[][] {
 }
 
 /**
- * A rejection carries the comments recorded at the step as CSV under `Comments (CSV):`. What the
- * person wrote comes first, the comments after it.
+ * A rejection carries the comments recorded at the step as CSV under `GATE_COMMENTS_HEADING`. What the person wrote
+ * comes first, the comments after it. The rows are read by their column names; a gate's comments have no severity.
  */
 export function parseCommentsCsv(reason: string): { text: string; rows: Finding[] } | undefined {
-  const at = reason.indexOf("Comments (CSV):");
+  const at = reason.indexOf(GATE_COMMENTS_HEADING);
   if (at < 0) return undefined;
-  const [header, ...body] = csvRows(reason.slice(at + "Comments (CSV):".length).trim());
+  const [header, ...body] = csvRows(reason.slice(at + GATE_COMMENTS_HEADING.length).trim());
   if (!header) return undefined;
-  const col = (name: string, fallback: number) => {
-    const i = header.indexOf(name);
-    return i >= 0 ? i : fallback;
-  };
-  const [s, l, d] = [col("severity", 0), col("location", 1), col("description", 2)];
+  const [s, l, d] = ["severity", "location", "description"].map((name) => header.indexOf(name));
   const rows = body.map((r) => ({
-    severity: r[s] ?? "",
-    location: r[l] ?? "",
-    description: r[d] ?? "",
+    severity: s === undefined || s < 0 ? "" : (r[s] ?? ""),
+    location: r[l === undefined || l < 0 ? 0 : l] ?? "",
+    description: r[d === undefined || d < 0 ? r.length - 1 : d] ?? "",
   }));
   return { text: reason.slice(0, at).trim(), rows };
 }

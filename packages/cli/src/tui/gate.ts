@@ -256,9 +256,13 @@ function summarize(found: Changes): ChangeSummary {
 }
 
 const commentOf = (row: Record<string, unknown>): Comment => ({
-  severity: String(row.severity ?? ""),
   location: String(row.location ?? ""),
   description: String(row.description ?? ""),
+});
+
+const findingOf = (row: Record<string, unknown>): Finding => ({
+  severity: String(row.severity ?? ""),
+  ...commentOf(row),
 });
 
 /** The agent's words at the gate: its log first; failing that, the last summary a step handed in. */
@@ -286,7 +290,7 @@ async function readReports(run: GateRun, journal: JournalRecord[]): Promise<Map<
       if (!report) return;
       out.set(`${r.node}:${r.attempt}`, {
         completeness: report.completeness,
-        findings: report.rows.map(commentOf),
+        findings: report.rows.map(findingOf),
       });
     }),
   );

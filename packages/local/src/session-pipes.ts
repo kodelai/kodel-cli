@@ -923,7 +923,7 @@ export class PipesSessionAdapter implements SessionAdapter {
   async send(
     id: string,
     text: string,
-    opts: { submit?: boolean; host?: boolean } = {},
+    opts: { submit?: boolean; host?: boolean; shown?: string } = {},
   ): Promise<{ bytes: number }> {
     const dir = sessionDirOf(this.place, id);
     const status = this.settle(id);
@@ -934,7 +934,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       return this.sendToTerminal(id, text, opts.submit !== false);
     }
     if (typeof record !== "string" && record.mode === "sdk") {
-      return this.sendToSdk(id, text, opts.host === true);
+      return this.sendToSdk(id, text, opts.host === true, opts.shown);
     }
     if (opts.host === true) {
       throw new SessionError(
@@ -1002,10 +1002,19 @@ export class PipesSessionAdapter implements SessionAdapter {
    * A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). The host's
    * turn (`host`) is taken only by an idle session: `SENT` with 0 bytes says it was not.
    */
-  private async sendToSdk(id: string, text: string, host = false): Promise<{ bytes: number }> {
+  private async sendToSdk(
+    id: string,
+    text: string,
+    host = false,
+    shown?: string,
+  ): Promise<{ bytes: number }> {
     let frame: Uint8Array;
     try {
-      frame = encodeSend({ text, ...(host ? { host: true } : {}) });
+      frame = encodeSend({
+        text,
+        ...(host ? { host: true } : {}),
+        ...(shown === undefined ? {} : { shown }),
+      });
     } catch {
       throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
     }

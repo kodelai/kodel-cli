@@ -615,6 +615,12 @@ export function createNodeClient(options: NodeClientOptions) {
     agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
+    /**
+     * A question to the agent of a run that waits at a gate: it answers in the run's feed, and the gate keeps waiting.
+     * `resumed`: its session had ended at the gate and was continued for the answer.
+     */
+    agentQuestion: (id: string, text: string) =>
+      call<{ ok: true; how: "sent" | "resumed" }>("POST", `${run(id)}/agent/question`, { text }),
     /** The sessions started by hand in the open project, or in `project`: the live ones and the last twenty that ended. */
     workers: (project?: string) =>
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),

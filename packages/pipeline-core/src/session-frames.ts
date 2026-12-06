@@ -242,6 +242,11 @@ export interface SendMessage {
   submit?: boolean;
   /** The host's turn to an sdk session it drives: begun only when the session is idle (`SENT` with 0 bytes when not). */
   host?: boolean;
+  /**
+   * What the feed shows of a person's message when the engine gets more than their words (a question at a gate is
+   * wrapped in what the agent may and may not do): the `message.person` of the turn is this.
+   */
+  shown?: string;
 }
 
 const json = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value));
@@ -312,11 +317,17 @@ export const parseBye = (payload: Uint8Array): ByeMessage | undefined => {
 export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submit, host } = value as Record<string, unknown>;
+  const { text, submit, host, shown } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
   if (submit !== undefined && typeof submit !== "boolean") return undefined;
   if (host !== undefined && host !== true) return undefined;
-  return { text, ...(submit !== undefined ? { submit } : {}), ...(host === true ? { host } : {}) };
+  if (shown !== undefined && typeof shown !== "string") return undefined;
+  return {
+    text,
+    ...(submit !== undefined ? { submit } : {}),
+    ...(host === true ? { host } : {}),
+    ...(typeof shown === "string" ? { shown } : {}),
+  };
 };
 
 export const parseSent = (payload: Uint8Array): { bytes: number } | undefined => {
