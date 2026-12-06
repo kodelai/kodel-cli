@@ -14,6 +14,7 @@ import {
   type RunStep,
 } from "@kodel-ai/run-feed";
 import {
+  artifactsOf,
   cardIdOf,
   cardLog,
   cardMeta,
@@ -24,7 +25,7 @@ import {
   frameOf,
   gateReviewOf,
   holderLabel,
-  newFileText,
+  openByDefault,
   railOf,
   runChangesOf,
   spanText,
@@ -363,15 +364,14 @@ describe("a card's row and the run's panel", () => {
     );
   });
 
-  test("run_feed_a_new_file_opens_as_its_text_and_a_changed_one_as_its_diff", () => {
+  test("run_feed_a_changed_file_counts_its_lines_added_and_removed", () => {
     const plan = fakeRunDiff("docs/plans/discount-code.md");
     const cart = fakeRunDiff("src/cart.js");
     const tests = fakeRunDiff("test/cart.test.js");
     if (plan.kind !== "rows" || cart.kind !== "rows" || tests.kind !== "rows") {
       throw new Error("no rows");
     }
-    expect(newFileText(plan.rows)).toBe(FAKE_PLAN);
-    expect(newFileText(cart.rows)).toBeUndefined();
+    expect(diffStat(plan.rows).removed).toBe(0);
     expect(diffStat(cart.rows)).toEqual({ added: 8, removed: 0 });
     expect(diffStat(tests.rows)).toEqual({ added: 5, removed: 1 });
   });
@@ -413,6 +413,40 @@ describe("a card's row and the run's panel", () => {
     expect(stoppedAgentStep(running, undefined)).toBeNull();
     const gate = fakeRunFeed("r-gate", "gate", NOW).answer.run;
     expect(stoppedAgentStep(gate, { state: "exited" })).toBeNull();
+  });
+
+  test("run_feed_the_card_of_the_gate_that_waits_opens_by_itself", () => {
+    const { answer } = fakeRunFeed("r-gate", "gate", NOW);
+    const gate = pendingGate(answer.run);
+    const review = stepOf(answer, "review");
+    expect(openByDefault(review, null, gate)).toBe(true);
+    // Without a gate that waits there, it stays a row like the others that ended.
+    expect(openByDefault(review, null, null)).toBe(false);
+    expect(openByDefault(stepOf(answer, "plan"), null, gate)).toBe(false);
+  });
+
+  test("run_feed_the_run_window_lists_each_artifact_once_with_its_latest_file", () => {
+    const { run } = fakeRunFeed("r-feed", "running", NOW).answer;
+    const step = run.steps[0];
+    if (!step) throw new Error("no step");
+    const twice: typeof run = {
+      ...run,
+      steps: [
+        {
+          ...step,
+          artifacts: [{ name: "plan.md", kind: "file", fileId: "/attachment:plan.md@1" }],
+        },
+        { ...step, artifacts: [{ name: "notes", kind: "file" }] },
+        {
+          ...step,
+          artifacts: [{ name: "plan.md", kind: "file", fileId: "/attachment:plan.md@2" }],
+        },
+      ],
+    };
+    expect(artifactsOf(twice)).toEqual([
+      { name: "plan.md", fileId: "/attachment:plan.md@2" },
+      { name: "notes" },
+    ]);
   });
 
   test("run_feed_a_long_output_keeps_its_tail", () => {
@@ -494,7 +528,14 @@ describe("the fake node's feed, through the client", () => {
     expect(review?.notes).toHaveLength(1);
     expect(review?.changes?.files.map((f) => f.path)).toContain("docs/plans/discount-code.md");
     const plan = await api.diff("r-gate", "docs/plans/discount-code.md");
-    expect(plan.kind === "rows" ? newFileText(plan.rows) : undefined).toBe(FAKE_PLAN);
+    const text =
+      plan.kind === "rows"
+        ? plan.rows
+            .filter((r) => r.kind === "add")
+            .map((r) => r.segs.map((s) => s.text).join(""))
+            .join("\n")
+        : undefined;
+    expect(text).toBe(FAKE_PLAN);
     expect(answer.cursor).toBe(`kw-r-gate:${answer.events.length}`);
     const frames: string[] = [];
     const stream = api.runFeedEvents("r-gate", answer.cursor, {

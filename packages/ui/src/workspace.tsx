@@ -10,6 +10,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
 import { usePlatform } from "./context";
+import { FileWindow } from "./file-window";
 import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
@@ -19,7 +20,14 @@ import { ReadinessScreen } from "./readiness";
 import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
-import { RunPanel, type RunWindowToggle, runWindowTitle, TaskFeedScreen } from "./task-feed";
+import {
+  FILE_WINDOW_EVENT,
+  type FileWindowDetail,
+  RunPanel,
+  type RunWindowToggle,
+  runWindowTitle,
+  TaskFeedScreen,
+} from "./task-feed";
 import { NewTaskScreen } from "./task-new";
 import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
@@ -28,6 +36,8 @@ import { WorkerScreen } from "./worker";
 import {
   closeWindow,
   dotOf,
+  fileRefOf,
+  fileWinId,
   flipWindow,
   hashOf,
   leftColumnOf,
@@ -631,37 +641,45 @@ function Windows(props: {
           w.kind === "run"
             ? data.runs.get(project)?.sessions.find((s) => s.id === w.id)
             : undefined;
+        const file = w.kind === "file" ? fileRefOf(w.id) : undefined;
+        const bar = (title: ComponentChildren, tip: string) => (
+          <div class="ws-wbar">
+            <button
+              type="button"
+              class="ws-wtog"
+              aria-expanded={!w.folded}
+              aria-label={w.folded ? "Unfold" : "Fold"}
+              onClick={() => props.onToggle(w)}
+            >
+              {w.folded ? "▸" : "▾"}
+            </button>
+            <span class="ws-wk">
+              {w.kind === "run" ? "Run" : w.kind === "file" ? "File" : "Task"}
+            </span>
+            <span class="ws-wt" title={tip}>
+              {title}
+            </span>
+            <button type="button" class="ws-wx" aria-label="Close" onClick={() => props.onClose(w)}>
+              ×
+            </button>
+          </div>
+        );
         return (
           <section
             key={`${w.kind}:${w.project ?? ""}:${w.id}`}
-            class={`ws-win${w.folded ? " folded" : ""}`}
-            data-window={`${w.kind}:${w.id}`}
+            class={`ws-win${w.folded ? " folded" : ""}${w.kind === "file" ? " file" : ""}`}
+            data-window={file ? `file:${file.path}` : `${w.kind}:${w.id}`}
             data-project={w.project}
           >
-            <div class="ws-wbar">
-              <button
-                type="button"
-                class="ws-wtog"
-                aria-expanded={!w.folded}
-                aria-label={w.folded ? "Unfold" : "Fold"}
-                onClick={() => props.onToggle(w)}
-              >
-                {w.folded ? "▸" : "▾"}
-              </button>
-              <span class="ws-wk">{w.kind === "run" ? "Run" : "Task"}</span>
-              <span class="ws-wt" title={w.kind === "run" ? runWindowTitle(run, w.id) : w.id}>
-                {w.kind === "run" ? runWindowTitle(run, w.id) : w.id}
-              </span>
-              <button
-                type="button"
-                class="ws-wx"
-                aria-label="Close"
-                onClick={() => props.onClose(w)}
-              >
-                ×
-              </button>
-            </div>
-            {w.folded ? null : w.kind === "run" ? (
+            {file ? (
+              <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
+            ) : (
+              bar(
+                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
+                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
+              )
+            )}
+            {w.folded || file ? null : w.kind === "run" ? (
               <div class="ws-wbody">
                 <RunPanel
                   project={project}
@@ -727,6 +745,20 @@ export function Workspace(props: { data: NodeData & { me: Me }; empty?: boolean 
     }
   };
   useEffect(() => openRunProject(windowOf(start)), []);
+
+  // A file of a run opens in a window of its own, on top; the same file again comes to the top.
+  useEffect(() => {
+    const onFile = (e: Event) => {
+      const d = (e as CustomEvent<FileWindowDetail>).detail;
+      if (!d) return;
+      setWins((old) =>
+        openWindow(old, { kind: "file", id: fileWinId(d.file), project: d.project }),
+      );
+      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+    };
+    window.addEventListener(FILE_WINDOW_EVENT, onFile);
+    return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
+  }, []);
 
   useEffect(() => {
     const onHash = () => {

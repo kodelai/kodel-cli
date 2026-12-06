@@ -645,18 +645,18 @@ export function diffStat(rows: WebDiffRow[]): { added: number; removed: number }
   return { added, removed };
 }
 
-/** The file is new: its diff only adds lines. Its text then, to show as it reads rather than as a diff. */
-export function newFileText(rows: WebDiffRow[]): string | undefined {
-  const lines = rows.filter((r) => r.kind !== "hunk" && r.kind !== "note");
-  if (lines.length === 0 || lines.some((r) => r.kind !== "add")) return undefined;
-  return lines.map((r) => r.segs.map((x) => x.text).join("")).join("\n");
-}
-
-/** What the steps of the run left, each name once. */
-export function artifactsOf(run: RunView): string[] {
-  const seen = new Set<string>();
-  for (const s of run.steps) for (const a of s.artifacts ?? []) seen.add(a.name);
-  return [...seen];
+/** What the steps of the run left, each name once, with the file of its latest version where it has one. */
+export function artifactsOf(run: RunView): { name: string; fileId?: string }[] {
+  const byName = new Map<string, { name: string; fileId?: string }>();
+  for (const s of run.steps) {
+    for (const a of s.artifacts ?? []) {
+      const was = byName.get(a.name);
+      const fileId = a.fileId ?? was?.fileId;
+      // A name keeps its first place; a later version only changes its file.
+      byName.set(a.name, fileId === undefined ? { name: a.name } : { name: a.name, fileId });
+    }
+  }
+  return [...byName.values()];
 }
 
 /** A part of the run's time: a step's work (all its attempts), or the time it waited for the person. */
@@ -717,9 +717,20 @@ export function stoppedAgentStep(
   return cur;
 }
 
-/** Whether a card opens by itself: the step that runs, and an agent's step that stopped. */
-export function openByDefault(step: RunStep, stopped: RunStep | null): boolean {
-  return step.status === "running" || step === stopped;
+/**
+ * Whether a card opens by itself: the step that runs, an agent's step that stopped, and the gate the run waits at
+ * (its card holds what to decide; the pinned bar only the buttons).
+ */
+export function openByDefault(
+  step: RunStep,
+  stopped: RunStep | null,
+  gate: { slug: string } | null = null,
+): boolean {
+  return (
+    step.status === "running" ||
+    step === stopped ||
+    (step.status === "waiting" && gate?.slug === step.slug)
+  );
 }
 
 /** The first and last lines of a long output: a card shows the tail. */

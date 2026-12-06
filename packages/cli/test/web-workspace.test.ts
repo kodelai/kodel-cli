@@ -5,6 +5,9 @@ import {
   CENTER_ROOM,
   closeWindow,
   dotOf,
+  fileName,
+  fileRefOf,
+  fileWinId,
   flipWindow,
   hashOf,
   leftColumnOf,
@@ -258,6 +261,32 @@ describe("ws the windows of the right column", () => {
     wins = flipWindow(wins, runWin("r1"));
     expect(windowState(wins, runWin("r1"))).toBe("open");
     expect(windowState(wins, runWin("r1", "other"))).toBe("closed");
+  });
+
+  test("run_feed_a_file_window_is_one_per_file_and_window_of_changes", () => {
+    const plan = { run: "r1", path: "docs/plans/a b.md", since: { node: "plan:gate", attempt: 2 } };
+    const id = fileWinId(plan);
+    expect(fileRefOf(id)).toEqual(plan);
+    expect(fileRefOf(fileWinId({ run: "r1", path: "/attachment:plan.md@3" }))).toEqual({
+      run: "r1",
+      path: "/attachment:plan.md@3",
+    });
+    expect(fileRefOf("r1")).toBeUndefined();
+    const file = (f: typeof plan | { run: string; path: string }) => ({
+      kind: "file" as const,
+      id: fileWinId(f),
+      project: "etude",
+    });
+    let wins = openWindow([], runWin("r1"));
+    wins = openWindow(wins, file(plan));
+    // The same file again comes to the top instead of opening twice; over another window of changes it is another.
+    wins = openWindow(wins, task("T-1"));
+    wins = openWindow(wins, file(plan));
+    expect(wins.map((w) => w.kind)).toEqual(["file", "task", "run"]);
+    wins = openWindow(wins, file({ run: "r1", path: plan.path }));
+    expect(wins.filter((w) => w.kind === "file")).toHaveLength(2);
+    expect(fileName(plan.path)).toBe("a b.md");
+    expect(fileName("/attachment:plan.md@3")).toBe("plan.md");
   });
 
   test("run_feed_the_feed_opens_its_run_window_only_where_the_centre_keeps_room", () => {

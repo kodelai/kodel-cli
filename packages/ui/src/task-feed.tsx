@@ -14,7 +14,6 @@ import {
   type GateDetail,
   type Me,
   type Session,
-  type WebDiff,
 } from "@kodel-ai/node-client";
 import {
   createFeedBatcher,
@@ -32,6 +31,7 @@ import {
   type PendingGate,
   pendingGate,
   RUN_FEED_STREAM_EVENTS,
+  type RunFeedChanges,
   type RunStartInfo,
   type RunStep,
   type RunView,
@@ -46,15 +46,13 @@ import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
-import { DiffRows } from "./run";
+import { type ReviewFile, type ReviewFiles, reviewFilesOf } from "./review-model";
 import {
   artifactsOf,
-  type ChangedFile,
   cardIdOf,
   cardMeta,
   clockOf,
   costText,
-  diffStat,
   type FeedItem,
   feedItems,
   filesOfAttempts,
@@ -62,7 +60,6 @@ import {
   type GateReview,
   gateReviewOf,
   holderLabel,
-  newFileText,
   openByDefault,
   type RailItem,
   type RunChanges,
@@ -78,7 +75,7 @@ import {
   toolLabel,
   withoutDecisionHints,
 } from "./task-feed-model";
-import { reviewHash, workHash } from "./workspace-model";
+import { type FileRef, reviewHash, workHash } from "./workspace-model";
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -283,6 +280,20 @@ export interface RunStepDetail {
   key: string;
 }
 
+/** A press on a file in a run's feed or window opens the file's window: `detail` names it and its project. */
+export const FILE_WINDOW_EVENT = "kodel:file-window";
+export interface FileWindowDetail {
+  project: string;
+  file: FileRef;
+}
+
+/** Opens the window of a file, or brings the one already open to the top. */
+export function openFileWindow(project: string, file: FileRef): void {
+  window.dispatchEvent(
+    new CustomEvent<FileWindowDetail>(FILE_WINDOW_EVENT, { detail: { project, file } }),
+  );
+}
+
 /** A card to open once the feed of its run is shown (a rail click while the centre showed something else). */
 let goAfterOpen: RunStepDetail | undefined;
 
@@ -309,6 +320,33 @@ function useAgent(runId: string, key: string, live: boolean, here: boolean): Age
     };
   }, [runId, key, live, here]);
   return agent;
+}
+
+/**
+ * The change windows of the run (what changed since each gate's gate before), read with its feed's answer again when
+ * `key` changes; none where the node keeps none.
+ */
+export function useChanges(
+  runId: string,
+  project: string,
+  key: string,
+): { changes: RunFeedChanges | undefined; read: boolean } {
+  const api = useClient();
+  const [got, setGot] = useState<{ changes: RunFeedChanges | undefined; read: boolean }>({
+    changes: undefined,
+    read: false,
+  });
+  useEffect(() => {
+    let on = true;
+    api
+      .runFeed(runId, project)
+      .then((a) => on && setGot({ changes: a.changes, read: true }))
+      .catch(() => on && setGot({ changes: undefined, read: true }));
+    return () => {
+      on = false;
+    };
+  }, [runId, project, key]);
+  return got;
 }
 
 /** The run's detail, for the files it changed and the agent's words at a gate; nothing where the node cannot give it. */
@@ -430,98 +468,97 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
 const statusClass = (step: RunStep, stopped: boolean) =>
   stopped ? "failed" : step.status === "rejected" ? "failed" : step.status;
 
-function Chips(props: { names: string[] }) {
-  if (props.names.length === 0) return null;
+// The files the run changed or kept, each opening in a window of its own on the right.
+
+/** Where a file of a run opens: the run, its project and the window of changes it is read over. */
+interface FileWhere {
+  project: string;
+  runId: string;
+  since?: { node: string; attempt: number } | undefined;
+}
+
+const openFile = (at: FileWhere, path: string) =>
+  openFileWindow(at.project, {
+    run: at.runId,
+    path,
+    ...(at.since ? { since: at.since } : {}),
+  });
+
+/** A changed file: its path and what changed in it; a press opens it in its window. */
+function FileRow(props: { at: FileWhere; file: ReviewFile }) {
+  const { file } = props;
+  const slash = file.path.lastIndexOf("/");
   return (
-    <div class="tf-arts">
-      {props.names.map((n) => (
-        <span key={n} class="tf-art">
-          {n}
+    <button
+      type="button"
+      class="tf-file"
+      data-path={file.path}
+      title={`Open ${file.path}`}
+      onClick={() => openFile(props.at, file.path)}
+    >
+      <span class="p">
+        {slash >= 0 ? <span class="ws-faint">{file.path.slice(0, slash + 1)}</span> : null}
+        {file.path.slice(slash + 1)}
+      </span>
+      {file.binary ? <span class="l">binary</span> : null}
+      {file.added ? <span class="a">+{file.added}</span> : null}
+      {file.removed ? <span class="d">−{file.removed}</span> : null}
+      {file.added === undefined && file.lines !== undefined ? (
+        <span class="l">
+          {file.lines} {file.lines === 1 ? "line" : "lines"}
         </span>
+      ) : null}
+    </button>
+  );
+}
+
+function FileRows(props: { at: FileWhere; files: ReviewFile[]; id?: string }) {
+  return (
+    <div class="tf-files" id={props.id}>
+      {props.files.map((f) => (
+        <FileRow key={f.path} at={props.at} file={f} />
       ))}
     </div>
   );
 }
 
-// The files the run changed, each opening in place.
-
-const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
-
-/** A changed file's diff, read from the node once; a new file reads as its text, a Markdown one drawn. */
-function useDiff(runId: string, path: string, open: boolean): WebDiff | undefined {
-  const api = useClient();
-  const [diff, setDiff] = useState<WebDiff | undefined>();
-  useEffect(() => {
-    if (!open || diff !== undefined) return;
-    let live = true;
-    api
-      .diff(runId, path)
-      .then((d) => live && setDiff(d))
-      .catch((e: Error) => live && setDiff({ kind: "error", message: e.message }));
-    return () => {
-      live = false;
-    };
-  }, [open, diff, runId, path]);
-  return diff;
-}
-
-function FileBody(props: { path: string; diff: WebDiff | undefined }) {
-  const { diff } = props;
-  if (diff?.kind !== "rows") return <DiffRows diff={diff} comments={[]} />;
-  const text = newFileText(diff.rows);
-  if (text === undefined) return <DiffRows diff={diff} comments={[]} />;
-  return (
-    <div class="tf-fbody">
-      {isMarkdown(props.path) ? <Markdown text={text} /> : <pre class="tf-out">{text}</pre>}
-      {diff.truncated ? <div class="tf-note">The file is cut here: it is too long.</div> : null}
-    </div>
-  );
-}
-
-function FileLine(props: { runId: string; file: ChangedFile }) {
-  const { runId, file } = props;
-  const [open, setOpen] = useState(false);
-  const diff = useDiff(runId, file.path, open);
-  const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
-  const isNew = diff?.kind === "rows" && newFileText(diff.rows) !== undefined;
-  const slash = file.path.lastIndexOf("/");
-  return (
-    <div class={`tf-file${open ? " open" : ""}`} data-path={file.path}>
-      <button type="button" class="tf-fh" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span class="tf-fchev">▶</span>
-        <span class="p" title={file.path}>
-          {slash >= 0 ? <span class="ws-faint">{file.path.slice(0, slash + 1)}</span> : null}
-          {file.path.slice(slash + 1)}
-        </span>
-        {isNew ? <span class="n">new</span> : null}
-        {stat ? (
-          <>
-            {stat.added > 0 ? <span class="a">+{stat.added}</span> : null}
-            {stat.removed > 0 ? <span class="d">−{stat.removed}</span> : null}
-          </>
-        ) : (
-          <span class="l">
-            {file.lines} {file.lines === 1 ? "line" : "lines"}
-          </span>
-        )}
-      </button>
-      {open ? <FileBody path={file.path} diff={diff} /> : null}
-    </div>
-  );
-}
-
-/** The run's changed files from the node, each opening in place to its diff or, new, to its text. */
-function ChangedFiles(props: { runId: string; changes: RunChanges | undefined; id?: string }) {
+/** The run's changed files from the node, each opening in its window. */
+function ChangedFiles(props: { at: FileWhere; changes: RunChanges | undefined; id?: string }) {
   const { changes } = props;
   if (!changes) return <p class="ws-faint tf-small">Loading…</p>;
   if (changes.note) return <p class="ws-faint tf-small">{changes.note}</p>;
   if (changes.files.length === 0) return <p class="ws-faint tf-small">No changes yet.</p>;
   return (
-    <div class="tf-files" id={props.id}>
-      {changes.files.map((f) => (
-        <FileLine key={f.path} runId={props.runId} file={f} />
-      ))}
+    <>
+      <FileRows at={props.at} files={changes.files} {...(props.id ? { id: props.id } : {})} />
       {changes.more > 0 ? <p class="ws-faint tf-small">…and {changes.more} more</p> : null}
+    </>
+  );
+}
+
+/** What steps kept with the run (a plan): a press opens one in its window; one with no file to read stays a name. */
+function ArtifactChips(props: { at: FileWhere; artifacts: { name: string; fileId?: string }[] }) {
+  if (props.artifacts.length === 0) return null;
+  return (
+    <div class="tf-arts" data-files="artifacts">
+      {props.artifacts.map((a) =>
+        a.fileId === undefined ? (
+          <span key={a.name} class="tf-art">
+            {a.name}
+          </span>
+        ) : (
+          <button
+            type="button"
+            key={a.name}
+            class="tf-art"
+            data-file={a.fileId}
+            title={`Open ${a.name}`}
+            onClick={() => openFile(props.at, a.fileId ?? a.name)}
+          >
+            {a.name}
+          </button>
+        ),
+      )}
     </div>
   );
 }
@@ -547,14 +584,25 @@ function AgentWords(props: { text: string }) {
   );
 }
 
+/** What a gate asks to look at, for its card: the notes that lead into it and the files changed since the gate before. */
+export interface GateLook {
+  notes: GateReview["notes"];
+  /** Nothing while the change windows are not read. */
+  files: ReviewFiles | undefined;
+}
+
 /**
  * What a gate asks to look at: the notes of the steps that lead into it by the pipeline (one per branch after a join),
- * then the files the run changed.
+ * then the files changed since the gate before, and the ones changed earlier in the run on a press.
  */
-function GateReviewView(props: { runId: string; review: GateReview | undefined }) {
-  const { review } = props;
-  const notes = review?.notes ?? [];
-  const n = (review?.changes?.files.length ?? 0) + (review?.changes?.more ?? 0);
+function GateReviewView(props: { project: string; runId: string; look: GateLook | undefined }) {
+  const { look } = props;
+  const notes = look?.notes ?? [];
+  const [earlierOpen, setEarlierOpen] = useState(false);
+  const files = look?.files;
+  const recent = files?.files.filter((f) => !f.earlier) ?? [];
+  const earlier = files?.files.filter((f) => f.earlier) ?? [];
+  const since = files?.since ? { node: files.since.node, attempt: files.since.attempt } : undefined;
   return (
     <div class="tf-review" data-review="gate">
       {notes.length > 0 ? <div class="tf-rh">What to decide</div> : null}
@@ -570,10 +618,38 @@ function GateReviewView(props: { runId: string; review: GateReview | undefined }
         </div>
       ))}
       <div class="tf-rh">
-        Changed in this run
-        {n > 0 ? <span class="ws-faint"> · {n}</span> : null}
+        {files?.since ? `Changed since ${files.since.label}` : "Changed in this run"}
+        {recent.length > 0 ? <span class="ws-faint"> · {recent.length}</span> : null}
       </div>
-      <ChangedFiles runId={props.runId} changes={review?.changes} />
+      {files?.note ? <p class="ws-faint tf-small">{files.note}</p> : null}
+      {files === undefined ? (
+        <p class="ws-faint tf-small">Loading…</p>
+      ) : recent.length === 0 ? (
+        <p class="ws-faint tf-small">No files changed.</p>
+      ) : (
+        <FileRows
+          at={{ project: props.project, runId: props.runId, since }}
+          files={recent}
+          id="tf-gate-files"
+        />
+      )}
+      {earlier.length > 0 ? (
+        <>
+          <button
+            type="button"
+            class="tf-more"
+            aria-expanded={earlierOpen}
+            onClick={() => setEarlierOpen(!earlierOpen)}
+          >
+            {earlierOpen
+              ? "Hide the files changed earlier"
+              : `${earlier.length} more changed earlier in the run`}
+          </button>
+          {earlierOpen ? (
+            <FileRows at={{ project: props.project, runId: props.runId }} files={earlier} />
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -600,39 +676,23 @@ function CardLog(props: { log: FeedEntry[]; view: FeedView; tech: boolean }) {
   );
 }
 
-/** The files a finished attempt changed, as chips; a press opens one in place. */
-function FileChips(props: { runId: string; paths: string[] }) {
-  const [open, setOpen] = useState<string | undefined>();
+/** The files a finished attempt changed, as chips; a press opens one in its window. */
+function FileChips(props: { at: FileWhere; paths: string[] }) {
   if (props.paths.length === 0) return null;
   return (
-    <>
-      <div class="tf-arts" data-files="attempt">
-        {props.paths.map((p) => (
-          <button
-            type="button"
-            key={p}
-            class={`tf-art${open === p ? " on" : ""}`}
-            title={p}
-            aria-pressed={open === p}
-            onClick={() => setOpen(open === p ? undefined : p)}
-          >
-            {p.slice(p.lastIndexOf("/") + 1)}
-          </button>
-        ))}
-      </div>
-      {open !== undefined ? <ChipFile key={open} runId={props.runId} path={open} /> : null}
-    </>
-  );
-}
-
-function ChipFile(props: { runId: string; path: string }) {
-  const diff = useDiff(props.runId, props.path, true);
-  return (
-    <div class="tf-file open" data-path={props.path}>
-      <div class="tf-fh static">
-        <span class="p">{props.path}</span>
-      </div>
-      <FileBody path={props.path} diff={diff} />
+    <div class="tf-arts" data-files="attempt">
+      {props.paths.map((p) => (
+        <button
+          type="button"
+          key={p}
+          class="tf-art"
+          data-file={p}
+          title={`Open ${p}`}
+          onClick={() => openFile(props.at, p)}
+        >
+          {p.slice(p.lastIndexOf("/") + 1)}
+        </button>
+      ))}
     </div>
   );
 }
@@ -647,16 +707,19 @@ function CardView(props: {
   tech: boolean;
   stopped: RunStep | null;
   agent: AgentView | undefined;
+  project: string;
   /** For the gate that waits: what it asks to look at. */
-  review?: GateReview | undefined;
+  look?: GateLook | undefined;
+  /** For the gate that waits: the last tests, as "tests 3 of 4". */
+  tests?: string | undefined;
   /** For a finished agent attempt: the changed files it shows. */
   files?: string[] | undefined;
-  /** For the gate that waits: opens its review. */
-  onReview?: (() => void) | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
   const { step, runId } = card;
+  const at: FileWhere = { project: props.project, runId };
+  const arts = <ArtifactChips at={at} artifacts={step.artifacts ?? []} />;
   const stopped = props.stopped === step;
   const label = holderLabel(step);
   const meta = stopped
@@ -694,20 +757,8 @@ function CardView(props: {
         {step.status === "waiting" ? (
           <>
             <div class="tf-sum">{step.prompt || "Waiting for your decision."}</div>
-            <GateReviewView runId={runId} review={props.review} />
-            {props.onReview ? (
-              <div class="tf-racts">
-                <button
-                  type="button"
-                  class="ws-btn primary"
-                  data-review-open={step.slug}
-                  title="Read the changes and the plan, comment on lines, then decide"
-                  onClick={props.onReview}
-                >
-                  Review
-                </button>
-              </div>
-            ) : null}
+            {props.tests ? <div class="tf-small ws-faint">{props.tests}</div> : null}
+            <GateReviewView project={props.project} runId={runId} look={props.look} />
           </>
         ) : (
           <div class="tf-decision">
@@ -722,7 +773,7 @@ function CardView(props: {
             ) : null}
           </div>
         )}
-        <Chips names={(step.artifacts ?? []).map((a) => a.name)} />
+        {arts}
         {props.tech ? deep : null}
       </>
     );
@@ -743,7 +794,7 @@ function CardView(props: {
           {step.summary ? <> · {step.summary}</> : null}
         </div>
         {out ? <pre class="tf-out">{out}</pre> : null}
-        <Chips names={(step.artifacts ?? []).map((a) => a.name)} />
+        {arts}
         {props.tech ? deep : null}
       </>
     );
@@ -805,8 +856,8 @@ function CardView(props: {
             </span>
           ) : null}
         </div>
-        <Chips names={(step.artifacts ?? []).map((a) => a.name)} />
-        <FileChips runId={runId} paths={props.files ?? []} />
+        {arts}
+        <FileChips at={at} paths={props.files ?? []} />
         {log.length > 0 ? <CardLog log={log} view={view} tech={props.tech} /> : null}
         {result ? (
           <div class="tf-result" data-result={`${step.slug}:${step.attempt}`}>
@@ -850,15 +901,17 @@ function CardView(props: {
   );
 }
 
-// The pinned card above the composer.
+// The pinned bar above the composer.
 
+/**
+ * The gate the run waits at, pinned above the composer as one bar: its name and the decision's buttons. What to look
+ * at is in the gate's card of the feed, which is open while the gate waits.
+ */
 function GatePin(props: {
   runId: string;
   gate: PendingGate;
   decision: DecisionRef;
   canDecide: boolean;
-  why: string;
-  review: GateReview | undefined;
   notify: Notify;
   onDecided: () => void;
   onReview: () => void;
@@ -904,15 +957,45 @@ function GatePin(props: {
   };
   const cannot = props.canDecide ? undefined : "This device may not decide gates";
   return (
-    <div class="tf-pin" id="tf-pin-gate" data-gate={props.gate.slug}>
-      <div class="tf-pin-top">
+    <div class="tf-pin gate" id="tf-pin-gate" data-gate={props.gate.slug}>
+      <div class="tf-pin-bar">
         <span class="tf-st waiting">!</span>
-        <b>Waiting for you: {props.gate.name}</b>
-      </div>
-      {props.gate.prompt ? <div class="tf-pin-why">{props.gate.prompt}</div> : null}
-      {props.why ? <div class="tf-pin-why">{props.why}</div> : null}
-      <div class="tf-pin-review">
-        <GateReviewView runId={props.runId} review={props.review} />
+        <span class="tf-pin-name" title={props.gate.name}>
+          Waiting for you: <b>{props.gate.name}</b>
+        </span>
+        {confirm || commenting ? null : (
+          <span class="tf-pin-acts">
+            <button
+              type="button"
+              class="ws-btn"
+              id="tf-gate-review"
+              title="Read the changes and the plan, comment on lines, then decide"
+              onClick={props.onReview}
+            >
+              Review
+            </button>
+            <button
+              type="button"
+              class="ws-btn"
+              id="tf-gate-reject"
+              disabled={busy || cannot !== undefined}
+              title={cannot ?? "Send it back with a reason"}
+              onClick={() => setCommenting(true)}
+            >
+              Send back
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-gate-approve"
+              disabled={busy || cannot !== undefined}
+              title={cannot}
+              onClick={() => void ask("approve")}
+            >
+              Approve
+            </button>
+          </span>
+        )}
       </div>
       {confirm ? (
         <>
@@ -973,39 +1056,7 @@ function GatePin(props: {
             </button>
           </div>
         </>
-      ) : (
-        <div class="tf-pin-acts">
-          <button
-            type="button"
-            class="ws-btn"
-            id="tf-gate-review"
-            title="Read the changes and the plan, comment on lines, then decide"
-            onClick={props.onReview}
-          >
-            Review
-          </button>
-          <button
-            type="button"
-            class="ws-btn"
-            id="tf-gate-reject"
-            disabled={busy || cannot !== undefined}
-            title={cannot}
-            onClick={() => setCommenting(true)}
-          >
-            Send back with a comment
-          </button>
-          <button
-            type="button"
-            class="ws-btn primary"
-            id="tf-gate-approve"
-            disabled={busy || cannot !== undefined}
-            title={cannot}
-            onClick={() => void ask("approve")}
-          >
-            Approve
-          </button>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1355,12 +1406,12 @@ export function RunPanel(props: {
       </section>
       <section class="tf-sec">
         <h3>Changes</h3>
-        <ChangedFiles runId={runId} changes={changes} id="tf-files" />
+        <ChangedFiles at={{ project, runId }} changes={changes} id="tf-files" />
       </section>
       {arts.length > 0 ? (
         <section class="tf-sec">
           <h3>Artifacts</h3>
-          <Chips names={arts} />
+          <ArtifactChips at={{ project, runId }} artifacts={arts} />
         </section>
       ) : null}
       <section class="tf-sec">
@@ -1511,24 +1562,49 @@ export function TaskFeedScreen(props: {
     [run, start, view],
   );
   const changes = useMemo(() => runChangesOf(detail), [detail]);
-  const review = useMemo(
-    () => (run ? gateReviewOf(run, view, gate, detail) : undefined),
-    [run, view, gate?.slug, detail],
-  );
+  const gateStep = gate
+    ? run?.steps.findLast((s) => s.slug === gate.slug && s.status === "waiting")
+    : undefined;
+  const gateCard = run && gateStep ? cardIdOf(run.runId, gateStep) : undefined;
+  const windows = useChanges(runId, project, stepsKey);
+  const look = useMemo<GateLook | undefined>(() => {
+    if (!run || !gateStep) return undefined;
+    return {
+      notes: gateReviewOf(run, view, gate, detail)?.notes ?? [],
+      files: windows.read
+        ? reviewFilesOf(
+            windows.changes,
+            { slug: gateStep.slug, attempt: gateStep.attempt },
+            run,
+            changes?.files,
+          )
+        : undefined,
+    };
+  }, [run, view, gateCard, detail, windows, changes]);
   const attemptFiles = useMemo(
     () => (run ? filesOfAttempts(run, view, changes) : new Map<string, string[]>()),
     [run, view, changes],
   );
-  const files = changes?.files ?? [];
 
   // The feed follows what comes, unless the person scrolled up to read.
   const pinned = useRef(true);
   useEffect(() => {
     const box = feedBox.current;
     if (box && pinned.current) box.scrollTop = box.scrollHeight;
-  }, [items.length, items.at(-1)?.kind === "card" ? items.at(-1) : undefined, gate?.slug]);
+  }, [items.length, items.at(-1)?.kind === "card" ? items.at(-1) : undefined]);
+  // A gate that comes shows its card from the top: what to decide, then the files.
+  useEffect(() => {
+    if (gateCard === undefined) return;
+    requestAnimationFrame(() => {
+      const el = cards.current.get(gateCard);
+      if (!el) return;
+      pinned.current = false;
+      el.scrollIntoView({ block: "start" });
+    });
+  }, [gateCard]);
 
-  const isOpen = (step: RunStep, id: string) => toggled.get(id) ?? openByDefault(step, stopped);
+  const isOpen = (step: RunStep, id: string) =>
+    toggled.get(id) ?? openByDefault(step, stopped, gate);
 
   const scrollTo = (id: string) => {
     const el = cards.current.get(id);
@@ -1563,12 +1639,9 @@ export function TaskFeedScreen(props: {
 
   const ref: DecisionRef | undefined = gate ? gateRefOf(session, gate, run) : undefined;
   const lastCheck = run?.steps.filter((s) => s.check && s.metrics?.checks).at(-1)?.metrics?.checks;
-  const why = [
-    files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"} changed` : "",
-    lastCheck ? `tests ${lastCheck.passed} of ${lastCheck.passed + lastCheck.failed}` : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const tests = lastCheck
+    ? `Tests: ${lastCheck.passed} of ${lastCheck.passed + lastCheck.failed} passed`
+    : undefined;
 
   const agentLive =
     agent !== undefined && (agent.state === "running" || agent.state === "starting");
@@ -1707,24 +1780,17 @@ export function TaskFeedScreen(props: {
                 open={isOpen(card.step, id)}
                 onToggle={() =>
                   setToggled((old) =>
-                    new Map(old).set(id, !(old.get(id) ?? openByDefault(card.step, stopped))),
+                    new Map(old).set(id, !(old.get(id) ?? openByDefault(card.step, stopped, gate))),
                   )
                 }
                 now={now}
                 tech={tech}
                 stopped={stopped}
                 agent={agent}
-                review={
-                  gate?.slug === card.step.slug && card.step.status === "waiting"
-                    ? review
-                    : undefined
-                }
+                project={project}
+                look={id === gateCard ? look : undefined}
+                tests={id === gateCard ? tests : undefined}
                 files={attemptFiles.get(id)}
-                onReview={
-                  gate?.slug === card.step.slug && card.step.status === "waiting"
-                    ? () => openReview(project, runId, card.step.slug)
-                    : undefined
-                }
                 refOf={(el) => {
                   if (el) cards.current.set(id, el);
                   else cards.current.delete(id);
@@ -1748,8 +1814,6 @@ export function TaskFeedScreen(props: {
               gate={gate}
               decision={ref}
               canDecide={me.canDecide}
-              why={why}
-              review={review}
               notify={data.notify}
               onDecided={reload}
               onReview={() => openReview(project, runId, gate.slug)}

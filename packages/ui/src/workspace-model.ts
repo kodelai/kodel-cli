@@ -340,11 +340,11 @@ export function runStateText(s: Session): string {
 }
 
 /**
- * A window of the right column: a task (its card, runs, sessions and comments), or a run's panel (its steps, changes,
- * time and actions), whose id is the run's.
+ * A window of the right column: a task (its card, runs, sessions and comments), a run's panel (its steps, changes,
+ * time and actions), whose id is the run's, or a file a run changed or kept, whose id is `fileWinId`.
  */
 export interface Win {
-  kind: "task" | "run";
+  kind: "task" | "run" | "file";
   id: string;
   /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;
@@ -356,6 +356,41 @@ export interface WinRef {
   kind: Win["kind"];
   id: string;
   project?: string;
+}
+
+/**
+ * A file of a run as its window shows it: a path the run changed, or an attachment's key (`/attachment:<name>@<v>`);
+ * with `since`, its changes since the run reached that gate, else since the run's start.
+ */
+export interface FileRef {
+  run: string;
+  path: string;
+  since?: { node: string; attempt: number };
+}
+
+const FILE_SEP = "\u001f";
+
+/** The id of a file's window: the same file over the same window of changes is one window. */
+export const fileWinId = (f: FileRef): string =>
+  [f.run, f.path, f.since ? `${f.since.node}:${f.since.attempt}` : ""].join(FILE_SEP);
+
+/** The file a window's id names; none for an id that is not one. */
+export function fileRefOf(id: string): FileRef | undefined {
+  const [run, path, since, ...rest] = id.split(FILE_SEP);
+  if (!run || !path || since === undefined || rest.length > 0) return undefined;
+  if (since === "") return { run, path };
+  const at = since.lastIndexOf(":");
+  const attempt = Number(since.slice(at + 1));
+  if (at <= 0 || !Number.isInteger(attempt)) return undefined;
+  return { run, path, since: { node: since.slice(0, at), attempt } };
+}
+
+/** The name a file's window is titled with: the file's own, or an attachment's without its version. */
+export function fileName(path: string): string {
+  const bare = path.startsWith("/attachment:")
+    ? path.slice("/attachment:".length).replace(/@\d+$/, "")
+    : path;
+  return bare.slice(bare.lastIndexOf("/") + 1);
 }
 
 /** How many windows stay unfolded; an older one folds to its bar when a new one opens. */

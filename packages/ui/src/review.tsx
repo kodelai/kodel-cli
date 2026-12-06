@@ -8,7 +8,8 @@
  * The model is `review-model.ts`.
  */
 import { ApiError, type Comment, type Me, type WebDiff } from "@kodel-ai/node-client";
-import { type RunFeedChanges, stepLabel } from "@kodel-ai/run-feed";
+import { stepLabel } from "@kodel-ai/run-feed";
+import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
@@ -48,49 +49,42 @@ import {
   SEVERITIES,
   type Severity,
 } from "./review-model";
-import { gateRefOf, useDetail, useRunState } from "./task-feed";
+import { gateRefOf, useChanges, useDetail, useRunState } from "./task-feed";
 import { runChangesOf } from "./task-feed-model";
-import { workHash } from "./workspace-model";
+import { reviewHash, workHash } from "./workspace-model";
+
+/** The file the next review of a run opens at (a file's window's Review link). */
+let fileAfterOpen: { runId: string; path: string } | undefined;
+const REVIEW_FILE_EVENT = "kodel:review-file";
+
+/** Opens the review of a run's gate at one of its files. */
+export function openReviewAt(project: string, runId: string, gate: string, path: string): void {
+  fileAfterOpen = { runId, path };
+  location.hash = reviewHash(project, runId, gate);
+  // The review that is open already (no change of the address) takes the file at once.
+  window.dispatchEvent(new CustomEvent(REVIEW_FILE_EVENT));
+}
 
 type SetDraft = (next: (d: ReviewDraft) => ReviewDraft) => void;
 
 /** What the viewer shows of a file. */
 type Mode = "rendered" | "source" | "diff" | "file";
 
-/** The change windows of the run, read with its feed's answer; none where the node keeps none. */
-function useChanges(
-  runId: string,
-  project: string,
-  key: string,
-): { changes: RunFeedChanges | undefined; read: boolean } {
-  const api = useClient();
-  const [got, setGot] = useState<{ changes: RunFeedChanges | undefined; read: boolean }>({
-    changes: undefined,
-    read: false,
-  });
-  useEffect(() => {
-    let on = true;
-    api
-      .runFeed(runId, project)
-      .then((a) => on && setGot({ changes: a.changes, read: true }))
-      .catch(() => on && setGot({ changes: undefined, read: true }));
-    return () => {
-      on = false;
-    };
-  }, [runId, project, key]);
-  return got;
-}
-
-/** A file's diff with the whole file as context, read once per file. */
-function useFullDiff(
+/**
+ * A file's diff with the whole file as context, read once per file, and again when `version` changes (the run moved
+ * on), showing the one read before meanwhile. `skip`: read nothing, the caller has it.
+ */
+export function useFullDiff(
   runId: string,
   path: string,
   since: { node: string; attempt: number } | undefined,
+  opts: { skip?: boolean; version?: string } = {},
 ): WebDiff | undefined {
   const api = useClient();
   const [diff, setDiff] = useState<{ key: string; diff: WebDiff } | undefined>();
   const key = `${path}\u0000${since ? `${since.node}:${since.attempt}` : ""}`;
   useEffect(() => {
+    if (opts.skip) return;
     let on = true;
     api
       .diff(runId, path, { full: true, ...(since ? { since } : {}) })
@@ -99,7 +93,7 @@ function useFullDiff(
     return () => {
       on = false;
     };
-  }, [runId, key]);
+  }, [runId, key, opts.version, opts.skip]);
   return diff?.key === key ? diff.diff : undefined;
 }
 
@@ -387,6 +381,7 @@ function FileComment(props: { at: Commenting }) {
   const { at } = props;
   const [open, setOpen] = useState(false);
   const own = commentsOf(at.draft, at.path).filter((c) => levelOf(c) === "file");
+  if (own.length === 0 && !at.canComment) return null;
   return (
     <div class="rv-fcomments">
       {own.map((c) => (
@@ -411,19 +406,44 @@ function FileComment(props: { at: Commenting }) {
   );
 }
 
-function Viewer(props: {
+const NO_DRAFT_CHANGE: SetDraft = () => undefined;
+
+/** A file shown to read only: no line picks, no comments. */
+const readOnly = (path: string): Commenting => ({
+  path,
+  draft: EMPTY_REVIEW,
+  setDraft: NO_DRAFT_CHANGE,
+  pick: undefined,
+  setPick: () => undefined,
+  canComment: false,
+});
+
+/**
+ * A file of a run: Markdown drawn, code with its line numbers, as a diff or whole. With `at`, its lines take comments
+ * (the review); without, it is only read (a file's window). `aside` goes at the end of its head.
+ */
+export function Viewer(props: {
   runId: string;
   file: ReviewFile | { path: string; artifact: true };
   since: { node: string; attempt: number } | undefined;
-  at: Commenting;
+  at?: Commenting | undefined;
+  /** Without the path and the +/− counts in the head: the window's bar has them. */
+  bare?: boolean;
+  /** The diff, read by the caller; without it the viewer reads it. */
+  diff?: WebDiff | undefined;
+  aside?: ComponentChildren;
 }) {
-  const { file, at } = props;
+  const { file } = props;
   const path = file.path;
+  const at = props.at ?? readOnly(path);
   const md = isMarkdownPath(path);
   const [mode, setMode] = useState<Mode>(md ? "rendered" : "diff");
   useEffect(() => setMode(md ? "rendered" : "diff"), [path]);
   const since = "earlier" in file && file.earlier ? undefined : props.since;
-  const diff = useFullDiff(props.runId, path, isAttachmentKey(path) ? undefined : since);
+  const read = useFullDiff(props.runId, path, isAttachmentKey(path) ? undefined : since, {
+    skip: "diff" in props,
+  });
+  const diff = "diff" in props ? props.diff : read;
   const modes: [Mode, string][] = md
     ? [
         ["rendered", "Rendered"],
@@ -455,13 +475,17 @@ function Viewer(props: {
       </>
     ) : null;
   return (
-    <div class="rv-file" data-path={path}>
+    <div class={`rv-file${props.bare ? " bare" : ""}`} data-path={path}>
       <div class="rv-fhead">
-        <span class="rv-fpath" title={pathLabel(path)}>
-          {pathLabel(path)}
-        </span>
-        <span class="tf-fh">{stat}</span>
-        <span class="ws-sp" />
+        {props.bare ? null : (
+          <>
+            <span class="rv-fpath" title={pathLabel(path)}>
+              {pathLabel(path)}
+            </span>
+            <span class="tf-fh">{stat}</span>
+            <span class="ws-sp" />
+          </>
+        )}
         <span class="rv-modes">
           {modes.map(([m, label]) => (
             <button
@@ -476,6 +500,12 @@ function Viewer(props: {
             </button>
           ))}
         </span>
+        {props.aside ? (
+          <>
+            <span class="ws-sp" />
+            {props.aside}
+          </>
+        ) : null}
       </div>
       {since && !isAttachmentKey(path) ? (
         <div class="rv-since ws-faint tf-small">
@@ -567,7 +597,20 @@ export function ReviewScreen(props: {
     [changes, props.gate, attempt, run, detail],
   );
   const artifacts = useMemo(() => reviewArtifactsOf(run), [run]);
-  const [chosen, setChosen] = useState<string | undefined>();
+  const [chosen, setChosen] = useState<string | undefined>(() => {
+    const at = fileAfterOpen?.runId === runId ? fileAfterOpen.path : undefined;
+    fileAfterOpen = undefined;
+    return at;
+  });
+  useEffect(() => {
+    const onFile = () => {
+      if (fileAfterOpen?.runId !== runId) return;
+      setChosen(fileAfterOpen.path);
+      fileAfterOpen = undefined;
+    };
+    window.addEventListener(REVIEW_FILE_EVENT, onFile);
+    return () => window.removeEventListener(REVIEW_FILE_EVENT, onFile);
+  }, [runId]);
   const first =
     artifacts.find((a) => isMarkdownPath(a.name))?.fileId ??
     files.files[0]?.path ??
