@@ -715,7 +715,7 @@ export class PipelineService {
         if (pipelines.length === 0) {
           throw new KodelError(
             "UNKNOWN_PIPELINE",
-            "there are no pipelines; add one to .kodel/pipelines (pipeline_docs, topic pipeline-design, says how)",
+            "there are no pipelines; propose one with pipeline_propose_change, for a person to accept (pipeline_docs, topic pipeline-design, says how)",
           );
         }
         if (pipelines.length > 1) {

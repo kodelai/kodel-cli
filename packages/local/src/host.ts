@@ -65,6 +65,7 @@ import {
   evaluateDiff,
   evaluateResult,
   foldSessionName,
+  GATE_COMMENTS_HEADING,
   type GateAttachments,
   type HistoryConfig,
   hasEngineSteps,
@@ -4199,9 +4200,10 @@ export class LocalRun {
       return { ok: false, error: commentsUndecided(node, recorded.count) };
     }
     const sendBack = decision === "rejected" ? recorded : undefined;
-    const parts = [reason, sendBack ? `Comments (CSV):\n${sendBack.csv}` : undefined].filter(
-      (part): part is string => part !== undefined && part !== "",
-    );
+    const parts = [
+      reason,
+      sendBack ? `${GATE_COMMENTS_HEADING}\n${sendBack.csv}` : undefined,
+    ].filter((part): part is string => part !== undefined && part !== "");
     const full = parts.length > 0 ? parts.join("\n\n") : undefined;
     const choice = approved && recorded !== undefined ? comments : undefined;
     // What was decided on is what is carried or dropped: a comment recorded meanwhile refuses it.

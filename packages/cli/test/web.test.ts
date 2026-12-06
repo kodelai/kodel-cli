@@ -197,7 +197,7 @@ describe("handler", () => {
   test("t44_write_from_another_site_is_refused", async () => {
     const { handler, pair } = await setup(await demoApi(Date.now()));
     const cookie = await pair();
-    const body = { node: "n", attempt: 1, severity: "major", location: "n", description: "x" };
+    const body = { node: "n", attempt: 1, location: "n", description: "x" };
     for (const origin of ["https://evil.example", null]) {
       const answer = await handler.handle(
         request("POST", at("demo", "/runs/r_x/comments"), { cookie, body, origin }),
@@ -363,7 +363,6 @@ describe("decisions on real runs", () => {
     "    prompt: fine?",
     "    results:",
     "      columns:",
-    "        severity: { enum: [blocker, critical, major, minor, info] }",
     "        location: location",
     "        description: text",
     "edges:",
@@ -533,7 +532,6 @@ describe("decisions on real runs", () => {
         body: {
           node: "approve",
           attempt: 1,
-          severity: "major",
           location: "src/a.ts:3",
           description: "name it",
         },
@@ -543,9 +541,7 @@ describe("decisions on real runs", () => {
     const detail = bodyOf(
       await web.handle(request("GET", at("project", `/runs/${run.runId}`), { cookie })),
     ).detail as { comments: unknown[] };
-    expect(detail.comments).toEqual([
-      { severity: "major", location: "src/a.ts:3", description: "name it" },
-    ]);
+    expect(detail.comments).toEqual([{ location: "src/a.ts:3", description: "name it" }]);
   });
 });
 

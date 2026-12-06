@@ -403,9 +403,10 @@ export interface SdkServerOptions {
   replay(from: number): SessionEvent[];
   /**
    * A person's message: queued while a turn runs. `host`: the host's turn, taken only when the session is idle.
+   * `shown`: what the feed shows as the person's words when the engine gets more (a question at a gate).
    * Returns the bytes taken (0: not taken).
    */
-  send(text: string, host?: boolean): number;
+  send(text: string, host?: boolean, shown?: string): number;
   interrupt(): void;
   /** A person's choice of model (`SET_MODEL`). */
   setModel?(model: string): void;
@@ -528,7 +529,7 @@ export class SdkServer {
           this.drop(client, { reason: "protocol", text: "the send cannot be read" });
           return;
         }
-        const bytes = this.options.send(message.text, message.host === true);
+        const bytes = this.options.send(message.text, message.host === true, message.shown);
         if (client.state === "ready") client.stream.write(encodeSent(bytes));
         return;
       }
@@ -664,7 +665,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   let seq = 0;
   let turn = 0;
   let inTurn: { origin: "start" | "person" | "wake"; calledKodel: boolean } | undefined;
-  const queue: string[] = [];
+  const queue: { text: string; shown?: string }[] = [];
   let lastCall: number | undefined;
   let lastOutputAt: number | undefined;
   let engine: EngineSession | undefined;
@@ -932,13 +933,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       finish({ code: 0 });
     }, after);
   };
-  const beginTurn = (text: string, origin: "start" | "person" | "wake"): void => {
+  /** `shown`: the person's words the feed shows, when the engine gets more than them. */
+  const beginTurn = (text: string, origin: "start" | "person" | "wake", shown?: string): void => {
     if (over || engine === undefined) return;
     clearIdle();
     turn++;
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
-    if (origin === "person") personSaid(text);
+    if (origin === "person") personSaid(shown ?? text);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
     else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
     out({ ...head(), type: "session.status", status: "working" });
@@ -978,7 +980,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       return;
     }
     const next = queue.shift();
-    if (next !== undefined) beginTurn(next, "person");
+    if (next !== undefined) beginTurn(next.text, "person", next.shown);
     else {
       watcher?.idle();
       managerWatcher?.idle();
@@ -1010,7 +1012,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       return [...kept, ...open];
     },
-    send: (text, host) => {
+    send: (text, host, shown) => {
       if (host) {
         // The host's turn (decision V13): only into an idle session, never queued behind a person's message
         // nor steered into a turn that runs; the host asks again at its next look.
@@ -1018,7 +1020,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         beginTurn(text, "wake");
         return Buffer.byteLength(text);
       }
-      if (inTurn === undefined && started && !over) beginTurn(text, "person");
+      const queued = shown === undefined ? { text } : { text, shown };
+      if (inTurn === undefined && started && !over) beginTurn(text, "person", shown);
       else if (
         inTurn !== undefined &&
         !over &&
@@ -1028,16 +1031,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
         engine.steer(text).then(
           (taken) => {
-            if (taken && !over) personSaid(text);
+            if (taken && !over) personSaid(shown ?? text);
             if (taken || over) return;
-            if (inTurn === undefined && started) beginTurn(text, "person");
-            else queue.push(text);
+            if (inTurn === undefined && started) beginTurn(text, "person", shown);
+            else queue.push(queued);
           },
           () => {
-            if (!over) queue.push(text);
+            if (!over) queue.push(queued);
           },
         );
-      } else if (!over) queue.push(text);
+      } else if (!over) queue.push(queued);
       return Buffer.byteLength(text);
     },
     native: () => {
@@ -1409,10 +1412,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         });
         started = true;
         if (sdk.prompt !== "")
-          beginTurn(sdk.prompt, sdk.person_first === true ? "person" : "start");
+          beginTurn(
+            sdk.prompt,
+            sdk.person_first === true ? "person" : "start",
+            sdk.person_first === true ? sdk.personText : undefined,
+          );
         else {
           const next = queue.shift();
-          if (next !== undefined) beginTurn(next, "person");
+          if (next !== undefined) beginTurn(next.text, "person", next.shown);
         }
         watcher?.start();
         managerWatcher?.start();

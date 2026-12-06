@@ -703,7 +703,7 @@ export interface SessionAdapter {
      * `host`: the host's turn to an sdk session it drives (decision V13): taken only when no turn runs and none
      * waits, else `bytes: 0` and nothing is queued. It is begun as a turn of kodel's, not a person's.
      */
-    opts?: { submit?: boolean; host?: boolean },
+    opts?: { submit?: boolean; host?: boolean; shown?: string },
   ): Promise<{ bytes: number }>;
   /**
    * Only with `capabilities().attach`. A byte stream that speaks the attach frames (`session-frames.ts`) with the

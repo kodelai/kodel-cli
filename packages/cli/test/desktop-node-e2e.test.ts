@@ -147,6 +147,7 @@ describe("the desktop window's path against a real node", () => {
           default_create: "local",
         },
         agents: { max_runs: 1, max_parallel: 8 },
+        pipelines: { store: "home", chosen: false },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
       const set = await node.setProjectSettings("app", {
@@ -187,6 +188,9 @@ describe("the desktop window's path against a real node", () => {
       git("add", "-A");
       git("commit", "-qm", "Start");
       node.setProject("app");
+      // The start below is the person's, by hand: the queue of the project is paused first, so the node does not start
+      // the task on its own once it sees the pipeline (autostart is on by default).
+      await node.pauseQueue(true, "app");
       await until("the tasks answer", async () => {
         const tasks = await node.tasks();
         return tasks.status === "ready" ? tasks : undefined;

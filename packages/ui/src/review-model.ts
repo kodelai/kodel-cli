@@ -1,33 +1,36 @@
 /**
- * The review of a gate (`review.tsx`): what to look at (the files changed since the gate before, the run's
- * attachments), the person's comments on a line or a range, a file or the whole, kept as a draft until they are sent,
- * and what goes to the node on Approve or Send back. Pure, so a test reads it without a browser.
+ * The review of a gate, done where the files are read (a file's window on the right, `viewer.tsx`) and decided from
+ * the run's feed: what to look at (the files changed since the gate before, the run's attachments), the person's
+ * comments on selected text (its lines, and the text itself as a quote), kept as a draft until a decision sends them,
+ * the overall comment of the feed's composer, and what goes to the node on Approve or Send back. Pure, so a test
+ * reads it without a browser.
  */
 import { ApiError, type Comment, type NodeClient, type WebDiffRow } from "@kodel-ai/node-client";
 import { changeWindowOf, type RunFeedChanges, type RunView } from "@kodel-ai/run-feed";
 import { type Block, blocksOf } from "./md";
 
-export const SEVERITIES = ["blocker", "critical", "major", "minor", "info"] as const;
-export type Severity = (typeof SEVERITIES)[number];
-
-/** One comment of a review. A line comment has `from`/`to`, a file comment only `path`, the overall one neither. */
+/**
+ * One comment of a review: on lines of a file (`from`/`to`) or on the file as a whole, with the text the person
+ * selected (`quote`) when they commented on a selection.
+ */
 export interface ReviewComment {
   id: string;
   /** A project file, or an attachment's key (`/attachment:<name>@<version>`). */
-  path?: string;
+  path: string;
   /** The lines of the file it is about (as the file reads now), counted from 1, both included. */
   from?: number;
   to?: number;
+  /** The text the person selected, as they saw it. */
+  quote?: string;
   text: string;
-  severity: Severity;
   /** Recorded at the gate already (a decision that was not confirmed): it is not sent again. */
   sent?: true;
 }
 
-/** What a person wrote in a review and has not decided yet; kept in the page's storage. */
+/** What a person wrote at a gate and has not decided yet; kept in the page's storage. */
 export interface ReviewDraft {
   comments: ReviewComment[];
-  /** The overall comment: the reason of a Send back, the note of an Approve. */
+  /** The overall comment, typed in the feed's composer: the reason of a Send back, the note of an Approve. */
   overall: string;
 }
 
@@ -39,11 +42,6 @@ export const isEmptyReview = (d: ReviewDraft): boolean =>
 /** Where the draft of one gate's review is kept: one per attempt of the gate. */
 export const reviewDraftKey = (project: string, runId: string, gate: string, attempt: number) =>
   `review:${project}:${runId}:${gate}:${attempt}`;
-
-export type CommentLevel = "line" | "file";
-
-export const levelOf = (c: Pick<ReviewComment, "from">): CommentLevel =>
-  c.from === undefined ? "file" : "line";
 
 /** An attachment's key, as the files list names it. */
 export const isAttachmentKey = (path: string): boolean => path.startsWith("/attachment:");
@@ -57,40 +55,120 @@ export const pathLabel = (path: string): string =>
  * attachment's as the engine names one, `attachment:<name>@<version>:<line>`.
  */
 export function locationOf(c: Pick<ReviewComment, "path" | "from" | "to">): string {
-  const path = c.path === undefined ? "" : isAttachmentKey(c.path) ? c.path.slice(1) : c.path;
+  const path = isAttachmentKey(c.path) ? c.path.slice(1) : c.path;
   if (c.from === undefined) return path;
   const to = c.to ?? c.from;
   return to === c.from ? `${path}:${c.from}` : `${path}:${c.from}-${to}`;
 }
 
-/** The lines a comment is about, as its card shows them. */
-export function lineRef(c: Pick<ReviewComment, "from" | "to">): string {
-  if (c.from === undefined) return "file";
-  const to = c.to ?? c.from;
-  return to === c.from ? `line ${c.from}` : `lines ${c.from}–${to}`;
+/** A location read back (a comment the node recorded): its file or attachment key and its lines. */
+export function placeOf(location: string): Pick<ReviewComment, "path" | "from" | "to"> {
+  const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(location);
+  const bare = m?.[1] ?? location;
+  const path = bare.startsWith("attachment:") ? `/${bare}` : bare;
+  if (!m?.[2]) return { path };
+  const from = Number(m[2]);
+  return { path, from, to: m[3] === undefined ? from : Number(m[3]) };
 }
 
-/** The lines a person picked to comment on: a click picks one, Shift+click extends from where they began. */
-export interface LinePick {
-  path: string;
-  anchor: number;
+/** The place of a comment as a person reads it: `plan.md@1:5-7`, `src/cart.js:10`, `src/cart.js`. */
+export const placeLabel = (c: Pick<ReviewComment, "path" | "from" | "to">): string => {
+  const at = locationOf(c);
+  // An attachment's version stays in the stored location; a person reads the name.
+  return at.startsWith("attachment:")
+    ? at.slice("attachment:".length).replace(/@\d+(?=:|$)/, "")
+    : at;
+};
+
+/** The longest quote kept with a comment; a longer selection is cut, the agent has the lines. */
+export const QUOTE_MAX = 300;
+
+/** The selected text as it is kept: its spaces and line breaks folded to one space, cut at `QUOTE_MAX`. */
+export function quoteOf(selected: string): string {
+  const text = selected.replace(/\s+/g, " ").trim();
+  return text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX - 1).trimEnd()}…` : text;
+}
+
+/** A quote short enough for a line of a list. */
+export const shortQuote = (quote: string, max = 80): string =>
+  quote.length > max ? `${quote.slice(0, max - 1).trimEnd()}…` : quote;
+
+/**
+ * The `description` the agent reads: the comment, after the quoted text when there is one. A gate's results hold a
+ * place and a text; the quote goes in the text, so it reaches the agent's prompt in the same CSV row.
+ */
+export const descriptionOf = (c: Pick<ReviewComment, "quote" | "text">): string =>
+  c.quote ? `"${c.quote}" — ${c.text.trim()}` : c.text.trim();
+
+/** A description read back: the quote and the comment, as `descriptionOf` put them together. */
+export function parseDescription(description: string): { quote?: string; text: string } {
+  const m = /^"([\s\S]*?)" — ([\s\S]*)$/.exec(description);
+  return m?.[1] !== undefined && m[2] !== undefined
+    ? { quote: m[1], text: m[2] }
+    : { text: description };
+}
+
+/** The lines of a file a part of the view stands for (a line of code, a block of Markdown). */
+export interface SourceSpan {
   from: number;
   to: number;
 }
 
-export function pickLines(
-  current: LinePick | undefined,
-  path: string,
-  from: number,
-  to: number,
-  extend: boolean,
-): LinePick {
-  if (extend && current?.path === path) {
-    const lo = Math.min(current.anchor, from);
-    const hi = Math.max(current.anchor, to);
-    return { path, anchor: current.anchor, from: lo, to: hi };
+/**
+ * The lines a selection covers: from the first line of where it starts to the last of where it ends, in whichever
+ * order the person dragged. A part with no line of the file as it is now (a deleted line of a diff) adds nothing;
+ * when neither end has one, none: the comment is on the file.
+ */
+export function selectionSpan(
+  a: SourceSpan | undefined,
+  b: SourceSpan | undefined,
+): SourceSpan | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return { from: Math.min(a.from, b.from), to: Math.max(a.to, b.to) };
+}
+
+/** A node of the view, as much of it as the mapping reads (an element, or a text node under one). */
+export interface SpanNode {
+  parentNode: SpanNode | null;
+  getAttribute?: (name: string) => string | null;
+}
+
+/** The lines the part of the view a node is in stands for: its nearest element with `data-src-from`. */
+export function spanOfNode(node: SpanNode | null): SourceSpan | undefined {
+  for (let n = node; n; n = n.parentNode) {
+    const from = n.getAttribute?.("data-src-from");
+    if (from === null || from === undefined) continue;
+    const to = n.getAttribute?.("data-src-to") ?? from;
+    const span = { from: Number(from), to: Number(to) };
+    return Number.isInteger(span.from) && Number.isInteger(span.to) ? span : undefined;
   }
-  return { path, anchor: from, from, to };
+  return undefined;
+}
+
+/** A line of Markdown without its marks, to find the words a person selected in the drawn text. */
+const plain = (line: string): string =>
+  line
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, "")
+    .replace(/[*_`~]|\[|\]\([^)]*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * A selection in drawn Markdown maps to whole blocks; a quote found on one line of them only is narrowed to that line
+ * (a word of a list item is about that item, not the whole list).
+ */
+export function narrowSpan(
+  lines: readonly FileLine[],
+  span: SourceSpan,
+  quote: string,
+): SourceSpan {
+  if (span.from === span.to || quote === "") return span;
+  const words = quote.replace(/…$/, "").trim();
+  const on = lines.filter(
+    (l) => l.n >= span.from && l.n <= span.to && plain(l.text).includes(words),
+  );
+  return on.length === 1 && on[0] ? { from: on[0].n, to: on[0].n } : span;
 }
 
 let made = 0;
@@ -113,20 +191,69 @@ export function dropComment(draft: ReviewDraft, id: string): ReviewDraft {
   return { ...draft, comments: draft.comments.filter((c) => c.id !== id || c.sent) };
 }
 
-/** The comments of one file, in the order of their lines, the file comments first. */
-export function commentsOf(draft: ReviewDraft, path: string): ReviewComment[] {
-  return draft.comments
-    .filter((c) => c.path === path)
-    .sort((a, b) => (a.from ?? 0) - (b.from ?? 0) || (a.to ?? 0) - (b.to ?? 0));
+/**
+ * A comment of a gate as its lists show it: a draft of this page (`draft`), editable until it is sent, or one the
+ * node recorded at the gate (from another page, the TUI, a decision that was not confirmed).
+ */
+export interface GateComment {
+  key: string;
+  path: string;
+  from?: number;
+  to?: number;
+  quote?: string;
+  text: string;
+  /** Not sent to the node yet: the id of the draft. */
+  draft?: string;
 }
 
-/** The comments that end on `line` of `path`: they are shown under it. */
-export const commentsEndingAt = (draft: ReviewDraft, path: string, line: number) =>
-  draft.comments.filter((c) => c.path === path && (c.to ?? c.from) === line);
+/**
+ * Every comment of a gate: the ones the node recorded, then this page's drafts in the order they were made. A draft
+ * sent already is the node's, and shown once.
+ */
+export function gateCommentsOf(
+  draft: ReviewDraft | undefined,
+  recorded: readonly Comment[] = [],
+): GateComment[] {
+  const own = draft?.comments ?? [];
+  const recordedKeys = new Set(recorded.map((r) => `${r.location}\u0000${r.description}`));
+  const fromNode = recorded.map((c, i): GateComment => {
+    const said = parseDescription(c.description);
+    return {
+      key: `n${i}`,
+      ...placeOf(c.location),
+      ...(said.quote === undefined ? {} : { quote: said.quote }),
+      text: said.text,
+    };
+  });
+  const sentOnly = own
+    .filter((c) => c.sent && !recordedKeys.has(`${locationOf(c)}\u0000${descriptionOf(c)}`))
+    .map((c): GateComment => ({ ...gateItem(c), key: c.id }));
+  const drafts = own
+    .filter((c) => !c.sent && c.text.trim() !== "")
+    .map((c): GateComment => ({ ...gateItem(c), key: c.id, draft: c.id }));
+  return [...fromNode, ...sentOnly, ...drafts];
+}
+
+const gateItem = (c: ReviewComment): Omit<GateComment, "key"> => ({
+  path: c.path,
+  ...(c.from === undefined ? {} : { from: c.from, to: c.to ?? c.from }),
+  ...(c.quote === undefined ? {} : { quote: c.quote }),
+  text: c.text,
+});
+
+/** The comments of one file, in the order of their lines, the ones on the whole file first. */
+export const commentsOfFile = (list: readonly GateComment[], path: string): GateComment[] =>
+  list
+    .filter((c) => c.path === path)
+    .sort((a, b) => (a.from ?? 0) - (b.from ?? 0) || (a.to ?? 0) - (b.to ?? 0));
+
+/** Whether a comment is about any of lines `from`..`to`; one on the whole file is about none of them. */
+export const touches = (c: Pick<GateComment, "from" | "to">, span: SourceSpan): boolean =>
+  c.from !== undefined && c.from <= span.to && (c.to ?? c.from) >= span.from;
 
 /** What a decision sends: the comments to record at the gate, then the decision with its reason. */
 export interface Outgoing {
-  /** The line and file comments not recorded yet, as the node takes them. */
+  /** The comments not recorded yet, as the node takes them. */
   comments: { id: string; comment: Comment }[];
   /** The overall comment; for Send back its reason. */
   reason: string | undefined;
@@ -136,18 +263,18 @@ export function outgoingOf(draft: ReviewDraft): Outgoing {
   const overall = draft.overall.trim();
   return {
     comments: draft.comments
-      .filter((c) => !c.sent && c.text.trim() !== "" && c.path !== undefined)
+      .filter((c) => !c.sent && c.text.trim() !== "")
       .map((c) => ({
         id: c.id,
-        comment: { severity: c.severity, location: locationOf(c), description: c.text.trim() },
+        comment: { location: locationOf(c), description: descriptionOf(c) },
       })),
     reason: overall === "" ? undefined : overall,
   };
 }
 
-/** Send back needs something to say: the overall comment, or a comment on a line or a file. */
-export const canSendBack = (draft: ReviewDraft): boolean =>
-  draft.overall.trim() !== "" || draft.comments.some((c) => c.text.trim() !== "");
+/** Send back needs something to say: the overall comment, or a comment on a file. */
+export const canSendBack = (draft: ReviewDraft, recorded = 0): boolean =>
+  recorded > 0 || draft.overall.trim() !== "" || draft.comments.some((c) => c.text.trim() !== "");
 
 /**
  * The reason with the comments the gate did not take (a gate that records none): they go in its text instead, one
@@ -155,8 +282,10 @@ export const canSendBack = (draft: ReviewDraft): boolean =>
  */
 export function reasonWith(reason: string | undefined, folded: Comment[]): string | undefined {
   if (folded.length === 0) return reason;
-  const lines = folded.map((c) => `- ${c.location} (${c.severity}): ${c.description}`);
-  return [reason, `Comments:\n${lines.join("\n")}`].filter(Boolean).join("\n\n");
+  const lines = folded.map((c) => `- ${c.location}: ${c.description}`);
+  return [reason, `The person's comments on this gate. Address every one:\n${lines.join("\n")}`]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** Marks the comments recorded at the gate: a decision checked again does not send them twice. */

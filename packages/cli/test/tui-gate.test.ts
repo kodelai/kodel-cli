@@ -399,7 +399,7 @@ describe("tui gate detail", () => {
         },
       },
     });
-    expect(d?.comments).toEqual([{ severity: "major", location: "a.ts:3", description: "why?" }]);
+    expect(d?.comments).toEqual([{ location: "a.ts:3", description: "why?" }]);
     expect((await load())?.comments).toEqual([]);
   });
 
@@ -606,7 +606,6 @@ describe("tui comments and diffs", () => {
   test("a comment is recorded as a row of the gate's report, the way the agent records the ones it is told", async () => {
     const written: NonNullable<Fake["written"]> = [];
     await addComment(source({ written }), "r_1", "final-approval", 2, {
-      severity: "major",
       location: "a.ts:3",
       description: "why?",
     });
@@ -614,7 +613,7 @@ describe("tui comments and diffs", () => {
       {
         node: "final-approval",
         attempt: 2,
-        raw: { rows: [{ severity: "major", location: "a.ts:3", description: "why?" }] },
+        raw: { rows: [{ location: "a.ts:3", description: "why?" }] },
         replace: false,
       },
     ]);
@@ -624,7 +623,6 @@ describe("tui comments and diffs", () => {
     const refuse: Written = { ok: false, code: "INVALID_RESULT_ROWS", message: "row 0: bad" };
     await expect(
       addComment(source({ refuse }), "r_1", "final-approval", 1, {
-        severity: "x",
         location: "",
         description: "",
       }),
@@ -655,7 +653,6 @@ describe("tui comments and diffs", () => {
     };
     await expect(
       addComment({ open }, "r_1", "final-approval", 1, {
-        severity: "major",
         location: "x",
         description: "y",
       }),

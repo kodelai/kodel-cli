@@ -168,9 +168,11 @@ describe("gate_comments: rejecting", () => {
     await run.decideHuman("approval", "rejected", "start from the API");
     await run.settle();
     const reason = (await run.state()).nodes.plan?.lastFailure?.reason ?? "";
-    expect(reason.startsWith("start from the API\n\nComments (CSV):\nplace,problem\na,b")).toBe(
-      true,
-    );
+    expect(
+      reason.startsWith(
+        "start from the API\n\nThe person's comments on this gate. Address every one:\nplace,problem\na,b",
+      ),
+    ).toBe(true);
   });
 
   test("gate_comments_a_rejection_with_nothing_to_say_is_as_before", async () => {
@@ -225,7 +227,8 @@ async function prompts(run: LocalRun): Promise<Record<string, string>> {
   return Object.fromEntries(steps.map((s) => [s.slug, s.prompt]));
 }
 
-const CARRIED = 'Comments from the gate "approval" (approved):\nplace,problem\nplan.md:3,too vague';
+const CARRIED =
+  'The person\'s comments on the gate "approval" (approved). Address every one:\nplace,problem\nplan.md:3,too vague';
 
 describe("t_approve_comments: approving a gate that has comments", () => {
   test("t_approve_comments_an_approval_must_say_what_becomes_of_them", async () => {
@@ -289,7 +292,7 @@ describe("t_approve_comments: approving a gate that has comments", () => {
     await run.completeStep("impl", 1);
     await run.settle();
     // the step after the next one is not handed them
-    expect((await prompts(run)).review).not.toContain("Comments from the gate");
+    expect((await prompts(run)).review).not.toContain("The person's comments");
     expect((await run.state()).nodes.impl?.gateComments).toBeUndefined();
   });
 
@@ -367,6 +370,69 @@ describe("t_approve_comments: approving a gate that has comments", () => {
       expect(text, file).not.toContain(secret);
     }
     expect((await prompts(run)).impl).not.toContain(secret);
+  });
+});
+
+/** The gate as the web page records a person's comments at it: a place and a text, no rank among them. */
+const REVIEWED = SOURCE.replace(
+  "      columns: { place: text, problem: longtext }",
+  "      columns: { location: location, description: text }",
+);
+
+/** A comment made on selected text, as the page sends it: the quote leads its description. */
+const quoted = {
+  location: "attachment:plan.md@1:9",
+  description: '"rounded to cents" — say to which side',
+};
+
+describe("t_review: the quote of a comment reaches the agent", () => {
+  test("t_review_a_send_back_hands_the_rerun_every_comment_with_its_place_and_quote", async () => {
+    const run = await atGate(host(parsePipeline(REVIEWED)));
+    expect(
+      await run.reportResult("approval", 1, {
+        rows: [quoted, { location: "src/cart.js", description: "more cases" }],
+      }),
+    ).toEqual({ ok: true });
+    await run.decideHuman("approval", "rejected", "Not yet.");
+    await run.settle();
+    const step = await run.nextStep();
+    if (!("node" in step)) throw new Error("expected the plan step again");
+    const feedback = step.node.reentry_feedback ?? "";
+    expect(feedback).toContain(
+      [
+        "Not yet.",
+        "",
+        "The person's comments on this gate. Address every one:",
+        "location,description",
+        'attachment:plan.md@1:9,"""rounded to cents"" — say to which side"',
+        "src/cart.js,more cases",
+      ].join("\n"),
+    );
+    expect(feedback).not.toMatch(/severity/i);
+  });
+
+  test("t_review_an_approval_carries_every_comment_with_its_quote_to_the_next_agent", async () => {
+    const run = await atGate(host(parsePipeline(REVIEWED)));
+    await run.reportResult("approval", 1, { rows: [quoted] });
+    await run.decideHuman(
+      "approval",
+      "approved",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "carry",
+    );
+    await run.settle();
+    expect((await prompts(run)).impl).toBe(
+      [
+        "build it",
+        "",
+        'The person\'s comments on the gate "approval" (approved). Address every one:',
+        "location,description",
+        'attachment:plan.md@1:9,"""rounded to cents"" — say to which side"',
+      ].join("\n"),
+    );
   });
 });
 

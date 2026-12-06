@@ -2,7 +2,8 @@
 // card on the board opens it, every attempt of a step is a card (the one that runs open), a card opens and closes, the
 // run's panel is a window of the right column that the header's Run button folds and opens, its rail scrolls the
 // feed to an attempt and opens it, the status of a card opens the run's window beside the board, and the gate that
-// waits is pinned above the composer and decided there, or reviewed in the centre (comments on lines, then a decision).
+// waits is pinned above the composer and decided there, reviewed in the windows of its files (comments on selected
+// text, listed in the gate's card) with the composer as its comment field.
 import { $, $$, browser, expect } from "@wdio/globals";
 import { fakeNodeReceived, fakeSessions, setFakeNode } from "../../test/fake-node.ts";
 
@@ -16,6 +17,48 @@ const go = (hash: string) =>
 const card = (key: string) => $(`#tf-feed [data-card="${key}"]`);
 const runWindow = (run: string) => $(`[data-window="run:${run}"]`);
 const fileWindow = (path: string) => $(`[data-window="file:${path}"]`);
+
+/**
+ * A selection made in the page, as a person's drag leaves it: WebKitGTK's driver cannot drag over text or hold Shift
+ * across actions, so the range is set with the page's own Selection and the mouseup that ends a drag is dispatched.
+ */
+const select = (start: string, end: string, word: string | null) =>
+  browser.execute(
+    (startSel: string, endSel: string, needle: string | null) => {
+      const from = document.querySelector(startSel);
+      const to = document.querySelector(endSel);
+      if (!from || !to) throw new Error(`nothing to select at ${startSel}`);
+      const texts = (el: Element) => {
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const out: Text[] = [];
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) out.push(n as Text);
+        return out;
+      };
+      const range = document.createRange();
+      if (needle) {
+        const node = texts(from).find((t) => t.data.includes(needle));
+        if (!node) throw new Error(`no "${needle}" at ${startSel}`);
+        const at = node.data.indexOf(needle);
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+      } else {
+        const first = texts(from)[0];
+        const last = texts(to).at(-1);
+        if (!first || !last) throw new Error("no text to select");
+        range.setStart(first, 0);
+        range.setEnd(last, last.data.length);
+      }
+      const selection = getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      to.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    },
+    start,
+    end,
+    word,
+  );
+const selectIn = (at: string, word: string) => select(at, at, word);
+const selectAcross = (from: string, to: string) => select(from, to, null);
 
 /** The run's window opens with the feed where the centre keeps room; on a narrow window the Run button opens it. */
 async function openRunWindow(run: string) {
@@ -182,21 +225,43 @@ describe("the task screen", () => {
       expect.stringContaining("applyDiscount"),
     );
     await fileWindow("src/cart.js").$(".ws-wx").click();
-    // The buttons are pills on one line: none is taller than one line of text.
+    // The buttons are pills on one line: none is taller than one line of text. No separate review screen.
     const reject = await $("#tf-gate-reject").getSize();
     expect(reject.height).toBeLessThan(40);
-    // Sending back asks for a comment first, in place.
+    await expect($("#tf-gate-review")).not.toBeExisting();
+    // While the gate waits the composer asks the agent about the step; it answers in the feed and the gate waits on.
+    await expect($("#tf-text")).toHaveAttribute("placeholder", "Ask the agent about this step");
+    await $("#tf-text").setValue("Why round at the end?");
+    await browser.keys("Enter");
+    await expect($("#tf-feed")).toHaveText(
+      expect.stringContaining('About "Why round at the end?"'),
+    );
+    await expect(card("review:1")).toHaveAttribute("data-status", "waiting");
+    await expect(pin).toBeDisplayed();
+    // Send back asks first: with no comment on a file, the overall comment is required.
     await $("#tf-gate-reject").click();
-    await expect($("#tf-gate-comment")).toBeDisplayed();
+    const panel = $("#tf-gate-confirm-panel");
+    await expect(panel).toHaveText(expect.stringContaining("Are you sure?"));
     await expect($("#tf-gate-send-back")).toBeDisabled();
-    await pin.$("button=Cancel").click();
+    await $("#tf-gate-cancel").click();
+    await expect(panel).not.toBeExisting();
+    // Approve with no comment: Approve and Cancel.
     await $("#tf-gate-approve").click();
+    await expect($("#tf-gate-comments-carry")).not.toBeExisting();
+    await $("#tf-gate-approve-confirm").click();
     await expect(pin).not.toBeExisting();
+    const asked = await fakeNodeReceived(socket());
+    expect(asked[0]).toEqual({
+      kind: "question",
+      run: "r-gate",
+      node: "review",
+      text: "Why round at the end?",
+    });
     await expect(card("review:1")).toHaveAttribute("data-status", "approved");
     await expect(runWindow("r-gate").$("#tf-run-state")).toHaveText("completed");
   });
 
-  it("reviews a gate in the centre: comments on a plan's block and a code range, then sends it back", async () => {
+  it("reviews a gate in the file windows: comments on selected text, listed in the card, then sends it back", async () => {
     // The run's screens share one stream, which ended when the test before approved the gate: close them all, so
     // the feed reads the node again once the gate waits again.
     await go("#/");
@@ -207,51 +272,63 @@ describe("the task screen", () => {
       feeds: "reset",
       sessions: { etude: fakeSessions().get("etude") ?? [] },
     });
-    await go("#/work/etude/r-gate");
-    await expect($("#tf-pin-gate")).toBeDisplayed();
-    await $("#tf-gate-review").click();
-    const screen = $("#ws-review");
-    await expect(screen).toHaveAttribute("data-gate", "review");
-    await expect(browser).toHaveUrl(expect.stringContaining("#/work/etude/r-gate/review/review"));
-    // What changed since the plan's approval first, the plan of the run among the artifacts, drawn.
-    await expect($(".rv-list")).toHaveText(expect.stringContaining("Changed since Plan approval"));
-    await expect($('.rv-item[data-file="src/cart.js"]')).toHaveText(expect.stringContaining("+8"));
-    await expect($('.rv-file[data-path="/attachment:plan.md@1"] .rv-md h3')).toHaveText(
-      "Discount codes",
-    );
-    // A block of the drawn Markdown is a comment on its lines of the source.
-    await $('.rv-block[data-block="7-9"] .rv-no').click();
-    await $('[data-editor="lines 7–9"] textarea').setValue("Keep the codes in a file.");
-    await $("[data-save-comment]").click();
-    await expect($('[data-at="lines 7–9"]')).toHaveText(expect.stringContaining("in a file"));
-    // A range of code: a click on a line, Shift+click on another.
-    await $('.rv-item[data-file="src/cart.js"]').click();
-    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="10"]').click();
-    // Shift+click as the page receives it: WebKitGTK's driver neither keeps a held key into a later click nor takes an
-    // element as the origin of a pointer, so the click is dispatched with Shift in the page itself.
-    await $('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]').scrollIntoView();
-    await browser.execute(() => {
-      document
-        .querySelector('.rv-file[data-path="src/cart.js"] .rv-no[data-line="8"]')
-        ?.dispatchEvent(
-          new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }),
-        );
-    });
-    await $('[data-editor="lines 8–10"] textarea').setValue("Let the caller round.");
-    await $("[data-save-comment]").click();
-    await expect($("#rv-summary")).toHaveText(expect.stringContaining("2 comments"));
-    await $("#rv-overall").setValue("Not yet.");
-    await $("#rv-send-back").click();
-    // Back in the feed, the gate sent back; the node got the comments, then the decision with its reason.
+    // The old address of the review screen opens the feed.
+    await go("#/work/etude/r-gate/review/review");
     await expect($("#ws-task-feed")).toHaveAttribute("data-run", "r-gate");
+    await expect($("#ws-review")).not.toBeExisting();
+    await expect($("#tf-pin-gate")).toBeDisplayed();
+    const review = card("review:1").$('[data-review="gate"]');
+    await expect(review.$("#tf-gate-comments")).toHaveText(expect.stringContaining("None yet"));
+    // The plan opens from the gate's card in a window on the right, drawn.
+    await review.$('[data-files="artifacts"] .tf-art[data-file="/attachment:plan.md@1"]').click();
+    const plan = fileWindow("/attachment:plan.md@1");
+    await expect(plan.$(".rv-md h3")).toHaveText("Discount codes");
+    // A word of a list item, selected: a Comment button by it opens the editor there.
+    await selectIn('[data-window="file:/attachment:plan.md@1"] [data-block="7-9"] .md', "rounded");
+    await $("#rv-sel-comment").click();
+    await plan.$(".rv-pop textarea").setValue("Say to which side.");
+    await plan.$(".rv-pop [data-save-comment]").click();
+    // Listed in the gate's card as a draft, with its place and quote; marked and counted in the window.
+    const first = review.$('.tf-gcomment[data-at="plan.md:9"]');
+    await expect(first).toHaveText(expect.stringContaining("rounded"));
+    await expect(first).toHaveText(expect.stringContaining("Say to which side."));
+    await expect(first).toHaveElementClass("draft");
+    await expect(plan.$(".rv-count")).toHaveText("1");
+    await expect(plan.$('[data-block="7-9"]')).toHaveElementClass("noted");
+    // Lines of code: a selection over three of them.
+    await review.$('#tf-gate-files .tf-file[data-path="src/cart.js"]').click();
+    const cart = fileWindow("src/cart.js");
+    await expect(cart.$(".rv-code")).toHaveText(expect.stringContaining("applyDiscount"));
+    await selectAcross(
+      '[data-window="file:src/cart.js"] .rv-row[data-line="8"] .d-code',
+      '[data-window="file:src/cart.js"] .rv-row[data-line="10"] .d-code',
+    );
+    await $("#rv-sel-comment").click();
+    await cart.$(".rv-pop textarea").setValue("Let the caller round.");
+    await cart.$(".rv-pop [data-save-comment]").click();
+    await expect(review.$('.tf-gcomment[data-at="src/cart.js:8-10"]')).toBeExisting();
+    await expect(review.$("#tf-gate-comments")).toHaveAttribute("data-count", "2");
+    // A press on a comment in the card shows its place in the window.
+    await first.click();
+    await expect(plan.$('[data-block="7-9"]')).toHaveElementClass("tf-flash");
+    // Send back asks first: every comment, each opening its place, and an overall comment.
+    await $("#tf-gate-reject").click();
+    const panel = $("#tf-gate-confirm-panel");
+    await expect(panel.$$(".tf-gcomment")).toBeElementsArrayOfSize(2);
+    await expect(panel.$('.tf-gcomment[data-at="src/cart.js:8-10"]')).toHaveText(
+      expect.stringContaining("Let the caller round."),
+    );
+    await $("#tf-gate-overall").setValue("Not yet.");
+    await $("#tf-gate-send-back").click();
     await expect(card("review:1")).toHaveAttribute("data-status", "rejected");
     const received = await fakeNodeReceived(socket());
     expect(received.map((r) => (r.kind === "comment" ? r.location : r.kind))).toEqual([
-      "attachment:plan.md@1:7-9",
+      "attachment:plan.md@1:9",
       "src/cart.js:8-10",
       "check",
       "decision",
     ]);
+    expect(received[0]).toMatchObject({ description: '"rounded" — Say to which side.' });
     expect(received.at(-1)).toMatchObject({ decision: "reject", reason: "Not yet." });
   });
 });

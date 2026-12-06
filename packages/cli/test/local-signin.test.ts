@@ -269,7 +269,6 @@ describe("lsok the handler on the local socket", () => {
     const body = {
       node: "build",
       attempt: 1,
-      severity: "major",
       location: "a.ts:1",
       description: "this is wrong",
     };
@@ -368,7 +367,6 @@ describe("lsok the handler on the local socket", () => {
         make("POST", at("a", "/runs/r_1/comments"), {
           node: "build",
           attempt: 1,
-          severity: "major",
           location: "a.ts:1",
           description: "d",
         }),

@@ -36,6 +36,12 @@ import type {
   NewTaskInput,
   NodeReadiness,
   NodeSettingsView,
+  PipelineCheckView,
+  PipelineEdit,
+  PipelineListView,
+  PipelineProposalView,
+  PipelineSaveAnswer,
+  PipelineView,
   PluginSummaryView,
   PluginsView,
   PluginView,
@@ -318,6 +324,60 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/settings`,
         patch,
       ).then(({ ok: _ok, ...view }) => view as ProjectSettingsView),
+    /** The pipelines of the open project, where they are kept, and the agent's proposals that wait. */
+    pipelines: (project?: string) =>
+      call<PipelineListView & { ok: true }>("GET", `${projectApi(project)}/pipelines`).then(
+        ({ ok: _ok, ...view }) => view as PipelineListView,
+      ),
+    /** One pipeline: its text, its steps, its versions and how its steps fared. */
+    pipeline: (name: string, project?: string) =>
+      call<{ pipeline: PipelineView }>(
+        "GET",
+        `${projectApi(project)}/pipelines/${encodeURIComponent(name)}`,
+      ).then((r) => r.pipeline),
+    /** The text of a version the node keeps. */
+    pipelineVersion: (name: string, n: number, project?: string) =>
+      call<{ yaml: string }>(
+        "GET",
+        `${projectApi(project)}/pipelines/${encodeURIComponent(name)}/versions/${n}`,
+      ).then((r) => r.yaml),
+    /** The engine's own reading of a text: what is wrong with it, or its steps and what differs from `base`. */
+    checkPipeline: (yaml: string, base?: string, edits?: PipelineEdit[], project?: string) =>
+      call<{ check: PipelineCheckView }>("POST", `${projectApi(project)}/pipelines/check`, {
+        yaml,
+        ...(base === undefined ? {} : { base }),
+        ...(edits === undefined || edits.length === 0 ? {} : { edits }),
+      }).then((r) => r.check),
+    /**
+     * The person saves a pipeline: `base_hash` the hash of the text they edited (none for a new one). A refusal of the
+     * node (invalid, changed since, a name taken) is an `ApiError` with its code.
+     */
+    savePipeline: (
+      input: { yaml: string; base_hash?: string; summary?: string },
+      project?: string,
+    ) =>
+      call<{ saved: PipelineSaveAnswer }>("POST", `${projectApi(project)}/pipelines`, input).then(
+        (r) => r.saved,
+      ),
+    /** A pipeline the agent proposed, as the person reads it before accepting. */
+    pipelineProposal: (name: string, project?: string) =>
+      call<{ proposal: PipelineProposalView }>(
+        "GET",
+        `${projectApi(project)}/proposals/${encodeURIComponent(name)}`,
+      ).then((r) => r.proposal),
+    /** The person accepts what they were shown (`hash`), and the pipeline is written. */
+    acceptProposal: (name: string, hash: string, project?: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/proposals/${encodeURIComponent(name)}/accept`,
+        { hash },
+      ),
+    discardProposal: (name: string, project?: string) =>
+      call<{ ok: true }>(
+        "POST",
+        `${projectApi(project)}/proposals/${encodeURIComponent(name)}/discard`,
+        {},
+      ),
     /** The plugin sources of a project (TASK-PC62): trusted or not, what changed, which secrets are set. */
     plugins: (id: string) =>
       call<PluginsView & { ok: true }>(
@@ -555,6 +615,12 @@ export function createNodeClient(options: NodeClientOptions) {
     agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
     agentSend: (id: string, text: string) =>
       call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
+    /**
+     * A question to the agent of a run that waits at a gate: it answers in the run's feed, and the gate keeps waiting.
+     * `resumed`: its session had ended at the gate and was continued for the answer.
+     */
+    agentQuestion: (id: string, text: string) =>
+      call<{ ok: true; how: "sent" | "resumed" }>("POST", `${run(id)}/agent/question`, { text }),
     /** The sessions started by hand in the open project, or in `project`: the live ones and the last twenty that ended. */
     workers: (project?: string) =>
       call<{ workers: WorkerView[] }>("GET", workersApi(project)).then((r) => r.workers),

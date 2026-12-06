@@ -182,6 +182,7 @@ The routes (a paired device's cookie; a token of the MCP endpoint opens none of 
 | `GET /v1/projects/<project>/runs/<id>/agent/events[?from=<session>:<seq>][&native=1]` | `text/event-stream` of the run's latest session: first `event: agent` (the same view), then each event with `id: <session>:<seq>`, and `event: end` when the session's stream ends. `Last-Event-ID` wins over `from`; a cursor of another session, or one older than the feed keeps, starts at its beginning (or at `log.truncated`). The engine's raw events only with `native=1`, and only those the holder releases (`docs/session-formats.md`). `404 no_agent` |
 | `POST /v1/projects/<project>/runs/<id>/agent/interrupt` | `{"ok":true}`; `409 not_running` when no session of the agent runs |
 | `POST /v1/projects/<project>/runs/<id>/agent/send` `{"text": "…"}` | `{"ok":true}`; `400 bad_request` for an empty text or one over 16000 characters; `409 not_running` |
+| `POST /v1/projects/<project>/runs/<id>/agent/question` `{"text": "…"}` | A question to the agent of a run that waits at a gate: `{"ok":true,"how":"sent"}` (its live session), or `"resumed"` (its session had ended at the gate and was continued for the answer); `400 bad_request` as above; `409 not_at_gate`, `no_agent`, `busy` or `not_started` with the reason |
 
 Both writes answer `403 read_only` where the server cannot write, and obey the rules below (`Origin`, JSON, a paired
 device). Each one that went through is printed and appended to the audit log, and the words of a message never are
@@ -384,6 +385,8 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
+| `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
+| `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
 A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
@@ -422,6 +425,26 @@ an MCP token opens neither, and no MCP tool or config key makes them an agent's:
 The answer is `{"ok":true,"paused"?:{by,at}}`; the node writes the pause into its registry, reads it at its next look (5
 s), and the audit gets one line with the device. A pause stops only new starts: runs at work go on, and a run at a
 gate resumes after your decision.
+
+### The pipelines of a project
+
+The Pipelines place of the window (`docs/pipelines.md`) reads and changes a project's pipelines through these calls. A
+save and an accept are the person's: a paired device is the person, an MCP token opens none of them, and no agent tool
+reaches them (an agent proposes with `pipeline_propose_change`). Every text in an answer goes through the project's
+redaction; a pipeline whose text it changed is answered with `redacted: true` and is not edited from the window.
+
+| Route (a paired device only) | Answer |
+| --- | --- |
+| `GET /v1/projects/<project>/pipelines` | `{"ok":true, place, pipelines, problems, proposals}`: where they are kept (`{store, chosen, folder}`), each pipeline as a card (`{name, description?, file, steps, gates, forks, strip, going, runs, proposal}`), the files that do not read (`{file, message}`) and the agent's proposals that wait (`{name, kind, summary}`) |
+| `GET /v1/projects/<project>/pipelines/<name>` | `{"ok":true,"pipeline":{name, file, hash, yaml, spec, place, versions, going, stats, proposal, redacted?}}`: `spec` the steps as the engine reads them, each with the labels it ends with (`emits`); `versions` those the node keeps (`{n, at, by, summary?}`); `stats` how each step fared over the runs of its present definition; `404 not_found` |
+| `GET /v1/projects/<project>/pipelines/<name>/versions/<n>` | `{"ok":true,"yaml"}`; `404 not_found` for a version not kept |
+| `POST /v1/projects/<project>/pipelines/check` `{yaml, base?, edits?}` | `{"ok":true,"check":{yaml?, ok, issues, spec?, changes?}}`: the engine's own reading of the text, after the form's `edits` (`set`, `add_step`, `remove_step`, made in the text so the rest stays as written); `issues` each `{message, path, line?, col?}`; `changes` what differs per step from the pipeline `base` |
+| `POST /v1/projects/<project>/pipelines` `{yaml, base_hash?, summary?}` | `{"ok":true,"saved":{name, file, kind, hash}}`: the person's save, with a version kept; `422 invalid` (the engine refuses it, or it holds something that looks like a secret), `409 conflict` (it changed since `base_hash` was read), `409 exists` (a new one whose name is taken), `422 refused` (a step this kodel cannot run) |
+| `GET /v1/projects/<project>/proposals/<name>` | `{"ok":true,"proposal":{name, kind, summary, at, yaml, base_yaml?, hash, spec?, changes?, commands, refused?, redacted?}}`; `404 not_found` |
+| `POST /v1/projects/<project>/proposals/<name>/accept` `{hash}` | `{"ok":true}`: the pipeline written as it was shown (`hash`) and a version kept; `409 refused` with the reason |
+| `POST /v1/projects/<project>/proposals/<name>/discard` | `{"ok":true}`; `404 not_found` |
+
+Each save and accept is one line in the audit, with the device.
 
 ### Pairing another device from the window
 
@@ -632,6 +655,21 @@ The page is the same code the desktop app will use, in two packages of this repo
   the tabs at the bottom. Both read the node through the same hook
   (`node-data.ts`), and the addresses of one lead to the same things in the other (`#/task/<key>` opens a
   window in the workspace).
+
+A gate is reviewed where its files are read, not on a screen of its own. The gate's card in the run's feed
+(`task-feed.tsx`) lists what to decide, the person's comments so far and the files changed since the gate before;
+a file or an attachment opens in a window on the right (`file-window.tsx`, `viewer.tsx`: Rendered, Source, Diff).
+Selecting text there (a word, a sentence, lines) shows a Comment button at the end of the selection; the comment keeps
+the lines of the source the selection covers (in drawn Markdown, the blocks it spans) and the selected text as a quote.
+Comments are marked where they are, and a press on a mark shows them, to edit or delete; the window's bar counts
+them, and a comment in the card's list opens its file at its place. They stay a draft in the page's storage until a
+decision. Send back and Approve on the gate's pin first open a confirmation: every comment of the gate (each opening
+its place), an optional overall comment (required for a Send back when no file has a comment) and "Are you sure?". An
+Approve with comments is confirmed with "Approve and send the comments to the agent" or "Approve and delete the
+comments"; the drafts are recorded at the gate when the person confirms. While the gate waits, the composer of the
+feed asks the run's agent about the step (`POST .../agent/question`, `docs/engines.md`): it answers in the feed, under
+the gate's card, changes nothing, and the gate keeps waiting. The old address of the review screen
+(`#/work/<project>/<run>/review/<gate>`) opens the run's feed.
 
 The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
 `/v1/inbox`, `/v1/events`) is about that one.

@@ -26,16 +26,29 @@ can turn on for itself protects nothing.
 
 ## Comments at a gate
 
-A gate that declares `results` takes comments while it waits: rows of its columns (a place and the
-problem, for example), recorded by the person from the web page or the TUI, or by the agent in the
-person's name with `pipeline_report_result`. A rejection always sends them back: the step it returns
-to reads them under `Comments (CSV):` after the person's reason.
+A gate that declares `results` takes comments while it waits: rows of its columns, recorded by the
+person from the web page or the TUI, or by the agent in the person's name with `pipeline_report_result`.
+The web page and the TUI record a comment as `location` (`path:8-10`, `path`,
+`attachment:plan.md@1:7-9`) and `description`, so a gate that takes theirs declares those two columns:
+
+```yaml
+results:
+  columns:
+    location:    location
+    description: text
+```
+
+A comment has no rank: the agent addresses every one. On the web page a person comments on text they
+select in a file's window; the comment keeps the lines of the source the selection covers, and the
+selected text leads its description as a quote, `"<quote>" — <comment>`, so the agent reads the words
+the person meant in the same row. A rejection always sends the comments back: the step it returns to
+reads them after the person's reason, under `The person's comments on this gate. Address every one:`.
 
 An approval of a gate that has comments is an explicit choice, and no client makes it for the person:
 
 - **carry** (`kodel gate approve <run> --with-comments`, "Send to the agent" on the web page, `s` in the
-  TUI): every step the approval leads into gets them in its prompt, as a block of its own, `Comments from
-  the gate "<slug>" (approved):` followed by the rows as CSV. All of them get it when the approval forks
+  TUI): every step the approval leads into gets them in its prompt, as a block of its own, `The person's
+  comments on the gate "<slug>" (approved). Address every one:` followed by the rows as CSV. All of them get it when the approval forks
   the run into several branches. Only the next attempt of each of those steps gets them: they are
   dropped when that attempt ends, whatever its outcome.
 - **drop** (`--drop-comments`, "Delete", `d`): the approval leaves them behind; the steps after it see

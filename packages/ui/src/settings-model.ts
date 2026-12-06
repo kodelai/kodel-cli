@@ -3,6 +3,7 @@
  * it, and the patch the node is sent. The node checks the values again (`POST /v1/projects/{id}/settings`).
  */
 import type {
+  PipelineStore,
   ProjectSettings,
   ProjectSettingsPatch,
   TaskSourcePolicy,
@@ -21,6 +22,8 @@ export interface SettingsDraft {
   max: string;
   maxRuns: string;
   maxParallel: string;
+  /** Where the pipelines are kept (`pipelines.store`). */
+  pipelines: PipelineStore;
 }
 
 /** The prefix of the `local` adapter's keys: what its own check takes (`local-adapter.ts`). */
@@ -39,6 +42,8 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     max: settings.agents?.max === undefined ? "" : String(settings.agents.max),
     maxRuns: String(settings.agents?.max_runs ?? 1),
     maxParallel: String(settings.agents?.max_parallel ?? 8),
+    // A node of an older build keeps them in the project.
+    pipelines: settings.pipelines?.store ?? "project",
   };
 }
 
@@ -89,7 +94,8 @@ export const sameDraft = (a: SettingsDraft, b: SettingsDraft): boolean =>
   a.defaultCreate === b.defaultCreate &&
   a.max === b.max &&
   a.maxRuns === b.maxRuns &&
-  a.maxParallel === b.maxParallel;
+  a.maxParallel === b.maxParallel &&
+  a.pipelines === b.pipelines;
 
 /**
  * The change the node is sent: only what differs from what it said. A new prefix sends the whole list of sources
@@ -114,5 +120,7 @@ export function patchOf(saved: ProjectSettings, draft: SettingsDraft): ProjectSe
   return {
     ...(Object.keys(tasks).length === 0 ? {} : { tasks }),
     ...(Object.keys(agents).length === 0 ? {} : { agents }),
+    // A place the node found is written once the person chooses one, even the same.
+    ...(draft.pipelines !== was.pipelines ? { pipelines: { store: draft.pipelines } } : {}),
   };
 }

@@ -326,9 +326,7 @@ function rowLines(p: Prepared, i: number, o: View): string[] {
   const place = o.place ? o.place(row) : placeOf(o.path, row);
   for (const c of o.comments.filter((x) => x.location === place)) {
     for (const [k, text] of wrapText(c.description, Math.max(10, o.width - w - 12)).entries()) {
-      styled.push(
-        `  ${" ".repeat(w)} ${k === 0 ? yellow(`✎ ${c.severity}`) : " ".repeat(c.severity.length + 2)} ${dim(text)}`,
-      );
+      styled.push(`  ${" ".repeat(w)} ${k === 0 ? yellow("✎") : " "} ${dim(text)}`);
     }
   }
   return styled;

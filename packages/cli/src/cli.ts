@@ -1413,6 +1413,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
       }),
     };
+    // The pipelines: read, checked by the engine, saved by the person, proposals accepted or dropped.
+    {
+      const { webPipelines } = await import("./web/pipelines");
+      api = { ...api, pipelines: webPipelines(h) };
+    }
     // Stop after the step: the same engine call as `kodel run stop`.
     api = {
       ...api,
@@ -1508,6 +1513,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           adapter,
           redact: (text) => h.historyRedact(text),
         }),
+        // A question at a gate: to the live agent, or to its session continued when it ended there.
+        agentQuestion: async (runId, question, via) => {
+          const { askAtGate } = await import("./gate-question");
+          launcher ??= scope.openWorkerLauncher();
+          const ready = await launcher;
+          return askAtGate(
+            {
+              open: (id) => h.open(id),
+              statuses: (ids) => ready.statuses(ids),
+              send: async (id, text, shown) => {
+                if (adapter.send === undefined)
+                  throw new Error("this build cannot send to the agent");
+                await adapter.send(id, text, { shown });
+              },
+              ...(ready.ask === undefined ? {} : { ask: ready.ask.bind(ready) }),
+              withWorkerStartLock: (fn) => h.withWorkerStartLock(fn),
+              root,
+            },
+            { runId, question, via },
+          );
+        },
         runFeed: async (runId) => (await loadRunFeed(feedDeps, runId))?.answer,
         runFeedEvents: (runId, from) => openRunFeedStream(feedDeps, runId, from),
       };

@@ -1,17 +1,30 @@
 /** @jsxImportSource preact */
 /**
  * A file of a run in a window of the right column: a file the run changed, or one a step kept with it (a plan),
- * opened from the run's feed or its window. It shows the file as the review does (Markdown drawn, code as a diff or
- * whole, with its line numbers), only to read: the comments are the review's, which a link opens at the file.
+ * opened from the run's feed or its window. It shows the file (Markdown drawn, its source, code as a diff or whole),
+ * and while a gate of the run waits it is where the person reviews it: they select text and comment on it, and the
+ * gate's comments on the file are marked in it and counted on the window's bar.
  */
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
+import { useMemo } from "preact/hooks";
+import { useFilePlace, useGateDraft } from "./gate-draft";
 import type { NodeData } from "./node-data";
-import { openReviewAt, useFullDiff, Viewer } from "./review";
-import { isAttachmentKey, pathLabel } from "./review-model";
-import { useRunState } from "./task-feed";
+import {
+  addComment,
+  commentId,
+  commentsOfFile,
+  dropComment,
+  editComment,
+  gateCommentsOf,
+  isAttachmentKey,
+  pathLabel,
+  reviewDraftKey,
+} from "./review-model";
+import { useDetail, useRunState } from "./task-feed";
 import { diffStat } from "./task-feed-model";
-import { type FileRef, fileName } from "./workspace-model";
+import { type Commenting, useFullDiff, Viewer } from "./viewer";
+import { type FileRef, fileName, fileWinId } from "./workspace-model";
 
 /** The bar of a window, given its title by the window's content. */
 export type WindowBar = (title: ComponentChildren, tip: string) => ComponentChildren;
@@ -24,18 +37,61 @@ export function FileWindow(props: {
   bar: WindowBar;
 }) {
   const { project, file, data } = props;
-  const { stepsKey, gate } = useRunState(project, file.run, data);
+  const { run, stepsKey, gate } = useRunState(project, file.run, data);
   const since = isAttachmentKey(file.path) ? undefined : file.since;
   const diff = useFullDiff(file.run, file.path, since, { version: stepsKey });
   const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
+
+  // While a gate waits, the file takes the gate's comments: this page's drafts and the ones the node recorded.
+  const attempt = gate
+    ? run?.steps.findLast((s) => s.slug === gate.slug && s.status === "waiting")?.attempt
+    : undefined;
+  const key =
+    gate && attempt !== undefined
+      ? reviewDraftKey(project, file.run, gate.slug, attempt)
+      : undefined;
+  const [draft, setDraft] = useGateDraft(key);
+  const detail = useDetail(file.run, stepsKey);
+  const recorded =
+    gate && detail?.kind === "gate" && detail.node === gate.slug ? detail.comments : undefined;
+  const comments = useMemo(
+    () => (key === undefined ? [] : commentsOfFile(gateCommentsOf(draft, recorded), file.path)),
+    [key, draft, recorded, file.path],
+  );
+  const at: Commenting = {
+    comments,
+    canComment: key !== undefined && data.me.canDecide,
+    add: (c) =>
+      setDraft((d) =>
+        addComment(d, {
+          id: commentId(),
+          path: file.path,
+          ...(c.from === undefined ? {} : { from: c.from, to: c.to ?? c.from }),
+          quote: c.quote,
+          text: c.text,
+        }),
+      ),
+    edit: (id, text) => setDraft((d) => editComment(d, id, text)),
+    drop: (id) => setDraft((d) => dropComment(d, id)),
+  };
+  const place = useFilePlace(fileWinId(file));
+
   const title = (
     <>
       <span class="ws-wfile">{fileName(file.path)}</span>
       {stat && stat.added > 0 ? <span class="a">+{stat.added}</span> : null}
       {stat && stat.removed > 0 ? <span class="d">−{stat.removed}</span> : null}
+      {comments.length > 0 ? (
+        <span
+          class="rv-count"
+          data-comments={comments.length}
+          title={`${comments.length} ${comments.length === 1 ? "comment" : "comments"} on this file`}
+        >
+          {comments.length}
+        </span>
+      ) : null}
     </>
   );
-  const review = gate ? () => openReviewAt(project, file.run, gate.slug, file.path) : undefined;
   return (
     <>
       {props.bar(title, pathLabel(file.path))}
@@ -47,19 +103,8 @@ export function FileWindow(props: {
             since={since}
             diff={diff}
             bare
-            aside={
-              review ? (
-                <button
-                  type="button"
-                  class="rv-link"
-                  data-review-file={file.path}
-                  title="Open the review of the gate at this file, to comment on its lines"
-                  onClick={review}
-                >
-                  Review
-                </button>
-              ) : null
-            }
+            at={at}
+            place={place}
           />
         </div>
       )}

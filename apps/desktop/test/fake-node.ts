@@ -132,6 +132,10 @@ interface FakeWorker {
 export const fakeWorkerAnswer = (text: string) =>
   `Fake agent: working on "${text.split("\n")[0]}".`;
 
+/** The run's agent answering a person's question at its gate; it changes nothing. */
+export const fakeGateAnswer = (question: string) =>
+  `About "${question.split("\n")[0]}": applyDiscount rounds once, at the end, so the tests compare cents. Nothing was changed; the gate still waits for you.`;
+
 export const fakeManagerAnswer = (text: string, refs: { project: string; task: string }[]) =>
   `Fake manager: I read "${text.split("\n")[0]}"${
     refs.length > 0 ? ` about ${refs.map((r) => `${r.project}/${r.task}`).join(", ")}` : ""
@@ -159,10 +163,10 @@ export type FakeReceived =
       run: string;
       node: string;
       attempt: number;
-      severity: string;
       location: string;
       description: string;
     }
+  | { kind: "question"; run: string; node: string; text: string }
   | {
       kind: "check";
       run: string;
@@ -1119,7 +1123,13 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           }
         };
         if (what === undefined && req.method === "GET") {
-          return json(200, { ok: true, detail: fakeRunDetail(feed) });
+          // As the node: the comments recorded at the gate that waits are the detail's.
+          const recorded = state.received.flatMap((r) =>
+            r.kind === "comment" && r.run === runId
+              ? [{ location: r.location, description: r.description }]
+              : [],
+          );
+          return json(200, { ok: true, detail: { ...fakeRunDetail(feed), comments: recorded } });
         }
         if (what === "diff" && req.method === "GET") {
           const file = url.searchParams.get("path");
@@ -1161,12 +1171,26 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
           frame("events", { events: added.events }, feed.answer.cursor);
           return json(200, { ok: true });
         }
+        if (what === "agent/question" && req.method === "POST") {
+          // As the node: a question to the agent at the gate that waits; it answers in the feed, the gate waits on.
+          const body = ((await readBody(req)) ?? {}) as { text?: string };
+          const question = body.text?.trim() ?? "";
+          if (question === "") return fail(400, "bad_request", "The question is empty.");
+          const gate = feed.answer.run.steps.find(
+            (s) => s.status === "waiting" && s.holder?.kind === "human",
+          );
+          if (!gate) return fail(409, "not_at_gate", `run ${runId} does not wait at a gate`);
+          state.received.push({ kind: "question", run: runId, node: gate.slug, text: question });
+          const added = fakeAgentTurn(feed, question, fakeGateAnswer(question));
+          frame("turns", { turns: feed.answer.turns });
+          frame("events", { events: added.events }, feed.answer.cursor);
+          return json(200, { ok: true, how: "sent" });
+        }
         if (what === "comments" && req.method === "POST") {
           // As the node records a person's comments at a gate that takes them: a row of the attempt's report.
           const body = ((await readBody(req)) ?? {}) as {
             node?: string;
             attempt?: number;
-            severity?: string;
             location?: string;
             description?: string;
           };
@@ -1174,7 +1198,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             (s) => s.status === "waiting" && s.slug === body.node && s.attempt === body.attempt,
           );
           if (!gate) return fail(409, "not_waiting", "The run does not wait at this step.");
-          if (!body.location || !body.description?.trim() || !body.severity) {
+          if (!body.location || !body.description?.trim()) {
             return fail(400, "bad_request", "The comment is not understood.");
           }
           state.received.push({
@@ -1182,7 +1206,6 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             run: runId,
             node: gate.slug,
             attempt: gate.attempt,
-            severity: body.severity,
             location: body.location,
             description: body.description.trim(),
           });

@@ -448,7 +448,9 @@ describe("t_elicit: the agent has no way to give the answer", () => {
     expect(message).toContain("The agent recorded these in your name");
     expect(message).not.toContain("‮");
     expect(done.body.dialog).toMatchObject({ answer: "decided" });
-    expect(done.body.node.reentry_feedback).toContain("Comments (CSV)");
+    expect(done.body.node.reentry_feedback).toContain(
+      "The person's comments on this gate. Address every one:",
+    );
     expect(done.body.node.reentry_feedback).toContain("out.txt");
     await s.close();
   });

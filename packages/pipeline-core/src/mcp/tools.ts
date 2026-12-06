@@ -284,7 +284,7 @@ function lookerInstructions(
   if (reads.length > 0) add((label) => [`${label}. ${reads.join("; ")}.`]);
   if (has("pipeline_propose_change")) {
     add((label) => [
-      `${label}. To add a pipeline, or to change one${has("pipeline_resolve") ? " (start from the `yaml` of pipeline_resolve)" : ""}, call pipeline_propose_change: nothing is put in place until a person accepts it with a command they run. Never put a file in .kodel/pipelines yourself and never run that command.${has("pipeline_docs") ? " Read pipeline_docs first." : ""} The pipeline of a run that is going is changed by the agent that works the run, not here.`,
+      `${label}. To add a pipeline, or to change one${has("pipeline_resolve") ? " (start from the `yaml` of pipeline_resolve)" : ""}, call pipeline_propose_change: nothing is put in place until a person accepts it with a command they run or in the window of the node. Never write a pipeline file yourself (in .kodel/pipelines, or in the project's folder of the node) and never run that command.${has("pipeline_docs") ? " Read pipeline_docs first." : ""} The pipeline of a run that is going is changed by the agent that works the run, not here.`,
     ]);
   }
   add((label) => agentDecisionsRule(decisions, Number(label), "manager_inbox"));
@@ -347,7 +347,7 @@ export function serverInstructions(options: InstructionOptions = {}): string {
     "7. If the answer to pipeline_start names a `workdir`, do all your work for the run in that directory (read and write files there, not in the directory you started in): the engine runs the commands and checks there.",
     ...(propose && has("pipeline_docs") && has("pipeline_resolve")
       ? [
-          "8. If you are asked to write or change a pipeline, read pipeline_docs first: it is the reference for this engine version. To add a pipeline, or to change one outside a run (start from the `yaml` of pipeline_resolve), call pipeline_propose_change without run_id: a person accepts it with a command. Never put a file in .kodel/pipelines yourself and never run that command. When the change is about a check, the summary names its check_id and what should get better.",
+          "8. If you are asked to write or change a pipeline, read pipeline_docs first: it is the reference for this engine version. To add a pipeline, or to change one outside a run (start from the `yaml` of pipeline_resolve), call pipeline_propose_change without run_id: a person accepts it with a command, or in the window of the node. Never write a pipeline file yourself (in .kodel/pipelines, or in the project's folder of the node) and never run that command. When the change is about a check, the summary names its check_id and what should get better.",
         ]
       : []),
     propose

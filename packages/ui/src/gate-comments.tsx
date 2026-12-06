@@ -1,55 +1,175 @@
 /** @jsxImportSource preact */
 /**
- * What an Approve asks when the gate has comments, recorded or drafted: send them on to the agent of the next step,
- * or delete them. The node refuses an approval that does not say (`GATE_COMMENTS_UNDECIDED`), so nothing chooses for
- * the person.
+ * The comments of a gate and the confirmation of its decision. The list shows every comment of the gate (the ones the
+ * node recorded and this page's drafts) with its place, the text it quotes and what it says, each opening its file at
+ * its place. Send back and Approve on the gate's pin open the confirmation: the comments, an overall comment and "Are
+ * you sure?". An Approve with comments says what becomes of them there (sent to the agent of the next step, or
+ * deleted): the node refuses an approval that does not say (`GATE_COMMENTS_UNDECIDED`), so nothing chooses for the
+ * person.
  */
 import type { CommentsChoice } from "@kodel-ai/node-client";
-import { commentsQuestion } from "./review-model";
+import { useEffect, useRef } from "preact/hooks";
+import { PLAIN_TEXT } from "./prompt";
+import { type GateComment, placeLabel, shortQuote } from "./review-model";
 
-export function CommentsChoicePanel(props: {
-  /** The ids of the buttons start with it (`<prefix>-comments-carry`, `-drop`, `-cancel`). */
-  prefix: string;
-  count: number;
-  busy: boolean;
-  onChoose: (choice: CommentsChoice) => void;
-  onCancel: () => void;
+/** The gate's comments, each with its place, quote and text; a press on one opens its file at its place. */
+export function CommentList(props: {
+  comments: GateComment[];
+  onOpen: (c: GateComment) => void;
+  /** The list's id, for a screen and a test that look for it. */
+  id?: string;
 }) {
   return (
-    <div class="tf-pin-comments" id={`${props.prefix}-comments`} data-count={props.count}>
+    <div class="tf-gclist" {...(props.id === undefined ? {} : { id: props.id })}>
+      {props.comments.map((c) => (
+        <button
+          type="button"
+          key={c.key}
+          class={`tf-gcomment${c.draft ? " draft" : ""}`}
+          data-comment={c.key}
+          data-at={placeLabel(c)}
+          title={`Show it in ${placeLabel(c)}`}
+          onClick={() => props.onOpen(c)}
+        >
+          <span class="tf-gc-top">
+            <span class="tf-gc-at">{placeLabel(c)}</span>
+            {c.draft ? <span class="tf-gc-draft">draft</span> : null}
+          </span>
+          {c.quote ? <span class="tf-gc-quote">“{shortQuote(c.quote)}”</span> : null}
+          <span class="tf-gc-text">{c.text}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** What the person confirms: a Send back, or an Approve. */
+export type GateDecision = "reject" | "approve";
+
+/**
+ * The confirmation of a gate's decision, opened from its pin: every comment of the gate, an overall comment (the
+ * reason of a Send back, which needs it when no file has a comment; a note with an Approve) and the question.
+ */
+export function GateDecisionPanel(props: {
+  decision: GateDecision;
+  comments: GateComment[];
+  overall: string;
+  onOverall: (text: string) => void;
+  onOpen: (c: GateComment) => void;
+  busy: boolean;
+  /** Comments the node recorded that this page did not know of yet (the node said so when asked to approve). */
+  unseen?: number;
+  /** `comments`: what an Approve does with the gate's comments; absent for a Send back or an Approve with none. */
+  onConfirm: (comments?: CommentsChoice) => void;
+  onCancel: () => void;
+}) {
+  const { decision, comments } = props;
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  const back = decision === "reject";
+  const needsText = back && comments.length === 0;
+  const said = props.overall.trim() !== "";
+  const unseen = props.unseen ?? 0;
+  const withComments = comments.length > 0 || unseen > 0;
+  return (
+    <div class="tf-pin-confirm" id="tf-gate-confirm-panel" data-decision={decision}>
       <div class="tf-pin-top">
-        <b>{commentsQuestion(props.count)}</b>
+        <b>{back ? "Send it back" : "Approve"}</b>
+        <span class="ws-faint">
+          {" "}
+          ·{" "}
+          {comments.length === 0
+            ? "no comments"
+            : `${comments.length} ${comments.length === 1 ? "comment" : "comments"}`}
+        </span>
       </div>
+      {unseen > 0 ? (
+        <p class="tf-note">
+          {unseen} {unseen === 1 ? "comment was" : "comments were"} recorded at the gate meanwhile.
+        </p>
+      ) : null}
+      {comments.length > 0 ? (
+        <CommentList comments={comments} onOpen={props.onOpen} id="tf-gate-confirm-comments" />
+      ) : null}
+      <label class="tf-pin-label" for="tf-gate-overall">
+        Overall comment{needsText ? "" : " (optional)"}
+      </label>
+      <textarea
+        ref={field}
+        class="tf-pin-text"
+        id="tf-gate-overall"
+        rows={2}
+        value={props.overall}
+        placeholder={
+          back
+            ? needsText
+              ? "What should change? Required: no file has a comment."
+              : "What should change, besides the comments"
+            : "A note with the approval"
+        }
+        aria-label="Overall comment"
+        {...PLAIN_TEXT}
+        onInput={(e) => props.onOverall((e.target as HTMLTextAreaElement).value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") props.onCancel();
+        }}
+      />
       <div class="tf-pin-acts">
+        <span class="tf-pin-sure">Are you sure?</span>
         <button
           type="button"
           class="ws-btn"
-          id={`${props.prefix}-comments-cancel`}
+          id="tf-gate-cancel"
           disabled={props.busy}
           onClick={props.onCancel}
         >
           Cancel
         </button>
-        <button
-          type="button"
-          class="ws-btn"
-          id={`${props.prefix}-comments-drop`}
-          disabled={props.busy}
-          title="Approve, and the comments go to no one"
-          onClick={() => props.onChoose("drop")}
-        >
-          Delete
-        </button>
-        <button
-          type="button"
-          class="ws-btn primary"
-          id={`${props.prefix}-comments-carry`}
-          disabled={props.busy}
-          title="Approve, and the agent of the next step gets the comments"
-          onClick={() => props.onChoose("carry")}
-        >
-          Send to the agent
-        </button>
+        {back ? (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-gate-send-back"
+            disabled={props.busy || (needsText && !said)}
+            title={needsText && !said ? "Say what should change" : undefined}
+            onClick={() => props.onConfirm()}
+          >
+            Send back
+          </button>
+        ) : withComments ? (
+          <>
+            <button
+              type="button"
+              class="ws-btn"
+              id="tf-gate-comments-drop"
+              disabled={props.busy}
+              title="Approve, and the comments go to no one"
+              onClick={() => props.onConfirm("drop")}
+            >
+              Approve and delete the comments
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-gate-comments-carry"
+              disabled={props.busy}
+              title="Approve, and the agent of the next step gets the comments"
+              onClick={() => props.onConfirm("carry")}
+            >
+              Approve and send the comments to the agent
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-gate-approve-confirm"
+            disabled={props.busy}
+            onClick={() => props.onConfirm()}
+          >
+            Approve
+          </button>
+        )}
       </div>
     </div>
   );

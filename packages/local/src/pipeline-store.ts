@@ -1,0 +1,186 @@
+/**
+ * Where a project's pipelines are kept and the versions the node keeps of them (`docs/pipelines.md`). The person
+ * chooses the place in the project's settings (`pipelines.store`): under the state base, with the settings, where a
+ * save needs no commit and every saved version is kept here; or in the project's `.kodel/pipelines`, with the
+ * repository. Not chosen, the place is found: the project's folder when it has pipelines and the state base has none
+ * (a project set up before), else the state base.
+ *
+ * A version is written when a person saves a pipeline or accepts an agent's proposal: the text, who and when. A file
+ * changed by other means (a hand edit, a checkout) has no version until the next save, which keeps the text it
+ * replaces first.
+ */
+import { createHash } from "node:crypto";
+import { lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
+import { type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
+
+export interface PipelinePlace {
+  /** The folder the pipeline files are in. */
+  dir: string;
+  store: PipelineStore;
+  /** Whether the person chose it (`pipelines.store`), or it was found. */
+  chosen: boolean;
+  /** The two folders, whichever is used. */
+  homeDir: string;
+  projectDir: string;
+  /** The project's folder under the state base, where the versions are kept whatever the place. */
+  folder: string;
+}
+
+const isPipelineFile = (name: string): boolean => name.endsWith(".yaml") || name.endsWith(".yml");
+
+async function hasPipelines(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir)).some(isPipelineFile);
+  } catch {
+    return false;
+  }
+}
+
+/** The place, found from the project's root and the settings of the project on this machine. */
+export async function pipelinePlace(
+  root: string,
+  options: { env?: Record<string, string | undefined>; dataDir?: string; home?: ProjectHome } = {},
+): Promise<PipelinePlace> {
+  const home = options.home ?? (await projectHome(root, options.env ?? process.env));
+  const settings = await readProjectSettings(home);
+  const projectDir = join(options.dataDir ?? join(root, ".kodel"), "pipelines");
+  const homeDir = join(home.folder, "pipelines");
+  const chosen = settings.pipelines.store;
+  const store: PipelineStore =
+    chosen ??
+    ((await hasPipelines(projectDir)) && !(await hasPipelines(homeDir)) ? "project" : "home");
+  return {
+    dir: store === "project" ? projectDir : homeDir,
+    store,
+    chosen: chosen !== undefined,
+    homeDir,
+    projectDir,
+    folder: home.folder,
+  };
+}
+
+// ── versions ────────────────────────────────────────────────────────────────
+
+/** Who saved a version: the person, the agent whose proposal the person accepted, or nobody known (the text before). */
+export type VersionAuthor = "person" | "agent" | "before";
+
+export interface PipelineVersion {
+  n: number;
+  at: number;
+  by: VersionAuthor;
+  /** sha256 of the text, hex. */
+  hash: string;
+  summary?: string;
+}
+
+const VERSIONS_DIR = "pipeline-versions";
+const INDEX = "versions.json";
+/** The most versions kept of one pipeline; the oldest go first. */
+export const MAX_PIPELINE_VERSIONS = 200;
+
+export const textHash = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+const versionsDir = (folder: string, name: string) => join(folder, VERSIONS_DIR, name);
+
+/** The versions of a pipeline, oldest first; none when nothing was saved here. */
+export async function pipelineVersions(folder: string, name: string): Promise<PipelineVersion[]> {
+  let text: string;
+  try {
+    text = await readFile(join(versionsDir(folder, name), INDEX), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const raw: unknown = JSON.parse(text);
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    (raw as { v?: unknown }).v !== 1 ||
+    !Array.isArray((raw as { versions?: unknown }).versions)
+  ) {
+    throw new Error(
+      `${join(versionsDir(folder, name), INDEX)}: not a list of versions this kodel reads`,
+    );
+  }
+  return (raw as { versions: PipelineVersion[] }).versions;
+}
+
+/** The text of one version, or undefined when it is not kept. */
+export async function pipelineVersionText(
+  folder: string,
+  name: string,
+  n: number,
+): Promise<string | undefined> {
+  if (!Number.isInteger(n) || n < 1) return undefined;
+  return readFile(join(versionsDir(folder, name), `${n}.yaml`), "utf8").catch(() => undefined);
+}
+
+/** Write a file through a temporary one and a rename, so a reader never sees half of it. */
+export async function writeAtomic(path: string, text: string, mode = 0o600): Promise<void> {
+  const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  const handle = await open(tmp, "wx", mode);
+  try {
+    await handle.writeFile(text);
+  } finally {
+    await handle.close();
+  }
+  try {
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}
+
+async function ownFolder(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const info = await lstat(path);
+  if (info.isSymbolicLink() || !info.isDirectory())
+    throw new Error(`${path} is not a folder of its own`);
+}
+
+/**
+ * Keep a version of a pipeline: `before`, the text the save replaces, first when the last version kept is not it
+ * (a pipeline saved here the first time, or changed by other means since).
+ */
+export async function recordPipelineVersion(
+  folder: string,
+  name: string,
+  input: { text: string; by: VersionAuthor; at: number; summary?: string; before?: string },
+): Promise<PipelineVersion> {
+  const dir = versionsDir(folder, name);
+  await ownFolder(dir);
+  const versions = await pipelineVersions(folder, name);
+  const add = async (
+    text: string,
+    by: VersionAuthor,
+    summary?: string,
+  ): Promise<PipelineVersion> => {
+    const version: PipelineVersion = {
+      n: (versions.at(-1)?.n ?? 0) + 1,
+      at: input.at,
+      by,
+      hash: textHash(text),
+      ...(summary === undefined ? {} : { summary }),
+    };
+    await writeAtomic(join(dir, `${version.n}.yaml`), text);
+    versions.push(version);
+    return version;
+  };
+  if (input.before !== undefined && versions.at(-1)?.hash !== textHash(input.before)) {
+    await add(input.before, "before");
+  }
+  const made = await add(input.text, input.by, input.summary);
+  const dropped = versions.splice(0, Math.max(0, versions.length - MAX_PIPELINE_VERSIONS));
+  await writeAtomic(join(dir, INDEX), `${JSON.stringify({ v: 1, versions }, null, 1)}\n`);
+  for (const old of dropped) await rm(join(dir, `${old.n}.yaml`), { force: true });
+  return made;
+}
+
+/** Write a pipeline file into the place: its folder made when missing, the file replaced at once. */
+export async function writePipelineFile(dir: string, file: string, text: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeAtomic(join(dir, file), text, 0o644);
+}

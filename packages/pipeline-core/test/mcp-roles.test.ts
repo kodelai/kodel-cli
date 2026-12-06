@@ -771,6 +771,11 @@ describe("5m9d the texts", () => {
         to: "pipeline_next_step never takes a step.",
       },
       {
+        // pe1: a pipeline may be kept in the node's folder of the project, and accepted in the window.
+        from: "a person accepts it with a command. Never put a file in .kodel/pipelines yourself and never run that command.",
+        to: "a person accepts it with a command, or in the window of the node. Never write a pipeline file yourself (in .kodel/pipelines, or in the project's folder of the node) and never run that command.",
+      },
+      {
         // T-47: the `engines` block is the person's, said after rule 5.
         from: "is pipeline_propose_change, and a person accepts it.",
         to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|pause|resume`. The node also listens on a unix socket (`node.sock`, in the `run` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The calls of the node's API under `/v1` that list its engines, look at a folder, and add, remove or set up a project (its `check`, `settings` and `autostart` calls among them) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.",

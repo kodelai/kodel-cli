@@ -4,7 +4,7 @@
  * (`GET` and `POST /v1/projects/{id}/settings`, open to a call from the node's own machine only): the tasks (where
  * they are kept, their sources and where a new one goes) and the limits of the project's agents at the host.
  */
-import type { ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
+import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
@@ -35,6 +35,19 @@ const STORES: { value: TaskStore; title: string; text: string }[] = [
     value: "project",
     title: "In the project",
     text: "In .kodel/tasks of the project, where they can be committed with it.",
+  },
+];
+
+const PIPELINE_STORES: { value: PipelineStore; title: string; text: string }[] = [
+  {
+    value: "home",
+    title: "On this machine",
+    text: "Kept by the node with the project's settings. Saving needs no commit; the node keeps every version.",
+  },
+  {
+    value: "project",
+    title: "In the project",
+    text: "In .kodel/pipelines of the repository, where they are committed with the code.",
   },
 ];
 
@@ -155,6 +168,50 @@ export function ProjectSettingsScreen(props: { project: string }) {
               {error}
             </p>
           ) : null}
+          <section class="ws-set-sec" id="ws-set-pipelines">
+            <h2 class="ws-set-h">Pipelines</h2>
+            <Row
+              name="Where they are kept"
+              tip={PIPELINE_STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
+            >
+              <fieldset class="ws-seg" aria-label="Where the pipelines are kept">
+                {PIPELINE_STORES.map((s) => (
+                  <button
+                    key={s.value}
+                    type="button"
+                    data-pipelines={s.value}
+                    aria-pressed={draft.pipelines === s.value}
+                    title={s.text}
+                    onClick={() => change({ pipelines: s.value })}
+                  >
+                    {s.title}
+                  </button>
+                ))}
+              </fieldset>
+              {view.pipelines ? (
+                <span class="ws-faint ws-set-note" id="ws-set-pipelines-folder">
+                  Now in <code>{view.pipelines.folder}</code>
+                  {view.settings.pipelines?.chosen === false
+                    ? " · found there, not chosen yet"
+                    : ""}
+                </span>
+              ) : null}
+              {view.pipelines &&
+              draft.pipelines !== view.settings.pipelines?.store &&
+              (draft.pipelines === "home"
+                ? view.pipelines.in_project.length > 0
+                : view.pipelines.on_machine.length > 0) ? (
+                <span class="ws-faint ws-set-note" id="ws-set-pipelines-moved">
+                  {(draft.pipelines === "home"
+                    ? view.pipelines.in_project
+                    : view.pipelines.on_machine
+                  ).join(", ")}{" "}
+                  stay where they are and are not used from there: copy them to the new place if you
+                  want them.
+                </span>
+              ) : null}
+            </Row>
+          </section>
           <section class="ws-set-sec">
             <h2 class="ws-set-h">Tasks</h2>
             <Row

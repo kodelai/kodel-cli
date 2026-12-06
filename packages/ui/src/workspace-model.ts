@@ -8,11 +8,8 @@ import type { ManagerView, Session, WorkerView } from "@kodel-ai/node-client";
 export type WsRoute =
   | { kind: "home" }
   | { kind: "run"; id: string }
-  /**
-   * The task screen of a run: its feed, or with `review` the review of that gate in its place. Its panel is a window
-   * of the right column either way.
-   */
-  | { kind: "work"; project: string; run: string; review?: string }
+  /** The task screen of a run: its feed. Its panel is a window of the right column. */
+  | { kind: "work"; project: string; run: string }
   | { kind: "step"; id: string; index: number | "journal" }
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
@@ -21,13 +18,26 @@ export type WsRoute =
   | { kind: "readiness" }
   | { kind: "node-add" }
   | { kind: "task-new"; project?: string }
-  | { kind: "onboarding" };
+  | { kind: "onboarding" }
+  /** The pipelines of the projects the filter shows; one pipeline; a new one; an agent's proposal. */
+  | { kind: "pipelines" }
+  | { kind: "pipeline"; project: string; name: string }
+  | { kind: "pipeline-new"; project?: string }
+  | { kind: "proposal"; project: string; name: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
 export type WsTarget =
   | { route: WsRoute }
   | { task: string; project?: string }
   | { run: string; project: string };
+
+/** The address of a pipeline of `project`. */
+export const pipelineHash = (project: string, name: string): string =>
+  `#/pipeline/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
+
+/** The address of an agent's proposal of a pipeline. */
+export const proposalHash = (project: string, name: string): string =>
+  `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 
 /** The address of a session started by hand. */
 export const workerHash = (project: string, wid: string): string =>
@@ -36,10 +46,6 @@ export const workerHash = (project: string, wid: string): string =>
 /** The address of the task screen of a run of `project`. */
 export const workHash = (project: string, run: string): string =>
   `#/work/${encodeURIComponent(project)}/${encodeURIComponent(run)}`;
-
-/** The address of the review of a run's gate: in the centre, where the feed was. */
-export const reviewHash = (project: string, run: string, gate: string): string =>
-  `${workHash(project, run)}/review/${encodeURIComponent(gate)}`;
 
 /** The address that opens the window of a run's panel beside the place, which stays (a board card's status). */
 export const runWindowHash = (project: string, run: string): string =>
@@ -81,11 +87,10 @@ export function targetOf(hash: string): WsTarget {
   if (work?.[1] && work[2]) {
     const project = decode(work[1]);
     const run = decode(work[2]);
-    const review = work[4] === undefined ? undefined : decode(work[4]);
     if (project !== undefined && run !== undefined) {
       if (work[3] !== undefined) return { run, project };
-      if (work[4] === undefined) return { route: { kind: "work", project, run } };
-      if (review !== undefined) return { route: { kind: "work", project, run, review } };
+      // The review of a gate had an address of its own once; it is done in the feed now.
+      return { route: { kind: "work", project, run } };
     }
   }
   const worker = /^#\/worker\/([^/]+)\/([^/]+)$/.exec(hash);
@@ -102,6 +107,22 @@ export function targetOf(hash: string): WsTarget {
     if (id !== undefined) {
       return { route: one[1] === "run" ? { kind: "run", id } : { kind: "manager", id } };
     }
+  }
+  const pipe = /^#\/(pipeline|proposal)\/([^/]+)\/([^/]+)$/.exec(hash);
+  if (pipe?.[2] && pipe[3]) {
+    const project = decode(pipe[2]);
+    const name = decode(pipe[3]);
+    if (project !== undefined && name !== undefined) {
+      return { route: { kind: pipe[1] === "proposal" ? "proposal" : "pipeline", project, name } };
+    }
+  }
+  if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
+  const fresh = /^#\/pipeline-new(?:\/([^/]+))?$/.exec(hash);
+  if (fresh) {
+    const project = fresh[1] === undefined ? undefined : decode(fresh[1]);
+    return {
+      route: project === undefined ? { kind: "pipeline-new" } : { kind: "pipeline-new", project },
+    };
   }
   const settings = /^#\/settings\/([^/]+)$/.exec(hash);
   if (settings?.[1]) {
@@ -132,9 +153,7 @@ export function hashOf(route: WsRoute): string {
         route.index === "journal" ? "journal" : `step/${route.index}`
       }`;
     case "work":
-      return route.review === undefined
-        ? workHash(route.project, route.run)
-        : reviewHash(route.project, route.run, route.review);
+      return workHash(route.project, route.run);
     case "manager":
       return `#/manager/${encodeURIComponent(route.id)}`;
     case "worker":
@@ -153,6 +172,16 @@ export function hashOf(route: WsRoute): string {
         : `#/task-new/${encodeURIComponent(route.project)}`;
     case "onboarding":
       return "#/onboarding";
+    case "pipelines":
+      return "#/pipelines";
+    case "pipeline":
+      return pipelineHash(route.project, route.name);
+    case "proposal":
+      return proposalHash(route.project, route.name);
+    case "pipeline-new":
+      return route.project === undefined
+        ? "#/pipeline-new"
+        : `#/pipeline-new/${encodeURIComponent(route.project)}`;
   }
 }
 
@@ -341,10 +370,11 @@ export function runStateText(s: Session): string {
 
 /**
  * A window of the right column: a task (its card, runs, sessions and comments), a run's panel (its steps, changes,
- * time and actions), whose id is the run's, or a file a run changed or kept, whose id is `fileWinId`.
+ * time and actions), whose id is the run's, a file a run changed or kept, whose id is `fileWinId`, or a step of a
+ * pipeline, whose id is `stepWinId`.
  */
 export interface Win {
-  kind: "task" | "run" | "file";
+  kind: "task" | "run" | "file" | "step";
   id: string;
   /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;
@@ -383,6 +413,17 @@ export function fileRefOf(id: string): FileRef | undefined {
   const attempt = Number(since.slice(at + 1));
   if (at <= 0 || !Number.isInteger(attempt)) return undefined;
   return { run, path, since: { node: since.slice(0, at), attempt } };
+}
+
+/** The id of a step's window: the pipeline and the step. */
+export const stepWinId = (pipeline: string, slug: string): string =>
+  `${pipeline}${FILE_SEP}${slug}`;
+
+/** The pipeline and the step a step window's id names. */
+export function stepRefOf(id: string): { pipeline: string; slug: string } | undefined {
+  const [pipeline, slug, ...rest] = id.split(FILE_SEP);
+  if (!pipeline || !slug || rest.length > 0) return undefined;
+  return { pipeline, slug };
 }
 
 /** The name a file's window is titled with: the file's own, or an attachment's without its version. */

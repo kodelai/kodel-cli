@@ -32,13 +32,16 @@ This repository adds these rules:
   role of the server serves (`docs/mcp-roles.md`), and the `engines` block, which says which
   programs kodel starts as agents and how (`docs/engines.md`; a start nobody watches uses it only as committed), and the
   `commands` block, which names the commands a manager may run in the project's working copies (`docs/mcp-roles.md`).
-- Do not edit the files in `.kodel/pipelines/` while a run is going. To change the pipeline of a run, ask
+- Do not edit the pipeline files while a run is going (in `.kodel/pipelines/`, or under the state base when the
+  project keeps its pipelines on the node's machine: `docs/pipelines.md`). To change the pipeline of a run, ask
   the person whether to change it now, and then use `pipeline_propose_change`; the run stops at the end of
   its current step until the person accepts the change. A pipeline file edited by hand is noticed all the
   same and waits for the person in the same way, but the tool is the way to do it.
 - To add a pipeline, or to change one outside a run, use `pipeline_propose_change` without `run_id`; never
-  write into `.kodel/pipelines/` yourself. The proposal waits in `.kodel/proposals/` (with `storage: home`, in the
-  project's folder under `~/.kodel`; do not edit it) until the person accepts it.
+  write a pipeline file yourself (in `.kodel/pipelines/`, or in the project's folder under the state base). The
+  proposal waits in `.kodel/proposals/` (with `storage: home`, in the project's folder under `~/.kodel`; do not edit
+  it) until the person accepts it, with a command or in the window. Where the pipelines are kept (`pipelines.store` of
+  the project's settings) and their versions are the person's, like the rest of those settings: never write them.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`,
   `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`,
   `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or
@@ -130,6 +133,10 @@ This repository adds these rules:
   `waiting` answer you tell what waits and end your turn, and you stay alive. Your holder watches the run and, after the person's decision, gives you one message
   (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
   from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
+  While the run waits at a gate the person may ask you a question from the run's feed (`Kodel run <run>: this is
+  the person's question at the gate …`): answer it in words, change no file, call no tool that completes, reports or
+  decides a step, and end your turn. Such a turn never ends your session, and the gate keeps waiting; a session that
+  had ended at the gate is continued for the question and stays there after it.
   On a node (`kodel daemon`) the host drives such a run one step at a time instead (decision V13, `docs/daemon.md`):
   your first turn and each message of the node (`Kodel run <run>: your next step is …`) are one step each; do it, hand
   it in, and when `pipeline_complete_step` answers `host_drives`, end your turn: the node gives you the next step.

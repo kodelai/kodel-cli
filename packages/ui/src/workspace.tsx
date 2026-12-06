@@ -15,9 +15,18 @@ import { Home } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
+import {
+  NewPipelineScreen,
+  PipelineScreen,
+  PipelinesScreen,
+  ProposalScreen,
+  proposalsWaiting,
+  STEP_WINDOW_EVENT,
+  StepWindow,
+  type StepWindowDetail,
+} from "./pipelines";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
-import { ReviewScreen } from "./review";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
 import {
@@ -47,6 +56,7 @@ import {
   roomForWindow,
   runStateText,
   settingsHash,
+  stepRefOf,
   targetOf,
   toggleWindow,
   type Win,
@@ -396,6 +406,19 @@ function Left(props: {
         <NavLink id="ws-tasks" href="#/tasks" on={route.kind === "tasks"}>
           Tasks
         </NavLink>
+        <NavLink
+          id="ws-pipelines"
+          href="#/pipelines"
+          on={
+            route.kind === "pipelines" ||
+            route.kind === "pipeline" ||
+            route.kind === "proposal" ||
+            route.kind === "pipeline-new"
+          }
+          {...(data ? { count: proposalsWaiting(data, props.filter) } : {})}
+        >
+          Pipelines
+        </NavLink>
       </nav>
       <div class="ws-hist" id="ws-sessions" aria-busy={data === undefined}>
         {data ? (
@@ -615,17 +638,6 @@ function Center(props: {
     }
     case "work":
       if (route.project !== project) return <p class="ws-faint ws-pad">Opening…</p>;
-      if (route.review !== undefined) {
-        return (
-          <ReviewScreen
-            key={`${route.project}:${route.run}:${route.review}`}
-            project={route.project}
-            runId={route.run}
-            gate={route.review}
-            data={data}
-          />
-        );
-      }
       return (
         <TaskFeedScreen
           key={`${route.project}:${route.run}`}
@@ -661,6 +673,35 @@ function Center(props: {
       );
     case "settings":
       return <ProjectSettingsScreen key={route.project} project={route.project} />;
+    case "pipelines":
+      return <PipelinesScreen data={data} filter={props.filter} />;
+    case "pipeline":
+      return (
+        <PipelineScreen
+          key={`${route.project}:${route.name}`}
+          project={route.project}
+          name={route.name}
+          data={data}
+        />
+      );
+    case "proposal":
+      return (
+        <ProposalScreen
+          key={`${route.project}:${route.name}`}
+          project={route.project}
+          name={route.name}
+          data={data}
+        />
+      );
+    case "pipeline-new":
+      return (
+        <NewPipelineScreen
+          key={route.project ?? ""}
+          data={data}
+          filter={props.filter}
+          {...(route.project === undefined ? {} : { project: route.project })}
+        />
+      );
     case "readiness":
       return <ReadinessScreen />;
     case "task-new":
@@ -704,6 +745,7 @@ function Windows(props: {
             ? data.runs.get(project)?.sessions.find((s) => s.id === w.id)
             : undefined;
         const file = w.kind === "file" ? fileRefOf(w.id) : undefined;
+        const step = w.kind === "step" ? stepRefOf(w.id) : undefined;
         const bar = (title: ComponentChildren, tip: string) => (
           <div class="ws-wbar">
             <button
@@ -716,7 +758,13 @@ function Windows(props: {
               {w.folded ? "▸" : "▾"}
             </button>
             <span class="ws-wk">
-              {w.kind === "run" ? "Run" : w.kind === "file" ? "File" : "Task"}
+              {w.kind === "run"
+                ? "Run"
+                : w.kind === "file"
+                  ? "File"
+                  : w.kind === "step"
+                    ? "Step"
+                    : "Task"}
             </span>
             <span class="ws-wt" title={tip}>
               {title}
@@ -735,13 +783,19 @@ function Windows(props: {
           >
             {file ? (
               <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
+            ) : step ? (
+              bar(step.slug, `${step.slug} of ${step.pipeline}`)
             ) : (
               bar(
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
               )
             )}
-            {w.folded || file ? null : w.kind === "run" ? (
+            {w.folded || file ? null : step ? (
+              <div class="ws-wbody">
+                <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
+              </div>
+            ) : w.kind === "run" ? (
               <div class="ws-wbody">
                 <RunPanel
                   project={project}
@@ -848,6 +902,30 @@ export function Workspace(props: {
     };
     window.addEventListener(FILE_WINDOW_EVENT, onFile);
     return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
+  }, []);
+
+  // A step of a pipeline opens in a window of its own; one step window per pipeline, the chosen step in it.
+  useEffect(() => {
+    const onStep = (e: Event) => {
+      const d = (e as CustomEvent<StepWindowDetail>).detail;
+      if (!d) return;
+      const pipeline = stepRefOf(d.id)?.pipeline;
+      setWins((old) =>
+        openWindow(
+          old.filter(
+            (w) =>
+              !(
+                w.kind === "step" &&
+                w.project === d.project &&
+                stepRefOf(w.id)?.pipeline === pipeline
+              ),
+          ),
+          { kind: "step", id: d.id, project: d.project },
+        ),
+      );
+    };
+    window.addEventListener(STEP_WINDOW_EVENT, onStep);
+    return () => window.removeEventListener(STEP_WINDOW_EVENT, onStep);
   }, []);
 
   useEffect(() => {

@@ -70,6 +70,7 @@ describe("plugins in the window", () => {
         default_create: "local",
       },
       agents: { max_runs: 1, max_parallel: 8 },
+      pipelines: { store: "home" as const, chosen: false },
     };
     const patch = patchOf(saved, { ...draftOf(saved), prefix: "KDL" });
     expect(patch.tasks?.sources?.[1]).toMatchObject({ from: "git:x#y" });
