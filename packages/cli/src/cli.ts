@@ -1357,6 +1357,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       ...api,
       ...webActing({
         platform: env.platform ?? process.platform,
+        restartHost: h,
         acting: {
           host: h,
           launcher: () => (launcher ??= scope.openWorkerLauncher()),
@@ -1383,6 +1384,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     if ((env.platform ?? process.platform) !== "win32") {
       const { webAgent } = await import("./web/agent");
       const { adapterSessions, loadRunFeed, openRunFeedStream } = await import("./web/run-feed");
+      const { runAgentsOver } = await import("./agent-exited");
+      const { loadSessions } = await import("./tui/load");
       const environment = env.environment ?? process.env;
       const adapter = pipesAdapter({
         root,
@@ -1398,8 +1401,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         sessions: adapterSessions(adapter),
         project: scope.nodeId ?? api.project,
       };
+      // A run whose agent ended outside a wait is read from the records as `kodel status` reads them.
+      const agents = runAgentsOver(adapter, (text) => h.historyRedact(text));
       api = {
         ...api,
+        sessions: () => loadSessions(h, Date.now(), agents),
         ...webAgent({
           statuses: async (ids) => {
             launcher ??= scope.openWorkerLauncher();

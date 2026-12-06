@@ -4,10 +4,15 @@
  * two: each holds a connection to the node's socket and a share of the window's streams in the Rust shell (when the
  * webview read the node itself, WebKitGTK's two connections per host made a second stream block every call).
  */
-import type { EventHandlers, NodeClient, Session } from "@kodel-ai/node-client";
+import {
+  type EventHandlers,
+  type NodeClient,
+  type Session,
+  waitsForPerson,
+} from "@kodel-ai/node-client";
 
 export interface NodeWatch {
-  /** How many runs of `project` wait for a person, on each `runs` event. */
+  /** How many runs of `project` wait for a person (`waitsForPerson`), on each `runs` event. */
   waiting(project: string, count: number): void;
   /** The runs of `project` as each `runs` event gives them (what is new is told to the person: `notes.ts`). */
   runs?(project: string, sessions: Session[]): void;
@@ -29,7 +34,7 @@ export function teeHandlers(handlers: EventHandlers, watch: NodeWatch): EventHan
       const data = JSON.parse(raw) as { project?: unknown; sessions?: unknown };
       if (typeof data.project === "string") {
         const sessions = sessionsOf(data.sessions);
-        watch.waiting(data.project, sessions.filter((s) => s.status === "waiting").length);
+        watch.waiting(data.project, sessions.filter(waitsForPerson).length);
         watch.runs?.(data.project, sessions);
       }
     } catch {
