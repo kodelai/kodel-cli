@@ -10,7 +10,7 @@
 import { ApiError, type CommentsChoice, type DecisionRef } from "@kodel-ai/node-client";
 import { useState } from "preact/hooks";
 import { useClient } from "./context";
-import { type GateDecision, GateDecisionPanel } from "./gate-comments";
+import { type GateDecision, GateDecisionPanel, gateIds } from "./gate-comments";
 import { readGateDraft, type SetGateDraft, useGateDraft, writeGateDraft } from "./gate-draft";
 import {
   type GateComment,
@@ -183,9 +183,12 @@ export function GateConfirm(props: {
   flow: GateDecideFlow;
   comments: GateComment[];
   onOpen: (c: GateComment) => void;
+  /** Ends every id, where several confirmations can be open on one page (the cards of a conversation). */
+  idSuffix?: string;
 }) {
   const { flow } = props;
   const { confirm, opening } = flow;
+  const id = gateIds(props.idSuffix);
   if (confirm) {
     return (
       <>
@@ -201,7 +204,7 @@ export function GateConfirm(props: {
           <button
             type="button"
             class="ws-btn primary"
-            id="tf-gate-confirm"
+            id={id("tf-gate-confirm")}
             disabled={flow.busy}
             onClick={flow.anyway}
           >
@@ -223,6 +226,7 @@ export function GateConfirm(props: {
       unseen={flow.unseen}
       onConfirm={(choice) => void flow.decide(opening, choice)}
       onCancel={flow.close}
+      {...(props.idSuffix === undefined ? {} : { idSuffix: props.idSuffix })}
     />
   );
 }
