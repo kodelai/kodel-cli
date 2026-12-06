@@ -198,6 +198,11 @@ export interface Task extends TaskLinks {
   agent_edited_at?: string;
   /** ISO 8601: the last time a person approved the task (`kodel task approve`). */
   approved_at?: string;
+  /**
+   * The key the task was published to in another source (`kodel task publish`, an adapter with
+   * `capabilities.moves`): the task lives on there, and this one is closed.
+   */
+  moved_to?: string;
 }
 
 /**
@@ -227,6 +232,8 @@ export interface TaskSummary extends TaskLinks {
   created_in_run?: string;
   /** ISO 8601; the order of `kodel serve` compares it as text. */
   created_at?: string;
+  /** The key the task was published to in another source. */
+  moved_to?: string;
 }
 
 export interface SubtaskRef {
@@ -273,6 +280,11 @@ export interface TaskPatch {
   remove_conflicts_with?: string[];
   /** `body`, `priority`, `type`, `parent`, `depends_on`, `conflicts_with` or `fields.<name>`. */
   clear?: string[];
+  /**
+   * The key the task was published to in another source. Set only by the service's `publish`, never taken from a
+   * tool's input; an adapter without `capabilities.moves` is never sent it.
+   */
+  moved_to?: string;
   /**
    * The change comes from an agent: a change of the title, body, status, priority or parent then
    * sets `agent_edited_at`. Set by the caller of the service, never taken from a tool's input.
@@ -349,6 +361,8 @@ export interface TaskAdapterCapabilities {
    * conflicts of both sides when it reads a task. Off unless `true`.
    */
   links?: boolean;
+  /** The tracker keeps `moved_to`: where a task was published to in another source. Off unless `true`. */
+  moves?: boolean;
 }
 
 export interface CallOptions {
@@ -637,6 +651,7 @@ export function validatePatch(patch: TaskPatch): void {
   if (patch.comment !== undefined) text("comment", patch.comment, TASK_LIMITS.comment, false);
   if (patch.add_run !== undefined) checkRunId("add_run", patch.add_run);
   if (patch.parent !== undefined) checkKeyInput("parent", patch.parent);
+  if (patch.moved_to !== undefined) checkKeyInput("moved_to", patch.moved_to);
   if (patch.fields !== undefined) checkFields(patch.fields);
   validateLinkPatch(patch);
   if (patch.clear !== undefined) {
@@ -736,4 +751,45 @@ export interface TaskProvenanceStore {
    * tracker's own creation time), also when the clock has not moved since.
    */
   approve(source: string, key: string, notBefore: number): Promise<TaskProvenanceRecord>;
+}
+
+// ── tasks published to another source ───────────────────────────────────────
+
+/** A task published from one source to another (`kodel task publish`): the old key and where it went. */
+export interface TaskMove {
+  from: { source: string; key: string };
+  to: { source: string; key: string };
+  /** ISO 8601, by the host's clock. */
+  at: string;
+  by: "person" | "agent";
+}
+
+/**
+ * Where the host keeps the moves, beside the person's settings and never in the repository: what a run's task key
+ * reads as in the history (`kodel report`, `history_*`, `manager_*`) follows them, so an agent must not write one.
+ */
+export interface TaskMoveStore {
+  /** Note a move; the clock is the host's. */
+  moved(move: Omit<TaskMove, "at">): Promise<void>;
+  /** The move of a key, if it was published. */
+  read(key: string): Promise<TaskMove | undefined>;
+}
+
+/** How many moves `followMoves` walks before it stops: a task published on and on is still found, a loop is not. */
+export const MAX_MOVE_HOPS = 8;
+
+/** The key a task lives at now: `key` followed through its moves. Stops at a loop, and at `MAX_MOVE_HOPS`. */
+export async function followMoves(
+  key: string,
+  read: (key: string) => Promise<TaskMove | undefined>,
+): Promise<string> {
+  let at = key;
+  const seen = new Set([key]);
+  for (let hop = 0; hop < MAX_MOVE_HOPS; hop += 1) {
+    const move = await read(at);
+    if (move === undefined || seen.has(move.to.key)) return at;
+    at = move.to.key;
+    seen.add(at);
+  }
+  return at;
 }

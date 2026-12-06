@@ -6,6 +6,7 @@
 import type {
   CardSlot,
   NewTaskInput,
+  PublishedTask,
   TaskCardData,
   TaskComment,
   TaskLinkData,
@@ -24,6 +25,7 @@ import { plain } from "../plain";
 export type {
   CardSlot,
   NewTaskInput,
+  PublishedTask,
   TaskCardData,
   TaskComment,
   TaskLinkData,
@@ -58,8 +60,23 @@ export type TaskCommenter = (key: string, text: string) => Promise<void>;
  */
 export type TaskCreator = (input: NewTaskInput) => Promise<{ key: string }>;
 
+/**
+ * A person's publish of a task to another task source (`kodel task publish`), reached only from the page's confirmed
+ * "Publish to" of a task card. `targets` names where the task a card shows may go.
+ */
+export interface TaskPublisher {
+  publish(key: string, to: string): Promise<PublishedTask>;
+  targets(task: { source?: string; state: TaskState; moved_to?: string }): string[];
+}
+
 export type TasksHandle =
-  | { status: "on"; source: TasksSource; comment?: TaskCommenter; create?: TaskCreator }
+  | {
+      status: "on";
+      source: TasksSource;
+      comment?: TaskCommenter;
+      create?: TaskCreator;
+      publish?: TaskPublisher;
+    }
   | { status: "error"; message: string };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -164,6 +181,7 @@ function parseCard(raw: unknown, subtasks: unknown): TaskCardData | undefined {
     }
   }
   const body = typeof raw.body === "string" && raw.body !== "" ? raw.body : undefined;
+  const movedTo = keyList([raw.moved_to])?.[0];
   return {
     key: row.key,
     title: row.title,
@@ -180,6 +198,7 @@ function parseCard(raw: unknown, subtasks: unknown): TaskCardData | undefined {
     ...(body === undefined ? {} : { body }),
     comments,
     subtasks: kids,
+    ...(movedTo === undefined ? {} : { movedTo }),
   };
 }
 
@@ -279,7 +298,16 @@ export async function loadTask(handle: TasksHandle, key: string): Promise<CardSl
     const answer: Record<string, unknown> = got;
     const card = parseCard(answer.task, answer.subtasks);
     if (card === undefined) throw new Error("the tracker answered a task that cannot be read");
-    return { status: "ready", card };
+    const raw = answer.task as { source?: unknown };
+    const targets = handle.publish?.targets({
+      ...(typeof raw.source === "string" ? { source: raw.source } : {}),
+      state: card.state,
+      ...(card.movedTo === undefined ? {} : { moved_to: card.movedTo }),
+    });
+    return {
+      status: "ready",
+      card: targets !== undefined && targets.length > 0 ? { ...card, publishTo: targets } : card,
+    };
   } catch (error) {
     return { status: "failed", message: messageOf(error) };
   }

@@ -22,7 +22,7 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 `pipeline_report_result`, `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
-attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_link_run` where runs can be tied to tasks (it links only a run this server works, on the person's word; `docs/tasks.md`). It has no history tool, cannot change a task (`task_update`) and is never given a tool that decides
+attachments), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_link_run` where runs can be tied to tasks (it links only a run this server works, on the person's word; `docs/tasks.md`). It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
 for the person, whatever `decisions.agent` says. When a run tied to a task ends and the engine does not close the
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).
@@ -200,7 +200,9 @@ answers that there is no project.
 The server of a background worker is `kodel mcp --role worker --no-decisions --no-wait-hint` (a worker in a
 terminal of its own has `--wait-command <command>` in place of `--no-wait-hint`, `docs/engines.md`; the agent of a run
 the node drives one step at a time has `--host-drives` besides: a completion answers `host_drives` in place of the next
-step, and the agent ends its turn, `docs/daemon.md`). The launcher works
+step, and the agent ends its turn, `docs/daemon.md`; a session a person started by hand, with no run, has
+`--manual-session`, and `--session-task <key>` when it was started on a task: its agent is offered a task once, or
+told the key of its own, `docs/tasks.md`). The launcher works
 out the worker's set from the config the way that server does, at the preflight and again just before every
 start and every resume, and allows the worker exactly those tools. If the set does not resolve (an unusable
 `mcp` block), nothing is spawned: `kodel daemon` is idle with the reason (it reads the whole config every cycle),
@@ -521,7 +523,7 @@ differences are meant:
   outlived its holder gets a refusal with the reason;
 - the agents it starts, and the sessions it opens by hand, carry `parent` = the id of the manager session (the
   wake-up follows that link: a gate or the end of such a run, the turn end or the end of such a session);
-- the task tools (`task_schema`, `task_create`, `task_list`, `task_get`, `task_update`) are served as the manager of one
+- the task tools (`task_schema`, `task_create`, `task_list`, `task_get`, `task_update`, `task_publish`) are served as the manager of one
   project has them, each with `project`, in a project whose config turns tasks on (elsewhere the refusal says tasks
   are off there); `task_list` without `project` lists the tasks of every such project. They are registered with the
   parameters of every tracker, and a call is checked against its project's own tracker, which refuses what it lacks.

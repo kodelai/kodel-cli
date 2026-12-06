@@ -67,6 +67,12 @@ export interface AgentHintsConfig {
    * instructions say so). Off for a project whose agent should only end its turn and be told.
    */
   wait: boolean;
+  /**
+   * Whether the server of a session a person works in by hand (the Worker mode, an interactive agent) tells
+   * the agent to offer once to create or link a task when it is asked for a change of the code with no task.
+   * Off for a project whose sessions should never be asked. It never blocks work without a task.
+   */
+  suggest_task: boolean;
 }
 
 export interface DecisionsConfig {
@@ -185,7 +191,7 @@ export const DEFAULT_SERVE: ServeConfig = {
 
 export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto", dir: DEFAULT_WORKTREE_DIR };
 export const DEFAULT_PIPELINE: PipelineConfig = { uncommitted: "ask" };
-export const DEFAULT_AGENT_HINTS: AgentHintsConfig = { wait: true };
+export const DEFAULT_AGENT_HINTS: AgentHintsConfig = { wait: true, suggest_task: true };
 export const DEFAULT_DECISIONS: DecisionsConfig = {
   dialog: false,
   agent: {
@@ -294,6 +300,7 @@ export const HISTORY_SECTION_KEYS = Object.keys(historySchema.shape);
 const agentHintsSchema = z
   .object({
     wait: z.boolean().optional(),
+    suggest_task: z.boolean().optional(),
   })
   .strict();
 
@@ -506,7 +513,11 @@ export async function loadAgentHints(storeRoot: string): Promise<AgentHintsConfi
     const block =
       raw !== null && typeof raw === "object" ? Reflect.get(raw, "agent_hints") : undefined;
     const parsed = agentHintsSchema.safeParse(block ?? {});
-    return { wait: (parsed.success ? parsed.data.wait : undefined) ?? DEFAULT_AGENT_HINTS.wait };
+    return {
+      wait: (parsed.success ? parsed.data.wait : undefined) ?? DEFAULT_AGENT_HINTS.wait,
+      suggest_task:
+        (parsed.success ? parsed.data.suggest_task : undefined) ?? DEFAULT_AGENT_HINTS.suggest_task,
+    };
   } catch {
     return { ...DEFAULT_AGENT_HINTS };
   }
@@ -689,7 +700,10 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
       dir: parsed.data.worktree?.dir ?? DEFAULT_WORKTREE.dir,
     },
     pipeline: { uncommitted: parsed.data.pipeline?.uncommitted ?? DEFAULT_PIPELINE.uncommitted },
-    agent_hints: { wait: parsed.data.agent_hints?.wait ?? DEFAULT_AGENT_HINTS.wait },
+    agent_hints: {
+      wait: parsed.data.agent_hints?.wait ?? DEFAULT_AGENT_HINTS.wait,
+      suggest_task: parsed.data.agent_hints?.suggest_task ?? DEFAULT_AGENT_HINTS.suggest_task,
+    },
     decisions: {
       dialog: parsed.data.decisions?.dialog ?? DEFAULT_DECISIONS.dialog,
       agent: {

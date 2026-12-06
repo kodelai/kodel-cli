@@ -57,6 +57,7 @@ export const ERROR_CODES = [
   "PLUGIN_API_UNSUPPORTED",
   "PLUGIN_INVALID",
   "PLUGIN_FAILED",
+  "GATE_COMMENTS_UNDECIDED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

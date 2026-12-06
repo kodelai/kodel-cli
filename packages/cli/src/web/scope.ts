@@ -116,6 +116,7 @@ export const SCOPE = [
   { method: "POST", path: `${P}/tasks`, auth: "device" },
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/comments`, auth: "device" },
+  { method: "POST", path: `${P}/tasks/{key}/publish`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/start`, auth: "device" },
   { method: "POST", path: `${P}/mcp`, auth: "token" },
   { method: "GET", path: `${P}/mcp`, auth: "token" },

@@ -1,6 +1,7 @@
 /**
  * Deciding a gate or a pause from the screen, as a small state machine over the model: the checks are
- * asked for (`asking`), the person gives a reason for a rejection when there is none (`reason`),
+ * asked for (`asking`), the person gives a reason for a rejection when there is none (`reason`), says
+ * what an approval does with the comments recorded at the gate when there are some (`comments`),
  * answers the questions (`confirm`), and the write is made (`writing`). The model only asks for the
  * checks and the write as effects; the loop does them (`decide.ts`) and hands the answers back here.
  *
@@ -21,11 +22,15 @@ export interface Flow {
   title: string;
   ref: DecisionRef;
   decision: FlowDecision;
-  phase: "asking" | "reason" | "confirm" | "writing";
+  phase: "asking" | "reason" | "comments" | "confirm" | "writing";
   /** The reason being typed. */
   text: string;
   /** The reason that was typed and sent with the check. */
   reason?: string;
+  /** How many comments wait at the gate, while the person is asked what becomes of them. */
+  commentCount?: number;
+  /** What the approval does with the comments, once the person said. */
+  comments?: "carry" | "drop";
   questions: string[];
   /** Which question is on the screen. */
   at: number;
@@ -57,6 +62,7 @@ const checkEffect = (f: Flow): Effect => ({
   ref: f.ref,
   decision: f.decision,
   ...(f.reason === undefined ? {} : { reason: f.reason }),
+  ...(f.comments === undefined ? {} : { comments: f.comments }),
 });
 
 const decideEffect = (f: Flow): Effect => ({
@@ -66,6 +72,7 @@ const decideEffect = (f: Flow): Effect => ({
   ref: f.ref,
   decision: f.decision,
   ...(f.reason === undefined ? {} : { reason: f.reason }),
+  ...(f.comments === undefined ? {} : { comments: f.comments }),
 });
 
 /** `a` or `r` was pressed on a decision: the checks are asked for. */
@@ -99,6 +106,10 @@ export function flowChecked<M extends FlowFields>(m: M, id: number, result: Chec
   if (!result.ok) {
     if (result.needsReason) {
       return { ...m, flow: { ...f, phase: "reason", text: "", shownAt: m.now } };
+    }
+    if (result.code === "GATE_COMMENTS_UNDECIDED" && f.comments === undefined) {
+      const commentCount = result.comments ?? 0;
+      return { ...m, flow: { ...f, phase: "comments", commentCount, shownAt: m.now } };
     }
     return { ...m, flow: null, notice: result.message };
   }
@@ -167,6 +178,12 @@ export function flowKey<M extends FlowFields>(m: M, key: string): M {
       return key === "escape" ? { ...m, flow: null, notice: "Cancelled." } : m;
     case "writing":
       return m;
+    case "comments": {
+      const comments = key === "s" ? "carry" : key === "d" ? "drop" : undefined;
+      if (comments === undefined) return { ...m, flow: null, notice: "Cancelled." };
+      const asking: Flow = { ...f, phase: "asking", comments, shownAt: m.now };
+      return { ...m, flow: asking, effects: [...m.effects, checkEffect(asking)] };
+    }
     case "confirm": {
       // The question can be longer than the window: the arrows read on instead of cancelling it.
       const moved = SCROLL[key];
@@ -208,6 +225,8 @@ export function flowBar(f: Flow): string {
       return `${dim("Checking…")}   ${bold("Esc")} cancel`;
     case "writing":
       return dim("Writing the decision…");
+    case "comments":
+      return `${bold("s")} send to the agent   ${bold("d")} delete   ${bold("Esc")} cancel   ${f.commentCount ?? 0} comment(s) on «${f.title}»`;
     case "confirm": {
       const step = f.questions.length > 1 ? ` (${f.at + 1} of ${f.questions.length})` : "";
       // The keys come first: text that the agent's session wrote must not push them off a narrow screen.

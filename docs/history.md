@@ -209,6 +209,29 @@ with until it is restarted: the check stops new calls, it does not move a call t
 on a machine that has the `projects` folder; a machine with no history under `~/.kodel` keeps the plain text. An orphan
 folder left by a project that was deleted is removed by hand (the folder name starts with the project's name).
 
+### A task published to another source
+
+`kodel task publish` (`docs/tasks.md`) moves a task from one source to another. The runs of the old task are not
+rewritten: their journal keeps the key they were started with, and a finished, sealed run stays as it was sealed.
+Instead the move is noted in `task-moves/<old key>.yaml` of the project's folder under the state base (with
+`storage: home` and `storage: project` alike, never in the repository, so an agent that can write the repository
+cannot move the history of a task):
+
+```yaml
+v: 1
+from: { source: local, key: KDL-7K3Q }
+to: { source: tracker, key: MDA-20763 }
+at: 2026-12-05T10:00:00.000Z
+by: person                  # or agent (task_publish)
+```
+
+Whatever reads a run's state reads its task key through these records, followed to the end (a task published on
+again is found too, at most 8 moves, and a loop stops): `kodel report`, `kodel status`, `history_runs`,
+`history_run_details`, `manager_inbox`, `manager_run_report` and the page all name the new key. A run that is still
+going writes its state with the new key from then on, so the engine notes its end on the new task (and moves its
+status only where the new source's `transition` lets the agent). A record that cannot be read moves nothing: the run
+keeps the key it has.
+
 ## Which sessions are read
 
 Only the sessions of Kodel projects: a directory tree with the Kodel marker (`.kodel/config.yaml`, found as

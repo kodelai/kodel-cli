@@ -40,7 +40,7 @@ This repository adds these rules:
   write into `.kodel/pipelines/` yourself. The proposal waits in `.kodel/proposals/` (with `storage: home`, in the
   project's folder under `~/.kodel`; do not edit it) until the person accepts it.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`,
-  `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`,
+  `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`,
   `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm` or
   `agent stop|rm|exec|forget-name|attach|start|prune`: they
   refuse to run without a terminal; the web UI's pairing and token commands, `project add`, `project pause`,
@@ -147,7 +147,9 @@ Tasks (`docs/tasks.md`) are always on: the server offers the `task_*` tools. Whe
 home by default, or in `.kodel/tasks/`) and their sources (`tasks.sources`) are the person's settings of the project, kept by the node
 under its state base, not in the project: never write them. When the user asks you to "create a task" for
 something you should not fix now, use `task_create` (after one `task_schema`) and tell the user the key; change a
-status only when asked. Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools
+status only when asked. When the person asks you for a change of the code in a conversation with no task (no key was
+given and you work no run), offer once to create a task or tie the work to a key, as the server's instructions say;
+a refusal ends it, and work without a task is never held back (`agent_hints.suggest_task`, `docs/tasks.md`). Do not edit the task files by hand (in `.kodel/tasks/` or under the state base): the tools
 keep their format and their keys.
 
 The server has roles (`docs/mcp-roles.md`): `kodel mcp --role worker` serves the tools a run is worked with,
@@ -205,7 +207,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`), and the bind of the node's unix socket (`node-socket.ts`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `agent stop|rm|exec|forget-name|attach|start|prune`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/run-feed` (`@kodel-ai/run-feed`): a run of a pipeline as a person follows it (the rail of steps, the gate that waits, the feed of the agent's session) and the shape a source serves for one run (`contract.ts`). Pure types and functions, no dependency, no rendering and no I/O, shared with Kodel Server's web.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).

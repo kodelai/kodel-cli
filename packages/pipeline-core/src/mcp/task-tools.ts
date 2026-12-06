@@ -104,6 +104,51 @@ export function taskInstructions(
   return lines.join("\n");
 }
 
+/**
+ * How a conversation a person works in by hand stands to tasks (TS4): the Worker mode's session (`kx-<wid>`) or an
+ * interactive agent with this server. The agent of a background run is given none.
+ */
+export interface SessionTaskHint {
+  /** The task the session was started on: the agent is told its key and offered nothing. */
+  task?: string;
+  /** Offer once to create or link a task when the person asks for a change of the code (`agent_hints.suggest_task`). */
+  suggest: boolean;
+  /** The source a task_create with no `source` goes to; named only when the project has several. */
+  defaultSource?: string;
+  /**
+   * A session of the Worker mode (`--manual-session`): the person ties it to a task in its view ("Link to task"); no
+   * tool of the agent ties a session.
+   */
+  worker?: boolean;
+}
+
+/**
+ * The rule about the task of a session worked by hand. It goes first in the instructions, unnumbered: a client may
+ * cut long instructions (Claude Code keeps only their beginning), and a rule after the others would not reach the
+ * agent. It never makes a task a condition of the work: a refusal ends the offer for the conversation.
+ */
+export function sessionTaskRule(hint: SessionTaskHint, served?: readonly string[]): string[] {
+  const names = served === undefined ? undefined : new Set(served);
+  const has = (name: string) => names === undefined || names.has(name);
+  if (hint.task !== undefined) {
+    return [
+      `Tasks in this conversation. It was started on task ${hint.task}: the work done here is for it.${has("task_get") ? " Read it with task_get when you need its text." : ""} Do not offer to create another task for this work.`,
+    ];
+  }
+  if (!hint.suggest || !has("task_create")) return [];
+  const where =
+    hint.defaultSource === undefined
+      ? ""
+      : ` (in ${hint.defaultSource} unless they name another source)`;
+  const check = has("task_get") ? "; check that it exists with task_get" : "";
+  const tie = hint.worker
+    ? " When they agree to a task, created or named, tell them to tie this session to it with Link to task in the session's view (you cannot tie it yourself), and mention its key in what you report and in your commits."
+    : " When they agree to a task, created or named, mention its key in what you report and in your commits.";
+  return [
+    `Tasks in this conversation. Work without a task is allowed: never refuse, hold back or delay a change because there is no task. When the person asks you to change the code and this conversation has no task (no task key was given to you and you are not working a pipeline run), ask them once, in the same answer in which you take up the work, whether to create a task for it with task_create${where} or to tie it to a task that exists (its key${check}). Ask only once in this conversation: if they decline or go on without answering, work without a task and do not ask again.${tie}`,
+  ];
+}
+
 export interface TaskToolDescriptor extends ToolSpec {
   run(service: TaskService, input: Record<string, unknown>): Promise<ToolResult>;
 }
@@ -398,6 +443,22 @@ export function buildTaskTools(
       idempotent: false,
       run: (service, input) =>
         service.update({ ...(input as unknown as { key: string } & TaskPatch), by_agent: true }),
+    },
+    {
+      name: "task_publish",
+      title: "Publish a task to another source",
+      description:
+        "Publish a task to another task source (the team's tracker, say): a task is made there from this one (title, text, and the priority and type where that source has them), the runs of this one are attached to it, and this one is closed with a note and a link to the new key. The history then names the new key for the runs of the old one. With one task source there is nowhere to publish to. " +
+        "Do it only when the person asks. A source whose `create` (task_schema's `sources`) is not `agent` refuses you: tell the person to run `kodel task publish <key> --to <source>` themselves. " +
+        "What could not be carried (a parent, links, fields, a value the other source does not have) is listed in `left`; a step that failed after the new task was made is listed in `problems`: tell the person both, with the new key.",
+      shape: {
+        key: keyArg,
+        to: nameArg("The task source to publish the task to, as task_schema's `sources` names it."),
+      },
+      readOnly: false,
+      idempotent: false,
+      run: (service: TaskService, input: Record<string, unknown>) =>
+        service.publish({ ...(input as { key: string; to: string }), by_agent: true }),
     },
   ];
 }

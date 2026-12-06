@@ -105,6 +105,7 @@ import {
 } from "./feedback";
 import { formatEffects, formatProposal, formatReport } from "./format";
 import {
+  type CommentsChoice,
   commitGateDecision,
   commitResume,
   DecisionRefused,
@@ -219,6 +220,10 @@ interface McpFlags {
   waitCommand?: string;
   /** `--host-drives`: the node drives the agent one step at a time (decision V13). */
   hostDrives?: boolean;
+  /** `--manual-session`: the server of a session a person started by hand (the Worker mode, TS4). */
+  manualSession?: boolean;
+  /** `--session-task <key>`: the task that session was started on. */
+  sessionTask?: string;
   monitorCommand?: string;
   role?: string;
   readOnly?: boolean;
@@ -1058,6 +1063,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       waitCommand?: string;
       /** The host drives the agent one step at a time (`--host-drives`, decision V13). */
       hostDrives?: boolean;
+      /** The server of a session a person started by hand, with no run (`--manual-session`, TS4). */
+      manualSession?: boolean;
+      /** The task that session was started on (`--session-task`). */
+      sessionTask?: string;
       /** A server that serves no agent working a run: no copy of the agent's log, no engine step. */
       noEngine?: boolean;
       /**
@@ -1094,8 +1103,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // The instructions are sent once, when the agent connects: a change of this setting applies
     // when the server is started again. A config that cannot be read leaves the default, except
     // for a valid `agent_hints` block: a bad value elsewhere must not undo `wait: false`.
-    const waitHint =
-      input.waitHint === false ? false : (await loadAgentHints(resolved.dataDir)).wait;
+    const hints = await loadAgentHints(resolved.dataDir);
+    const waitHint = input.waitHint === false ? false : hints.wait;
+    // TS4: only a conversation a person works in by hand stands to a task this way. The agent of a background run
+    // (`--no-decisions` without `--manual-session`), one the host drives, a manager and a read-only server get nothing.
+    const byHand =
+      role !== "manager" &&
+      !readOnly &&
+      input.hostDrives !== true &&
+      (input.decisions !== false || input.manualSession === true);
+    const sessionTask: ServerOptions["sessionTask"] = byHand
+      ? {
+          suggest: hints.suggest_task,
+          ...(input.manualSession === true ? { worker: true } : {}),
+          ...(input.sessionTask === undefined ? {} : { task: input.sessionTask }),
+        }
+      : undefined;
     // `agent_hints.wait: false` turns both offers off: `kodel wait` and the manager's monitor.
     const self = env.sessionLauncher ?? {
       exec: process.execPath,
@@ -1313,6 +1336,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: settings.waitHint,
         ...(input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand }),
         ...(input.hostDrives === true ? { hostDrives: true } : {}),
+        ...(sessionTask === undefined ? {} : { sessionTask }),
         ...(watchCommand === undefined ? {} : { monitorCommand: watchCommand }),
         // A read-only server is given no host that decides: no dialog and no decision tool can reach one.
         ...(readOnly ? {} : { humans: local }),
@@ -1690,6 +1714,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "the host drives this server's agent one step at a time: a completion ends its turn (the server of a background agent the node drives)",
     )
     .option(
+      "--manual-session",
+      "the server of a session a person started by hand, with no run (the Worker mode): its agent is offered to create or link a task (agent_hints.suggest_task)",
+    )
+    .option(
+      "--session-task <key>",
+      "with --manual-session: the task the session was started on; its agent is told the key and offered nothing",
+    )
+    .option(
       "--monitor-command <text>",
       "how a manager's instructions spell the monitor, without its flags, in place of this build's own command line (where `kodel` on the PATH is the build to run)",
     )
@@ -1717,6 +1749,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         if (opts.readOnly === true) throw new UserError("--node cannot be --read-only");
         await serveManagerNode();
         return;
+      }
+      if (opts.sessionTask !== undefined && opts.manualSession !== true) {
+        throw new UserError("--session-task needs --manual-session");
+      }
+      // The key is quoted in the instructions: only the characters a task key has.
+      if (
+        opts.sessionTask !== undefined &&
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(opts.sessionTask)
+      ) {
+        throw new UserError("--session-task needs a task key (letters, digits, - _ . :)");
       }
       // Before anything is served: a command without the run in it would watch nothing.
       if (opts.waitCommand !== undefined && !opts.waitCommand.includes("{run}")) {
@@ -1790,6 +1832,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: opts.waitHint !== false,
         ...(opts.waitCommand === undefined ? {} : { waitCommand: opts.waitCommand }),
         ...(opts.hostDrives === true ? { hostDrives: true } : {}),
+        ...(opts.manualSession === true ? { manualSession: true } : {}),
+        ...(opts.sessionTask === undefined ? {} : { sessionTask: opts.sessionTask }),
         monitor: true,
         ...(spelled === undefined ? {} : { monitorCommand: spelled }),
         toolSet,
@@ -2982,6 +3026,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "why (required when rejecting, unless comments were recorded at the step)",
     )
     .option(
+      "--with-comments",
+      "when approving: send the comments recorded at the step to the next step's agent",
+    )
+    .option("--drop-comments", "when approving: drop the comments recorded at the step")
+    .option(
       "--ignore-pending-change",
       "decide although a change of the pipeline is waiting for you",
     )
@@ -2989,15 +3038,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       async (
         decision: string,
         runId: string,
-        opts: { node?: string; reason?: string; ignorePendingChange?: boolean },
+        opts: {
+          node?: string;
+          reason?: string;
+          ignorePendingChange?: boolean;
+          withComments?: boolean;
+          dropComments?: boolean;
+        },
       ) => {
         requireHuman();
         if (decision !== "approve" && decision !== "reject") {
           throw new UserError(`the decision is "approve" or "reject", not "${decision}"`);
         }
+        if (opts.withComments && opts.dropComments) {
+          throw new UserError("--with-comments and --drop-comments do not go together");
+        }
+        if (decision === "reject" && (opts.withComments || opts.dropComments)) {
+          throw new UserError(
+            "--with-comments and --drop-comments are for an approval: a rejection always sends the comments back",
+          );
+        }
         const run = await openRun(await host(), runId);
         await warnIfForeign(run);
-        const prepared = await refusing(() =>
+        const prepare = (comments: CommentsChoice | undefined) =>
           prepareGateDecision(run, {
             decision,
             ...(opts.node === undefined ? {} : { node: opts.node }),
@@ -3005,8 +3068,35 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(opts.ignorePendingChange === undefined
               ? {}
               : { ignorePendingChange: opts.ignorePendingChange }),
-          }),
-        );
+            ...(comments === undefined ? {} : { comments }),
+          });
+        const given: CommentsChoice | undefined = opts.withComments
+          ? "carry"
+          : opts.dropComments
+            ? "drop"
+            : undefined;
+        const prepared = await refusing(async () => {
+          try {
+            return await prepare(given);
+          } catch (error) {
+            // Comments at the step and no flag: the person is asked here, not chosen for.
+            if (!(error instanceof DecisionRefused) || error.code !== "comments_undecided") {
+              throw error;
+            }
+            const recorded = error.comments;
+            const listed = recorded
+              ? recorded.csv
+                  .split("\n")
+                  .map((line) => `  ${plain(line)}`)
+                  .join("\n")
+              : "";
+            const carry = await env.confirm(
+              `${recorded?.count ?? "Some"} comment(s) were recorded at this step:\n${listed}\nSend them to the agent of the next step? (no: they are dropped)`,
+              true,
+            );
+            return prepare(carry ? "carry" : "drop");
+          }
+        });
         for (const question of prepared.questions) await mustConfirm(question);
         failIfRefused(await refusing(() => commitGateDecision(run, prepared, opts.reason)));
         const node = prepared.node;
@@ -3905,6 +3995,35 @@ Examples:
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);
       const answer = answered(await service.approve({ key: shown.key, seen: shown.updated_at }));
       env.out(`approved ${plain((answer.task as Task).key)}\n`);
+    });
+
+  task
+    .command("publish <key>")
+    .description(
+      "Publish a task to another task source: make it there, move its runs and close this one (a person's command)",
+    )
+    .requiredOption("--to <source>", "the task source to publish it to (see: task doctor)")
+    .action(async (key: string, opts: { to: string }) => {
+      requireHuman();
+      const service = await tasksService();
+      const read = answered(await service.get({ key }));
+      const shown = read.task as Task;
+      env.out(formatTask(shown, read.subtasks as SubtaskRef[], plain));
+      await mustConfirm(
+        `Publish ${plain(shown.key)} to ${plain(opts.to)}, move its runs there and close ${plain(shown.key)}?`,
+      );
+      const answer = answered(await service.publish({ key: shown.key, to: opts.to }));
+      const made = answer.task as Task;
+      const runs = answer.runs as string[];
+      env.out(`published ${plain(shown.key)} as ${plain(made.key)}`);
+      env.out(made.url === undefined ? "\n" : ` (${plain(made.url)})\n`);
+      if (runs.length > 0) env.out(`runs moved: ${plain(runs.join(", "))}\n`);
+      for (const left of (answer.left as string[] | undefined) ?? []) {
+        env.out(`not carried: ${plain(left)}\n`);
+      }
+      for (const problem of (answer.problems as string[] | undefined) ?? []) {
+        env.out(`problem: ${plain(problem)}\n`);
+      }
     });
 
   task

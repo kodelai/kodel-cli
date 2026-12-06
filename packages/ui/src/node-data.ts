@@ -12,7 +12,7 @@ import {
 } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { type InboxView, type ProjectView, pickProject } from "./projects";
+import { type InboxView, type ProjectView, projectToOpen } from "./projects";
 
 /** The project this device opened last; a page that cannot keep it opens the first one. */
 const PROJECT_KEY = "kodel.project";
@@ -102,22 +102,30 @@ export function useNodeData(): NodeData {
   );
 
   const whoami = useCallback(() => {
+    const nothingToOpen = () => {
+      setUnreachable(false);
+      setMe(undefined);
+      setNoProject(true);
+    };
     api
       .projects()
       .then(async (list) => {
         setProjects(list);
-        const id = pickProject(list, project ?? rememberedProject());
-        if (id === undefined) {
-          setUnreachable(false);
-          setMe(undefined);
-          setNoProject(true);
-          return;
-        }
+        // A node whose every project is broken still answers: the window shows them and why, and lets the person
+        // add another, instead of saying the node cannot be reached.
+        const id = projectToOpen(list, project ?? rememberedProject());
+        if (id === undefined) return nothingToOpen();
         setNoProject(false);
         choose(id);
-        const m = await api.me();
-        setUnreachable(false);
-        setMe(m);
+        try {
+          const m = await api.me();
+          setUnreachable(false);
+          setMe(m);
+        } catch (e) {
+          // The node answered for the project and refused it (it broke after the list was read): the same.
+          if (e instanceof ApiError && e.status !== 401) return nothingToOpen();
+          throw e;
+        }
       })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 401) setMe(null);
@@ -184,7 +192,10 @@ export function useNodeData(): NodeData {
     return () => clearInterval(t);
   }, [unreachable, noProject, whoami]);
 
-  const signedIn = me !== null && me !== undefined;
+  // The node's stream is the node's, not a project's: it opens once the node answered for this device, also when
+  // no project can be opened (none yet, or every one broken), so the window says the node is live and hears when a
+  // project comes back or is added.
+  const signedIn = (me !== null && me !== undefined) || noProject;
   useEffect(() => {
     if (!signedIn) return;
     refreshInbox();

@@ -2,12 +2,13 @@
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
 
 import type { Me } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { AddProject } from "./add-project";
 import { useClient } from "./context";
 import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
-import { useNodeData } from "./node-data";
+import { type NodeData, useNodeData } from "./node-data";
 import { NodeSwitch } from "./node-switch";
 import { groupRuns, isWaiting } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
@@ -167,17 +168,114 @@ const NO_PROJECT_ME: Me = {
   canAsk: false,
   canCommentTask: false,
   canCreateTask: false,
+  canPublishTask: false,
   canCancel: false,
   canStartTask: false,
   canStopAgent: false,
   canChat: false,
 };
 
-export function App() {
+export interface AppProps {
+  /**
+   * The node the screens show, where the app opens one of several (the desktop): what is read from a node is read
+   * again from scratch when it changes, and nothing of one node shows on another.
+   */
+  node?: string;
+  /**
+   * In place of what the node says, while it cannot be asked (the desktop's notices: connecting, not running). A wide
+   * screen keeps the frame of the workspace around it, so that a switch of node changes only what the node fills in.
+   */
+  notice?: ComponentChildren;
+}
+
+/** What `NodeSource` read, and of which node. */
+interface Got {
+  node: string | undefined;
+  data: NodeData;
+}
+
+/**
+ * Reads the node (`useNodeData`) and hands what it read up to `App`. It is keyed by the node: another node starts its
+ * reads afresh, while the frame `App` draws stays where it is.
+ */
+function NodeSource(props: { node: string | undefined; onData: (got: Got) => void }) {
   const data = useNodeData();
-  const { me, projects, project, runs, inbox, live, now, unreachable, noProject, toast } = data;
-  const { choose, whoami, notify } = data;
+  // A new object on each render: it goes up only when one of its members changed.
+  useLayoutEffect(() => props.onData({ node: props.node, data }), Object.values(data));
+  return null;
+}
+
+export function App(props: AppProps = {}) {
+  const [got, setGot] = useState<Got | undefined>();
+  const data = props.notice === undefined && got?.node === props.node ? got?.data : undefined;
+  return (
+    <>
+      {props.notice === undefined ? (
+        <NodeSource key={props.node ?? ""} node={props.node} onData={setGot} />
+      ) : null}
+      <Screens node={props.node} data={data} notice={props.notice} />
+    </>
+  );
+}
+
+/** The middle while the node is asked: it shows only when the wait lasts. */
+const LOADING = <p class="empty ws-late">Loading…</p>;
+
+function Screens(props: {
+  node: string | undefined;
+  data: NodeData | undefined;
+  notice: ComponentChildren | undefined;
+}) {
+  const { node, data, notice } = props;
   const wide = useWide();
+  // Only an app that opens one of several nodes keeps the frame while it asks one: the web UI, with its one node,
+  // shows a device that is not paired the pairing screen and no frame before it.
+  const framed = node !== undefined;
+  if (data === undefined) {
+    if (wide && framed) return <Workspace node={node} pending={notice ?? LOADING} />;
+    return <>{notice ?? LOADING}</>;
+  }
+  const { me, unreachable, noProject, whoami } = data;
+  const route = routeOf(location.hash);
+  if (route.kind === "pair" && !me) {
+    return <PairScreen code={route.code} onPaired={whoami} />;
+  }
+  if (me === undefined && noProject && wide) {
+    return <Workspace node={node} data={{ ...data, me: NO_PROJECT_ME }} empty />;
+  }
+  if (me === undefined) {
+    if (unreachable) {
+      const place = (
+        <div class="pair">
+          <h1>Can't reach Kodel</h1>
+          <p class="muted">
+            Is <code>kodel daemon</code> running? Trying again…
+          </p>
+        </div>
+      );
+      return wide && framed ? <Workspace node={node} pending={place} /> : place;
+    }
+    if (noProject) {
+      return (
+        <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
+          <NodeSwitch live={data.live} />
+          <AddProject />
+          <p class="ws-faint ws-solo-foot">
+            Or run <code>kodel project add</code> in a project on the node's computer.
+          </p>
+        </div>
+      );
+    }
+    return wide && framed ? <Workspace node={node} pending={LOADING} /> : LOADING;
+  }
+  if (me === null) return <PairScreen onPaired={whoami} />;
+  if (wide) return <Workspace node={node} data={{ ...data, me }} />;
+  return <Narrow key={node ?? ""} data={{ ...data, me }} />;
+}
+
+/** The tabs of a narrow screen. */
+function Narrow(props: { data: NodeData & { me: Me } }) {
+  const { me, projects, project, runs, inbox, live, now, toast, choose, notify } = props.data;
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
   const scrolls = useRef(new Map<string, number>());
   const shown = useRef(routeKey(route));
@@ -199,35 +297,6 @@ export function App() {
     shown.current = key;
     window.scrollTo(0, scrolls.current.get(key) ?? 0);
   }, [route]);
-
-  if (route.kind === "pair" && !me) {
-    return <PairScreen code={route.code} onPaired={whoami} />;
-  }
-  if (me === undefined && noProject && wide) {
-    return <Workspace data={{ ...data, me: NO_PROJECT_ME }} empty />;
-  }
-  if (me === undefined) {
-    return unreachable ? (
-      <div class="pair">
-        <h1>Can't reach Kodel</h1>
-        <p class="muted">
-          Is <code>kodel daemon</code> running? Trying again…
-        </p>
-      </div>
-    ) : noProject ? (
-      <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
-        <NodeSwitch live={live} />
-        <AddProject />
-        <p class="ws-faint ws-solo-foot">
-          Or run <code>kodel project add</code> in a project on the node's computer.
-        </p>
-      </div>
-    ) : (
-      <p class="empty ws-late">Loading…</p>
-    );
-  }
-  if (me === null) return <PairScreen onPaired={whoami} />;
-  if (wide) return <Workspace data={{ ...data, me }} />;
 
   const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
   const waiting = inbox.filter(isWaiting).length;

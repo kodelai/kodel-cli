@@ -81,6 +81,7 @@ export const TASK_TOOL_NAMES: readonly string[] = [
   "task_list",
   "task_get",
   "task_update",
+  "task_publish",
 ];
 
 /**

@@ -196,6 +196,7 @@ describe("5m9d the role tables", () => {
         "task_list",
         "task_get",
         "task_update",
+        "task_publish",
         "pipeline_list",
         "pipeline_resolve",
         "pipeline_docs",
@@ -425,6 +426,7 @@ describe("5m9d the marks", () => {
         "task_create",
         "task_update",
         "task_link_run",
+        "task_publish",
       ]),
     );
   });

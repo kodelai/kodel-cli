@@ -132,7 +132,10 @@ sends a call asking for `text/event-stream` to `node_stream_open` and feeds the 
 in `fetchEvents` of `node-client`, as for any client: Rust only carries bytes. Aborting a call, or cancelling a
 stream's body, closes the stream in Rust, also when it is given up on while it opens.
 
-Before it shows anything, the window checks the node (`src/node/api.ts`):
+Before it shows the node's screens, the window checks the node (`src/node/api.ts`). The frame of the workspace (the
+left column with its sections, the nodes and the foot, the middle) stands from the first moment and through every
+state: while the node is not `ready`, the projects and sessions of the left column are muted rows of their shape, and
+the middle shows the notice of the state:
 
 | State | When | Shown |
 |---|---|---|
@@ -239,8 +242,9 @@ until a person there runs `kodel web revoke <device>`, which the window names.
 - **The window** lists the nodes in the left column (`src/node/picker.tsx`, given to the shared workspace as
   `Platform.nodes`), with the open one's live state, and under every notice of a node that is not there, so the
   person can always go back to this machine's. A remote node is never started by the app: when it does not answer
-  the window says so with its address and asks again every 3 s. Switching nodes remounts the screens on a client of
-  the other node. The nodes that are not open are still watched (a stream of each): what waits on them is counted in
+  the window says so with its address and asks again every 3 s. Switching nodes keeps the frame of the workspace
+  (the left column, its width and folded groups, the middle): only what the node fills in is drawn afresh on a client
+  of the other node, its windows are closed, and while it is checked the middle shows its notice. The nodes that are not open are still watched (a stream of each): what waits on them is counted in
 the tray and told in notifications ("Notifications and the tray" below).
 - **Development and the tests** keep the secrets in the file with `KODEL_DESKTOP_SECRET_STORE=file` (an unsigned
   development build is asked by the macOS Keychain again after each build); the end-to-end tests set it and a data

@@ -3221,3 +3221,47 @@ describe("tne3n the launcher ends every agent of a canceled run", () => {
     expect(error?.message).not.toContain(first);
   });
 });
+
+describe("task_6fbt the server of a session started by hand", () => {
+  /** The arguments of the kodel server of the agent the adapter was asked to start, wherever the spec carries them. */
+  const serverArgs = (spec: unknown): string[] => {
+    const text = JSON.stringify(spec);
+    const at = text.indexOf("--manual-session");
+    if (at < 0) return [];
+    return text.slice(at, at + 80).includes("--session-task")
+      ? ["--manual-session", "--session-task"]
+      : ["--manual-session"];
+  };
+
+  test("task_6fbt_a_session_by_hand_has_a_manual_server_and_the_agent_of_a_run_has_not", async () => {
+    const sdk = async () => ({
+      ok: true as const,
+      engines: { claude: { worker: "sdk" as const } },
+    });
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { engines: sdk }));
+    if (launcher.startSession === undefined) throw new Error("no startSession");
+    const worker = { title: "fix it", branch: "kodel/wabcd1234", shared: false };
+    await launcher.startSession({
+      wid: "wabcd1234",
+      workdir: "/proj/.kodel/worktrees/wabcd1234",
+      text: "fix it",
+      engine: "claude",
+      settings: { worker: "sdk" },
+      worker,
+    });
+    await launcher.startSession({
+      wid: "wabcd1235",
+      workdir: "/proj/.kodel/worktrees/wabcd1235",
+      text: "fix it",
+      engine: "claude",
+      settings: { worker: "sdk" },
+      worker: { ...worker, task: "KDL-7K3Q" },
+    });
+    await launcher.start({ runId: RUN, workdir: "/proj/.kodel/worktrees/x", title: "Add a flag" });
+    const [none, tied, run] = adapter.specs;
+    expect(serverArgs(none)).toEqual(["--manual-session"]);
+    expect(JSON.stringify(tied)).toContain('\\"--session-task\\",\\"KDL-7K3Q\\"');
+    expect(serverArgs(run)).toEqual([]);
+  });
+});
