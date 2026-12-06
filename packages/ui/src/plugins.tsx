@@ -92,7 +92,6 @@ export function PluginsSection(props: { project: string }) {
                   key={p.id}
                   plugin={p}
                   busy={busy}
-                  trustFromHere={view.trust_from_devices}
                   onSecret={(name, value) =>
                     act(() => api.setPluginSecret(project, p.id, name, value))
                   }
@@ -115,7 +114,6 @@ export function PluginsSection(props: { project: string }) {
 function PluginItem(props: {
   plugin: PluginView;
   busy: boolean;
-  trustFromHere: boolean;
   onSecret(name: string, value: string | null): void;
   onOptions(options: Record<string, unknown>): void;
   onTrust(hashes: PluginSummaryView["hashes"]): void;
@@ -236,9 +234,6 @@ function PluginItem(props: {
           <p class="ws-faint">
             Its code runs on the node with the variables above and may send what it receives to the
             hosts it talks to.
-            {props.trustFromHere
-              ? ""
-              : " This node lets a plugin be turned on only from its own machine; from elsewhere it answers with the command to run there."}
           </p>
           <button
             type="button"

@@ -6,10 +6,11 @@
  * - `device`: a paired device, by its cookie or its credential as `Authorization: Bearer`: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
- * Nothing here changes the devices or the tokens, or issues a pairing code: those are a person's commands at a
- * terminal. The routes of `LOCAL_ONLY_ROUTES` are the person's own commands as calls (`kodel project
- * add|rm`, `kodel agent doctor`, a `git clone` of a project, and the one project setting the window may change): only a call from this
- * machine reaches them (the node's socket, or the page at its own loopback address; `docs/web.md`).
+ * Nothing here changes the devices or the tokens: those are a person's commands at a terminal. A paired device
+ * may issue a pairing code for another device (`POST /v1/pair/code`). The routes of `ADMIN_ROUTES` are the
+ * person's own commands as calls (`kodel project add|rm|pause|resume`, `kodel agent doctor`, a `git clone` of a project,
+ * and the one project setting the window may change): a paired device has the rights of the node's socket
+ * (TASK-PSBC), so they are open to it from anywhere, and every call is audited (`docs/web.md`).
  */
 
 export type RouteAuth = "none" | "device" | "token";
@@ -34,6 +35,8 @@ export const SCOPE = [
   { method: "GET", path: "/icon.svg", auth: "none" },
   { method: "GET", path: "/healthz", auth: "none" },
   { method: "POST", path: "/v1/pair", auth: "none" },
+  // A paired device brings another one in from the window (TASK-PSBC): a one-time code, shown once.
+  { method: "POST", path: "/v1/pair/code", auth: "device" },
   { method: "GET", path: "/v1/node", auth: "device" },
   // Whether the node can work on its own (`node/readiness.ts`): it only reads, so every paired device may ask.
   { method: "GET", path: "/v1/node/readiness", auth: "device" },
@@ -130,8 +133,8 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${R}/feed/events`,
   `GET ${W}/events`,
 ]);
-/** The person's commands as calls: answered to a call from this machine only (`handler.ts`, `local_only`). */
-export const LOCAL_ONLY_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+/** The person's commands as calls: audited, with the project looked up in the registry (`handler.ts`). */
+export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/engines",
   "POST /v1/projects/check",
   "POST /v1/projects/clone",

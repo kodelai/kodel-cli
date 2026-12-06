@@ -340,6 +340,39 @@ export async function withheldRulesOf(
   return rules;
 }
 
+/**
+ * The values the agents of these projects get for the names their plugin sources pass on (`pass_env`,
+ * TASK-PSBC): for each trusted plugin, the names it reads that its source passes, from its secret store, else
+ * from the node's environment. Only for the agents under the project's root (`setSuppliedVariables`).
+ */
+export async function suppliedValuesOf(
+  places: PluginPlace[],
+  env: Record<string, string | undefined>,
+): Promise<{ name: string; root: string; value: string }[]> {
+  const out: { name: string; root: string; value: string }[] = [];
+  for (const place of places) {
+    let statuses: PluginStatus[];
+    try {
+      statuses = await pluginStatuses(place);
+    } catch {
+      continue;
+    }
+    const sources = await pluginSources(place).catch(() => []);
+    for (const s of statuses) {
+      if (s.state !== "trusted") continue;
+      const pass = sources.find((x) => x.kind === pluginKind(s.id))?.pass_env ?? [];
+      const names = (s.summary?.reads ?? []).filter((n) => pass.includes(n));
+      if (names.length === 0) continue;
+      const values = await place.secrets
+        .valuesFor(s.id, names, env as NodeJS.ProcessEnv)
+        .catch(() => ({}) as Record<string, string>);
+      for (const [name, value] of Object.entries(values))
+        out.push({ name, root: place.root, value });
+    }
+  }
+  return out;
+}
+
 /** The source of a `from`, or undefined when it cannot be read. */
 export function parseFromSafe(value: string): PluginFrom | undefined {
   try {

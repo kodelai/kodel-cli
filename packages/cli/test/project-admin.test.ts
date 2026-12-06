@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstat,
   mkdir,
@@ -22,6 +22,7 @@ import {
   cloneFailure,
   cloneFolderName,
   createNodeAdmin,
+  envCredentialHelper,
   type GitRun,
   gitEnvironment,
   gitRunner,
@@ -1046,6 +1047,89 @@ describe("clone", () => {
       const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
       expect([input, answer]).toMatchObject([input, { ok: false, status, code }]);
       expect([input, seen]).toEqual([input, []]);
+    }
+  });
+
+  test("psbc_clone_gives_a_token_to_git_only_through_its_environment", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+    });
+    expect(answer).toEqual({ ok: true, path: join(work, "private") });
+    const call = seen.find((c) => c.args.includes("clone"));
+    // The machine's helpers are set aside, ours reads the variable; the token is in no argument.
+    const helpers = (call?.args ?? []).filter((a) => a.startsWith("credential.helper="));
+    expect(helpers[0]).toBe("credential.helper=");
+    expect(helpers[1]).toBe(`credential.helper=${envCredentialHelper("KODEL_CLONE_TOKEN")}`);
+    expect(JSON.stringify(call?.args)).not.toContain(token);
+    expect(call?.env?.KODEL_CLONE_TOKEN).toBe(token);
+    // Nothing else ran: no config was written without `token_env`.
+    expect(seen.filter((c) => c.args[0] === "config")).toEqual([]);
+  });
+
+  test("psbc_clone_records_a_helper_that_names_the_agents_variable_never_its_value", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+      token_env: "GITHUB_TOKEN",
+    });
+    expect(answer.ok).toBe(true);
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args)).toEqual([
+      ["config", "--local", "--add", "credential.https://github.com.helper", ""],
+      [
+        "config",
+        "--local",
+        "--add",
+        "credential.https://github.com.helper",
+        envCredentialHelper("GITHUB_TOKEN"),
+      ],
+    ]);
+    expect(config.every((c) => c.cwd === join(work, "private"))).toBe(true);
+    expect(JSON.stringify(config)).not.toContain(token);
+  });
+
+  test("psbc_env_credential_helper_answers_get_from_the_variable_and_nothing_else", () => {
+    const helper = envCredentialHelper("GITHUB_TOKEN").slice(1);
+    // git runs a helper that starts with ! as a shell command, with the operation appended.
+    const run = (op: string, env: Record<string, string>) =>
+      spawnSync("sh", ["-c", `${helper} ${op}`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ...env },
+      }).stdout;
+    expect(run("get", { GITHUB_TOKEN: "tok-123" })).toBe(
+      "username=x-access-token\npassword=tok-123\n",
+    );
+    // Empty or unset: git goes on as without the helper; `store` and `erase` keep nothing.
+    expect(run("get", {})).toBe("");
+    expect(run("store", { GITHUB_TOKEN: "tok-123" })).toBe("");
+    expect(run("erase", { GITHUB_TOKEN: "tok-123" })).toBe("");
+  });
+
+  test("psbc_clone_refuses_a_token_it_cannot_keep_out_of_the_address", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ url: "git@github.com:o/r.git", path: work, token: "t" }, "only over https"],
+      [{ url: "http://h/o/r", path: work, token: "t" }, "only over https"],
+      [{ url: "https://u:p@h/o/r", path: work, token: "t" }, "its own field"],
+      [{ url: "https://h/o/r", path: work, token: "" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a b" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a\nb" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "lower" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "KODEL_X" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "GIT_ASKPASS" }, "GITHUB_TOKEN"],
+    ];
+    for (const [input, words] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status: 422, code: "bad_token" }]);
+      expect(answer.ok === false && answer.message).toContain(words);
+      expect(seen).toEqual([]);
     }
   });
 

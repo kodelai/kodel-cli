@@ -53,7 +53,6 @@ const ARGS: Record<string, string[]> = {
   "plugin secret": ["plugin", "secret", "set", "none", "TOKEN"],
   "plugin trust": ["plugin", "trust", "none"],
   "plugin untrust": ["plugin", "untrust", "none"],
-  "plugin trust-from-devices": ["plugin", "trust-from-devices", "on"],
   "agent stop": ["agent", "stop", SESSION],
   "agent rm": ["agent", "rm", SESSION],
   // A name that is not valid: outside a session the command stops there, before it starts anything.

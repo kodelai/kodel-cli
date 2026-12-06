@@ -249,8 +249,54 @@ const settingsPatchSchema = z
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
 
 const cloneSchema = z
-  .object({ url: z.string(), path: z.string(), name: z.string().optional() })
+  .object({
+    url: z.string(),
+    path: z.string(),
+    name: z.string().optional(),
+    token: z.string().optional(),
+    token_env: z.string().optional(),
+  })
   .strict();
+
+/** The variable the clone's own helper reads its token from: set for that one git command, never written. */
+const CLONE_TOKEN_ENV = "KODEL_CLONE_TOKEN";
+/** A token git is given for a clone: one word of printable text. */
+const MAX_TOKEN = 4096;
+/** A variable the agents of the project are given the token in (`token_env`): a plain name. */
+const TOKEN_ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+
+/**
+ * A git credential helper that answers `get` with the token in the variable `name`, and nothing when it is
+ * empty, so git goes on as it would without one (TASK-PSBC). The token is read from the environment of the git
+ * command; the helper holds only the name of the variable.
+ */
+export function envCredentialHelper(name: string): string {
+  const v = `$${name}`;
+  return `!f() { test "$1" = get || exit 0; test -n "${v}" || exit 0; echo username=x-access-token; echo "password=${v}"; }; f`;
+}
+
+/** Why a token for a clone is refused, if it is: only over https, one word, and a variable name that is plain. */
+export function cloneTokenProblem(
+  url: string,
+  token: string | undefined,
+  tokenEnv: string | undefined,
+): string | undefined {
+  if (token === undefined && tokenEnv === undefined) return undefined;
+  if (!/^https:\/\//i.test(url)) return "a token is given to git only over https://";
+  if (/^https:\/\/[^/]*@/i.test(url)) return "give the token in its own field, not in the address";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  const notOneWord = /[\s\u0000-\u001f\u007f]/;
+  if (token !== undefined && (token === "" || token.length > MAX_TOKEN || notOneWord.test(token))) {
+    return `the token must be one word of at most ${MAX_TOKEN} characters`;
+  }
+  if (
+    tokenEnv !== undefined &&
+    (!TOKEN_ENV_NAME.test(tokenEnv) || /^(KODEL_|GIT_)/.test(tokenEnv))
+  ) {
+    return "the variable for the agents is a name such as GITHUB_TOKEN (not one of git's or kodel's own)";
+  }
+  return undefined;
+}
 
 /**
  * Why a repository address is refused, if it is: only a network address git reads as one (`https://`, `http://`,
@@ -288,7 +334,7 @@ export function cloneFailure(stderr: string): { code: string; message: string } 
     return {
       code: "clone_auth",
       message:
-        "git could not sign in to the repository: the node asks for no password, so set up access for git on this machine (a credential helper, or an SSH key in the agent) and try again",
+        "git could not sign in to the repository: give a token that may read it, or set up access for git on the node's machine (a credential helper, or an SSH key in the agent), and try again",
     };
   }
   if (
@@ -790,9 +836,11 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           "give the repository as url, the folder to clone into as path, and name only as the API says",
         );
       }
-      const { url, path, name: givenName } = parsed.data;
+      const { url, path, name: givenName, token, token_env: tokenEnv } = parsed.data;
       const urlProblem = repositoryUrlProblem(url);
       if (urlProblem !== undefined) return fail(422, "bad_url", urlProblem);
+      const tokenProblem = cloneTokenProblem(url, token, tokenEnv);
+      if (tokenProblem !== undefined) return fail(422, "bad_token", tokenProblem);
       const name = givenName ?? cloneFolderName(url);
       if (name === undefined || !FOLDER_NAME.test(name)) {
         return fail(
@@ -845,12 +893,24 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       } catch (error) {
         return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
       }
+      // A token is git's for this one command: the helpers of the node's machine are set aside (none of them may
+      // keep it), and ours reads it from the command's environment. Neither the address nor a file holds it.
+      const withToken =
+        token === undefined
+          ? []
+          : [
+              "-c",
+              "credential.helper=",
+              "-c",
+              `credential.helper=${envCredentialHelper(CLONE_TOKEN_ENV)}`,
+            ];
       const answer = await runGit(
         [
           "-c",
           "protocol.ext.allow=never",
           "-c",
           "protocol.file.allow=never",
+          ...withToken,
           "clone",
           "--quiet",
           "--",
@@ -863,6 +923,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         {
           GIT_TERMINAL_PROMPT: "0",
           GCM_INTERACTIVE: "never",
+          ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),
           ...(environment.GIT_SSH_COMMAND === undefined && environment.GIT_SSH === undefined
             ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }
             : {}),
@@ -883,7 +944,27 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         const failure = cloneFailure(answer.stderr);
         return fail(422, failure.code, failure.message);
       }
-      return { ok: true, path: await realOrSelf(target) };
+      const cloned = await realOrSelf(target);
+      if (tokenEnv !== undefined) {
+        // The agents push with the token the project passes on to them in `tokenEnv` (a plugin's secret, TASK-PSBC):
+        // the checkout's config names the variable, never its value. An empty first helper sets the machine's aside.
+        const scope = `credential.${new URL(url).origin}.helper`;
+        for (const value of ["", envCredentialHelper(tokenEnv)]) {
+          const set = await runGit(
+            ["config", "--local", "--add", scope, value],
+            cloned,
+            gitTimeoutMs,
+          );
+          if (set.kind !== "exit" || set.code !== 0) {
+            return fail(
+              422,
+              "clone_config_failed",
+              "the repository was cloned, but git could not record how its agents sign in",
+            );
+          }
+        }
+      }
+      return { ok: true, path: cloned };
     },
 
     async remove(id) {

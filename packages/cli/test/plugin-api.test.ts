@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { updateRegistry } from "@kodel-ai/local";
 import { trackerSource, writePlugin } from "../../local/test/helpers/plugins";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -81,7 +80,7 @@ async function setup() {
 }
 
 describe("plugins from the window", () => {
-  test("pc62_device_trust_refused_unless_node_allows", async () => {
+  test("psbc_remote_device_trusts_a_plugin_like_a_local_call", async () => {
     const { call, audit, deviceId } = await setup();
     const added = bodyOf(
       await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" }),
@@ -95,21 +94,15 @@ describe("plugins from the window", () => {
     expect(bodyOf(secret).secrets).toEqual({ ACME_TOKEN: true });
     expect(audit.join("\n")).not.toContain("s3cr3t-value");
 
-    const refused = await call("POST", "/v1/projects/a/plugins/acme/trust", { hashes: shown });
-    expect(refused.status).toBe(403);
-    expect(bodyOf(refused).code).toBe("plugin_trust_not_allowed");
-
-    await updateRegistry(state, (r) => ({ ...r, plugins: { trust_from_devices: true } }));
     const trusted = await call("POST", "/v1/projects/a/plugins/acme/trust", { hashes: shown });
     expect(trusted.status).toBe(200);
     const list = bodyOf(await call("GET", "/v1/projects/a/plugins"));
-    expect(list.trust_from_devices).toBe(true);
     const status = (list.plugins as { state: string; record: { via: unknown } }[])[0];
     expect(status?.state).toBe("trusted");
     expect(status?.record.via).toEqual({ kind: "device", device: deviceId });
   });
 
-  test("pc62_local_call_may_trust_without_the_switch", async () => {
+  test("pc62_local_call_may_trust", async () => {
     const { call } = await setup();
     const added = bodyOf(
       await call("POST", "/v1/projects/a/plugins", { folder: plugin, prefix: "ACM" }),

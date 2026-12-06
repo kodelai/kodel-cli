@@ -59,6 +59,7 @@ import {
   validateSpec,
 } from "@kodel-ai/pipeline-core";
 import { KILL_GRACE_MS } from "./command";
+import { literalRules, secretsOf } from "./engines";
 import {
   descendantsOf,
   groupMembers,
@@ -73,7 +74,7 @@ import {
   systemProcesses,
 } from "./process-table";
 import { ensureProjectIdentity } from "./project-identity";
-import { sessionEnv } from "./session-env";
+import { sessionEnv, suppliedIn } from "./session-env";
 import {
   BOOT_FILE,
   frameInput,
@@ -520,7 +521,11 @@ export class PipesSessionAdapter implements SessionAdapter {
       this.fault("take_moved");
     }
 
-    const rules = this.opts.rules ?? [];
+    // A value passed on from a plugin's secret store is redacted from what the session writes (TASK-PSBC).
+    const rules = [
+      ...(this.opts.rules ?? []),
+      ...literalRules(secretsOf(Object.values(suppliedIn(spec.cwd)))),
+    ];
     const wire: WireRule[] = rules
       .filter((r) => r.replace === undefined)
       .map((r) => ({ name: r.name, source: r.pattern.source, flags: r.pattern.flags }));

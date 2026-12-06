@@ -33,7 +33,7 @@ import {
   type WebResponse,
 } from "../src/web/handler";
 import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
-import { isMcpRoute, LOCAL_ONLY_ROUTES, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
+import { ADMIN_ROUTES, isMcpRoute, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
 import { type McpToken, TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
@@ -409,6 +409,7 @@ describe("jegn the node's /v1 API", () => {
       "GET /icon.svg none",
       "GET /healthz none",
       "POST /v1/pair none",
+      "POST /v1/pair/code device",
       "GET /v1/node device",
       "GET /v1/node/readiness device",
       "GET /v1/projects device",
@@ -534,10 +535,13 @@ describe("jegn the node's /v1 API", () => {
     for (const route of SCOPE) {
       const path: string = route.path;
       expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
-      if (path.includes("pair")) expect(`${route.method} ${path}`).toBe("POST /v1/pair");
-      // A path that changes the projects of this machine is one of the person's commands, answered locally only.
+      // Redeeming a code, and a code made by a paired device for another one (TASK-PSBC): nothing else pairs.
+      if (path.includes("pair")) {
+        expect(["POST /v1/pair", "POST /v1/pair/code"]).toContain(`${route.method} ${path}`);
+      }
+      // A path that changes the projects of this machine is one of the person's commands.
       if (route.method !== "GET" && (path === "/v1/projects" || path === "/v1/projects/{id}")) {
-        expect(LOCAL_ONLY_ROUTES.has(routeKey(route))).toBe(true);
+        expect(ADMIN_ROUTES.has(routeKey(route))).toBe(true);
       }
     }
     // Another version of the API is named as such; every answer says which one this is.

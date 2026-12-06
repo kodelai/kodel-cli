@@ -27,7 +27,7 @@ import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
 import { AGENT_TEXT_LIMIT } from "../src/web/agent";
-import { LOCAL_ONLY_ROUTES, SCOPE } from "../src/web/scope";
+import { ADMIN_ROUTES, SCOPE } from "../src/web/scope";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -373,9 +373,9 @@ describe("vakc the docs name the monitor", () => {
 });
 
 describe("projects from the window (AC-14)", () => {
-  // The calls of the desktop's onboarding: a person's commands, open only to a local call. The code's own list, so the
+  // The calls of the desktop's onboarding: a person's commands, open to the socket and to a paired device. The code's own list, so the
   // documentation is held to whatever it holds.
-  const ROUTES: string[] = [...LOCAL_ONLY_ROUTES];
+  const ROUTES: string[] = [...ADMIN_ROUTES];
 
   test("onboard_docs_and_instructions_name_the_new_routes", () => {
     // The table of "Projects of this machine" in docs/web.md is the routes of the code, no more and no less.
@@ -396,18 +396,17 @@ describe("projects from the window (AC-14)", () => {
     // Fixed phrases of each document of AC-14.
     const phrases: Record<string, string[]> = {
       "docs/web.md": [
-        "`403 local_only`",
-        "A paired phone may not add a project",
+        "a paired device has the rights of the node's socket",
+        "A paired device is the person",
         "A known gap",
         "`ssh -L`",
         "`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`",
         "without `--url`",
-        "by the socket alone",
-        "`kodel project add`",
+        "`POST /v1/pair/code`",
+        "`kodel project add|rm|pause|resume`",
         "`POST /v1/projects/<project>/settings`",
         "`GET /v1/projects/<project>/settings`",
         "It never touches the project's config or",
-        "the page opened at `127.0.0.1`",
       ],
       "docs/daemon.md": [
         "## Projects from the window",
@@ -436,7 +435,8 @@ describe("projects from the window (AC-14)", () => {
       "docs/mcp-roles.md": ["are changed only by the person"],
       "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
       "AGENTS.md": [
-        "Seven calls of the node's API are the person's commands",
+        "Eight calls of the node's API are the person's commands",
+        "never use a device's credential",
         "Never pause or resume a queue yourself",
         "the socket and these calls are not for the agent",
         "`KODEL_REQUIRE_NODE=1`",
@@ -447,8 +447,8 @@ describe("projects from the window (AC-14)", () => {
       const text = flat(read(doc));
       for (const word of words) expect(text.includes(flat(word)), `${doc}: ${word}`).toBe(true);
     }
-    // `local_only` is the code a remote device gets, and it is named where the contract is.
-    expect(flat(web)).toContain("`local_only`");
+    // A remote device is no longer refused (TASK-PSBC): the old code is gone from the contract.
+    expect(flat(web)).not.toContain("local_only");
 
     // The instructions of every server say the socket and the calls are not for the agent; the manager's
     // server names the seven paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).

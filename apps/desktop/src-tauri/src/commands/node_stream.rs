@@ -50,7 +50,7 @@ pub async fn node_stream_open(
     channel: Channel<StreamMessage>,
 ) -> Result<StreamAnswer, CommandError> {
     let target = state.target(node.as_deref()).await?;
-    allowed("GET", &path, Kind::Stream, target.is_remote())?;
+    allowed("GET", &path, Kind::Stream)?;
     let streams = state.streams().clone();
     let Some(id) = streams.reserve() else {
         return Err(CommandError::new(

@@ -1,8 +1,7 @@
 /**
  * The person's commands about the projects of the node's machine as calls (the desktop's onboarding): the six
- * routes of `LOCAL_ONLY_ROUTES`, who reaches them (the socket, or a TCP call from this machine that no proxy
- * forwarded, to a node opened at no outside address), in which order a call is refused, what each answers and what
- * the audit says. The admin is a fake here (`project-admin.ts` has its own tests); the rules are tested on the
+ * routes of `ADMIN_ROUTES`, who reaches them (the socket and every paired device, from anywhere: TASK-PSBC), in
+ * which order a call is refused, what each answers and what the audit says (the socket, this machine or remote). The admin is a fake here (`project-admin.ts` has its own tests); the rules are tested on the
  * handler, and over a real unix socket and a real loopback port where they can be bound (skipped with the reason
  * printed otherwise).
  */
@@ -28,7 +27,7 @@ import {
   type WebResponse,
 } from "../src/web/handler";
 import { adminOnceReady, fixedSource, type NodeProjectView } from "../src/web/node-web";
-import { LOCAL_ONLY_ROUTES, routeKey, SCOPE } from "../src/web/scope";
+import { ADMIN_ROUTES, routeKey, SCOPE } from "../src/web/scope";
 import { startWebServer } from "../src/web/server";
 import { sourceOf } from "./web-source";
 
@@ -215,14 +214,14 @@ describe("onboard the routes", () => {
       "GET /v1/projects/{id}/settings",
       "POST /v1/projects/{id}/settings",
     ];
-    expect([...LOCAL_ONLY_ROUTES].map(String).sort()).toEqual([...six].sort());
+    expect([...ADMIN_ROUTES].map(String).sort()).toEqual([...six].sort());
     for (const key of six) {
       const route = SCOPE.find((r) => routeKey(r) === key);
       expect([key, route?.auth]).toEqual([key, "device"]);
       expect(HANDLED.has(key as never)).toBe(true);
     }
     // Every local-only route is in the table: the set names nothing else.
-    for (const key of LOCAL_ONLY_ROUTES) {
+    for (const key of ADMIN_ROUTES) {
       expect(SCOPE.some((r) => routeKey(r) === key)).toBe(true);
     }
   });
@@ -366,7 +365,7 @@ describe("onboard the routes", () => {
 });
 
 describe("onboard who reaches the six", () => {
-  test("onboard_only_a_local_call_reaches_the_six_routes: the rule on the handler", async () => {
+  test("psbc_a_paired_device_reaches_the_six_routes_from_anywhere", async () => {
     for (const call of SIX) {
       const name = `${call.method} ${call.path}`;
       const passes = async (options: Call, remoteUrl = false) => {
@@ -390,59 +389,37 @@ describe("onboard who reaches the six", () => {
         const { answer } = await passes({ peer });
         expect([name, peer, answer.status]).toEqual([name, peer, 200]);
       }
-      // Each header a proxy adds, alone or repeated (a node joins a repeated header with commas), even empty.
-      const refusals: [string, Call, boolean][] = [];
+      // A paired device from anywhere has the rights of the socket (TASK-PSBC): behind a proxy, from the network, on a
+      // node opened with --url. The line says it came from elsewhere.
+      const elsewhere: [string, Call, boolean][] = [];
       for (const header of ["X-Forwarded-For", "Forwarded", "X-Real-IP", "Via"]) {
-        for (const value of ["127.0.0.1", "127.0.0.1, 127.0.0.1", ""]) {
-          refusals.push([
-            `${header}: ${value}`,
-            { headers: { [header.toLowerCase()]: value } },
-            false,
-          ]);
-        }
-        refusals.push([`${header} (case)`, { headers: { [header]: "x" } }, false]);
+        elsewhere.push([
+          `${header}: 127.0.0.1`,
+          { headers: { [header.toLowerCase()]: "127.0.0.1" } },
+          false,
+        ]);
       }
-      refusals.push(["a peer of the network", { peer: "100.64.0.7" }, false]);
-      refusals.push(["an empty peer", { peer: "" }, false]);
-      refusals.push(["loopback on a node with --url", {}, true]);
-      for (const [why, options, remoteUrl] of refusals) {
+      elsewhere.push(["a peer of the network", { peer: "100.64.0.7" }, false]);
+      elsewhere.push(["an empty peer", { peer: "" }, false]);
+      elsewhere.push(["loopback on a node with --url", {}, true]);
+      for (const [why, options, remoteUrl] of elsewhere) {
         const { answer, n } = await passes(options, remoteUrl);
-        expect([name, why, answer.status, bodyOf(answer).code]).toEqual([
-          name,
-          why,
-          403,
-          "local_only",
-        ]);
-        expect(String(bodyOf(answer).message)).toContain("changed only from this machine");
-        // Nothing written, and not even the registry was read.
-        expect([name, why, n.writes, n.looked]).toEqual([name, why, [], []]);
-        expect(n.audit).toEqual([
-          `device ${n.deviceId} (remote) was refused: local_only (${
-            {
-              "GET /v1/engines": "list engines",
-              "POST /v1/projects/check": "check a folder",
-              "POST /v1/projects/clone": "clone a repository",
-              "POST /v1/projects": "add a project",
-              "DELETE /v1/projects/a": "remove project a",
-              "GET /v1/projects/a/settings": "read the settings of a",
-              "POST /v1/projects/a/settings": "change the settings of a",
-            }[name]
-          })`,
-        ]);
+        expect([name, why, answer.status]).toEqual([name, why, 200]);
+        for (const line of n.audit) expect(line).toStartWith(`device ${n.deviceId} (remote) `);
       }
     }
   });
 
-  test("onboard_only_a_local_call_reaches_the_six_routes: refused before the project and after the device", async () => {
+  test("psbc_a_remote_device_meets_the_registry_like_the_socket", async () => {
     const n = await node();
     for (const path of ["/v1/projects/nope", "/v1/projects/nope/settings"]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
       const body = { tasks: { store: "home" } };
-      // A remote device with an unknown id learns nothing of the registry: 403, not 404.
+      // A remote device is the person: an unknown id is looked up in the registry and is not there.
       const remote = await n.handler.handle(
         req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),
       );
-      expect([path, remote.status, bodyOf(remote).code]).toEqual([path, 403, "local_only"]);
+      expect([path, remote.status, bodyOf(remote).code]).toEqual([path, 404, "unknown_project"]);
       // An unpaired caller learns nothing at all: 401, from anywhere, and no line.
       for (const peer of ["127.0.0.1", "192.168.1.9"]) {
         const unpaired = await n.handler.handle(req(method, path, { body, peer }));
@@ -620,14 +597,14 @@ describe("onboard what the calls answer and audit", () => {
     expect((await set(home)).status).toBe(422);
     expect((await set(home)).status).toBe(422);
     expect((await set({ tasks: "yes" })).status).toBe(400);
-    expect((await set(home, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(403);
+    expect((await set(home, { cookie: n.cookie, peer: "10.1.2.3" })).status).toBe(200);
     expect((await set(home)).status).toBe(200);
     expect((await set(home, { cookie: n.cookie })).status).toBe(200);
     expect(n.audit).toEqual([
       "local was refused: settings_invalid (change the settings of a)",
       "local was refused: settings_unusable (change the settings of a)",
       "local was refused: bad_request (change the settings of a)",
-      `device ${n.deviceId} (remote) was refused: local_only (change the settings of a)`,
+      `device ${n.deviceId} (remote) changed the settings of a`,
       "local changed the settings of a",
       `device ${n.deviceId} (this machine) changed the settings of a`,
     ]);
@@ -686,8 +663,8 @@ describe("onboard what the calls answer and audit", () => {
     );
     expect([unknown.status, bodyOf(unknown).code]).toEqual([404, "unknown_project"]);
     const remote = await set('{"tasks":{"store":"home"}}', { cookie: n.cookie, peer: "10.0.0.2" });
-    expect([remote.status, bodyOf(remote).code]).toEqual([403, "local_only"]);
-    expect(n.writes).toEqual([]);
+    expect(remote.status).toBe(200);
+    expect(n.writes).toEqual(["settings a home"]);
   });
 
   test("onboard_settings_takes_only_the_allow_list: a repeated key is found in any object", () => {
@@ -839,7 +816,7 @@ describe("onboard over real sockets", () => {
     return { web, socket: { socketPath: bound.path }, port, tcpHeaders, audit, close, ...fake };
   }
 
-  realTest("onboard_only_a_local_call_reaches_the_six_routes: a real socket and port", async () => {
+  realTest("psbc_a_paired_device_reaches_the_six_routes: a real socket and port", async () => {
     for (const remoteUrl of [false, true]) {
       const node = await serve({ remoteUrl });
       try {
@@ -853,19 +830,15 @@ describe("onboard over real sockets", () => {
           expect([remoteUrl, c.path, bySocket.status]).toEqual([remoteUrl, c.path, 200]);
           reset();
           const before = [...node.writes];
-          // The loopback port with the device's cookie: in, unless the node was opened from outside.
+          // The loopback port with the device's cookie: in, also on a node opened from outside.
           const byPort = await call({ port: node.port }, c.method, c.path, {
             body: c.body,
             headers: node.tcpHeaders(),
           });
-          expect([remoteUrl, c.path, byPort.status]).toEqual([
-            remoteUrl,
-            c.path,
-            remoteUrl ? 403 : 200,
-          ]);
+          expect([remoteUrl, c.path, byPort.status]).toEqual([remoteUrl, c.path, 200]);
           reset();
-          if (remoteUrl) expect(node.writes).toEqual(before);
-          // A proxy on this machine says so in a header: refused, whatever the header and however often it is sent.
+          expect(node.writes.length).toBeGreaterThanOrEqual(before.length);
+          // Behind a proxy the device is still the person: in, and the line says remote.
           for (const headers of [
             { "x-forwarded-for": "127.0.0.1" },
             { forwarded: "for=127.0.0.1" },
@@ -873,18 +846,13 @@ describe("onboard over real sockets", () => {
             { via: "1.1 proxy" },
             { via: "1.1 a, 1.1 b" },
           ] as Record<string, string>[]) {
-            const written = [...node.writes];
             const proxied = await call({ port: node.port }, c.method, c.path, {
               body: c.body,
               headers: node.tcpHeaders(headers),
             });
-            expect([c.path, headers, proxied.status, JSON.parse(proxied.body).code]).toEqual([
-              c.path,
-              headers,
-              403,
-              "local_only",
-            ]);
-            expect(node.writes).toEqual(written);
+            expect([c.path, headers, proxied.status]).toEqual([c.path, headers, 200]);
+            expect(node.audit.at(-1)).toMatch(/^device \S+ \(remote\) /);
+            reset();
           }
           // Unpaired from the loopback port: 401.
           const unpaired = await call({ port: node.port }, c.method, c.path, {
@@ -901,7 +869,8 @@ describe("onboard over real sockets", () => {
 
   realTest("onboard_known_gap_tcp_forward_without_headers_is_local", async () => {
     // A forward that adds no header (`ssh -L`, a TCP proxy) comes from the loopback and looks local: the known gap
-    // (docs/web.md). This test turns red when the gap is closed, and then says so.
+    // (docs/web.md). Since TASK-PSBC it decides nothing (a device reaches the six from anywhere), only what the
+    // line says. This test turns red when the gap is closed, and then says so.
     const node = await serve();
     const forward: NetServer = createNetServer((client) => {
       const upstream = connect(node.port, "127.0.0.1");
@@ -1014,5 +983,99 @@ describe("zdxq the queue's Start and Stop", () => {
     );
     expect(bad.status).toBe(400);
     expect(n.pauses).toHaveLength(3);
+  });
+});
+
+describe("psbc a remote node set up from the window", () => {
+  test("psbc_a_remote_device_clones_with_a_token_the_audit_never_holds", async () => {
+    const seen: Parameters<NodeAdmin["clone"]>[0][] = [];
+    const n = await node({
+      remoteUrl: true,
+      admin: {
+        ...fakeAdmin().admin,
+        clone: async (input) => {
+          seen.push(input);
+          return { ok: true, path: `${input.path}/r` };
+        },
+      },
+    });
+    const token = "github_pat_UNIQUEMARK0123456789";
+    const answer = await n.handler.handle(
+      req("POST", "/v1/projects/clone", {
+        body: {
+          url: "https://github.com/o/r.git",
+          path: "/srv",
+          token,
+          token_env: "GITHUB_TOKEN",
+        },
+        cookie: n.cookie,
+        peer: "100.64.0.7",
+      }),
+    );
+    expect(answer.status).toBe(200);
+    expect(seen).toEqual([
+      { url: "https://github.com/o/r.git", path: "/srv", token, token_env: "GITHUB_TOKEN" },
+    ]);
+    expect(n.audit).toEqual([`device ${n.deviceId} (remote) cloned a repository`]);
+    expect(String(answer.body)).not.toContain("UNIQUEMARK");
+    // A field the API does not name is refused, as before.
+    const extra = await n.handler.handle(
+      req("POST", "/v1/projects/clone", {
+        body: { url: "https://github.com/o/r.git", path: "/srv", password: token },
+        cookie: n.cookie,
+        peer: "100.64.0.7",
+      }),
+    );
+    expect(extra.status).toBe(400);
+  });
+
+  test("psbc_a_paired_device_issues_a_pairing_code_for_another", async () => {
+    const n = await node({ remoteUrl: true });
+    const issued = await n.handler.handle(
+      req("POST", "/v1/pair/code", { body: {}, cookie: n.cookie, peer: "100.64.0.7" }),
+    );
+    expect(issued.status).toBe(200);
+    expect(issued.headers["cache-control"]).toBe("no-store");
+    const code = String(bodyOf(issued).code);
+    expect(code.length).toBeGreaterThan(10);
+    expect(Number(bodyOf(issued).expires_at)).toBeGreaterThan(Date.now());
+    expect(n.audit).toEqual([`device ${n.deviceId} (remote) issued a pairing code`]);
+    expect(n.audit.join("\n")).not.toContain(code);
+    // The code pairs a new device, once.
+    const paired = await n.handler.handle(
+      req("POST", "/v1/pair", { body: { code, name: "laptop" }, peer: "100.64.0.8" }),
+    );
+    expect(paired.status).toBe(200);
+    const again = await n.handler.handle(
+      req("POST", "/v1/pair", { body: { code, name: "laptop" }, peer: "100.64.0.8" }),
+    );
+    expect(again.status).toBe(403);
+    // The socket may issue one too; an unpaired caller and an MCP token may not.
+    const bySocket = await n.handler.handle(
+      req("POST", "/v1/pair/code", { body: {}, local: true }),
+    );
+    expect(bySocket.status).toBe(200);
+    const unpaired = await n.handler.handle(
+      req("POST", "/v1/pair/code", { body: {}, peer: "100.64.0.7" }),
+    );
+    expect(unpaired.status).toBe(401);
+    const token = await n.handler.handle(
+      req("POST", "/v1/pair/code", {
+        body: {},
+        peer: "100.64.0.7",
+        headers: { authorization: "Bearer kodel_abc_def" },
+      }),
+    );
+    expect(token.status).toBe(401);
+    // A page of another site cannot make a browser ask for one.
+    const foreign = await n.handler.handle(
+      req("POST", "/v1/pair/code", {
+        body: {},
+        cookie: n.cookie,
+        peer: "100.64.0.7",
+        origin: "https://evil.example",
+      }),
+    );
+    expect(foreign.status).toBe(403);
   });
 });
