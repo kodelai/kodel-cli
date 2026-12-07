@@ -24,8 +24,10 @@ import {
   changedParts,
   checkApi,
   formatFrom,
+  legacyCanonicalConfig,
   type PluginFrom,
   type PluginManifest,
+  POLICY_KEYS,
   parseFrom,
   parseTrustRecord,
   TRUST_RECORD_VERSION,
@@ -73,6 +75,11 @@ export interface PluginCandidate extends InspectedPlugin {
   changed: ("code" | "manifest" | "config")[];
   /** Bundled with kodel (`builtin:<name>`): trusted with kodel, never by a record. */
   bundled?: true;
+  /**
+   * The record was written before the policies left the trust hash and pins the whole entry: the policies of the
+   * settings file are then a person's, kept in force until the node keeps its own (`policies.ts`).
+   */
+  legacy?: true;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -157,8 +164,22 @@ export class PluginStore {
     };
     const bundled = from.kind === "builtin";
     const record = bundled ? undefined : await this.readTrust(project, id);
+    let changed: ("code" | "manifest" | "config")[] = bundled
+      ? []
+      : record
+        ? changedParts(record, hashes)
+        : ["code", "manifest", "config"];
+    const legacy =
+      record !== undefined &&
+      changed.includes("config") &&
+      record.hashes.config === sha256(legacyCanonicalConfig(entry));
+    if (legacy) changed = changed.filter((part) => part !== "config");
     const source: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(entry)) if (k !== "options" && k !== "from") source[k] = v;
+    // The policies are not part of what is trusted: the person reads them apart (`PluginStatus.policies`).
+    for (const [k, v] of Object.entries(entry)) {
+      if (k !== "options" && k !== "from" && !(POLICY_KEYS as readonly string[]).includes(k))
+        source[k] = v;
+    }
     return {
       ...inspected,
       from,
@@ -174,12 +195,9 @@ export class PluginStore {
         bytes: inspected.tree.bytes,
       }),
       record,
-      changed: bundled
-        ? []
-        : record
-          ? changedParts(record, hashes)
-          : ["code", "manifest", "config"],
+      changed,
       ...(bundled ? { bundled: true as const } : {}),
+      ...(legacy ? { legacy: true as const } : {}),
     };
   }
 

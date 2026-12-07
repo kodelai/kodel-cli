@@ -80,6 +80,10 @@ export const SCOPE = [
   { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  // What `kodel plugin doctor` says, for the board's banner; and the policies of a task source, which the node keeps
+  // outside a plugin's trust and only a person changes.
+  { method: "GET", path: `${P}/plugins/doctor`, auth: "device" },
+  { method: "POST", path: `${P}/sources/{source}/policies`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -198,6 +202,8 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/options`,
   `POST ${P}/plugins/{plugin}/trust`,
   `POST ${P}/plugins/{plugin}/untrust`,
+  `GET ${P}/plugins/doctor`,
+  `POST ${P}/sources/{source}/policies`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,

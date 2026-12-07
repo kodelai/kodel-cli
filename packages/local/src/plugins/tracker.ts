@@ -60,6 +60,11 @@ export interface PluginTrackerOptions {
   credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
+  /**
+   * Who may create and move tasks here, as the node keeps it (`policies.ts`); the entry's own values without it.
+   * Given apart from the entry: the entry is what the trust pins.
+   */
+  policies?: { create: SourcePolicy; transition: SourcePolicy };
 }
 
 /** After this many crashes in a row the plugin is not started again in this process. */
@@ -164,8 +169,8 @@ class PluginTrackerAdapter implements TaskAdapter {
     this.capabilities = (
       p.manifest.tasks as { capabilities: TaskAdapterCapabilities }
     ).capabilities;
-    this.create_ = policyOf(o.entry.create);
-    this.transition = policyOf(o.entry.transition);
+    this.create_ = policyOf(o.policies?.create ?? o.entry.create);
+    this.transition = policyOf(o.policies?.transition ?? o.entry.transition);
     if (this.capabilities.provenance) {
       this.approve = (key, seen, opts) =>
         this.call("approve", [key, seen], opts) as Promise<Task | undefined>;
@@ -291,7 +296,7 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (this.create_ === "off") {
       throw new KodelError(
         "INVALID_TASK",
-        `tasks are not created in the source plugin:${this.o.id} (create: off in the person's settings)`,
+        `tasks are not created in the source plugin:${this.o.id} (create: off, a policy of the source the node keeps; the person changes it with kodel plugin policy)`,
         undefined,
         { plugin: this.o.id, setting: "create" },
       );
@@ -323,7 +328,7 @@ class PluginTrackerAdapter implements TaskAdapter {
     if (patch.status !== undefined && this.transition === "off") {
       throw new KodelError(
         "TASK_TRANSITION_REFUSED",
-        `the status of ${key} is not moved from kodel (transition: off for the source plugin:${this.o.id} in the person's settings)`,
+        `the status of ${key} is not moved from kodel (transition: off for the source plugin:${this.o.id}, a policy the node keeps; the person changes it with kodel plugin policy)`,
         undefined,
         { plugin: this.o.id, setting: "transition" },
       );

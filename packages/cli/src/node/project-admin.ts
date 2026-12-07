@@ -35,6 +35,7 @@ import {
   projectHome,
   readProjectSettings,
   readRegistry,
+  readSourcePolicies,
   realPath,
   removeProject,
   resolveBase,
@@ -1209,7 +1210,15 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           ...(current.project === undefined ? {} : { project: current.project }),
           tasks: {
             store: change.store ?? current.tasks.store,
-            sources: change.sources ?? current.tasks.sources,
+            // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
+            // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
+            sources:
+              change.sources?.map((given) => {
+                const was = current.tasks.sources.find((s) => s.kind === given.kind);
+                return was === undefined
+                  ? given
+                  : { ...given, create: was.create, transition: was.transition };
+              }) ?? current.tasks.sources,
             default_create: change.default_create ?? current.tasks.default_create,
           },
           agents: {
@@ -1453,9 +1462,25 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
         .map((n) => n.replace(/\.ya?ml$/, ""))
         .sort();
+    // Who may create and move tasks is the node's record (`plugins/policies.ts`), the settings only its first value.
+    const kept = await readSourcePolicies(
+      options.base,
+      paths.relative(options.base, home.folder).split(paths.sep).join("/"),
+    ).catch(() => undefined);
+    const tasks = {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((source) => {
+        const node = kept?.sources[source.kind];
+        return {
+          ...source,
+          create: node?.create ?? source.create,
+          transition: node?.transition ?? source.transition,
+        };
+      }),
+    };
     return {
       settings: {
-        tasks: settings.tasks,
+        tasks,
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
       },

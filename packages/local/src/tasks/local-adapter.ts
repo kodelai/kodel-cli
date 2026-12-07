@@ -109,6 +109,7 @@ const CAPABILITIES: TaskAdapterCapabilities = {
   provenance: true,
   links: true,
   moves: true,
+  labels: true,
 };
 
 const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -156,6 +157,8 @@ const recordSchema = z
     parent: z.string().optional(),
     depends_on: linkList,
     conflicts_with: linkList,
+    // An optional key of format 1: an older kodel keeps it when it rewrites the task (passthrough).
+    labels: z.array(z.string().min(1).max(TASK_LIMITS.label)).max(TASK_LIMITS.labels).optional(),
     runs: z.array(z.string()).optional(),
     created_at: z.string(),
     updated_at: z.string(),
@@ -181,6 +184,7 @@ const FIELD_ORDER = [
   "parent",
   "depends_on",
   "conflicts_with",
+  "labels",
   "runs",
   "created_at",
   "updated_at",
@@ -570,6 +574,7 @@ export class LocalTaskAdapter implements TaskAdapter {
       task.comments = comments;
     }
     if (parent !== undefined) task.parent = parent;
+    if (record.labels?.length) task.labels = [...record.labels];
     if (record.created_by !== undefined) task.created_by = record.created_by;
     if (record.created_in_run !== undefined) task.created_in_run = clip(record.created_in_run, 40);
     if (record.agent_edited_at !== undefined)
@@ -597,6 +602,7 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (last) s.comment = clip(last.text, TASK_LIMITS.comment);
     const parent = loaded.parentOf.get(record.key);
     if (parent !== undefined) s.parent = parent;
+    if (record.labels?.length) s.labels = [...record.labels];
     if (needsApproval(record)) s.needs_approval = true;
     if (record.created_in_run !== undefined) s.created_in_run = clip(record.created_in_run, 40);
     if (record.moved_to !== undefined) s.moved_to = record.moved_to;
@@ -701,6 +707,7 @@ export class LocalTaskAdapter implements TaskAdapter {
         updated_at: at,
       };
       if (input.body !== undefined) record.body = input.body;
+      if (input.labels !== undefined && input.labels.length > 0) record.labels = [...input.labels];
       if (input.comment !== undefined) record.comments = [{ at, text: input.comment }];
       if (parentKey !== undefined) record.parent = parentKey;
       if (links.depends_on.length > 0) record.depends_on = links.depends_on;
@@ -780,6 +787,10 @@ export class LocalTaskAdapter implements TaskAdapter {
     const loaded = await this.load();
     let rows = [...loaded.records.values()].filter((r) => filter.state.includes(stateOf(r.status)));
     if (filter.status !== undefined) rows = rows.filter((r) => r.status === filter.status);
+    if (filter.label !== undefined) {
+      const wanted = filter.label.trim().toLowerCase();
+      rows = rows.filter((r) => (r.labels ?? []).some((l) => l.toLowerCase() === wanted));
+    }
     if (filter.priority !== undefined) rows = rows.filter((r) => r.priority === filter.priority);
     if (filter.run !== undefined)
       rows = rows.filter((r) => (r.runs ?? []).includes(filter.run as string));
@@ -985,6 +996,10 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (patch.priority !== undefined) record.priority = this.checkPriority(patch.priority);
     if (patch.title !== undefined) record.title = patch.title;
     if (patch.body !== undefined) record.body = patch.body;
+    if (patch.labels !== undefined) {
+      if (patch.labels.length > 0) record.labels = [...patch.labels];
+      else delete record.labels;
+    }
     if (patch.moved_to !== undefined) record.moved_to = patch.moved_to;
     const at = this.now();
     if (patch.comment !== undefined)
@@ -1030,7 +1045,8 @@ export class LocalTaskAdapter implements TaskAdapter {
         record.body !== before.body ||
         record.status !== before.status ||
         record.priority !== before.priority ||
-        record.parent !== before.parent)
+        record.parent !== before.parent ||
+        (record.labels ?? []).join("\n") !== (before.labels ?? []).join("\n"))
     ) {
       // Never before an approval: an edit in the same instant as an approval must still wait.
       const approved = record.approved_at;

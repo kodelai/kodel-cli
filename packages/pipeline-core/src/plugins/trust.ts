@@ -9,6 +9,7 @@ import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
+import { POLICY_KEYS } from "./policies";
 
 export const TRUST_RECORD_VERSION = 1;
 
@@ -149,8 +150,24 @@ export function parseTrustRecord(text: string): TrustRecord {
   return parsed.data;
 }
 
-/** The text whose hash pins a plugin's config: for a tracker, the whole source entry. */
-export const canonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
+/**
+ * The text whose hash pins a plugin's config: for a tracker, the source entry without its policies (`create`,
+ * `transition`, `autostart`). The policies are kept by the node and changed only by a person, so a change of one
+ * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`).
+ */
+export const canonicalConfig = (entry: Record<string, unknown>): string => {
+  const pinned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(entry)) {
+    if (!(POLICY_KEYS as readonly string[]).includes(k)) pinned[k] = v;
+  }
+  return stableJson(pinned);
+};
+
+/**
+ * The text a trust record written before the policies left the hash pinned: the whole entry. A record that matches it
+ * is still a person's yes to this entry, the policies of the settings file included, so they stay in force.
+ */
+export const legacyCanonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
 
 export interface TrustHashes {
   tree: string;
@@ -230,6 +247,7 @@ export function trustSummary(input: {
       c.priority ? "priority" : "",
       c.types ? "types" : "",
       c.links ? "links" : "",
+      c.labels ? "labels" : "",
     ].filter((s) => s !== "");
     summary.receives.push(
       "task titles, bodies and comments the agent writes",

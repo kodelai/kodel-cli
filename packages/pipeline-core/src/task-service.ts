@@ -23,6 +23,7 @@ import { KodelError } from "./errors";
 import { redactDeep, redactText } from "./redact";
 import { blockedBy, hasLinkPatch } from "./schedule/links";
 import { failure, type ToolResult } from "./service";
+import type { SourceAutostart } from "./task-autostart";
 import {
   type CallOptions,
   checkKeyInput,
@@ -78,6 +79,8 @@ export interface TaskSource {
   create?: TaskSourcePolicy;
   /** Who may move the status of its tasks; `agent` when absent. */
   transition?: TaskSourcePolicy;
+  /** Which of its tasks the node may start on its own (`task-autostart.ts`); every task when absent. */
+  autostart?: SourceAutostart;
 }
 
 /** Who asks: a person's command or screen, or an agent's tool (and the engine's own move of a run's task). */
@@ -96,6 +99,8 @@ export interface TaskSourceInfo {
   default_create: boolean;
   create: TaskSourcePolicy;
   transition: TaskSourcePolicy;
+  /** Which of its tasks the node may start on its own. */
+  autostart: SourceAutostart;
   /** What the source sets itself (`type`, `priority`, `fields.<name>`); absent when nothing. */
   forced?: string[];
 }
@@ -123,6 +128,7 @@ export function unionCapabilities(
   if (any((c) => c.provenance)) out.provenance = true;
   if (any((c) => c.links)) out.links = true;
   if (any((c) => c.moves)) out.moves = true;
+  if (any((c) => c.labels)) out.labels = true;
   return out;
 }
 
@@ -161,6 +167,8 @@ const agentEdits = (patch: TaskPatch): boolean =>
   patch.status !== undefined ||
   patch.priority !== undefined ||
   patch.parent !== undefined ||
+  // Labels decide what a source's autostart takes: an agent's change of them waits for a person like an edit.
+  patch.labels !== undefined ||
   (patch.clear ?? []).some((name) => ["body", "priority", "parent"].includes(name));
 
 /** Field names are names, not values: one that redaction would change is a secret in the wrong place. */
@@ -174,6 +182,16 @@ function redactFields(fields: Record<string, FieldValue>): Record<string, FieldV
     }
   }
   return redactDeep(fields);
+}
+
+/** Labels are names: one that redaction would change is a secret in the wrong place. */
+function redactLabels(labels: string[]): string[] {
+  for (const label of labels) {
+    if (redactText(label) !== label) {
+      throw new KodelError("INVALID_TASK", "a label looks like a secret; labels are names");
+    }
+  }
+  return labels.map((label) => label.trim());
 }
 
 const short = (text: string | undefined): string | undefined =>
@@ -263,8 +281,15 @@ export class TaskService {
       default_create: source.name === this.defaultCreate,
       create: source.create ?? "agent",
       transition: source.transition ?? "agent",
+      autostart: source.autostart ?? "all",
       ...(source.adapter.forced?.length ? { forced: [...source.adapter.forced] } : {}),
     }));
+  }
+
+  /** The autostart of one source; `undefined` for a name that is not one. */
+  autostartOf(name: string): SourceAutostart | undefined {
+    const source = this.sources.find((s) => s.name === name);
+    return source === undefined ? undefined : (source.autostart ?? "all");
   }
 
   /** The capabilities of one source; `undefined` for a name that is not one. */
@@ -624,9 +649,12 @@ export class TaskService {
       clear?: string[];
       priority?: string;
       type?: string;
+      labels?: string[];
     },
   ): void {
     const caps = source.adapter.capabilities;
+    if (input.labels !== undefined && caps.labels !== true)
+      throw this.unsupported(source, "labels");
     if (caps.links !== true && hasLinkPatch(input as TaskPatch)) {
       throw this.unsupported(source, "task links (depends_on, conflicts_with)");
     }
@@ -721,6 +749,7 @@ export class TaskService {
       if (task.body !== undefined) next.body = redactText(task.body);
       if (task.comment !== undefined) next.comment = redactText(task.comment);
       if (task.fields !== undefined) next.fields = redactFields(task.fields);
+      if (task.labels !== undefined) next.labels = redactLabels(task.labels);
       if (task.parent !== undefined)
         next.parent = await this.resolveIn(source, "parent", task.parent);
       await this.resolveLinkPatch(source, task, next);
@@ -746,6 +775,7 @@ export class TaskService {
         limit: input.limit ?? TASK_LIMITS.listDefault,
       };
       if (input.status !== undefined) filter.status = input.status;
+      if (input.label !== undefined) filter.label = input.label;
       if (input.priority !== undefined) filter.priority = input.priority;
       if (input.run !== undefined) filter.run = input.run;
       if (input.parent !== undefined) filter.parent = input.parent;
@@ -761,6 +791,9 @@ export class TaskService {
       const one = sources[0] as TaskSource;
       if (filter.priority !== undefined && !caps.priority) {
         throw this.unsupported(one, "priorities");
+      }
+      if (filter.label !== undefined && caps.labels !== true) {
+        throw this.unsupported(one, "labels");
       }
       if (filter.run !== undefined && caps.runs !== "full") {
         throw this.unsupported(one, "filtering by run");
@@ -780,6 +813,7 @@ export class TaskService {
       sources = sources.filter((source) => {
         const own = source.adapter.capabilities;
         if (filter.priority !== undefined && !own.priority) return false;
+        if (filter.label !== undefined && own.labels !== true) return false;
         if (filter.run !== undefined && own.runs !== "full") {
           skipped.push({
             message: `${anyOf(source)} cannot filter by run; its tasks are not in this list`,
@@ -913,6 +947,7 @@ export class TaskService {
       if (patch.body !== undefined) next.body = redactText(patch.body);
       if (patch.comment !== undefined) next.comment = redactText(patch.comment);
       if (patch.fields !== undefined) next.fields = redactFields(patch.fields);
+      if (patch.labels !== undefined) next.labels = redactLabels(patch.labels);
       if (patch.parent !== undefined) {
         next.parent = await this.resolveIn(source, "parent", patch.parent);
       }

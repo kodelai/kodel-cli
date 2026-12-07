@@ -70,6 +70,10 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // What `kodel plugin doctor` says (the board's banner), and the policies of a task source, which the node keeps
+    // outside a plugin's trust and only a person changes.
+    json("GET", "/v1/projects/{id}/plugins/doctor"),
+    json("POST", "/v1/projects/{id}/sources/{source}/policies"),
     // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
     json("GET", "/v1/projects/{id}/secrets"),
     json("POST", "/v1/projects/{id}/secrets"),

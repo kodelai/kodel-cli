@@ -11,6 +11,7 @@ import type { RunStatus } from "../run";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
 import { rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
+import { autostartAdmits, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
 import { type AdmissionPoint, personApproval } from "./points";
 import {
@@ -104,6 +105,8 @@ export interface ServeTaskView {
   state: TaskState;
   priority?: string;
   parent?: string;
+  /** The tracker's labels of the task; what its source's `autostart` condition reads. */
+  labels?: string[];
   /** The text of the task's latest comment. */
   comment?: string;
   needs_approval?: boolean;
@@ -197,6 +200,12 @@ export interface ServeInput {
    * person paused the queue of the node or of the project. The queue is still worked out, for the board.
    */
   hold?: string;
+  /**
+   * The `autostart` of each task source by its name, as the node keeps it (`task-autostart.ts`): a task its source's
+   * policy does not take is not started and stays in the backlog. A source it does not name, and a task that names
+   * no source, keep every task (one source, an older port).
+   */
+  autostart?: Readonly<Record<string, SourceAutostart>>;
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -574,6 +583,15 @@ export function matchesRule(
   if (match.parent !== undefined && task.parent !== match.parent) return false;
   return true;
 }
+
+/** The autostart of the source of a task, when the node named one for it. */
+export const autostartOf = (
+  autostart: Readonly<Record<string, SourceAutostart>> | undefined,
+  task: Pick<ServeTaskView, "source">,
+): SourceAutostart | undefined =>
+  autostart === undefined || task.source === undefined || !Object.hasOwn(autostart, task.source)
+    ? undefined
+    : autostart[task.source];
 
 /** The first rule whose match fits the task: it decides whether and with which pipeline the task starts. */
 export function ruleFor(
@@ -1004,6 +1022,7 @@ export function planServe(input: ServeInput): ServePlan {
       rule: ServeStartRule;
     }[] = [];
     for (const task of input.tasks.list) {
+      if (!autostartAdmits(autostartOf(input.autostart, task), task)) continue;
       const rule = ruleFor(task, rules.start, input.admission);
       if (rule === undefined) continue;
       const admission = admitStart({

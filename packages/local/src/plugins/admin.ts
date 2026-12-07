@@ -8,9 +8,20 @@
  */
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, relative, sep } from "node:path";
-import { KodelError } from "@kodel-ai/pipeline-core";
-import type { TaskSourcePolicy, TaskSourceSettings } from "@kodel-ai/pipeline-core/node";
 import {
+  defaultAutostart,
+  KodelError,
+  parseSourceAutostart,
+  type SourceAutostart,
+} from "@kodel-ai/pipeline-core";
+import {
+  LOCAL_SOURCE,
+  type TaskSourcePolicy,
+  type TaskSourceSettings,
+} from "@kodel-ai/pipeline-core/node";
+import {
+  type EffectivePolicies,
+  effectivePolicies,
   formatFrom,
   type ObjectSchema,
   type PluginFrom,
@@ -25,6 +36,12 @@ import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource } from "./git-source";
+import {
+  type PolicyChange,
+  readSourcePolicies,
+  removeSourcePolicies,
+  setSourcePolicies,
+} from "./policies";
 import { type PluginEntry, PluginStore } from "./store";
 import { inspectPlugin } from "./tree";
 
@@ -93,12 +110,19 @@ export interface PluginStatus {
   options_schema?: ObjectSchema;
   /** The options as the person's settings hold them. */
   options?: Record<string, unknown>;
+  /** What the source does now: who creates and moves its tasks, which of them the node starts on its own. */
+  policies?: EffectivePolicies;
+  /** Whether its tracker keeps labels (an `autostart` condition by labels needs them); absent when unread. */
+  labels?: boolean;
 }
 
 const entryOf = (source: TaskSourceSettings): PluginEntry => ({
   ...source,
   from: source.from ?? "",
 });
+
+/** Who changes a policy, as the record names them: `terminal`, `local` or `device <id>`. */
+export type PolicyActor = "terminal" | "local" | `device ${string}`;
 
 async function pluginSources(place: PluginPlace): Promise<TaskSourceSettings[]> {
   const settings = await readProjectSettings(place.home);
@@ -123,6 +147,7 @@ async function sourceOf(place: PluginPlace, id: string): Promise<TaskSourceSetti
 /** The status of every plugin source of the project: data only. */
 export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]> {
   const out: PluginStatus[] = [];
+  const kept = await readSourcePolicies(place.base, place.project);
   for (const source of await pluginSources(place)) {
     const id = source.kind.slice("plugin:".length);
     const status: PluginStatus = {
@@ -131,12 +156,14 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       from: source.from ?? "",
       state: "broken",
       options: source.options,
+      policies: effectivePolicies(kept.sources[source.kind], source, defaultAutostart(source.kind)),
     };
     try {
       // The manifest alone (data): the form and the secrets are shown even when the options do not fit yet.
       const from = parseFrom(source.from ?? "");
       const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
       if (manifest.options) status.options_schema = manifest.options;
+      status.labels = manifest.tasks?.capabilities.labels === true;
       status.secrets = await place.secrets.status(manifest.env);
     } catch {
       // said below, by the full inspection
@@ -172,6 +199,10 @@ export interface AddPlugin {
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
   transition?: TaskSourcePolicy;
+  autostart?: SourceAutostart;
+  /** Who adds it, for the record of the policies. */
+  by?: PolicyActor;
+  now?: Date;
 }
 
 /**
@@ -216,8 +247,6 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
         : {}),
     prefix: input.prefix,
     options: input.options ?? previous?.options ?? {},
-    create: input.create ?? previous?.create ?? "off",
-    transition: input.transition ?? previous?.transition ?? "off",
     from: formatFrom(from),
   };
   // Check the plugin before anything is written; options that do not fit yet are written all the same, so the
@@ -227,6 +256,31 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   } catch (e) {
     if (!(e instanceof KodelError && e.code === "CONFIG_INVALID" && e.details?.plugin === id))
       throw e;
+  }
+  // The policies are the node's, not the settings file's: the ones given, else the ones kept, else what the
+  // settings held (an entry written before the policies moved), else nothing allowed.
+  const by = input.by ?? "terminal";
+  const now = input.now ?? new Date();
+  await setSourcePolicies(
+    place.base,
+    place.project,
+    kind,
+    {
+      create: previous?.create ?? "off",
+      transition: previous?.transition ?? "off",
+      autostart: defaultAutostart(kind),
+    },
+    by,
+    now,
+    { only_if_absent: true },
+  );
+  const given: PolicyChange = {
+    ...(input.create === undefined ? {} : { create: input.create }),
+    ...(input.transition === undefined ? {} : { transition: input.transition }),
+    ...(input.autostart === undefined ? {} : { autostart: input.autostart }),
+  };
+  if (Object.keys(given).length > 0) {
+    await setSourcePolicies(place.base, place.project, kind, given, by, now);
   }
   await writeProjectSettings(place.home, {
     ...settings,
@@ -281,6 +335,7 @@ export async function removePluginSource(place: PluginPlace, id: string): Promis
     tasks: { ...settings.tasks, sources, default_create: defaultCreate },
   });
   await place.store.removeTrust(place.project, id);
+  await removeSourcePolicies(place.base, place.project, kind);
 }
 
 /** Trust the plugin as it is now (or exactly as it was shown: `shown`). */
@@ -292,7 +347,104 @@ export async function trustPluginSource(
   shown?: TrustHashes,
 ): Promise<TrustRecord> {
   const source = await sourceOf(place, id);
-  return place.store.trust(place.project, id, entryOf(source), via, now, shown);
+  const record = await place.store.trust(place.project, id, entryOf(source), via, now, shown);
+  // From here the trust no longer pins the settings' policies: the node keeps them, from the values they had.
+  await setSourcePolicies(
+    place.base,
+    place.project,
+    source.kind,
+    {
+      create: source.create,
+      transition: source.transition,
+      autostart: defaultAutostart(source.kind),
+    },
+    via.kind === "device" ? `device ${via.device}` : via.kind,
+    now,
+    { only_if_absent: true },
+  );
+  return record;
+}
+
+/** One task source of a project with its policies as they are now: the settings view and `kodel plugin policy`. */
+export interface SourcePolicyView {
+  name: string;
+  kind: string;
+  policies: EffectivePolicies;
+}
+
+/** The policies of every task source of the project, the local one included. */
+export async function sourcePolicyViews(place: PluginPlace): Promise<SourcePolicyView[]> {
+  const settings = await readProjectSettings(place.home);
+  const kept = await readSourcePolicies(place.base, place.project);
+  return settings.tasks.sources.map((source) => ({
+    name: source.name,
+    kind: source.kind,
+    policies: effectivePolicies(kept.sources[source.kind], source, defaultAutostart(source.kind)),
+  }));
+}
+
+/**
+ * A person's change of the policies of the task source named `name` (the local one included): kept by the node, so
+ * it never turns a plugin off. An `autostart` condition by labels needs a tracker that keeps labels.
+ */
+export async function setTaskSourcePolicies(
+  place: PluginPlace,
+  name: string,
+  change: { create?: unknown; transition?: unknown; autostart?: unknown },
+  by: PolicyActor,
+  now: Date,
+): Promise<SourcePolicyView> {
+  const settings = await readProjectSettings(place.home);
+  const source = settings.tasks.sources.find((s) => s.name === name);
+  if (source === undefined) {
+    throw new KodelError("INVALID_ARGUMENTS", `no task source of this project is named "${name}"`);
+  }
+  const policy = (what: string, v: unknown): TaskSourcePolicy | undefined => {
+    if (v === undefined) return undefined;
+    if (v === "off" || v === "person" || v === "agent") return v;
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `${what} is off, person or agent, not "${String(v)}"`,
+    );
+  };
+  const autostart =
+    change.autostart === undefined ? undefined : parseSourceAutostart(change.autostart);
+  if (typeof autostart === "object" && !(await keepsLabels(place, source))) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `the tracker of the source "${name}" keeps no labels, so its autostart cannot depend on them; choose off or all`,
+    );
+  }
+  const create = policy("create", change.create);
+  const transition = policy("transition", change.transition);
+  await setSourcePolicies(
+    place.base,
+    place.project,
+    source.kind,
+    {
+      ...(create === undefined ? {} : { create }),
+      ...(transition === undefined ? {} : { transition }),
+      ...(autostart === undefined ? {} : { autostart }),
+    },
+    by,
+    now,
+  );
+  const view = (await sourcePolicyViews(place)).find((v) => v.name === name);
+  if (view === undefined) throw new KodelError("INVALID_ARGUMENTS", `the source "${name}" is gone`);
+  return view;
+}
+
+async function keepsLabels(place: PluginPlace, source: TaskSourceSettings): Promise<boolean> {
+  if (source.kind === LOCAL_SOURCE) return true;
+  if (!source.kind.startsWith("plugin:") || source.from === undefined) return false;
+  const id = source.kind.slice("plugin:".length);
+  try {
+    const from = parseFrom(source.from);
+    const manifest = (await inspectPlugin(place.store.sourceDir(id, from), id)).manifest;
+    return manifest.tasks?.capabilities.labels === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function untrustPluginSource(place: PluginPlace, id: string): Promise<boolean> {
