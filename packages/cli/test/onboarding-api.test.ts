@@ -689,10 +689,15 @@ describe("onboard what the calls answer and audit", () => {
     const n = await node();
     const set = (raw: string, options: Call = { local: true }) =>
       n.handler.handle(req("POST", "/v1/projects/a/settings", { raw, ...options }));
-    for (const ok of ['{"tasks":{"store":"project"}}', '{"tasks":{"store":"home"}}']) {
+    for (const ok of [
+      '{"tasks":{"store":"project"}}',
+      '{"tasks":{"store":"home"}}',
+      // The window's Agents section: how many runs and agents at once.
+      '{"agents":{"max_runs":2}}',
+    ]) {
       expect([ok, (await set(ok)).status]).toEqual([ok, 200]);
     }
-    expect(n.writes).toEqual(["settings a project", "settings a home"]);
+    expect(n.writes).toEqual(["settings a project", "settings a home", "settings a undefined"]);
     n.writes.splice(0);
     const huge = JSON.stringify({ tasks: true, pad: "x".repeat(60_000) });
     for (const bad of [

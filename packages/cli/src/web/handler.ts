@@ -518,7 +518,11 @@ const trustBody = z
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
-  .object({ tasks: z.record(z.unknown()).optional(), pipelines: z.record(z.unknown()).optional() })
+  .object({
+    tasks: z.record(z.unknown()).optional(),
+    agents: z.record(z.unknown()).optional(),
+    pipelines: z.record(z.unknown()).optional(),
+  })
   .strict()
   .refine((b) => Object.keys(b).length > 0);
 
