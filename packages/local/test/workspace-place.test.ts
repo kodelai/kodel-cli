@@ -246,3 +246,49 @@ test("rwsp_this_machine_is_named_by_the_system", () => {
   expect(machine.host.length).toBeGreaterThan(0);
   expect(machine.os).toContain(process.platform);
 });
+
+test("rwsp_a_pattern_or_a_blob_never_reads_a_secret_file", async () => {
+  const repo = join(top, "patterns");
+  await mkdir(repo);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Test");
+  await write(repo, ".env", "TOKEN=old\n");
+  await write(repo, "a.txt", "a\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "first");
+  await write(repo, ".env", "TOKEN=new\n");
+  await write(repo, "a.txt", "b\n");
+  git(repo, "commit", "-q", "-am", "second");
+  await write(repo, ".env", "TOKEN=now\n");
+  const files = localWorkspaces({ root: repo, others: async () => [] });
+  const main = { kind: "main" } as const;
+  const head = git(repo, "rev-parse", "HEAD").trim();
+  // A path is one file, never a pattern: `*` and a magic pathspec name nothing.
+  for (const path of ["*", ":(glob)**", "*.txt"]) {
+    for (const sha of [undefined, head]) {
+      const view = await files.browse
+        .view(main, sha === undefined ? { path } : { path, sha })
+        .catch((e: unknown) => (e as KodelError).code);
+      const text = typeof view === "object" && view.kind === "text" ? view.text : "";
+      expect(text).not.toContain("TOKEN");
+      expect(text).not.toContain("+b");
+    }
+  }
+  // A blob or a tree is not a commit: `git show` would print the secret whole.
+  const blob = git(repo, "rev-parse", "HEAD:.env").trim();
+  const tree = git(repo, "rev-parse", "HEAD^{tree}").trim();
+  for (const sha of [blob, blob.slice(0, 7), tree]) {
+    expect(await files.history.show(main, sha).catch((e: unknown) => (e as KodelError).code)).toBe(
+      "INVALID_ARGUMENTS",
+    );
+    expect(
+      await files.browse
+        .view(main, { path: "a.txt", sha })
+        .catch((e: unknown) => (e as KodelError).code),
+    ).toBe("INVALID_ARGUMENTS");
+  }
+  // A short name of a commit still reads it.
+  const short = await files.browse.view(main, { path: "a.txt", sha: head.slice(0, 7) });
+  expect(short.kind === "text" && short.text.includes("+b")).toBe(true);
+});

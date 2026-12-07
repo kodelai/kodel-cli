@@ -150,6 +150,7 @@ const isInside = (parent: string, child: string): boolean => {
 const posix = (path: string): string => path.split(sep).join("/");
 
 /** The pathspecs that keep secret files out of git's output, from the top of the repository. */
+const CHECK_IGNORE_BATCH = 500;
 const EXCLUDES = SECRET_PATH_GLOBS.map((glob) => `:(top,exclude,glob)${glob}`);
 
 /** The environment of a command: the given one without the engine's own variables. */
@@ -842,14 +843,20 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     return "HEAD";
   };
 
-  const shaOf = (raw: string): string => {
-    if (!SHA.test(raw)) {
-      throw new KodelError(
+  /** The full name of a commit given by its hex name; a blob or a tree is refused, or `git show` prints it whole. */
+  const commitNameOf = async (raw: string, cwd: string): Promise<string> => {
+    const notCommit = () =>
+      new KodelError(
         "INVALID_ARGUMENTS",
         `"${raw.slice(0, 80)}" is not a commit: give its hex name`,
       );
-    }
-    return raw;
+    if (!SHA.test(raw)) throw notCommit();
+    const full = await gitMaybe(
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", `${raw}^{commit}`],
+      cwd,
+    );
+    if (full === undefined || full === "") throw notCommit();
+    return full;
   };
 
   /** The files the work changed, from the fork to the files as they are; untracked ones as `?`. */
@@ -950,11 +957,18 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           `${rel === "" ? e.name : `${rel}/${e.name}`}${e.kind === "dir" ? "/" : ""}`;
         const paths = kept.map(pathOf);
         // One line per ignored path (`-z` needs `--stdin`); a name git would quote is shown, not hidden.
-        const out =
-          paths.length === 0
-            ? { stdout: "" }
-            : await gitBounded(["check-ignore", "--", ...paths], base, 4 * 1024 * 1024, timeoutMs);
-        const gone = new Set(out.stdout.split("\n").filter((p) => p !== ""));
+        // In batches: a folder of many thousands of entries would overflow the command line.
+        const gone = new Set<string>();
+        for (let i = 0; i < paths.length; i += CHECK_IGNORE_BATCH) {
+          const batch = paths.slice(i, i + CHECK_IGNORE_BATCH);
+          const out = await gitBounded(
+            ["check-ignore", "--", ...batch],
+            base,
+            4 * 1024 * 1024,
+            timeoutMs,
+          );
+          for (const p of out.stdout.split("\n")) if (p !== "") gone.add(p);
+        }
         entries = kept.filter(
           (e) => !gone.has(pathOf(e)) && !gone.has(pathOf(e).replace(/\/$/, "")),
         );
@@ -1001,6 +1015,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       if (rel === "") throw new KodelError("INVALID_ARGUMENTS", "which file?");
       const secret = secretPathReason(rel);
       if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
+      // The path is one file, never a pattern: `*` would name every changed file, a secret one too.
+      const spec = [`:(literal)${rel}`, ...EXCLUDES];
       const repo = await isRepo(base);
       if (input.sha !== undefined) {
         if (!repo)
@@ -1008,12 +1024,12 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
             "GIT_REQUIRED",
             `workspace ${workspaceIdOf(ref)} is not a git repository`,
           );
-        const sha = shaOf(input.sha);
+        const sha = await commitNameOf(input.sha, base);
         const parent = await gitMaybe(["rev-parse", "--verify", "--quiet", `${sha}^1`], base);
         const args =
           parent === undefined || parent === ""
-            ? ["show", ...DIFF_FLAGS, WHOLE, "--format=", "--end-of-options", sha, "--", rel]
-            : ["diff", ...DIFF_FLAGS, WHOLE, "--end-of-options", parent, sha, "--", rel];
+            ? ["show", ...DIFF_FLAGS, WHOLE, "--format=", "--end-of-options", sha, "--", ...spec]
+            : ["diff", ...DIFF_FLAGS, WHOLE, "--end-of-options", parent, sha, "--", ...spec];
         const out = await gitBounded(args, base, VIEW_BYTES, timeoutMs);
         if (out.code !== 0) throw gitFailed("diff", out.stderr);
         if (out.stdout === "") return { kind: "missing" };
@@ -1043,7 +1059,16 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       if (repo) {
         const against = await forkOf(ref, base);
         const out = await gitBounded(
-          ["diff", ...DIFF_FLAGS, WHOLE, "--no-renames", "--end-of-options", against, "--", rel],
+          [
+            "diff",
+            ...DIFF_FLAGS,
+            WHOLE,
+            "--no-renames",
+            "--end-of-options",
+            against,
+            "--",
+            ...spec,
+          ],
           base,
           VIEW_BYTES,
           timeoutMs,
@@ -1054,7 +1079,9 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       if (real === undefined) return { kind: "missing" };
       // Unchanged, or new to git: the whole text, all context or all added.
       const tracked =
-        repo && (await gitMaybe(["ls-files", "--error-unmatch", "--", rel], base)) !== undefined;
+        repo &&
+        (await gitMaybe(["ls-files", "--error-unmatch", "--", `:(literal)${rel}`], base)) !==
+          undefined;
       const text = await readFile(real, "utf8");
       return { kind: "text", text: wholeFileDiff(rel, text, repo && !tracked), truncated: false };
     },
@@ -1116,7 +1143,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
 
     async show(ref, raw): Promise<CommitDetail> {
       const cwd = await repoOf(ref);
-      const sha = shaOf(raw);
+      const sha = await commitNameOf(raw, cwd);
       const head = await gitBounded(
         [
           "show",
