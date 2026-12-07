@@ -109,6 +109,21 @@ describe("a paired device by Authorization: Bearer", () => {
     expect(nobody.status).toBe(403);
   });
 
+  test("e2e_plugin_remove_a_bodyless_delete_passes_the_json_guard", async () => {
+    const { handler, credential } = await node();
+    const auth = { authorization: `Bearer ${credential}` };
+    // What the node client sends to remove a plugin: a DELETE with no body and no content type.
+    const bare: WebRequest = { ...req("DELETE", "/v1/projects/a/plugins/gh", auth) };
+    delete bare.headers["content-type"];
+    const removed = await handler.handle(bare);
+    expect(codeOf(removed)).not.toBe("not_json");
+    // A DELETE that carries a body still carries JSON.
+    const text = await handler.handle(
+      req("DELETE", "/v1/projects/a/plugins/gh", { ...auth, "content-type": "text/plain" }, {}),
+    );
+    expect([text.status, codeOf(text)]).toEqual([415, "not_json"]);
+  });
+
   test("remote_node_bearer_refuses_an_mcp_token_a_wrong_value_and_a_revoked_device", async () => {
     const { handler, devices, credential, device } = await node();
     for (const value of ["kodel_abc_def", `${device.id}.wrong`, "nothing"]) {

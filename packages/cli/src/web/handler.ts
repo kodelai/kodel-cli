@@ -2139,11 +2139,10 @@ export function createHandler(options: HandlerOptions): Handler {
           response: fail(403, "foreign_origin", "Requests from other sites are refused."),
         };
       }
-      // A project is removed by its address alone: that call has no body to be JSON.
-      if (
-        key !== "DELETE /v1/projects/{id}" &&
-        !(request.headers["content-type"] ?? "").startsWith("application/json")
-      ) {
+      // A DELETE may say what goes by its address alone (a project, a plugin): with no body there is nothing to be
+      // JSON, and no form of another site can send one.
+      const bodyless = route.method === "DELETE" && (request.body ?? "") === "";
+      if (!bodyless && !(request.headers["content-type"] ?? "").startsWith("application/json")) {
         return { ok: false, response: fail(415, "not_json", "Requests are sent as JSON.") };
       }
     }
