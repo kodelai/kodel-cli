@@ -507,3 +507,14 @@ export function placeText(store: "home" | "project"): string {
     ? "Kept on this machine, by the node: not in the repository, so a save needs no commit."
     : "Kept in the repository: a save or an accepted proposal writes the file in the working copy and commits nothing; commit it like any other change.";
 }
+
+/**
+ * How many steps of the new pipeline (`total`) a change leaves as they are: every step but the ones it adds or changes.
+ * A removed step is not among the new pipeline's steps, so it is not taken from them.
+ */
+export function unchangedSteps(
+  changes: readonly { changes: readonly string[] }[],
+  total: number,
+): number {
+  return Math.max(0, total - changes.filter((c) => !c.changes.includes("removed")).length);
+}

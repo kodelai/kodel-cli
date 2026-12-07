@@ -16,6 +16,7 @@ import {
   lineDiff,
   placeText,
   TEMPLATES,
+  unchangedSteps,
 } from "../../ui/src/pipelines-model";
 import { draftOf, patchOf } from "../../ui/src/settings-model";
 import { hashOf, stepRefOf, stepWinId, targetOf } from "../../ui/src/workspace-model";
@@ -120,6 +121,22 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
     expect(patchOf(settings, { ...draft, pipelines: "project" })).toEqual({
       pipelines: { store: "project" },
     });
+  });
+});
+
+describe("e2e what a change leaves as it is", () => {
+  test("e2e_left_14_unchanged_steps_count_the_new_pipelines_steps_the_change_leaves", () => {
+    // 13 steps after the change: 2 added, 2 changed, 1 removed from the old text.
+    const changes = [
+      { changes: ["added"] },
+      { changes: ["added"] },
+      { changes: ["work"] },
+      { changes: ["checks", "routing"] },
+      { changes: ["removed"] },
+    ];
+    expect(unchangedSteps(changes, 13)).toBe(9);
+    expect(unchangedSteps([], 13)).toBe(13);
+    expect(unchangedSteps([{ changes: ["removed"] }], 12)).toBe(12);
   });
 });
 

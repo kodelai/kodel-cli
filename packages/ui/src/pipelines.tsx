@@ -51,6 +51,7 @@ import {
   renamed,
   shortDuration,
   TEMPLATES,
+  unchangedSteps,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -1127,7 +1128,7 @@ const CHANGE_WORDS: Record<string, string> = {
 };
 
 function ChangesList(props: { changes: { slug: string; changes: string[] }[]; total: number }) {
-  const same = props.total - props.changes.filter((c) => !c.changes.includes("added")).length;
+  const same = unchangedSteps(props.changes, props.total);
   return (
     <div class="pl-changes" id="pl-changes">
       {props.changes.map((c) => (
