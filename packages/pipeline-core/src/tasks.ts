@@ -69,6 +69,9 @@ export const TASK_LIMITS = {
   links: 20,
   /** Keys an answer lists in `blocks` and in the conflicts read from both sides. */
   linksShown: 100,
+  /** Labels on one task, and the length of one (an adapter with `capabilities.labels`). */
+  labels: 20,
+  label: 50,
 } as const;
 
 /** What `clear` may name: the optional scalar fields, and `fields.<name>`. */
@@ -180,6 +183,8 @@ export interface Task extends TaskLinks {
   comments?: Comment[];
   comments_truncated?: boolean;
   parent?: string;
+  /** The tracker's labels (an adapter with `capabilities.labels`); absent when it has none. */
+  labels?: string[];
   /** `[]` when the adapter has no runs. */
   runs: string[];
   fields?: Record<string, FieldValue>;
@@ -221,6 +226,8 @@ export interface TaskSummary extends TaskLinks {
   type?: string;
   comment?: string;
   parent?: string;
+  /** The tracker's labels; what a source's `autostart` condition reads. */
+  labels?: string[];
   url?: string;
   /** Direct children only. */
   subtasks?: { done: number; total: number };
@@ -254,6 +261,8 @@ export interface NewTask {
   run?: string;
   parent?: string;
   fields?: Record<string, FieldValue>;
+  /** An adapter with `capabilities.labels`. */
+  labels?: string[];
   depends_on?: string[];
   conflicts_with?: string[];
   /** Set by the caller of the service (the task tools), never taken from a tool's input. */
@@ -273,6 +282,8 @@ export interface TaskPatch {
   /** Moves the task under another parent. */
   parent?: string;
   fields?: Record<string, FieldValue>;
+  /** The whole list of labels (an adapter with `capabilities.labels`); `[]` takes them all away. */
+  labels?: string[];
   /** Each sets the whole list; `add_*` and `remove_*` change it by a few keys. */
   depends_on?: string[];
   conflicts_with?: string[];
@@ -298,6 +309,8 @@ export interface TaskFilter {
   state: TaskState[];
   /** An exact status name from the schema. */
   status?: string;
+  /** Only tasks that carry this label (an adapter with `capabilities.labels`). */
+  label?: string;
   priority?: string;
   run?: string;
   parent?: string;
@@ -365,6 +378,11 @@ export interface TaskAdapterCapabilities {
   links?: boolean;
   /** The tracker keeps `moved_to`: where a task was published to in another source. Off unless `true`. */
   moves?: boolean;
+  /**
+   * The tracker keeps labels on its tasks, sets them (`labels`) and filters by one (`TaskFilter.label`); a source's
+   * `autostart` condition by labels needs it. Off unless `true`.
+   */
+  labels?: boolean;
 }
 
 export interface CallOptions {
@@ -560,6 +578,22 @@ function fieldValue(name: string, raw: unknown): FieldValue {
   );
 }
 
+/** Labels as a caller gave them: bounded, each one line of a name, none twice. `[]` is allowed (no labels). */
+export function checkLabels(what: string, value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > TASK_LIMITS.labels) {
+    throw invalid(`${what} must be a list of at most ${TASK_LIMITS.labels} labels`);
+  }
+  const labels = value.map((label) =>
+    checkName(`a label of ${what}`, label, TASK_LIMITS.label).trim(),
+  );
+  const seen = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) throw invalid(`"${label}" is listed twice in ${what}`);
+    seen.add(label);
+  }
+  return labels;
+}
+
 export const LINK_LISTS = ["depends_on", "conflicts_with"] as const;
 export type LinkList = (typeof LINK_LISTS)[number];
 export const LINK_PATCH_KEYS = [
@@ -624,6 +658,7 @@ export function validateNewTask(input: NewTask): void {
   if (input.run !== undefined) checkRunId("run", input.run);
   if (input.parent !== undefined) checkKeyInput("parent", input.parent);
   if (input.fields !== undefined) checkFields(input.fields);
+  if (input.labels !== undefined) checkLabels("labels", input.labels);
   if (input.depends_on !== undefined) checkLinkKeys("depends_on", input.depends_on);
   if (input.conflicts_with !== undefined) checkLinkKeys("conflicts_with", input.conflicts_with);
   if (input.created_by !== undefined && input.created_by !== "agent") {
@@ -655,6 +690,7 @@ export function validatePatch(patch: TaskPatch): void {
   if (patch.parent !== undefined) checkKeyInput("parent", patch.parent);
   if (patch.moved_to !== undefined) checkKeyInput("moved_to", patch.moved_to);
   if (patch.fields !== undefined) checkFields(patch.fields);
+  if (patch.labels !== undefined) checkLabels("labels", patch.labels);
   validateLinkPatch(patch);
   if (patch.clear !== undefined) {
     if (!Array.isArray(patch.clear) || patch.clear.length === 0 || patch.clear.length > 20) {
@@ -709,6 +745,7 @@ export function validateFilter(filter: TaskFilter): void {
     throw invalid(`state must be a list of ${TASK_STATES.join(", ")}`);
   }
   if (filter.status !== undefined) checkName("status", filter.status);
+  if (filter.label !== undefined) checkName("label", filter.label, TASK_LIMITS.label);
   if (filter.priority !== undefined) checkName("priority", filter.priority);
   if (filter.run !== undefined) checkRunId("run", filter.run);
   if (filter.parent !== undefined) checkKeyInput("parent", filter.parent);

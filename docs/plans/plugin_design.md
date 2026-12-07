@@ -532,7 +532,7 @@ So a built-in `jira` adapter and a plugin `jira` never collide, and Kodel can ad
 | --- | --- | --- |
 | A cloned repository, a pulled branch, a teammate's change | **yes** | nothing in the repository runs until this person trusts its exact content |
 | An agent that can write only in the repository and the history base | **yes** | the trust records and the verified copies are outside both (`<base>/trust/`, `<base>/verified/`, beside `<base>/projects/`) |
-| The same agent editing the person's settings of the project (they sit in the history folder) | **yes** | the source entry is pinned: a changed `from`, `options`, `prefix`, `create`, `transition` or `pass_env` stops the plugin, it does not re-target it or widen what the agent may do |
+| The same agent editing the person's settings of the project (they sit in the history folder) | **yes** | the source entry is pinned: a changed `from`, `options`, `prefix` or `pass_env` stops the plugin, it does not re-target it; the policies (`create`, `transition`, `autostart`) are not read from there but from the node's record beside the trust records (T-48 as revised on 2026-12-07), so an edit of them widens nothing |
 | An agent whose sandbox was opened for the state base as a whole | **no** | it can write the records; the docs and `kodel init` tell the person to open `<base>/projects/<project_id>/` only |
 | A worker's agent of the node reading the tracker's token | **yes** | the node drops the plugin's variables from a worker's environment (task 15); only the plugin's process gets them |
 | An interactive agent whose own environment holds the token (the person exported it in the shell the agent runs in) | **no** | Kodel does not start that agent; keep the token in the node's environment, not in the shell |
@@ -946,6 +946,25 @@ stage 1: `t48_declared_untrusted_plugin_not_started`, `t48_changed_code_not_star
 without a matching record, or a plugin runs with a source entry other than the one trusted, **for an agent that can
 write only the repository and the history base** (the person's settings included). An agent with an unsandboxed
 same-user shell is outside this decision, and the docs say so.
+
+**T-48 as revised on 2026-12-07 (decided by the person): the policies of a source are outside the trust.** `create`,
+`transition` and the new `autostart` (`off | all | { labels, match: any | all, status? }`: which tasks of the source
+the node starts on its own) are no longer part of the trust hash, which pins `from`, `prefix`, `options` and the rest
+of the entry. They live in a record of the node, `<state base>/trust/<project folder>/_policies.json` (format 1, codec
+`pipeline-core/src/plugins/policies.ts`, fixtures `fixtures/policy-formats/`), beside the trust records and outside the
+history base an agent's sandbox opens, and only a person changes them: the window's plugin settings
+(`POST /v1/projects/{id}/sources/{source}/policies`, written to the audit) or `kodel plugin policy` on the node. No tool
+of an agent writes them, and the settings file no longer decides them: its `create` and `transition` are only the
+first value, read until the node keeps its own (at `add` and at `trust` it writes them). So a change of a policy never
+turns a plugin off, and the protection T-48 gave them holds by where they are kept instead of by the hash. A trust
+record written before the revision hashed the whole entry: it still matches, and while it does, the settings' policies
+it pinned stay in force; an edit of them is then a change of what was trusted, as before. The test
+`t48_changed_source_policy_not_started` is replaced by `ghpol_policy_change_keeps_trust` (a changed `prefix` still
+stops the plugin: `pc62_changed_source_entry_not_started`), with `ghpol_policy_not_writable_from_project_settings_file`,
+`ghpol_options_change_resets_trust` and
+`ghpol_trust_record_written_before_the_change_still_holds_and_pins_the_policies`. Refuted if an agent that writes only
+the repository and the history base (the person's settings included) changes who may create or move tasks, or which
+tasks start on their own.
 
 ## Stages and tasks
 

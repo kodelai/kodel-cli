@@ -8,6 +8,7 @@
 import { dirname, join, relative, sep } from "node:path";
 import {
   createRunTaskLink,
+  defaultAutostart,
   KodelError,
   type RunTaskLink,
   TaskAdapterRegistry,
@@ -15,9 +16,11 @@ import {
   type TaskSource,
 } from "@kodel-ai/pipeline-core";
 import { LOCAL_SOURCE, type TaskSettings } from "@kodel-ai/pipeline-core/node";
+import { type EffectivePolicies, effectivePolicies } from "@kodel-ai/pipeline-core/plugins";
 import { loadConfig, type TasksConfig } from "../config";
 import { nodeProjectOfFolder } from "../node-roots";
 import { defaultPluginHost } from "../plugins/host-script";
+import { readSourcePolicies } from "../plugins/policies";
 import { PluginStore } from "../plugins/store";
 import { pluginTracker } from "../plugins/tracker";
 import { ProjectSecrets } from "../project-secrets";
@@ -89,13 +92,22 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
   const root = taskStoreRoot(home, { tasks: settings });
   const clock = options.clock ?? Date.now;
   const registry = (options.registry ?? createTaskRegistry)(root);
+  // The policies are the node's (`plugins/policies.ts`); the settings' values are only their first value.
+  const base = resolveBase(options.env);
+  const project = relative(base, home.folder).split(sep).join("/");
+  const kept = await readSourcePolicies(base, project);
   const sources: TaskSource[] = [];
   for (const source of settings.sources) {
+    const policies = effectivePolicies(
+      kept.sources[source.kind],
+      source,
+      defaultAutostart(source.kind),
+    );
     let adapter: Awaited<ReturnType<TaskAdapterRegistry["create"]>>;
     try {
       adapter =
         source.kind.startsWith("plugin:") && source.from !== undefined
-          ? await openPluginSource(source, home, options.env)
+          ? await openPluginSource(source, home, options.env, policies)
           : await registry.create(source.kind, {
               options: source.options,
               ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
@@ -114,8 +126,9 @@ export async function openTaskService(options: OpenTasksOptions): Promise<Opened
       name: source.name,
       adapter,
       ...(prefix === undefined ? {} : { prefix }),
-      create: source.create,
-      transition: source.transition,
+      create: policies.create,
+      transition: policies.transition,
+      autostart: policies.autostart,
     });
   }
   const service = new TaskService(sources, {
@@ -146,6 +159,7 @@ async function openPluginSource(
   source: TaskSettings["sources"][number],
   home: ProjectHome,
   env: Record<string, string | undefined> | undefined,
+  policies: EffectivePolicies,
 ) {
   const base = resolveBase(env);
   const project = relative(base, home.folder).split(sep).join("/");
@@ -154,6 +168,7 @@ async function openPluginSource(
     id,
     project,
     entry: { ...source, from: source.from ?? "" },
+    policies,
     store: new PluginStore(base),
     secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),

@@ -7,5 +7,6 @@
 export type * from "./api";
 export * from "./manifest";
 export * from "./options-schema";
+export * from "./policies";
 export * from "./protocol";
 export * from "./trust";

@@ -83,7 +83,7 @@ import {
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
-import type { AddPluginBody, NodePlugins } from "./plugins";
+import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
@@ -538,6 +538,16 @@ const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
   .strict();
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
+const SOURCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+/** A person's change of the policies of a task source; the autostart is checked by the node (`task-autostart.ts`). */
+const policyBody = z
+  .object({
+    create: policy.optional(),
+    transition: policy.optional(),
+    autostart: z.unknown().optional(),
+  })
+  .strict()
+  .refine((b) => Object.values(b).some((v) => v !== undefined));
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({
@@ -2522,6 +2532,25 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
         return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+      case "GET /v1/projects/{id}/plugins/doctor":
+        return answer(await plugins.doctor(id));
+      case "POST /v1/projects/{id}/sources/{source}/policies": {
+        const source = params.source ?? "";
+        if (!SOURCE_NAME_PATTERN.test(source))
+          return fail(404, "not_found", "No such task source.");
+        const body = parseStrict(policyBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        const r = await plugins.policies(id, source, body as PolicyBody, by);
+        return answer(
+          r,
+          r.ok
+            ? `changed the policies of the task source ${source}: ${Object.keys(body)
+                .filter((k) => (body as Record<string, unknown>)[k] !== undefined)
+                .join(", ")}`
+            : undefined,
+        );
+      }
       default:
         return fail(404, "not_found", "No such thing.");
     }

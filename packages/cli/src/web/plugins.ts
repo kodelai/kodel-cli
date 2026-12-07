@@ -9,20 +9,25 @@
 import {
   addPluginSource,
   NodeSecrets,
+  type PluginDoctorReport,
   type PluginPlace,
   type PluginStatus,
   parseFromSafe,
+  pluginDoctor,
   pluginPlace,
   pluginStatuses,
   readGitHubCredential,
   readRegistry,
   removePluginSource,
   type SecretView,
+  type SourcePolicyView,
   secretNameProblem,
   secretValuesOf,
   setPluginOptions,
   setSuppliedVariables,
+  setTaskSourcePolicies,
   setWithheldVariables,
+  sourcePolicyViews,
   suppliedValuesOf,
   trustPluginSource,
   untrustPluginSource,
@@ -35,6 +40,15 @@ import type { AdminResult } from "./admin";
 
 export interface PluginsView {
   plugins: PluginStatus[];
+  /** Every task source of the project with its policies, the local one included. */
+  sources: SourcePolicyView[];
+}
+
+/** A person's change of a source's policies; only the keys given change. */
+export interface PolicyBody {
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+  autostart?: unknown;
 }
 
 export interface AddPluginBody {
@@ -102,6 +116,15 @@ export interface NodePlugins {
     caller: { local: boolean; device: string },
   ): Promise<AdminResult<{ plugin: PluginStatus }>>;
   untrust(project: string, plugin: string): Promise<AdminResult<Record<never, never>>>;
+  /** What `kodel plugin doctor` says, for the board's banner: trust, options, secrets, the sign-in, verify. */
+  doctor(project: string): Promise<AdminResult<{ doctor: PluginDoctorReport }>>;
+  /** A person's change of the policies of a task source; `by`: `local` or `device <id>`. */
+  policies(
+    project: string,
+    source: string,
+    body: PolicyBody,
+    by: string,
+  ): Promise<AdminResult<{ source: SourcePolicyView }>>;
 }
 
 const STATUS: Partial<Record<string, number>> = {
@@ -225,7 +248,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
   return {
     list: (project) =>
       guarded(project, async (p) => {
-        return { ok: true, plugins: await pluginStatuses(p) };
+        return { ok: true, plugins: await pluginStatuses(p), sources: await sourcePolicyViews(p) };
       }),
     add: (project, body) =>
       guarded(project, async (p) => {
@@ -339,5 +362,18 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
         await changed();
         return { ok: true };
       }),
+    doctor: (project) =>
+      guarded(project, async (p) => ({ ok: true, doctor: await pluginDoctor(p, { env: o.env }) })),
+    policies: (project, source, body, by) =>
+      guarded(project, async (p) => ({
+        ok: true,
+        source: await setTaskSourcePolicies(
+          p,
+          source,
+          body,
+          by === "local" ? "local" : (by as `device ${string}`),
+          o.now?.() ?? new Date(),
+        ),
+      })),
   };
 }

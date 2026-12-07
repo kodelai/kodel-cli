@@ -32,6 +32,7 @@ import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
+import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
@@ -39,6 +40,7 @@ import { clock } from "./ui";
 import {
   type ProjectFilter,
   runWindowHash,
+  settingsHash,
   taskHash,
   workerHash,
   workHash,
@@ -725,6 +727,65 @@ function useManagerEngines(
   return [engines, engine, pick];
 }
 
+/** How often the board asks the node's doctor again: it starts each trusted plugin to ask its tracker. */
+const PLUGIN_DOCTOR_MS = 5 * 60_000;
+
+/**
+ * A line above the board for each project with a plugin source that is broken, not trusted, short of a secret or of
+ * the node's GitHub sign-in, or whose tracker says it is not set up (`kodel plugin doctor`); it links to the
+ * project's plugin settings. A node of an older build has no doctor: nothing is shown.
+ */
+function PluginBanners(props: { projects: readonly string[] }) {
+  const api = useClient();
+  const [banners, setBanners] = useState<ReadonlyMap<string, PluginBanner>>(new Map());
+  const key = props.projects.join("\n");
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      const next = new Map<string, PluginBanner>();
+      for (const id of props.projects) {
+        const banner = await api
+          .pluginDoctor(id)
+          .then(pluginBanner)
+          .catch(() => undefined);
+        if (banner !== undefined) next.set(id, banner);
+      }
+      if (live) setBanners(next);
+    };
+    void read();
+    const timer = setInterval(read, PLUGIN_DOCTOR_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [key]);
+  if (banners.size === 0) return null;
+  return (
+    <div class="ws-plugin-banners" id="ws-plugin-banners">
+      {[...banners].map(([project, b]) => (
+        <p class="ws-plugin-banner" key={project} data-project={project} data-plugin={b.plugin}>
+          <span>
+            {props.projects.length > 1 ? `${project}: ` : ""}
+            {b.text}
+          </span>
+          <a
+            href={settingsHash(project)}
+            onClick={() =>
+              // The settings draw their sections once read: the plugins are brought into view then.
+              setTimeout(
+                () => globalThis.document?.getElementById("ws-set-plugins")?.scrollIntoView(),
+                400,
+              )
+            }
+          >
+            Plugin settings
+          </a>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const { data, filter } = props;
   const projects = data.projects
@@ -792,6 +853,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         </fieldset>
       </header>
       <div class="ws-homebody">
+        <PluginBanners projects={projects} />
         <Board
           data={data}
           filter={filter}

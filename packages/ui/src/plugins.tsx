@@ -10,11 +10,19 @@ import type {
   PluginSummaryView,
   PluginsView,
   PluginView,
+  SourcePoliciesInput,
+  SourcePolicyView,
   TaskSourcePolicy,
 } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { optionsFromInputs, optionText, summaryLines } from "./plugins-model";
+import {
+  autostartOf,
+  autostartWords,
+  optionsFromInputs,
+  optionText,
+  summaryLines,
+} from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -70,7 +78,8 @@ export function PluginsSection(props: { project: string }) {
       <h2 class="ws-set-h">Plugins</h2>
       <p class="ws-faint ws-set-note">
         A tracker plugin is a task source beside the local tracker. Nothing of it runs until you
-        trust it; any change of its code or its settings turns it off until you trust it again.
+        trust it; any change of its code, its source or its options turns it off until you trust it
+        again. Its policies (below) are not part of that.
       </p>
       {error !== undefined ? (
         <p class="ws-bad" id="ws-plugins-error">
@@ -101,6 +110,14 @@ export function PluginsSection(props: { project: string }) {
               ))}
             </ul>
           )}
+          {view.sources !== undefined ? (
+            <SourcePolicies
+              sources={view.sources}
+              plugins={view.plugins}
+              busy={busy}
+              onSave={(source, input) => act(() => api.setSourcePolicies(project, source, input))}
+            />
+          ) : null}
           <AddPlugin busy={busy} onAdd={(input) => act(() => api.addPlugin(project, input))} />
         </>
       )}
@@ -354,6 +371,153 @@ function AddPlugin(props: {
         {props.busy ? "Fetching…" : "Add"}
       </button>
     </form>
+  );
+}
+
+/**
+ * Who may create and move the tasks of each source, and which of them the node starts on its own. The node keeps
+ * them, outside a plugin's trust: a change here never turns a plugin off.
+ */
+function SourcePolicies(props: {
+  sources: SourcePolicyView[];
+  plugins: PluginView[];
+  busy: boolean;
+  onSave(source: string, input: SourcePoliciesInput): void;
+}) {
+  return (
+    <div class="ws-plugin-policies" id="ws-source-policies">
+      <h3>Task sources</h3>
+      <p class="ws-faint ws-set-note">
+        Who may create and move the tasks of each source, and which of them the node starts by
+        itself. Changing them never turns a plugin off. A task the node does not start stays in the
+        backlog; an agent's task still waits for your approval.
+      </p>
+      <ul class="ws-plugins">
+        {props.sources.map((s) => {
+          const plugin = props.plugins.find((p) => `plugin:${p.id}` === s.kind);
+          const labels = s.kind === "local" || plugin?.labels === true;
+          return (
+            <SourcePolicyRow
+              key={s.name}
+              source={s}
+              labels={labels}
+              busy={props.busy}
+              onSave={(input) => props.onSave(s.name, input)}
+            />
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function SourcePolicyRow(props: {
+  source: SourcePolicyView;
+  labels: boolean;
+  busy: boolean;
+  onSave(input: SourcePoliciesInput): void;
+}) {
+  const p = props.source.policies;
+  const was = p.autostart;
+  const [create, setCreate] = useState<TaskSourcePolicy>(p.create);
+  const [transition, setTransition] = useState<TaskSourcePolicy>(p.transition);
+  const [choice, setChoice] = useState<"off" | "all" | "labels">(
+    typeof was === "object" ? "labels" : was,
+  );
+  const [labels, setLabels] = useState(typeof was === "object" ? was.labels.join(", ") : "");
+  const [match, setMatch] = useState<"any" | "all">(typeof was === "object" ? was.match : "any");
+  const [status, setStatus] = useState(typeof was === "object" ? (was.status ?? "") : "");
+  const autostart = autostartOf(choice, labels, match, status);
+  return (
+    <li class="ws-plugin" data-source={props.source.name}>
+      <form
+        class="ws-plugin-options"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (autostart === undefined || props.busy) return;
+          props.onSave({ create, transition, autostart });
+        }}
+      >
+        <div class="ws-plugin-head">
+          <b>{props.source.name}</b>
+          <span class="ws-faint"> · starts {autostartWords(p.autostart)}</span>
+        </div>
+        <label>
+          Creates tasks{" "}
+          <select
+            value={create}
+            onChange={(e) => setCreate((e.target as HTMLSelectElement).value as TaskSourcePolicy)}
+          >
+            {POLICIES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Moves their status{" "}
+          <select
+            value={transition}
+            onChange={(e) =>
+              setTransition((e.target as HTMLSelectElement).value as TaskSourcePolicy)
+            }
+          >
+            {POLICIES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          The node starts{" "}
+          <select
+            value={choice}
+            onChange={(e) =>
+              setChoice((e.target as HTMLSelectElement).value as "off" | "all" | "labels")
+            }
+          >
+            <option value="off">No task</option>
+            <option value="all">Every task</option>
+            <option value="labels" disabled={!props.labels}>
+              {props.labels ? "Tasks with labels" : "Tasks with labels (its tracker has none)"}
+            </option>
+          </select>
+        </label>
+        {choice === "labels" ? (
+          <>
+            <input
+              class="ws-ap-input"
+              aria-label="Labels"
+              placeholder="labels, comma separated"
+              value={labels}
+              {...PLAIN_TEXT}
+              onInput={(e) => setLabels((e.target as HTMLInputElement).value)}
+            />
+            <select
+              aria-label="Which labels"
+              value={match}
+              onChange={(e) => setMatch((e.target as HTMLSelectElement).value as "any" | "all")}
+            >
+              <option value="any">any of them</option>
+              <option value="all">all of them</option>
+            </select>
+            <input
+              class="ws-ap-input ws-set-short"
+              aria-label="Status"
+              placeholder="any status"
+              value={status}
+              {...PLAIN_TEXT}
+              onInput={(e) => setStatus((e.target as HTMLInputElement).value)}
+            />
+          </>
+        ) : null}
+        <button type="submit" class="ws-btn" disabled={props.busy || autostart === undefined}>
+          Save
+        </button>
+      </form>
+    </li>
   );
 }
 

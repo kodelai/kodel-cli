@@ -21,6 +21,11 @@ Whether the node starts tasks on its own is the node's, not the repository's (TA
 Which tasks start, and with which pipeline, is this block's. A pause stops only new starts: what is at work goes on,
 and a run at a gate resumes after your decision.
 
+Each task source has an `autostart` of its own besides (`docs/plugins.md`, "Policies"): `off`, `all`, or a condition on
+the task's labels and status, kept by the node and changed only by you. A task its source's `autostart` does not take
+is not started, whatever this block says, and stays in the backlog for you to start by hand. The local tracker starts
+every task by default, a plugin's tracker none. It adds to the approval rule below; it never replaces it.
+
 The node prints one plain, redacted line per event, prefixed with the project's id, and is meant to be run by a
 service manager (`docs/daemon.md`). The serve work needs tasks (`docs/tasks.md`) and the same things a worker started from the
 TUI needs: `claude` on the `PATH` and signed in, a git repository and `worktree.mode: auto`. It does not run

@@ -45,8 +45,6 @@ tasks:
       name: tracker      # how it is named; its kind without plugin: by default
       prefix: MDA        # the part of its keys before the dash; required for every source but local
       options: { ... }   # its adapter's block, checked by that adapter
-      create: person     # who may create tasks here: off | person | agent; agent for local, person otherwise
-      transition: off    # who may move their status: off | person | agent; the same defaults
       from: git:<url>#<commit>   # a plugin's code: a git commit or a folder on the node (docs/plugins.md)
   default_create: local  # where task_create and kodel task add put a task that names no source; default local
 ```
@@ -103,7 +101,11 @@ beside it as one more entry of `tasks.sources`, not in its place.
 
 ### Who may create and move
 
-Every source says who may create tasks in it (`create`) and who may move their status (`transition`):
+Every source says who may create tasks in it (`create`) and who may move their status (`transition`). With `autostart`
+(which of its tasks the node starts on its own) they are the source's **policies**: the node keeps them, not this file,
+and only you change them, in the window's plugin settings (Task sources) or with `kodel plugin policy`
+(`docs/plugins.md`, "Policies"). A `create` or `transition` written in the settings is read as the first value until
+the node keeps its own.
 
 | Value | Who |
 |---|---|
@@ -111,7 +113,8 @@ Every source says who may create tasks in it (`create`) and who may move their s
 | `person` | you: `kodel task add` / `kodel task set`, New task, the board. The agent's `task_create` goes to `default_create`, and naming this source is refused (`TASK_UNSUPPORTED`); its change of a status is refused (`TASK_TRANSITION_REFUSED`), and it tells you which status the task should have |
 | `agent` | you and the agent; for `transition` also the engine's own moves of `tasks.on_run` (see "Runs for a task") |
 
-The local source is `agent` for both by default, any other source `person`. `default_create` must name a source whose
+The local source is `agent` for both by default; a plugin's source is `off` for both once it is added from the window or
+with `kodel plugin add` (another source the settings name without them is `person`). `default_create` must name a source whose
 `create` is not `off`. A comment, a run noted on a task and the other changes are not a move of the status: they follow
 the source's capabilities alone. `task_schema` lists each source with its `create` and `transition`, and `kodel task
 doctor` shows them.
@@ -703,7 +706,11 @@ exclusive create.
 
 The interface is in `packages/pipeline-core/src/tasks.ts`: `TaskAdapter` with `resolveKey`, `schema`,
 `create`, `get`, `list`, `update` and an optional `verify`, a `contract` number (`1`), and `capabilities`
-(`subtasks`, `runs`, `comment`, `fields`, `priority`, `types`). A host registers a factory by `kind` in a
+(`subtasks`, `runs`, `comment`, `fields`, `priority`, `types`; optional `provenance`, `links`, `moves` and
+`labels`). With `labels` the tracker keeps labels on its tasks (`labels` on a task and a summary, `labels` in `create`
+and `update` as the whole list, the filter `label`, without case); the local tracker does. `task_create`,
+`task_update` and `task_list` offer them when a source keeps them, and an agent's change of the labels waits for your
+approval like an edit of the text, since a source's `autostart` may start a task by its labels. A host registers a factory by `kind` in a
 `TaskAdapterRegistry`; a tracker outside Kodel is a plugin that implements the same interface in its own process
 (`docs/plugins.md`).
 

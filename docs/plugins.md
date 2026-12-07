@@ -26,8 +26,6 @@ tasks:
         base_url: https://tracker.example.com/api/v1
         token_env: ACME_TRACKER_TOKEN   # the name of a variable, never the token
         space: ENG
-      create: person                    # off | person | agent: who may create tasks there
-      transition: off                   # off | person | agent: who may move their status
   default_create: local
 ```
 
@@ -35,8 +33,41 @@ tasks:
   its `source`.
 - A source that is not trusted, missing or broken does not take the others down: its keys answer why
   (`PLUGIN_UNTRUSTED` with the command, `PLUGIN_NOT_FOUND`, `PLUGIN_INVALID`), and everything else works.
-- `create` and `transition` are checked before the plugin is called; `off` never reaches the tracker.
+- Who may create tasks in a source, who may move their status and which of its tasks the node starts on its own are
+  its **policies** (below), kept by the node, not in this file. `create` and `transition` are checked before the
+  plugin is called; `off` never reaches the tracker.
 - Nothing of a particular tracker is in Kodel or in your project: its name is only in your settings.
+
+## Policies
+
+Every task source, the local tracker included, has three policies:
+
+| Policy | Values | Default |
+| --- | --- | --- |
+| `create`: who may create tasks there | `off`, `person`, `agent` | `agent` for the local tracker, `off` for a plugin |
+| `transition`: who may move their status (`agent` lets the engine's `tasks.on_run` move it too) | `off`, `person`, `agent` | the same |
+| `autostart`: which of its tasks the node starts on its own | `off`, `all`, or `{ labels: [...], match: any \| all, status?: <status> }` | `all` for the local tracker, `off` for a plugin |
+
+- **Kept by the node, changed only by a person** (T-48 as revised on 2026-12-07): in the record
+  `<state base>/trust/<project folder>/_policies.json`, beside the trust records and outside the history base an agent's
+  sandbox opens. The window's plugin settings (**Task sources**) and `kodel plugin policy` on the node change them; the
+  window's change is written to the node's audit. No tool of an agent does, and the settings file does not decide them.
+- **A change never resets trust.** The trust pins the code, the manifest and the source entry without its policies.
+- **Your earlier settings keep working.** A source whose `create` and `transition` sit in `settings.yaml` (as before
+  this change) keeps those values until the node keeps its own: adding a plugin and trusting it write them to the
+  node's record. A trust given before this change still holds and, while it does, pins those values in the file, as it
+  did.
+- **`autostart`** is checked by the core where the daemon chooses what to start, for every tracker alike; the plugin
+  takes no part in it. A task it does not take stays in the backlog, and a person still starts it by hand. It comes on
+  top of the approval rule, not in its place: a task an agent made or changed still waits for `kodel task approve`.
+  Labels compare without case. A condition by labels needs a tracker that keeps labels (`capabilities.labels`; the
+  local tracker does); for one that does not, the window and the command refuse it.
+
+```bash
+kodel plugin policy                                   # every source and its policies (only reads)
+kodel plugin policy github --autostart kodel,ready --match all --status todo
+kodel plugin policy local --create person --autostart off
+```
 
 ## Adding one from the window
 
@@ -60,14 +91,19 @@ kodel plugin trust acme-tracker
 kodel plugin doctor
 ```
 
-`kodel plugin update <id>` fetches the latest of the ref (or `--ref`), `kodel plugin rm <id>` removes the source and
-its trust (the project's secrets stay), `kodel plugin ls` and `kodel plugin doctor` only read.
+`kodel plugin update <id>` fetches the latest of the ref (or `--ref`), `kodel plugin rm <id>` removes the source, its
+trust and its policies (the project's secrets stay), `kodel plugin ls` and `kodel plugin doctor` only read.
+
+`kodel plugin doctor` checks each source: its trust, its options, its secrets, the node's GitHub sign-in when the plugin
+uses it, and the tracker's own `verify` (a trusted plugin is started for it). `--json` gives the report the window reads
+from `GET /v1/projects/{id}/plugins/doctor`: when a source has a problem, the project's board shows a banner with a link
+to its plugin settings.
 
 ## Trust
 
-A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`,
-`create`, `transition`). Any change of any of them turns it off until it is trusted again; `trust` then
-shows what changed, and the files that changed.
+A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;
+not its policies, above). Any change of any of them turns it off until it is trusted again; `trust` then shows what
+changed, and the files that changed.
 
 - From a terminal on the node's machine: `kodel plugin trust <id>`. From the window: the button, on this machine's
   node or a remote one. A paired device has the rights of the node's socket (TASK-PSBC, `docs/web.md`); the record
@@ -173,6 +209,9 @@ export default {
 } satisfies KodelPlugin;
 ```
 
+- A tracker that keeps labels declares `"labels": true` among its capabilities: it then returns `labels` on its tasks
+  and summaries, takes `labels` in `create` and `update` (the whole list) and filters `list` by `label`. A source's
+  `autostart` condition by labels needs it.
 - `host.prefix` is the source's `prefix` (`ENG` of `ENG-12`): the keys the tracker makes carry it, since Kodel
   routes a key to the source that owns its prefix.
 - `provide` takes a plain object or an instance of a class (methods on its prototype count); an own function that is

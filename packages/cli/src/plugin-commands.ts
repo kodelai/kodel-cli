@@ -6,20 +6,22 @@
 
 import {
   addPluginSource,
-  defaultPluginHost,
   hashTree,
   NodeSecrets,
   type PluginPlace,
   type PluginStatus,
+  pluginDoctor,
   pluginPlace,
   pluginStatuses,
-  pluginTracker,
   readProjectSettings,
   removePluginSource,
+  type SourcePolicyView,
+  setTaskSourcePolicies,
+  sourcePolicyViews,
   trustPluginSource,
   untrustPluginSource,
 } from "@kodel-ai/local";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
 import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 
@@ -32,6 +34,7 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "secret rm",
   "plugin trust",
   "plugin untrust",
+  "plugin policy",
 ] as const;
 
 export interface PluginContext {
@@ -110,6 +113,12 @@ export function summaryText(s: TrustSummary): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** The policies of a source in one line. */
+function policyLine(v: SourcePolicyView): string {
+  const p = v.policies;
+  return `${v.name}  create ${p.create}  transition ${p.transition}  autostart ${autostartText(p.autostart)}${p.from === "settings" ? "  (from the settings, not yet set on the node)" : ""}\n`;
+}
+
 function statusLine(s: PluginStatus): string {
   const state =
     s.state === "changed"
@@ -182,52 +191,120 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   plugin
     .command("doctor [id]")
     .description(
-      "Start each trusted plugin source and ask its tracker whether it is set up (verify)",
+      "Check each plugin source: trust, options, secrets, the node's sign-in, and its tracker's own verify",
     )
-    .action(async (id: string | undefined) => {
+    .option("--json", "the report as JSON (what the window's banner reads)")
+    .action(async (id: string | undefined, opts: { json?: boolean }) => {
       const p = await place();
-      const statuses = (await pluginStatuses(p)).filter((s) => id === undefined || s.id === id);
-      if (id !== undefined && statuses.length === 0)
+      const report = await pluginDoctor(p, {
+        ...(id === undefined ? {} : { id }),
+        env: ctx.environment,
+      });
+      if (id !== undefined && report.plugins.length === 0)
         ctx.fail(`no task source of this project is the plugin "${id}"`);
-      let bad = false;
-      for (const s of statuses) {
-        ctx.out(statusLine(s));
-        if (s.state !== "trusted") {
-          bad = true;
-          if (s.state !== "broken")
-            ctx.out(`  the person turns it on: kodel plugin trust ${s.id}\n`);
-          continue;
-        }
-        const settings = await readProjectSettings(p.home);
-        const entry = settings.tasks.sources.find((x) => x.kind === `plugin:${s.id}`);
-        const adapter = (await pluginTracker({
-          id: s.id,
-          project: p.project,
-          entry: { ...(entry as object), from: s.from } as never,
-          store: p.store,
-          secrets: p.secrets,
-          hostScript: defaultPluginHost(ctx.environment),
-          env: ctx.environment as NodeJS.ProcessEnv,
-        })) as {
-          verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;
-          close?: () => Promise<void>;
-        };
-        try {
-          const problems = (await adapter.verify?.({ signal: AbortSignal.timeout(30_000) })) ?? [];
-          if (problems.length === 0) ctx.out("  verify: ok\n");
-          for (const pr of problems) {
-            bad = true;
-            ctx.out(`  verify: ${pr.message}\n`);
+      if (opts.json) {
+        ctx.out(`${JSON.stringify(report, null, 2)}\n`);
+      } else {
+        const statuses = await pluginStatuses(p);
+        for (const entry of report.plugins) {
+          const s = statuses.find((x) => x.id === entry.id);
+          if (s) ctx.out(statusLine(s));
+          for (const problem of entry.problems) {
+            if (problem.kind === "broken" || problem.kind === "secrets") continue; // said by the status line
+            const fix = problem.command === undefined ? "" : `: ${problem.command}`;
+            ctx.out(
+              problem.kind === "verify"
+                ? `  verify: ${problem.message}\n`
+                : `  ${problem.message}${problem.kind === "untrusted" ? `; the person turns it on${fix}` : fix}\n`,
+            );
           }
-        } catch (e) {
-          bad = true;
-          ctx.out(`  verify failed: ${e instanceof Error ? e.message : String(e)}\n`);
-        } finally {
-          await adapter.close?.();
+          if (entry.verified === true) ctx.out("  verify: ok\n");
         }
       }
-      if (bad) process.exitCode = 1;
+      if (!report.ok) process.exitCode = 1;
     });
+
+  plugin
+    .command("policy [source]")
+    .description(
+      "Who may create and move the tasks of a task source, and which of them the node starts on its own (kept by the node; a change never resets trust)",
+    )
+    .option("--create <policy>", "who may create tasks there: off, person or agent")
+    .option("--transition <policy>", "who may move their status: off, person or agent")
+    .option(
+      "--autostart <which>",
+      "which tasks the node starts on its own: off, all, or labels (comma-separated) for a condition",
+    )
+    .option("--match <any|all>", "with labels: a task carries any of them (the default) or all")
+    .option("--status <status>", "with labels: and it has this status")
+    .action(
+      async (
+        name: string | undefined,
+        opts: {
+          create?: string;
+          transition?: string;
+          autostart?: string;
+          match?: string;
+          status?: string;
+        },
+      ) => {
+        const changing =
+          opts.create !== undefined ||
+          opts.transition !== undefined ||
+          opts.autostart !== undefined;
+        // Only a change is the person's; the policies as they are are read by anyone.
+        if (changing) ctx.requireHuman();
+        const p = await place();
+        if (!changing) {
+          if (opts.match !== undefined || opts.status !== undefined)
+            ctx.fail("--match and --status go with --autostart <labels>");
+          const views = (await sourcePolicyViews(p)).filter(
+            (v) => name === undefined || v.name === name,
+          );
+          if (name !== undefined && views.length === 0)
+            ctx.fail(`no task source of this project is named "${name}"`);
+          for (const v of views) ctx.out(policyLine(v));
+          return;
+        }
+        if (name === undefined) ctx.fail("name the task source: kodel plugin policy <source> …");
+        let autostart: SourceAutostart | undefined;
+        if (opts.autostart === "off" || opts.autostart === "all") {
+          if (opts.match !== undefined || opts.status !== undefined)
+            ctx.fail("--match and --status go with --autostart <labels>");
+          autostart = opts.autostart;
+        } else if (opts.autostart !== undefined) {
+          const labels = opts.autostart
+            .split(",")
+            .map((l) => l.trim())
+            .filter((l) => l !== "");
+          if (opts.match !== undefined && opts.match !== "any" && opts.match !== "all")
+            ctx.fail(`--match is any or all, not "${opts.match}"`);
+          autostart = {
+            labels,
+            match: opts.match === "all" ? "all" : "any",
+            ...(opts.status === undefined ? {} : { status: opts.status }),
+          };
+        }
+        try {
+          const view = await setTaskSourcePolicies(
+            p,
+            name,
+            {
+              ...(opts.create === undefined ? {} : { create: opts.create }),
+              ...(opts.transition === undefined ? {} : { transition: opts.transition }),
+              ...(autostart === undefined ? {} : { autostart }),
+            },
+            "terminal",
+            ctx.now?.() ?? new Date(),
+          );
+          ctx.out(policyLine(view));
+          ctx.out("kept by the node; the trust of the source is unchanged\n");
+        } catch (e) {
+          if (e instanceof KodelError) ctx.fail(e.message);
+          throw e;
+        }
+      },
+    );
 
   plugin
     .command("add <source>")

@@ -9,12 +9,18 @@ import {
   type PluginPlace,
   pluginPlace,
   pluginStatuses,
+  policiesFile,
   readProjectSettings,
+  readSourcePolicies,
   removePluginSource,
   secretValuesOf,
+  setPluginOptions,
+  setTaskSourcePolicies,
+  sourcePolicyViews,
   suppliedValuesOf,
   trustPluginSource,
   withheldRulesOf,
+  writeProjectSettings,
 } from "../src";
 import { trackerSource, writePlugin } from "./helpers/plugins";
 
@@ -66,8 +72,13 @@ describe("plugins from the window", () => {
     const settings = await readProjectSettings(place.home);
     expect(settings.tasks.sources.find((s) => s.kind === "plugin:acme")).toMatchObject({
       prefix: "ACM",
+    });
+    // ghpol: the policies are the node's, nothing allowed until the person says so.
+    expect(status.policies).toEqual({
       create: "off",
       transition: "off",
+      autostart: "off",
+      from: "node",
     });
   });
 
@@ -76,7 +87,8 @@ describe("plugins from the window", () => {
     expect((await pluginStatuses(place))[0]?.secrets).toEqual({ ACME_TOKEN: true });
   });
 
-  test("pc62_trust_then_change_of_policy_needs_trust_again", async () => {
+  // T-48 as revised on 2026-12-07: a change of a policy is the person's on the node and keeps the trust.
+  test("ghpol_policy_change_keeps_trust_from_add_and_from_the_node", async () => {
     const shown = (await pluginStatuses(place))[0]?.summary?.hashes;
     await trustPluginSource(place, "acme", { kind: "device", device: "d1" }, new Date(), shown);
     expect((await pluginStatuses(place))[0]?.state).toBe("trusted");
@@ -86,8 +98,64 @@ describe("plugins from the window", () => {
       create: "person",
     });
     const after = (await pluginStatuses(place))[0];
+    expect(after?.state).toBe("trusted");
+    expect(after?.policies?.create).toBe("person");
+    const view = await setTaskSourcePolicies(
+      place,
+      "acme",
+      { transition: "agent", autostart: "all" },
+      "local",
+      new Date(),
+    );
+    expect(view.policies).toMatchObject({
+      create: "person",
+      transition: "agent",
+      autostart: "all",
+    });
+    expect((await pluginStatuses(place))[0]?.state).toBe("trusted");
+    // Its tracker keeps no labels: a condition by labels is refused.
+    await expect(
+      setTaskSourcePolicies(
+        place,
+        "acme",
+        { autostart: { labels: ["kodel"], match: "any" } },
+        "local",
+        new Date(),
+      ),
+    ).rejects.toThrow(/keeps no labels/);
+  });
+
+  test("ghpol_policy_not_writable_from_project_settings_file", async () => {
+    // An agent that writes the person's settings file (its sandbox opens that folder) changes no policy.
+    const settings = await readProjectSettings(place.home);
+    await writeProjectSettings(place.home, {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) =>
+          s.kind === "plugin:acme" ? { ...s, create: "agent", transition: "off" } : s,
+        ),
+      },
+    });
+    const after = (await pluginStatuses(place))[0];
+    expect(after?.state).toBe("trusted");
+    expect(after?.policies).toMatchObject({ create: "person", transition: "agent", from: "node" });
+    const views = await sourcePolicyViews(place);
+    expect(views.find((v) => v.name === "acme")?.policies.create).toBe("person");
+    // The record is beside the trust records, outside the history base an agent's sandbox opens.
+    const file = policiesFile(place.base, place.project);
+    expect(file.startsWith(join(place.base, "trust"))).toBe(true);
+    expect(file.startsWith(join(place.base, "projects"))).toBe(false);
+  });
+
+  test("ghpol_options_change_resets_trust", async () => {
+    const before = (await pluginStatuses(place))[0];
+    await setPluginOptions(place, "acme", { space: "OPS" });
+    const after = (await pluginStatuses(place))[0];
     expect(after?.state).toBe("changed");
     expect(after?.changed).toEqual(["config"]);
+    await setPluginOptions(place, "acme", before?.options ?? {});
+    expect((await pluginStatuses(place))[0]?.state).toBe("trusted");
   });
 
   test("pc62_withheld_rules_name_the_plugin_variables", async () => {
@@ -111,6 +179,7 @@ describe("plugins from the window", () => {
     await removePluginSource(place, "acme");
     expect(await pluginStatuses(place)).toEqual([]);
     expect(await place.store.readTrust(place.project, "acme")).toBeUndefined();
+    expect((await readSourcePolicies(place.base, place.project)).sources).toEqual({});
     expect(await place.secrets.status(["ACME_TOKEN"])).toEqual({ ACME_TOKEN: true });
   });
 });

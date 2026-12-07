@@ -46,6 +46,7 @@ import type {
   PipelineProposalView,
   PipelineSaveAnswer,
   PipelineView,
+  PluginDoctorView,
   PluginSummaryView,
   PluginsView,
   PluginView,
@@ -62,6 +63,8 @@ import type {
   RunLinkView,
   RunStopView,
   Session,
+  SourcePoliciesInput,
+  SourcePolicyView,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
@@ -505,6 +508,22 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
         {},
       ),
+    /**
+     * What `kodel plugin doctor` says of the project's plugin sources: trust, options, secrets, the node's sign-in and
+     * each tracker's own check. A trusted source is started to be asked.
+     */
+    pluginDoctor: (id: string) =>
+      call<{ doctor: PluginDoctorView }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/doctor`,
+      ).then((r) => r.doctor),
+    /** A person's change of the policies of a task source (the local one too); it never resets a plugin's trust. */
+    setSourcePolicies: (id: string, source: string, input: SourcePoliciesInput) =>
+      call<{ source: SourcePolicyView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/sources/${encodeURIComponent(source)}/policies`,
+        input,
+      ).then((r) => r.source),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */

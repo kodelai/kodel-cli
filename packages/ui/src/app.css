@@ -2314,6 +2314,33 @@ body:has(.ws) {
   overscroll-behavior: contain;
   padding: 16px 20px;
 }
+/* A plugin source that does not work: one line per project above the board, with a link to its settings. */
+.ws-plugin-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.ws-plugin-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+  font-size: 12px;
+}
+.ws-plugin-banner > span {
+  flex: 1;
+  min-width: 0;
+}
+.ws-plugin-banner > a {
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+}
 .ws-board {
   display: grid;
   /* A column is no wider than a card should be: a long title wraps instead of widening the board. */

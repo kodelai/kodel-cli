@@ -956,6 +956,63 @@ export interface PluginView {
   options_schema?: PluginOptionsSchema;
   /** The options the settings hold now. */
   options?: Record<string, unknown>;
+  /** What the source does now (kept by the node, outside the trust); absent from an older node. */
+  policies?: SourcePoliciesView;
+  /** Whether its tracker keeps labels, which an `autostart` condition by labels needs; absent when unread. */
+  labels?: boolean;
+}
+
+/**
+ * Which tasks of a source the node starts on its own: none, every one, or those with the labels (any or all of
+ * them) and, when given, the status.
+ */
+export type SourceAutostart =
+  | "off"
+  | "all"
+  | { labels: string[]; match: "any" | "all"; status?: string };
+
+/** The policies of a task source as they are now: kept by the node, or still read from the settings. */
+export interface SourcePoliciesView {
+  create: TaskSourcePolicy;
+  transition: TaskSourcePolicy;
+  autostart: SourceAutostart;
+  /** `settings`: read from the project's settings, as before the node kept them; `node`: a person set them there. */
+  from: "node" | "settings";
+}
+
+/** One task source of a project with its policies (`GET /v1/projects/{id}/plugins`, `sources`). */
+export interface SourcePolicyView {
+  name: string;
+  kind: string;
+  policies: SourcePoliciesView;
+}
+
+/** A person's change of a task source's policies (`POST /v1/projects/{id}/sources/{source}/policies`). */
+export interface SourcePoliciesInput {
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+  autostart?: SourceAutostart;
+}
+
+/** What `kodel plugin doctor` says of one plugin source (`GET /v1/projects/{id}/plugins/doctor`). */
+export interface PluginDoctorEntryView {
+  id: string;
+  source: string;
+  state: PluginView["state"];
+  ok: boolean;
+  /** Its tracker answered `verify` with nothing wrong; absent when it was not asked. */
+  verified?: boolean;
+  problems: {
+    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify";
+    message: string;
+    /** The person's command that fixes it, where there is one. */
+    command?: string;
+  }[];
+}
+
+export interface PluginDoctorView {
+  ok: boolean;
+  plugins: PluginDoctorEntryView[];
 }
 
 /** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
@@ -978,6 +1035,8 @@ export interface PluginOptionsSchema {
 
 export interface PluginsView {
   plugins: PluginView[];
+  /** Every task source with its policies, the local one included; absent from an older node. */
+  sources?: SourcePolicyView[];
 }
 
 /** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
