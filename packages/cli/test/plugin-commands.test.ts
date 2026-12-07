@@ -1,10 +1,12 @@
 /** TASK-PC62: `kodel plugin …`, the person's commands and the reads. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trackerSource, writePlugin } from "../../local/test/helpers/plugins";
 import { runCli } from "../src/cli";
+import { readHiddenLine } from "../src/secret-prompt";
 
 let dir: string;
 let state: string;
@@ -30,7 +32,13 @@ afterEach(async () => {
 
 async function cli(
   args: string[],
-  o: { interactive?: boolean; stdin?: string; env?: Record<string, string> } = {},
+  o: {
+    interactive?: boolean;
+    stdin?: string;
+    env?: Record<string, string>;
+    /** What the person types at the terminal's question; set when stdin is a terminal. */
+    typed?: (question: string) => string | undefined;
+  } = {},
 ) {
   let out = "";
   let err = "";
@@ -52,6 +60,9 @@ async function cli(
     confirm: async () => true,
     select: async () => [],
     readStdin: async () => o.stdin ?? "",
+    ...(o.typed === undefined
+      ? {}
+      : { readSecretLine: async (question: string) => o.typed?.(question) }),
   });
   return { code, out, err };
 }
@@ -69,6 +80,55 @@ describe("kodel plugin", () => {
       expect(r.code).not.toBe(0);
       expect(r.err).toContain("for a person at a terminal");
     }
+  });
+
+  test("e2e_secret_set_asks_one_line_at_a_terminal_and_reads_a_pipe_to_its_end", async () => {
+    const asked: string[] = [];
+    const typed = await cli(["secret", "set", "ACME_TOKEN"], {
+      interactive: true,
+      stdin: "never read",
+      typed: (question) => {
+        asked.push(question);
+        return "tok-typed";
+      },
+    });
+    expect(typed.code).toBe(0);
+    expect(asked).toEqual(["Value of ACME_TOKEN (not shown): "]);
+    expect(typed.out).not.toContain("tok-typed");
+    // Gave up at the question: nothing is set.
+    const quit = await cli(["secret", "set", "OTHER"], {
+      interactive: true,
+      typed: () => undefined,
+    });
+    expect(quit.code).not.toBe(0);
+    expect(quit.err).toContain("no value was given");
+    expect((await cli(["secret", "ls"])).out).not.toContain("OTHER");
+    // Piped: the whole input, its last newline dropped.
+    const piped = await cli(["secret", "set", "PIPED"], { interactive: true, stdin: "a b\n" });
+    expect(piped.code).toBe(0);
+  });
+
+  test("e2e_secret_prompt_reads_one_line_without_echo", async () => {
+    const input = Object.assign(new EventEmitter(), {
+      raw: [] as boolean[],
+      setRawMode(raw: boolean) {
+        this.raw.push(raw);
+      },
+      resume() {},
+      pause() {},
+    });
+    let shown = "";
+    const output = { write: (t: string) => (shown += t) };
+    const line = readHiddenLine(input, output, "Value: ");
+    input.emit("data", Buffer.from("abx"));
+    input.emit("data", Buffer.from("\u007fc\rleft over"));
+    expect(await line).toBe("abc");
+    expect(shown).toBe("Value: \n");
+    expect(input.raw).toEqual([true, false]);
+    expect(input.listenerCount("data")).toBe(0);
+    const quit = readHiddenLine(input, output, "Value: ");
+    input.emit("data", "\u0003");
+    expect(await quit).toBeUndefined();
   });
 
   test("pc62_trust_refuses_under_kodel_engine", async () => {

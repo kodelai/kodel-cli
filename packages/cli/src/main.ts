@@ -121,6 +121,16 @@ async function runKodel() {
       for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
       return Buffer.concat(chunks).toString("utf8");
     },
+    ...(process.stdin.isTTY === true
+      ? {
+          readSecretLine: async (question: string) =>
+            (await import("./secret-prompt")).readHiddenLine(
+              process.stdin,
+              process.stderr,
+              question,
+            ),
+        }
+      : {}),
   });
   // Not `process.exit(code)` at once: on a pipe that would drop the end of what the command wrote.
   const { exitWhenFlushed } = await import("./exit");

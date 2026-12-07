@@ -55,7 +55,7 @@ The same from a shell on the node:
 
 ```bash
 kodel plugin add git@git.example.com:tools/acme-tracker.git --ref main --prefix ENG --option space=ENG
-kodel secret set ACME_TRACKER_TOKEN                          # type the value, then Ctrl-D
+kodel secret set ACME_TRACKER_TOKEN                          # type the value (not shown), then Enter
 kodel plugin trust acme-tracker
 kodel plugin doctor
 ```

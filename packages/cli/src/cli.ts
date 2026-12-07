@@ -168,6 +168,11 @@ export interface CliEnv {
   /** For `feedback`: the HTTP client (the global `fetch` if none) and the text piped to stdin. */
   fetch?: Fetch;
   readStdin?(): Promise<string>;
+  /**
+   * One line typed at a terminal, not echoed (a secret's value); `undefined` when the person gave up. Given only
+   * when stdin is a terminal: piped input is read to its end with `readStdin`.
+   */
+  readSecretLine?(question: string): Promise<string | undefined>;
   /** For `wait`: how often it looks at the run, in milliseconds (a second if none). */
   pollMs?: number;
   /** For `wait`: in place of the pause of `pollMs` between two looks (a test says when it looks again). */
@@ -3902,6 +3907,7 @@ Examples:
     requireHuman,
     mustConfirm,
     ...(env.readStdin ? { readStdin: env.readStdin } : {}),
+    ...(env.readSecretLine ? { readSecretLine: env.readSecretLine } : {}),
   });
 
   const task = withPlural(program.command("task")).description(

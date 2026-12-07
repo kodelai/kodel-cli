@@ -41,6 +41,8 @@ export interface PluginContext {
   requireHuman(): void;
   mustConfirm(question: string): Promise<void>;
   readStdin?(): Promise<string>;
+  /** One line typed at a terminal, not echoed; given only when stdin is a terminal. */
+  readSecretLine?(question: string): Promise<string | undefined>;
   now?(): Date;
 }
 
@@ -392,15 +394,24 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   secret
     .command("set <NAME>")
     .description(
-      "Set a secret of the project; the value is read from stdin (type it, then Ctrl-D), never from an argument",
+      "Set a secret of the project; the value is asked at the terminal (not shown) or read from piped stdin, never from an argument",
     )
     .option("--agents", "give it to the project's agents and to the command steps of its runs")
     .option("--no-agents", "keep it from them")
     .option("--expires <date>", "when it stops working (YYYY-MM-DD), for the window's warning")
     .action(async (name: string, opts: { agents?: boolean; expires?: string }) => {
       ctx.requireHuman();
-      if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
-      const value = (await ctx.readStdin()).replace(/\r?\n$/, "");
+      let value: string;
+      if (ctx.readSecretLine) {
+        // At a terminal: one line, not shown, ended by Enter.
+        const typed = await ctx.readSecretLine(`Value of ${name} (not shown): `);
+        if (typed === undefined) ctx.fail("no value was given");
+        value = typed;
+      } else {
+        // Piped: everything up to the end of the input.
+        if (!ctx.readStdin) ctx.fail("cannot read the value: no input");
+        value = (await ctx.readStdin()).replace(/\r?\n$/, "");
+      }
       if (value === "") ctx.fail("no value was given");
       let expires: number | undefined;
       if (opts.expires !== undefined) {
