@@ -27,6 +27,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -38,8 +39,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { agentProfile } from "../../packages/cli/src/agent-profiles";
 import type { Exec } from "../../packages/cli/src/claude-worker";
 import { OpencodeHttp, opencodeTampered } from "../../packages/cli/src/opencode-worker";
@@ -52,6 +53,7 @@ import {
 } from "../../packages/cli/src/worker-launcher-session";
 import {
   type EngineProfile,
+  engineSignInFile,
   LocalPipelineHost,
   type LocalRun,
   PipesSessionAdapter,
@@ -251,6 +253,11 @@ async function availability(engine: string, sockets: string | undefined): Promis
 }
 
 const ENGINES = agentEngines();
+/** `KODEL_AGENT_SANDBOX=disk|docker`: the engines run in the node's sandbox (TASK-M4CA); none by default. */
+const SANDBOX = ((): "disk" | "docker" | undefined => {
+  const given = process.env.KODEL_AGENT_SANDBOX;
+  return given === "disk" || given === "docker" ? given : undefined;
+})();
 const SOCKETS = ENABLED ? await socketProblem() : undefined;
 const AVAILABLE = new Map<string, Availability>();
 for (const engine of ENGINES) {
@@ -300,8 +307,18 @@ function world(
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
   // `kodel`, as the texts of the server name it, and the engine's program as given: one folder, first on PATH.
-  const bin = join(stateDir, "bin");
+  // Under the sandbox (`KODEL_AGENT_SANDBOX=disk`, TASK-M4CA) the state base is closed to the engine: its programs
+  // live beside it, and the engine signs in with what the person gave the sandbox on this machine.
+  const bin = SANDBOX === undefined ? join(stateDir, "bin") : join(shortDir("kd-sdk-bin-"), "bin");
   mkdirSync(bin, { recursive: true });
+  if (SANDBOX !== undefined) {
+    const from = engineSignInFile(join(homedir(), ".kodel"), engine);
+    const to = engineSignInFile(stateDir, engine);
+    if (from !== undefined && to !== undefined && existsSync(from)) {
+      mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+      copyFileSync(from, to);
+    }
+  }
   // The state base the person's kodel resolves: the guard of a person's command reads the sessions there.
   writeFileSync(
     join(bin, "kodel"),
@@ -336,6 +353,9 @@ function world(
     uuid: () => randomUUID(),
     engines: async () => ({ ok: true, engines: { [engine]: wired.settings(MODEL) } }),
     ptyProbe: noTerminal,
+    ...(SANDBOX === undefined
+      ? {}
+      : { sandbox: async () => ({ mode: SANDBOX, read_paths: [], write_paths: [] }) }),
   });
   // The person's side: the same repository and the same record of what this machine vouches for.
   const host = new LocalPipelineHost({ root: dir, integrityDir: stateDir, heartbeatMs: 0 });
