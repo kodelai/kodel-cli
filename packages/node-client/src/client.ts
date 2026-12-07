@@ -23,6 +23,8 @@ import type {
   Comment,
   CommentsChoice,
   CommitDetail,
+  ConnectorEntryView,
+  ConnectorProbeView,
   DecisionOutcome,
   DecisionRef,
   EngineView,
@@ -38,7 +40,9 @@ import type {
   ManagerView,
   Me,
   NewTaskInput,
+  NodeConnectorView,
   NodeReadiness,
+  NodeSecretView,
   NodeSettingsView,
   PipelineCheckView,
   PipelineEdit,
@@ -51,6 +55,7 @@ import type {
   PluginView,
   ProjectAdded,
   ProjectCheck,
+  ProjectConnectorView,
   ProjectRemoved,
   ProjectSecretInput,
   ProjectSecretView,
@@ -505,6 +510,71 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
         {},
       ),
+    /** The node's catalog of MCP connectors (TASK-YX58): entries, secrets by name, approvals. */
+    connectors: () =>
+      call<{ connectors: NodeConnectorView[] }>("GET", "/v1/node/connectors").then(
+        (r) => r.connectors,
+      ),
+    /** Add or change a connector of the catalog; it serves nothing until approved as it stands. */
+    putConnector: (id: string, entry: ConnectorEntryView) =>
+      call<{ connector: NodeConnectorView }>("POST", "/v1/node/connectors", { id, entry }).then(
+        (r) => r.connector,
+      ),
+    removeConnector: (id: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/connectors/${encodeURIComponent(id)}`).then(
+        (r) => r.removed,
+      ),
+    /** Reach a connector and list its tools as they are now; a stdio one's program is started. */
+    probeConnector: (id: string, project?: string) =>
+      call<{ probe: ConnectorProbeView }>(
+        "POST",
+        `/v1/node/connectors/${encodeURIComponent(id)}/probe`,
+        project === undefined ? {} : { project },
+      ).then((r) => r.probe),
+    /** Approve exactly what a probe showed: the node refuses when the connector or its tools changed since. */
+    approveConnector: (
+      id: string,
+      shown: { config: string; tools_hash: string },
+      project?: string,
+    ) =>
+      call<{ connector: NodeConnectorView }>(
+        "POST",
+        `/v1/node/connectors/${encodeURIComponent(id)}/approve`,
+        { ...shown, ...(project === undefined ? {} : { project }) },
+      ).then((r) => r.connector),
+    unapproveConnector: (id: string) =>
+      call<{ removed: boolean }>(
+        "POST",
+        `/v1/node/connectors/${encodeURIComponent(id)}/unapprove`,
+        {},
+      ).then((r) => r.removed),
+    /** The node's own secrets (for connectors of every project); never a value. */
+    nodeSecrets: () =>
+      call<{ secrets: NodeSecretView[] }>("GET", "/v1/node/secrets").then((r) => r.secrets),
+    setNodeSecret: (input: { name: string; value: string; expires_at?: number | null }) =>
+      call<{ secret: NodeSecretView }>("POST", "/v1/node/secrets", input).then((r) => r.secret),
+    removeNodeSecret: (name: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/secrets/${encodeURIComponent(name)}`).then(
+        (r) => r.removed,
+      ),
+    /** The connectors as a project sees them, with its grants. */
+    projectConnectors: (id: string) =>
+      call<{ connectors: ProjectConnectorView[] }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/connectors`,
+      ).then((r) => r.connectors),
+    /** Grant a connector to a project: every approved tool, or those the masks match. */
+    grantConnector: (id: string, connector: string, tools?: string[]) =>
+      call<{ connectors: ProjectConnectorView[] }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/connectors/${encodeURIComponent(connector)}/grant`,
+        tools === undefined ? {} : { tools },
+      ).then((r) => r.connectors),
+    revokeConnector: (id: string, connector: string) =>
+      call<{ connectors: ProjectConnectorView[] }>(
+        "DELETE",
+        `/v1/projects/${encodeURIComponent(id)}/connectors/${encodeURIComponent(connector)}/grant`,
+      ).then((r) => r.connectors),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */

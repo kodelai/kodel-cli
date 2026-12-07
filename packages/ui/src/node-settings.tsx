@@ -6,6 +6,7 @@
  */
 import type { GitHubView, NodeSettingsView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { NodeConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { GitHubSignIn, stateOf, useGitHubSignIn } from "./github-sign-in";
 import { PLAIN_TEXT } from "./prompt";
@@ -35,6 +36,7 @@ export function NodeSettingsSections() {
         github={settings.github}
         onChange={(github) => setSettings({ ...settings, github })}
       />
+      <NodeConnectorsSection />
     </>
   );
 }

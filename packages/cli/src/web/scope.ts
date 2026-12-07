@@ -80,6 +80,19 @@ export const SCOPE = [
   { method: "POST", path: `${P}/plugins/{plugin}/options`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/trust`, auth: "device" },
   { method: "POST", path: `${P}/plugins/{plugin}/untrust`, auth: "device" },
+  // The node's MCP connectors (TASK-YX58): its catalog, the person's approvals, its secrets, a project's grants.
+  { method: "GET", path: "/v1/node/connectors", auth: "device" },
+  { method: "POST", path: "/v1/node/connectors", auth: "device" },
+  { method: "DELETE", path: "/v1/node/connectors/{connector}", auth: "device" },
+  { method: "POST", path: "/v1/node/connectors/{connector}/probe", auth: "device" },
+  { method: "POST", path: "/v1/node/connectors/{connector}/approve", auth: "device" },
+  { method: "POST", path: "/v1/node/connectors/{connector}/unapprove", auth: "device" },
+  { method: "GET", path: "/v1/node/secrets", auth: "device" },
+  { method: "POST", path: "/v1/node/secrets", auth: "device" },
+  { method: "DELETE", path: "/v1/node/secrets/{name}", auth: "device" },
+  { method: "GET", path: `${P}/connectors`, auth: "device" },
+  { method: "POST", path: `${P}/connectors/{connector}/grant`, auth: "device" },
+  { method: "DELETE", path: `${P}/connectors/{connector}/grant`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -201,6 +214,21 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,
+]);
+/** The routes of the node's connectors and its secrets: answered by the node's connectors port, `web/connectors.ts`. */
+export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/connectors",
+  "POST /v1/node/connectors",
+  "DELETE /v1/node/connectors/{connector}",
+  "POST /v1/node/connectors/{connector}/probe",
+  "POST /v1/node/connectors/{connector}/approve",
+  "POST /v1/node/connectors/{connector}/unapprove",
+  "GET /v1/node/secrets",
+  "POST /v1/node/secrets",
+  "DELETE /v1/node/secrets/{name}",
+  `GET ${P}/connectors`,
+  `POST ${P}/connectors/{connector}/grant`,
+  `DELETE ${P}/connectors/{connector}/grant`,
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

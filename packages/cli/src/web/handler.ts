@@ -80,6 +80,7 @@ import {
   REF_CODE_CHARS,
   REF_NOTE_CHARS,
 } from "./ask";
+import type { NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
@@ -87,6 +88,7 @@ import type { AddPluginBody, NodePlugins } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
+  CONNECTOR_ROUTES,
   isMcpRoute,
   matchRoute,
   PLUGIN_ROUTES,
@@ -281,6 +283,8 @@ export interface HandlerOptions {
   admin?: NodeAdmin;
   /** The plugins of the projects (TASK-PC62); without it the plugin routes answer 404. */
   plugins?: NodePlugins;
+  /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
+  connectors?: NodeConnectors;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
@@ -538,6 +542,29 @@ const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
   .strict();
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
+/** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
+const connectorPutBody = z
+  .object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) })
+  .strict();
+const connectorProbeBody = z.object({ project: z.string().min(1).max(64).optional() }).strict();
+const connectorApproveBody = z
+  .object({ config: hash64, tools_hash: hash64, project: z.string().min(1).max(64).optional() })
+  .strict();
+const connectorGrantBody = z
+  .object({
+    tools: z
+      .array(z.string().regex(/^[A-Za-z0-9_.*-]{1,128}$/))
+      .max(64)
+      .optional(),
+  })
+  .strict();
+const nodeSecretBody = z
+  .object({
+    name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
+    value: z.string().min(1).max(16_384),
+    expires_at: z.number().int().positive().nullable().optional(),
+  })
+  .strict();
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({
@@ -2528,6 +2555,126 @@ export function createHandler(options: HandlerOptions): Handler {
   };
 
   /**
+   * The node's MCP connectors (TASK-YX58): its catalog, the person's approvals, its secrets and a project's grants.
+   * Listing a stdio connector's tools starts its program; the approval records the device and only what was shown.
+   * A secret's value is never echoed and never in the audit.
+   */
+  const connectorRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const connectors = options.connectors;
+    if (!connectors) return fail(404, "not_found", "This node does not manage connectors.");
+    const id = params.id;
+    const connector = params.connector ?? "";
+    if (id !== undefined && !PROJECT_ID_PATTERN.test(id))
+      return fail(404, "unknown_project", NO_PROJECT);
+    if (params.connector !== undefined && !PLUGIN_ID_PATTERN.test(connector)) {
+      return fail(404, "connector_not_found", "No such connector.");
+    }
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (${connector ? `connector ${connector}` : "the connectors"}${id ? ` of ${auditId(id)}` : ""})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`, id);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/connectors":
+        return answer(await connectors.list());
+      case "POST /v1/node/connectors": {
+        const body = parseStrict(connectorPutBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await connectors.put(body.id, body.entry as never),
+          `put connector ${body.id} in the node's catalog; not approved`,
+        );
+      }
+      case "DELETE /v1/node/connectors/{connector}":
+        return answer(await connectors.remove(connector), `removed connector ${connector}`);
+      case "POST /v1/node/connectors/{connector}/probe": {
+        const body = parseStrict(connectorProbeBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(
+          await connectors.probe(connector, body.project),
+          `listed the tools of connector ${connector}`,
+        );
+      }
+      case "POST /v1/node/connectors/{connector}/approve": {
+        const body = parseStrict(connectorApproveBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await connectors.approve(
+            connector,
+            { config: body.config, tools_hash: body.tools_hash },
+            { local: isLocalCall(request), device: isLocal(device) ? "local" : device.id },
+            body.project,
+          ),
+          `approved connector ${connector} (tools ${body.tools_hash.slice(0, 12)})`,
+        );
+      }
+      case "POST /v1/node/connectors/{connector}/unapprove":
+        return answer(
+          await connectors.unapprove(connector),
+          `withdrew the approval of connector ${connector}`,
+        );
+      case "GET /v1/node/secrets":
+        return answer(await connectors.secrets());
+      case "POST /v1/node/secrets": {
+        const body = parseStrict(nodeSecretBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        return answer(
+          await connectors.setSecret(
+            {
+              name: body.name,
+              value: body.value,
+              ...(body.expires_at === undefined ? {} : { expires_at: body.expires_at }),
+            },
+            by,
+          ),
+          `set the node's secret ${body.name}`,
+        );
+      }
+      case "DELETE /v1/node/secrets/{name}": {
+        const name = params.name ?? "";
+        if (!SECRET_NAME.test(name)) return fail(404, "not_found", "No such secret.");
+        return answer(await connectors.removeSecret(name), `removed the node's secret ${name}`);
+      }
+      case "GET /v1/projects/{id}/connectors":
+        return answer(await connectors.ofProject(id ?? ""));
+      case "POST /v1/projects/{id}/connectors/{connector}/grant": {
+        const body = parseStrict(connectorGrantBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(
+          await connectors.grant(id ?? "", connector, body.tools),
+          `granted connector ${connector}${body.tools?.length ? ` (${body.tools.join(", ")})` : ""}`,
+        );
+      }
+      case "DELETE /v1/projects/{id}/connectors/{connector}/grant":
+        return answer(
+          await connectors.revoke(id ?? "", connector),
+          `revoked connector ${connector}`,
+        );
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
+  /**
    * Stop or go on with the autostart of the node (no `project`) or of one project: what a paired device asks, from this
    * machine or from afar. Only new starts stop; runs go on and resume after a decision. The node reads the registry
    * at its next look (5 s).
@@ -2595,6 +2742,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ofManager) return ofManager;
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
+      if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);

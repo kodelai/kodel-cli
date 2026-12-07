@@ -62,7 +62,7 @@ nodes:
 ## The node's catalog
 
 The connectors a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
-`kodel connector add|rm` in a terminal on the node (the window: **later**); an agent never writes it.
+`kodel connector add|rm` in a terminal on the node, or from the window (below); an agent never writes it.
 
 ```yaml
 version: 1
@@ -134,6 +134,32 @@ connectors:
 | `kodel connector grant <id> [--tools <mask>]…` / `revoke <id>` | person | this project's grant |
 | `kodel connector rm <id>` | person | out of the catalog, with its approval |
 | `kodel secret set <NAME> --node` | person | a secret of the node (`ls` and `rm` take `--node` too) |
+
+In the window (the desktop app, the web UI):
+
+- **The node's settings → Connectors**: the catalog. Add an HTTP server or a local program (secrets written as
+  `${secret:NAME}`), set the node's secrets, **Review the tools** (a local program is started only after a yes: its
+  tools are listed as the server gives them now, marked `new` or `changed` against the last approval, with any
+  that an engine could not be given) and **Approve** them; **Withdraw approval**, **Remove**.
+- **A project's settings → Connectors**: each connector of the catalog with its state for the project; **Grant** it
+  (every approved tool, or masks), change the masks, **Revoke**.
+
+The window's calls are the node's API (`docs/web.md`); like the person's commands they are open to every paired
+device and audited, and an approval names the device:
+
+| Call | What |
+| --- | --- |
+| `GET /v1/node/connectors` | the catalog: each entry, the secrets it reads and whether the node has them, its approval |
+| `POST /v1/node/connectors` `{id, entry}` | add or change an entry (it serves nothing until approved as it stands) |
+| `DELETE /v1/node/connectors/{connector}` | remove it, with its approval |
+| `POST /v1/node/connectors/{connector}/probe` `{project?}` | reach it and list its tools now, with the hashes the approval sends back |
+| `POST /v1/node/connectors/{connector}/approve` `{config, tools_hash, project?}` | the node lists the tools again and records them only if they are what was shown (`409 connector_changed` otherwise) |
+| `POST /v1/node/connectors/{connector}/unapprove` | withdraw the approval |
+| `GET`, `POST /v1/node/secrets`, `DELETE /v1/node/secrets/{name}` | the node's secrets, never a value back |
+| `GET /v1/projects/{id}/connectors` | the catalog as the project sees it, with its grants |
+| `POST /v1/projects/{id}/connectors/{connector}/grant` `{tools?}`, `DELETE …/grant` | the project's grant |
+
+A save of a project's other settings from the window keeps its grants.
 
 `doctor` starts only connectors approved as they stand. The person's commands refuse without a terminal and inside
 an agent's session (`AGENTS.md`).

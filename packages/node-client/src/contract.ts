@@ -991,6 +991,81 @@ export interface AddPluginInput {
   transition?: TaskSourcePolicy;
 }
 
+/** A connector's transport as the catalog keeps it: secrets by name (`${secret:NAME}`), never a value (TASK-YX58). */
+export type ConnectorTransportView =
+  | { kind: "http"; url: string; headers?: Record<string, string> }
+  | { kind: "stdio"; command: string[]; env?: Record<string, string>; cwd?: string };
+
+/** An entry of the node's catalog of connectors, as written and as sent to put one. */
+export interface ConnectorEntryView {
+  title?: string;
+  transport: ConnectorTransportView;
+  timeout_s?: number;
+  log?: "full" | "args_off";
+  tools?: { allow: string[] };
+}
+
+/** A connector of the node's catalog (`GET /v1/node/connectors`). */
+export interface NodeConnectorView {
+  id: string;
+  entry: ConnectorEntryView;
+  /** The secrets it reads, and whether the node holds each (a project may set its own). */
+  secrets: { name: string; node: boolean }[];
+  approval?: {
+    at: string;
+    /** `terminal`, `local`, or `device <id>`. */
+    by: string;
+    /** Whether it is of the entry as it stands. */
+    fits: boolean;
+    tools: number;
+    served: string[];
+  };
+  /** The hash of how it is reached, sent back with an approval. */
+  config: string;
+}
+
+/** One tool of a connector as its server lists it. */
+export interface ConnectorToolView {
+  name: string;
+  description?: string;
+  input_schema: Record<string, unknown>;
+  read_only?: boolean;
+  /** Why an engine could not be given it (a name too long); it is never served. */
+  problem?: string;
+}
+
+/** What a probe found: the tools now, against the last approval (`POST /v1/node/connectors/{id}/probe`). */
+export interface ConnectorProbeView {
+  config: string;
+  tools: ConnectorToolView[];
+  tools_hash: string;
+  diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
+}
+
+/** A secret of the node, for connectors of every project: never its value. */
+export interface NodeSecretView {
+  name: string;
+  set_by: string;
+  set_at: number;
+  expires_at?: number;
+}
+
+/** A connector as one project sees it (`GET /v1/projects/{id}/connectors`). */
+export interface ProjectConnectorView {
+  id: string;
+  title?: string;
+  transport: string;
+  source: string;
+  facts: {
+    id: string;
+    state: "ready" | "needs_secret" | "needs_auth" | "untrusted" | "unavailable";
+    tools: string[];
+    /** The project's grant: masks, or `all`; absent when it has none. */
+    grant?: string[] | "all";
+    detail?: string;
+  };
+}
+
 /**
  * A secret of a project (TASK-PSBC): never its value. A name a plugin reads is listed before it is set (`set:
  * false`). `used_by` names who reads it: `plugin:<id>`, and `agents` when the project's agents and the command

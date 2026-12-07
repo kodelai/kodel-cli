@@ -1220,6 +1220,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
             ? {}
             : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
+          // The grants of connectors are changed by their own calls; a save of the rest keeps them.
+          ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
         });
         // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
         const kinds = createTaskRegistry(taskStoreRoot(home, next));
