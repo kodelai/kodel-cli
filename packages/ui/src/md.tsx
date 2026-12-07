@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 /**
- * The part of Markdown an agent writes in a report (headings, lists, code, emphasis, links), turned
+ * The part of Markdown an agent writes in a report (headings, lists, tables, code, emphasis, links), turned
  * straight into elements. No HTML is ever parsed or inserted: the text cannot add markup to the page.
  */
 import type { ComponentChildren, JSX } from "preact";
@@ -13,11 +13,42 @@ export type Block = (
   | { kind: "code"; text: string }
   | { kind: "quote"; text: string }
   | { kind: "rule" }
+  | { kind: "table"; head: string[]; align: Align[]; rows: string[][] }
 ) & { from: number; to: number };
 
 type Shape = Block extends infer B ? (B extends Block ? Omit<B, "from" | "to"> : never) : never;
 
 const LIST = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/;
+
+export type Align = "left" | "center" | "right" | undefined;
+
+/** The cells of a table row: `| a | b |` or `a | b`; a `\\|` stays in its cell. */
+function cellsOf(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+const DELIMITER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** A GFM table starts here: a row with a `|`, then a delimiter row with as many cells. */
+function tableAt(lines: string[], i: number): Align[] | undefined {
+  const head = lines[i] ?? "";
+  const delim = lines[i + 1] ?? "";
+  if (!head.includes("|") || !delim.includes("-") || !DELIMITER.test(delim)) return undefined;
+  const cells = cellsOf(delim);
+  if (cells.length !== cellsOf(head).length) return undefined;
+  return cells.map((c) =>
+    c.startsWith(":") && c.endsWith(":")
+      ? "center"
+      : c.endsWith(":")
+        ? "right"
+        : c.startsWith(":")
+          ? "left"
+          : undefined,
+  );
+}
 
 export function blocksOf(text: string): Block[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -56,6 +87,19 @@ export function blocksOf(text: string): Block[] {
       push({ kind: "rule" });
       continue;
     }
+    const align = tableAt(lines, i);
+    if (align) {
+      const head = cellsOf(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && (lines[i] ?? "").includes("|") && (lines[i] ?? "").trim() !== "") {
+        const row = cellsOf(lines[i] ?? "");
+        rows.push(head.map((_, k) => row[k] ?? ""));
+        i++;
+      }
+      push({ kind: "table", head, align, rows });
+      continue;
+    }
     const item = LIST.exec(line);
     if (item) {
       const ordered = item[2] !== undefined;
@@ -88,7 +132,8 @@ export function blocksOf(text: string): Block[] {
       i < lines.length &&
       (lines[i] ?? "").trim() !== "" &&
       !/^(#{1,6})\s|^\s*```|^\s*>/.test(lines[i] ?? "") &&
-      !LIST.exec(lines[i] ?? "")
+      !LIST.exec(lines[i] ?? "") &&
+      tableAt(lines, i) === undefined
     ) {
       body.push((lines[i] ?? "").trim());
       i++;
@@ -132,7 +177,7 @@ export function linkIds(text: string, linker: Linker): ComponentChildren[] {
 }
 
 /**
- * `code`, **bold**, *italic* and [links](https://...) inside a line. With a `linker`, the ids it knows in the plain
+ * `code`, **bold**, *italic*, [links](https://...) and bare https:// addresses inside a line. With a `linker`, the ids it knows in the plain
  * text and an inline code that is exactly one such id become links; the text of a link stays as it is.
  */
 export function inline(text: string, linker?: Linker): ComponentChildren[] {
@@ -142,7 +187,7 @@ export function inline(text: string, linker?: Linker): ComponentChildren[] {
     else out.push(...linkIds(s, linker));
   };
   const pattern =
-    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>`]+)/g;
   let last = 0;
   for (const m of text.matchAll(pattern)) {
     const at = m.index ?? 0;
@@ -161,7 +206,17 @@ export function inline(text: string, linker?: Linker): ComponentChildren[] {
     } else if (m[2] !== undefined || m[3] !== undefined)
       out.push(<b>{inline(m[2] ?? m[3] ?? "", linker)}</b>);
     else if (m[4] !== undefined) out.push(<i>{inline(m[4], linker)}</i>);
-    else if (m[5] !== undefined) {
+    else if (m[7] !== undefined) {
+      // The punctuation that ends a sentence is not part of the address.
+      const href = m[7].replace(/[.,;:!?'")\]]+$/, "");
+      out.push(
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          {href}
+        </a>,
+      );
+      last = at + href.length;
+      continue;
+    } else if (m[5] !== undefined) {
       const href = m[6] ?? "";
       out.push(
         /^https?:\/\//.test(href) ? (
@@ -205,6 +260,33 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
       return <blockquote>{inline(b.text, linker)}</blockquote>;
     case "rule":
       return <hr />;
+    case "table":
+      return (
+        <div class="md-table">
+          <table>
+            <thead>
+              <tr>
+                {b.head.map((c, k) => (
+                  <th key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
+                    {inline(c, linker)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {b.rows.map((r, j) => (
+                <tr key={j}>
+                  {r.map((c, k) => (
+                    <td key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
+                      {inline(c, linker)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
     default:
       return <p>{inline(b.text, linker)}</p>;
   }

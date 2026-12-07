@@ -594,6 +594,24 @@ h5 {
   padding-left: 10px;
   color: var(--muted);
 }
+.md-table {
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.md th,
+.md td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  background: var(--band);
+}
 .md hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -3872,6 +3890,11 @@ body:has(.ws) {
 .tf-sum .md code {
   font-size: 12.5px;
   background: var(--ws-sunk);
+}
+/* A link in the agent's words reads as one: the workspace draws its own links without a line. */
+.tf-msg .md a:not(.md-id) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .tf-msg .md pre {
   font-size: 12px;
