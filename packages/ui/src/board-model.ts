@@ -55,6 +55,9 @@ export type Card =
       twin?: boolean;
     };
 
+/** A column of the board with cards: it narrows with the room, down to a width a card still reads at. */
+export const BOARD_COLUMN = "minmax(112px, 260px)";
+
 /** The words a card is headed with: the task's title, else the run's. */
 export const cardTitle = (c: Card): string =>
   c.kind === "task" ? c.task.title : (c.taskTitle ?? c.run.title);

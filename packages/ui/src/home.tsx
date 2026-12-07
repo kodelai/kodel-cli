@@ -13,6 +13,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  BOARD_COLUMN,
   type BoardProject,
   boardOf,
   type Card,
@@ -307,9 +308,7 @@ function Board(props: {
       data-view="kanban"
       // An empty column shrinks to a strip: the columns with cards get the room.
       style={{
-        gridTemplateColumns: COLUMNS.map((c) =>
-          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
-        ).join(" "),
+        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
       }}
     >
       {COLUMNS.map((c) => (
