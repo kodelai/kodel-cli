@@ -10,6 +10,7 @@ import {
   type Card,
   cardError,
   cardNote,
+  cardTitle,
   cardTone,
   DONE_SHOWN,
   queueHead,
@@ -72,6 +73,37 @@ describe("board the columns of the home", () => {
     // A task a run works on is its run's card; one whose run ended is open again.
     expect(ids(board.queue)).toEqual(["T-4"]);
     expect(ids(board.backlog)).toEqual(["T-3", "T-5", "T-6"]);
+  });
+
+  test("e2e_board_a_run_card_carries_its_tasks_title_and_a_canceled_task_is_one_card", () => {
+    const board = boardOf([
+      {
+        id: "shop",
+        sessions: [
+          {
+            ...run("r-gh", "running", 10, "GH-3"),
+            title: "a-coupon-is-refused-on-its-last-valid-da",
+          },
+          run("r-cn1", "canceled", 5, "TASK-CNCC"),
+          run("r-cn2", "canceled", 8, "TASK-CNCC"),
+          run("r-old", "canceled", 3),
+        ],
+        tasks: [
+          task("GH-3", "progress", { title: "A coupon is refused on its last valid day" }),
+          task("TASK-CNCC", "todo", { waitsForApproval: true }),
+        ],
+      },
+    ]);
+    // The run of a tracker's task is headed by the task's title, not its branch's slug.
+    const gh = board.running[0];
+    expect(gh === undefined ? "" : cardTitle(gh)).toBe("A coupon is refused on its last valid day");
+    // The task is open again after its canceled runs: one card, the task's, which says so.
+    expect(ids(board.done)).toEqual(["r-old"]);
+    expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
+    const cncc = board.backlog[0];
+    expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
+      "waits for task approve · last run canceled",
+    );
   });
 
   test("board_a_node_that_says_nothing_of_autostart_queues_nothing", () => {

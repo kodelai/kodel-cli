@@ -20,6 +20,7 @@ import {
   type Column,
   cardError,
   cardNote,
+  cardTitle,
   cardTone,
   type QueueHead,
   queueHead,
@@ -107,7 +108,7 @@ function CardView(props: {
   const { card, pick } = props;
   const err = cardError(card) ? " err" : "";
   const task = taskOfCard(card);
-  const title = card.kind === "task" ? card.task.title : card.run.title;
+  const title = cardTitle(card);
   // A card about a task opens the task beside the board; a run of no task opens the run.
   const href =
     task !== undefined
