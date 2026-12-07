@@ -157,6 +157,7 @@ async function openPluginSource(
     store: new PluginStore(base),
     secrets: new ProjectSecrets(base, project),
     hostScript: defaultPluginHost(env),
+    projectRoot: home.root,
     ...(env === undefined ? {} : { env: env as NodeJS.ProcessEnv }),
   });
 }

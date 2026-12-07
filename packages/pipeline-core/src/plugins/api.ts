@@ -2,6 +2,7 @@
  * The types a plugin's author writes against (TASK-PC62). Types only: a plugin imports nothing from
  * Kodel at run time and writes `satisfies KodelPlugin`. Published later as `@kodel-ai/plugin-api`.
  */
+import type { CodeHost } from "../code";
 import type {
   CallOptions,
   NewTask,
@@ -36,6 +37,9 @@ export interface PluginTracker {
   approve?(key: string, seen: string, o: CallOptions): Promise<Task | undefined>;
 }
 
+/** A code host: the code host contract without what Kodel adds (the contract). */
+export type PluginCodeHost = Omit<CodeHost, "contract">;
+
 export interface PluginHost {
   /** The options the person set, already checked against the manifest's schema. */
   readonly options: Readonly<Record<string, unknown>>;
@@ -55,6 +59,10 @@ export interface PluginHost {
   /** The plugin's own writable folder on this machine. */
   readonly storageDir: string;
   tasks: { provide(tracker: PluginTracker): void };
+  /** The code host surface (`code` in the manifest). */
+  code: { provide(host: PluginCodeHost): void };
+  /** The project the plugin works for: the git remotes of its checkout (`origin` first when there is one). */
+  readonly project: { readonly repos: readonly { remote: string; url: string }[] };
 }
 
 export interface KodelPlugin {

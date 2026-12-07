@@ -38,6 +38,45 @@ tasks:
 - `create` and `transition` are checked before the plugin is called; `off` never reaches the tracker.
 - Nothing of a particular tracker is in Kodel or in your project: its name is only in your settings.
 
+## The GitHub plugin bundled with kodel
+
+Kodel ships one plugin of its own, `github` (`plugins/github/` in this repository, `dist/plugins/github/` beside the
+built `kodel.js`). It is a plugin like any other (its own process, its manifest, the same contract), but its code is
+trusted with kodel: a source `from: builtin:github` needs no trust record, and the trust summary says
+`bundled with kodel <version>`.
+
+```yaml
+    - kind: plugin:github
+      from: builtin:github
+      prefix: GH                        # GH-12 is the issue #12
+      create: person
+      transition: agent
+```
+
+- **Tasks**: the issues of the project's own repository, the first GitHub remote of its checkout (`origin` first);
+  there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
+  labels are the task's labels; the runs of a task are comments marked `<!-- kodel:run … -->`.
+- **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
+  add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
+- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`). Options: `api_url` and `web_host`
+  for a GitHub Enterprise server.
+
+## The code host surface
+
+A plugin may serve a **code host** beside a tracker, or alone: `"code": { "hosts": ["github.com"] }` in its manifest
+names the hosts of the remotes it serves, and `host.code.provide(impl)` registers the methods of the contract
+`CodeHost` (`packages/pipeline-core/src/code.ts`): `resolveRepo`, `defaultBranch`, `findPr`, `openPr`, `getPr`,
+`checks` (every check of a commit, each with `required` from the branch's protection and rulesets, and
+`required_known: false` when those cannot be read), `failedLogs` (the tail of each failed check's log, 64 KB at
+most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
+`host.project.repos` lists the git remotes of the project's checkout, so a plugin needs no option to name its
+repository. The engine reads every answer against the contract, so a plugin that answers something else fails
+closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it.
+
+The node picks the code host of a remote (`openCodeHost`): the trusted plugin source of the project whose
+`code.hosts` holds the remote's host, else the bundled GitHub plugin for `github.com`. A source that names the host
+but is not trusted is refused with its reason, never replaced by the bundled one.
+
 ## Adding one from the window
 
 The project's settings in the desktop app or the page have a **Plugins** section:
@@ -207,3 +246,7 @@ export default {
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `tools`, `events`) |
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
+| `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
+| `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |
+| `CODE_NOT_FOUND` | the repository or what was asked of it is not there, or the sign-in cannot see it |
+| `CODE_ADAPTER_FAILED` | any other failure of a code host, and an answer the contract cannot read |

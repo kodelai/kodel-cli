@@ -145,7 +145,12 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       const c = await place.store.inspect(place.project, id, entryOf(source));
       status.summary = c.summary;
       if (c.record) status.record = c.record;
-      status.state = !c.record ? "untrusted" : c.changed.length > 0 ? "changed" : "trusted";
+      status.state =
+        c.bundled || (c.record && c.changed.length === 0)
+          ? "trusted"
+          : !c.record
+            ? "untrusted"
+            : "changed";
       if (c.record && c.changed.length > 0) status.changed = c.changed;
       status.secrets = await place.secrets.status(c.manifest.env);
     } catch (e) {

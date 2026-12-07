@@ -3,7 +3,8 @@
 //
 //   bin/kodel        the launcher (scripts/kodel-launcher.sh): runs bin/node with lib/kodel.js
 //   bin/node         Node, from the official release tarball, checked against kodel-bundle.json
-//   lib/kodel.js     the single-file build of packages/cli (and kodel-hook.js)
+//   lib/kodel.js     the single-file build of packages/cli (and kodel-hook.js, kodel-plugin-host.js)
+//   lib/plugins/     the plugins bundled with kodel (`builtin:<name>`)
 //   lib/node_modules/@lydell/node-pty[-<os>-<arch>]   from the npm registry, checked against bun.lock
 //   LICENSE.node     Node's license with the notices of what it bundles, shipped as it comes
 //   manifest.json    what went in and where it came from
@@ -192,9 +193,11 @@ async function main(): Promise<void> {
     copyFileSync(join(here, "scripts", "kodel-launcher.sh"), join(out, "bin", "kodel"));
     chmodSync(join(out, "bin", "kodel"), 0o755);
 
-    for (const name of ["kodel.js", "kodel-hook.js"]) {
+    for (const name of ["kodel.js", "kodel-hook.js", "kodel-plugin-host.js"]) {
       copyFileSync(join(cliDir, "dist", name), join(out, "lib", name));
     }
+    // The plugins bundled with kodel (`from: builtin:<name>`) are found beside kodel.js.
+    cpSync(join(cliDir, "dist", "plugins"), join(out, "lib", "plugins"), { recursive: true });
     // kodel.js is an ES module; saying so spares Node the guess.
     writeFileSync(
       join(out, "lib", "package.json"),

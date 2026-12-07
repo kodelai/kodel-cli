@@ -9,6 +9,9 @@
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
  *
+ * A plugin bundled with kodel (`from: builtin:<name>`, `bundled.ts`) runs from kodel's own folder and is trusted with
+ * kodel: it has no trust record and no verified copy.
+ *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
 import { createHash } from "node:crypto";
@@ -33,6 +36,7 @@ import {
   trustSummary,
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
+import { bundledPluginsDir } from "./bundled";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
@@ -54,7 +58,9 @@ export interface PreparedPlugin {
   root: string;
   entry: string;
   storageDir: string;
-  record: TrustRecord;
+  /** Absent for a plugin bundled with kodel, which is trusted with kodel. */
+  record?: TrustRecord;
+  bundled?: true;
 }
 
 export interface PluginCandidate extends InspectedPlugin {
@@ -63,15 +69,21 @@ export interface PluginCandidate extends InspectedPlugin {
   hashes: TrustHashes;
   summary: TrustSummary;
   record: TrustRecord | undefined;
-  /** What changed since the record, empty when it matches. */
+  /** What changed since the record, empty when it matches (and for a plugin bundled with kodel). */
   changed: ("code" | "manifest" | "config")[];
+  /** Bundled with kodel (`builtin:<name>`): trusted with kodel, never by a record. */
+  bundled?: true;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 export class PluginStore {
-  constructor(readonly base: string) {}
+  /** `bundled` is the folder of the plugins kodel ships (`bundledPluginsDir`). */
+  constructor(
+    readonly base: string,
+    readonly bundled: string = bundledPluginsDir(),
+  ) {}
 
   localDir(id: string): string {
     return join(this.base, "plugins", "local", id);
@@ -92,6 +104,7 @@ export class PluginStore {
 
   /** Where the code of a source is on this node. */
   sourceDir(id: string, from: PluginFrom): string {
+    if (from.kind === "builtin") return join(this.bundled, from.name);
     if (from.kind === "git") {
       const dir = this.gitDir(id, from.commit);
       return from.subdir ? join(dir, ...from.subdir.split("/")) : dir;
@@ -142,7 +155,8 @@ export class PluginStore {
       manifest: sha256(inspected.manifestText),
       config: sha256(canonicalConfig(entry)),
     };
-    const record = await this.readTrust(project, id);
+    const bundled = from.kind === "builtin";
+    const record = bundled ? undefined : await this.readTrust(project, id);
     const source: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(entry)) if (k !== "options" && k !== "from") source[k] = v;
     return {
@@ -152,7 +166,7 @@ export class PluginStore {
       hashes,
       summary: trustSummary({
         manifest: inspected.manifest,
-        from: formatFrom(from),
+        from: bundled ? `bundled with kodel ${inspected.manifest.version}` : formatFrom(from),
         options: checked.options,
         source,
         hashes,
@@ -160,7 +174,12 @@ export class PluginStore {
         bytes: inspected.tree.bytes,
       }),
       record,
-      changed: record ? changedParts(record, hashes) : ["code", "manifest", "config"],
+      changed: bundled
+        ? []
+        : record
+          ? changedParts(record, hashes)
+          : ["code", "manifest", "config"],
+      ...(bundled ? { bundled: true as const } : {}),
     };
   }
 
@@ -177,6 +196,14 @@ export class PluginStore {
     shown?: TrustHashes,
   ): Promise<TrustRecord> {
     const c = await this.inspect(project, id, entry);
+    if (c.bundled) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `plugin "${id}" is bundled with kodel and trusted with it; there is nothing to trust`,
+        undefined,
+        { plugin: id },
+      );
+    }
     if (
       shown !== undefined &&
       (shown.tree !== c.hashes.tree ||
@@ -217,6 +244,19 @@ export class PluginStore {
    */
   async prepare(project: string, id: string, entry: PluginEntry): Promise<PreparedPlugin> {
     const c = await this.inspect(project, id, entry);
+    if (c.bundled) {
+      const storageDir = this.storageDir(id);
+      await mkdir(storageDir, { recursive: true, mode: 0o700 });
+      return {
+        id,
+        manifest: c.manifest,
+        options: c.options,
+        root: c.root,
+        entry: join(c.root, ...c.manifest.entry.split("/")),
+        storageDir,
+        bundled: true,
+      };
+    }
     if (!c.record || c.changed.length > 0) {
       throw new KodelError(
         "PLUGIN_UNTRUSTED",
