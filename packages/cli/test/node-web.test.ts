@@ -1229,10 +1229,6 @@ describe("jegn the node's web server on a socket", () => {
         await writeFile(join(root, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
         git("add", "-A");
         git("commit", "-q", "-m", "initial");
-        const h = new LocalPipelineHost({ root, heartbeatMs: 0 });
-        const run = (await h.start({ pipeline: "one", task: "t", restart: false })).run as LocalRun;
-        await run.completeStep("write", 1);
-        await run.waitForRest(5_000);
         const state = join(dir, "state");
         const full = (
           await new TokenStore(join(state, "web")).add({ name: "laptop", readOnly: false })
@@ -1248,6 +1244,16 @@ describe("jegn the node's web server on a socket", () => {
             confirm: async () => true,
           }),
         ).toBe(0);
+        // A registered project keeps its runs in its folder under the state base.
+        const h = new LocalPipelineHost({
+          root,
+          storeRoot: join(state, "projects", "project"),
+          heartbeatMs: 0,
+          environment: { KODEL_STATE_DIR: state },
+        });
+        const run = (await h.start({ pipeline: "one", task: "t", restart: false })).run as LocalRun;
+        await run.completeStep("write", 1);
+        await run.waitForRest(5_000);
         const main = join(import.meta.dir, "..", "src", "main.ts");
         const env = Object.fromEntries(
           Object.entries(process.env).filter(([k]) => !k.startsWith("KODEL_")),
