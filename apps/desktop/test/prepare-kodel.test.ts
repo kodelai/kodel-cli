@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  codesignArgs,
+  isMachO,
   lockIntegrity,
+  machOFiles,
+  NODE_ENTITLEMENTS,
   PTY_MODULE,
   platformOf,
   readNodePin,
@@ -49,4 +54,55 @@ test("the checks of a download", () => {
   expect(sriOf(bytes)).toBe(
     "sha512-3a81oZNherrMQXNJriBBMRLm+k6JqX6iCp7u5ktV05ohkpkqJ0/BqDa6PCOj/uu9RU1EI2Q86A4qmslPpUyknw==",
   );
+});
+
+test("the binaries of the bundle are found by their Mach-O header, not their names", () => {
+  expect(isMachO(Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe, 7]))).toBe(true);
+  expect(isMachO(Uint8Array.from([0xca, 0xfe, 0xba, 0xbe]))).toBe(true);
+  expect(isMachO(Uint8Array.from([0x7f, 0x45, 0x4c, 0x46]))).toBe(false); // ELF
+  expect(isMachO(Uint8Array.from([0xcf, 0xfa]))).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), "kodel-macho-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    mkdirSync(join(dir, "lib", "pty"), { recursive: true });
+    writeFileSync(join(dir, "bin", "node"), Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0]));
+    writeFileSync(join(dir, "bin", "kodel"), "#!/bin/sh\n");
+    writeFileSync(join(dir, "lib", "pty", "pty.node"), Uint8Array.from([0xca, 0xfe, 0xba, 0xbe]));
+    writeFileSync(
+      join(dir, "lib", "pty", "spawn-helper"),
+      Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe]),
+    );
+    writeFileSync(join(dir, "lib", "kodel.js"), "export {};\n");
+    writeFileSync(join(dir, "lib", "empty"), "");
+    expect(machOFiles(dir).map((f) => f.slice(dir.length + 1))).toEqual([
+      "bin/node",
+      "lib/pty/pty.node",
+      "lib/pty/spawn-helper",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each binary is signed with the hardened runtime, a timestamp and the JIT entitlements", () => {
+  expect(codesignArgs("/b/node", "Developer ID Application: X (T)")).toEqual([
+    "--force",
+    "--options",
+    "runtime",
+    "--timestamp",
+    "--entitlements",
+    NODE_ENTITLEMENTS,
+    "--sign",
+    "Developer ID Application: X (T)",
+    "/b/node",
+  ]);
+  expect(codesignArgs("/b/node", "-")).not.toContain("--timestamp");
+  const plist = readFileSync(NODE_ENTITLEMENTS, "utf8");
+  for (const key of [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+  ]) {
+    expect(plist).toContain(`<key>${key}</key>`);
+  }
 });

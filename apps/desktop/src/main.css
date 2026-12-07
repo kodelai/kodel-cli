@@ -269,3 +269,27 @@
   min-height: 0;
   margin: 0;
 }
+
+/* A newer release of the app, at the foot of the left column (`src/update.ts`). */
+.update-line {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  margin-bottom: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  color: var(--ws-ink);
+  background: var(--ws-bg);
+}
+.update-line p {
+  margin: 0;
+}
+.update-line #update-install,
+.update-line #update-download {
+  display: table;
+  margin-top: 4px;
+}
+.update-line #update-note,
+.update-line[data-state="failed"] #update-text {
+  color: var(--ws-muted);
+}

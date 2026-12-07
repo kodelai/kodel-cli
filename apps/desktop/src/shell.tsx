@@ -32,6 +32,9 @@ import {
   nodesList,
   notifyListen,
   traySetWaiting,
+  type UpdateProgress,
+  updateCheck,
+  updateInstall,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
@@ -45,6 +48,7 @@ import { NodeForget, NodePicker, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, teeHandlers, watchedClient, watchedFetch } from "./node/watch.ts";
 import { DESKTOP_PLATFORM, tell } from "./platform.ts";
+import { afterCheck, scheduleChecks, type UpdateState, updateView } from "./update.ts";
 
 /** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
 const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
@@ -111,6 +115,68 @@ function CliCommand(props: { quiet?: boolean }) {
         {view?.action === "replace" ? "Replace it" : "Install the kodel command"}
       </button>
     </p>
+  );
+}
+
+/**
+ * A newer release of the app, when one is out: "Install and restart" where the app replaces itself, a link to the
+ * release where it is a deb (`update.ts`). Says nothing otherwise.
+ */
+function UpdateLine() {
+  const [state, setState] = useState<UpdateState>({ kind: "none" });
+  const installing = useRef(false);
+  useEffect(
+    () =>
+      scheduleChecks(() => {
+        if (installing.current) return;
+        void settle(updateCheck()).then((check) => {
+          if (!installing.current) setState(afterCheck(check));
+        });
+      }),
+    [],
+  );
+  const view = updateView(state);
+  if (view === null) return null;
+  const install = async () => {
+    if (state.kind !== "available" && state.kind !== "failed") return;
+    const check = state.check;
+    installing.current = true;
+    setState({ kind: "installing", check, progress: null });
+    const channel = new Channel<UpdateProgress>();
+    channel.onmessage = (progress) => setState({ kind: "installing", check, progress });
+    const done = await settle(updateInstall(channel));
+    // On success the app restarts before this; anything that comes back is a failure.
+    installing.current = false;
+    setState({
+      kind: "failed",
+      check,
+      error: isCommandError(done)
+        ? done
+        : { code: "UPDATE_FAILED", message: "the app did not restart" },
+    });
+  };
+  return (
+    <div id="update" class="hint update-line" data-state={state.kind}>
+      <p>
+        <span id="update-text">{view.text}</span>{" "}
+        {view.action === "install" || view.action === "retry" ? (
+          <button
+            type="button"
+            id="update-install"
+            class="btn primary"
+            onClick={() => void install()}
+          >
+            {view.action === "retry" ? "Try again" : "Install and restart"}
+          </button>
+        ) : null}
+        {view.action === "download" && view.page ? (
+          <a id="update-download" href={view.page} target="_blank" rel="noreferrer">
+            Download
+          </a>
+        ) : null}
+      </p>
+      {view.note ? <p id="update-note">{view.note}</p> : null}
+    </div>
   );
 }
 
@@ -538,6 +604,7 @@ export function Shell() {
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
         <>
+          <UpdateLine />
           {hint ? (
             <p id="node-build-hint" class="node-build-hint" data-update={hint.update}>
               {hint.text}

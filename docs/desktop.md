@@ -189,6 +189,9 @@ offers "Start the node" instead.
   `kodel daemon is already running` or a registry it refuses), `NODE_START_TIMEOUT` (no answer within 20 s; it is left
   running, and the message says so with its pid and log), `NODE_NOT_ANSWERING` (the record names a live node that does
   not answer on the socket), `NODE_START_UNAVAILABLE`.
+- **The app marks the node it started**: `<state base>/desktop/node.pid` holds its pid. A node counts as the app's
+  while the node's record names that same live process; an update restarts only such a node ("Releases and
+  updates" below), never one the person runs by hand or as a service.
 - **Not for a socket the app was pointed at**: with `KODEL_DESKTOP_NODE_SOCKET` set the app starts nothing there
   (`node_config` answers `canStart: false`, `node_start` is `NODE_START_UNAVAILABLE`). Nor does the smoke check
   (`--smoke`), which runs in the environment of whoever builds.
@@ -319,7 +322,8 @@ kodel/
 To move Node up: change `node.version` and the four hashes in `kodel-bundle.json` and say so in the release
 notes. The smoke check runs the bundled kodel, so a Node that cannot run it fails there.
 
-The macOS build is unsigned: Node's binary keeps the signature of the Node project, the app has none yet.
+A release build signs these binaries on macOS when the Apple secrets are there ("Releases and updates" below);
+any other build leaves them as they come: Node's binary keeps the signature of the Node project.
 
 ## The `kodel` command
 
@@ -500,10 +504,10 @@ follows.
 
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
-| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
+| Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the mark of the node the app started and its graceful stop, how an update installs (`src/update.rs`: by the kind of bundle, the release page from a version only), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
 | Rust, remote nodes | the address rules, the credential read from the pairing's cookie, the keychain's errors and the file store (0600, the fallback where no Secret Service runs), `nodes.json` (no secret in it, the same node paired again, choosing and forgetting, a lost secret) (`#[cfg(test)]` in `src/node/remote.rs`, `remotes.rs`, `secrets.rs`); through the real IPC path against a fake remote node on a loopback TCP port (`tests/remote.rs`): the pairing (a wrong code, a bad address, nothing listening), a call and a stream with the credential that no answer to the window carries, a refused path that never reaches it, a revoked device's 401 passed through, choosing, forgetting, an unknown node | `bun run test:rust` (binds a loopback port) |
-| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity) | `bun run test` (also part of `bun test` at the root) |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
 | End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node; a remote node (the second fake node, on a loopback port) paired with a wrong code and then the right one, its projects and board, a task's pipeline, a session on a task and a manager session there, switching to this machine's node and back, the choice kept across a reload, a device revoked there and a node not answering, and forgetting it (`remote.e2e.ts`); a new gate on the fake node told once as a notification, and not what waited when the window opened; with no node, the app starting it ("Starting the Kodel node…", then the projects; `kodel daemon run` started once) | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 
@@ -559,6 +563,107 @@ apps/desktop/scripts/linux-check.sh --ci   # as on a CI runner: 2 CPUs, nothing 
 It runs the steps of the job (and typecheck, lint and the license checks) on Ubuntu 24.04 from a copy of the
 checkout, uncommitted changes included, in an image built once from `scripts/linux-check.Dockerfile`. On an
 arm64 Mac a first run takes about 11 minutes, a later one about 4.
+
+## Releases and updates
+
+One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`, started
+by hand (Actions → release → Run workflow) with the version, the channel and `dry_run`.
+
+| channel | version | npm dist-tag | GitHub release |
+|---|---|---|---|
+| `beta` | a prerelease, `0.1.0-beta.2` | `beta` | a prerelease |
+| `latest` | a stable one, `0.1.0` | `latest` | a release |
+
+Its jobs: `check` (the version against the channel, the tag not taken yet, typecheck, lint, tests); `desktop` on
+`macos-15` (Apple silicon), `macos-15-intel` and `ubuntu-22.04` (the oldest glibc we build on), each with the version
+set in `packages/cli` and `apps/desktop`, `bun run build` with the release configuration, the smoke check and, when
+signed, a check of the signature, the entitlements and the notarization; `assemble` (the notes, `latest.json`,
+`SHA256SUMS`, kept as the artifact `release-<version>`). A **dry run** stops there and publishes nothing; download that
+artifact to try what would be released. A real run goes on: `npm` publishes the CLI (trusted publishing, as before),
+then `github` creates the tag `v<version>` and its release with the assets, and moves the update channel on.
+
+The assets: `Kodel_<v>_aarch64.dmg`, `Kodel_<v>_x64.dmg`, `Kodel_<v>_amd64.AppImage`, `Kodel_<v>_amd64.deb`, the
+updater's `Kodel_<v>_<arch>.app.tar.gz`, the `.sig` of each update, `latest.json` and `SHA256SUMS`. Windows and Linux
+on arm64 come later.
+
+`bun scripts/release.ts` (in `apps/desktop`) holds what the workflow decides: `check`, `config` (the Tauri
+configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`) and `channels`.
+
+### The updater
+
+`tauri-plugin-updater` (2.14, Rust only: the window calls the app's own commands `update_check` and `update_install`,
+never the plugin). A build has updates only when its configuration carries `plugins.updater`, which only the release
+configuration adds; a development build and the bundles of CI have none, and `update_check` answers `install: none`.
+
+- **Where it looks**: `https://releases.kodel.ai/desktop/<channel>/latest.json`, a domain of our own, so the files can
+  move (to a bucket, a CDN) without a new app. Today it redirects to the `latest.json` of the GitHub release
+  `updates-<channel>`, which each release replaces. A stable release moves both channels, so an app on `beta` takes it.
+- **What it trusts**: `latest.json` itself is not signed; each update is, with the updater's key (minisign). The
+  public key is `apps/desktop/updater-key.pub` (committed); the private key and its password are only in the
+  repository's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Without both, the
+  release builds no updates and says so in its notes; with one of them only, it fails.
+- **What it updates**: the `.app` and the AppImage replace themselves. A deb is the system's package: the window says
+  that a new version is out and links to the release's page (built from the version, never taken from the manifest);
+  its entry in `latest.json` is there only for the version, and its signature may be `unsigned`.
+- **The window**: a first check 10 s after it opens, then every 6 hours; a failed check says nothing. When a newer
+  version is out, the foot of the left column says so, with "Install and restart" (or "Download" for a deb). The
+  install downloads the update the last check found, checks its signature, installs it, restarts the node (below) and
+  restarts the app. A failure shows its message and "Try again".
+
+**The local node after an update.** The node outlives the app, so after an update it still runs the old kodel. The
+app restarts only a node it started itself ("Starting the node" above): once the update is installed, it sends the
+node `SIGTERM`, which stops it the way `kodel daemon` stops for a signal (`docs/daemon.md`, exit codes): it finishes
+the calls in hand (at most 10 minutes), its agents go on, and a node started again picks up the runs it drives where
+they were. So no step is cut: a step is the agent's, and it goes on through the restart. The app waits for the node to
+be gone (at most 11 minutes; the window says "Waiting for the node to finish what it is doing…"), then restarts; the
+new app finds no node and starts one from its new bundle. A node the person runs by hand or as a service is left alone:
+before the install the window says to restart it. (On macOS such a node may stop by itself with 75 when the `.app`
+it runs from is replaced: its service manager starts it again.) Remote nodes keep their version; the window's
+version check (`api_mismatch`) says when one no longer fits.
+
+### macOS signing and notarization
+
+Optional until the Apple Developer account exists. The workflow signs when the secret `APPLE_CERTIFICATE` is set, and
+then needs all of these (it fails when one is missing):
+
+| secret | what |
+|---|---|
+| `APPLE_CERTIFICATE` | the Developer ID Application certificate with its key, `.p12`, base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the password of that `.p12` |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: <name> (<team id>)` |
+| `APPLE_API_ISSUER`, `APPLE_API_KEY` | the issuer id and the key id of an App Store Connect API key (notarization) |
+| `APPLE_API_PRIVATE_KEY` | that key's `.p8`, as text; the workflow writes it to a file and sets `APPLE_API_KEY_PATH` |
+
+The certificate goes into a keychain of the job's own. `prepare-kodel.ts` then signs every Mach-O file of the bundled
+kodel (`bin/node`, node-pty's `pty.node` and `spawn-helper`) with the hardened runtime, a timestamp and the
+entitlements of `src-tauri/entitlements/kodel-node.plist` (V8's JIT, its unsigned executable memory, native modules);
+Tauri signs the app around them and notarizes it. Without the secrets the app is built unsigned and the notes say how
+to open it the first time. To try the signing path locally without a certificate: `APPLE_SIGNING_IDENTITY=- bun run
+build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, no notarization), and
+`codesign -d --entitlements - Kodel.app/Contents/Resources/kodel/bin/node` shows the entitlements.
+
+### Setting it up (once)
+
+1. **The updater's key.** `bunx tauri signer generate -w ~/.tauri/kodel-updater.key` (with a password). Put the
+   private key file's content into the secret `TAURI_SIGNING_PRIVATE_KEY` and the password into
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; commit the public key (`.key.pub`) as `apps/desktop/updater-key.pub`. Keep
+   the private key safe: an app only takes updates signed by it, so losing it means a manual reinstall for everyone.
+2. **The domain** (Cloudflare, zone `kodel.ai`):
+   - DNS → Add record: type `AAAA`, name `releases`, address `100::`, Proxied (orange cloud). The address is never
+     reached: the redirect answers first.
+   - Rules → Redirect Rules → Create rule, twice (`beta`, then `latest`): "Custom filter expression",
+     `(http.host eq "releases.kodel.ai" and http.request.uri.path eq "/desktop/beta/latest.json")`, then "Static",
+     URL `https://github.com/kodelai/kodel/releases/download/updates-beta/latest.json`, status 302, without the query
+     string.
+   - Check: `curl -sIL https://releases.kodel.ai/desktop/beta/latest.json` ends in `200` (after the first release).
+3. **npm**: the trusted publisher of `@kodel-ai/kodel` names `kodelai/kodel` and `release.yml`.
+4. **Apple** (later): the secrets of the table above.
+
+### Making a release
+
+1. Run the workflow with `dry_run` on; download `release-<version>`, open the dmg or the AppImage, and read the notes.
+2. Run it again with `dry_run` off. The tag is the commit the workflow ran on.
+3. An app of the previous release finds the update within 6 hours (or at its next start).
 
 ## Adding a command
 

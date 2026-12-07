@@ -20,6 +20,8 @@ fn main() {
             "open_external",
             "pick_folder",
             "tray_set_waiting",
+            "update_check",
+            "update_install",
         ]),
     ))
     .expect("failed to run the tauri build script");

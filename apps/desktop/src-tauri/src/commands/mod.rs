@@ -15,6 +15,7 @@ pub mod notify;
 pub mod open_external;
 pub mod pick_folder;
 pub mod tray_set_waiting;
+pub mod update;
 
 use tauri::Runtime;
 use tauri::ipc::Invoke;
@@ -38,5 +39,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         open_external::open_external,
         pick_folder::pick_folder,
         tray_set_waiting::tray_set_waiting,
+        update::update_check,
+        update::update_install,
     ]
 }

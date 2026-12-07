@@ -264,3 +264,47 @@ export function openExternal(url: string): Promise<void> {
 export function traySetWaiting(count: number): Promise<void> {
   return call<void>("tray_set_waiting", { count });
 }
+
+/** How the app takes an update: it replaces itself (`.app`, AppImage), the person downloads it (deb), or none. */
+export type UpdateInstall = "replace" | "download" | "none";
+
+/** Which local node an install restarts: the one the app started, one the person runs, or none. */
+export type UpdateNode = "app" | "theirs" | "none";
+
+export interface UpdateCheck {
+  install: UpdateInstall;
+  /** The app's own version. */
+  current: string;
+  available: {
+    version: string;
+    notes: string | null;
+    date: string | null;
+    /** The release's page (where a deb is downloaded). */
+    page: string | null;
+  } | null;
+  node: UpdateNode;
+}
+
+/** What an install says while it works (`src-tauri/src/commands/update.rs`). */
+export type UpdateProgress =
+  | { step: "downloading"; done: number; total: number | null }
+  | { step: "installing" }
+  | { step: "stopping_node"; pid: number }
+  | { step: "node_left"; pid: number }
+  | { step: "restarting" };
+
+/**
+ * Whether a newer release of the app is out (`src-tauri/src/commands/update.rs`). A build with no updater answers
+ * `install: "none"`; a failed check rejects with `UPDATE_FAILED`.
+ */
+export function updateCheck(): Promise<UpdateCheck> {
+  return call<UpdateCheck>("update_check");
+}
+
+/**
+ * Installs the update the last check found, stops the node the app started and restarts the app: on success it never
+ * resolves. Rejects with `UPDATE_UNAVAILABLE` (a deb, or no updater), `UPDATE_NONE`, `UPDATE_BUSY` or `UPDATE_FAILED`.
+ */
+export function updateInstall(onProgress: Channel<UpdateProgress>): Promise<void> {
+  return call<void>("update_install", { onProgress });
+}

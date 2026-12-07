@@ -1,27 +1,272 @@
+# One release of Kodel: the `kodel` CLI on npm and the desktop app on GitHub Releases, under one version
+# (docs/desktop.md, "Releases and updates"). Started by hand. A dry run builds and checks everything and keeps the
+# would-be release as an artifact of the run; it publishes nothing.
 name: release
-run-name: Publish kodel ${{ inputs.version }} (${{ inputs.tag }})
+run-name: ${{ inputs.dry_run && 'Dry run of' || 'Release' }} kodel ${{ inputs.version }} (${{ inputs.channel }})
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish, e.g. 0.1.0-beta.0"
+        description: "Version, e.g. 0.1.0-beta.2"
         required: true
         type: string
-      tag:
-        description: "npm dist-tag"
+      channel:
+        description: "beta (a prerelease, npm dist-tag beta) or latest"
         required: true
         default: beta
         type: choice
         options: [beta, latest]
+      dry_run:
+        description: "Build and check only; publish nothing"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing (OIDC) and provenance
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  check:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Check the version and the channel
+        run: bun apps/desktop/scripts/release.ts check --version "$VERSION" --channel "$CHANNEL"
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+      - name: Check the tag is free
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION is already released"; exit 1
+          fi
+        env:
+          VERSION: ${{ inputs.version }}
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun test
+
+  desktop:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: aarch64
+          - os: macos-15-intel
+            arch: x64
+          # The oldest Ubuntu runner: the deb and the AppImage then need no newer glibc than 2.35.
+          - os: ubuntu-22.04
+            arch: amd64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/desktop
+    env:
+      VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+      # The AppImage tools are AppImages themselves, and a runner has no FUSE.
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Linux packages (WebKitGTK, the tray, bundling, a virtual display)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils xvfb libdbus-1-dev
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: release
+      - run: bun install --frozen-lockfile
+        working-directory: .
+      - uses: actions/cache@v4
+        with:
+          path: apps/desktop/.cache/downloads
+          key: kodel-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/kodel-bundle.json', 'bun.lock') }}
+      - name: Set the version (the CLI the app carries, and the app)
+        # Not `npm version`: it resolves the dependency tree and fails on the workspace: protocol.
+        run: |
+          (cd ../../packages/cli && npm pkg set version="$VERSION")
+          npm pkg set version="$VERSION"
+
+      # macOS signing and notarization, when the Apple secrets are there (docs/desktop.md). Without them the app is
+      # built unsigned, and the release notes say so.
+      - name: Import the Developer ID certificate
+        id: apple
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No Apple certificate: the macOS app is built unsigned"
+            exit 0
+          fi
+          for name in APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY; do
+            if [ -z "$(printenv "$name")" ]; then echo "$name is missing beside APPLE_CERTIFICATE"; exit 1; fi
+          done
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          existing=$(security list-keychains -d user | tr -d '"' | xargs)
+          # shellcheck disable=SC2086 # one path per keychain, none with a space on a runner
+          security list-keychains -d user -s "$keychain" $existing
+          rm "$RUNNER_TEMP/certificate.p12"
+          key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key"
+          {
+            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            echo "APPLE_API_KEY=$APPLE_API_KEY"
+            echo "APPLE_API_KEY_PATH=$key"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: The release configuration (the dmg, and the updater when its key is there)
+        id: updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -s updater-key.pub ]; then
+            bun scripts/release.ts config --channel "$CHANNEL" --out "$RUNNER_TEMP/release.json"
+            echo "updates=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -s updater-key.pub ]; then
+            echo "The updater needs both apps/desktop/updater-key.pub and the secret TAURI_SIGNING_PRIVATE_KEY"; exit 1
+          else
+            echo "::warning::No updater key: this build does not update itself"
+            bun scripts/release.ts config --channel "$CHANNEL" --no-updater --out "$RUNNER_TEMP/release.json"
+            echo "updates=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run build -- --config "$RUNNER_TEMP/release.json"
+      - name: Smoke check
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a bun run smoke; else bun run smoke; fi
+      - name: Check the signature and the notarization
+        if: steps.apple.outputs.signed == 'true'
+        run: |
+          app=src-tauri/target/release/bundle/macos/Kodel.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - "$app/Contents/Resources/kodel/bin/node" | grep -q allow-jit
+          spctl --assess --type execute --verbose "$app"
+          xcrun stapler validate "$app"
+      - name: Gather the assets
+        run: |
+          out="$RUNNER_TEMP/assets"
+          mkdir -p "$out"
+          bundle=src-tauri/target/release/bundle
+          if [ "$RUNNER_OS" = macOS ]; then
+            cp "$bundle"/dmg/*.dmg "$out/"
+            if [ -f "$bundle/macos/Kodel.app.tar.gz" ]; then
+              cp "$bundle/macos/Kodel.app.tar.gz" "$out/Kodel_${VERSION}_${{ matrix.arch }}.app.tar.gz"
+              cp "$bundle/macos/Kodel.app.tar.gz.sig" "$out/Kodel_${VERSION}_${{ matrix.arch }}.app.tar.gz.sig"
+            fi
+          else
+            cp "$bundle"/deb/*.deb "$out/"
+            cp "$bundle"/appimage/*.AppImage "$out/"
+            cp "$bundle"/appimage/*.AppImage.sig "$out/" 2>/dev/null || true
+            cp "$bundle"/deb/*.deb.sig "$out/" 2>/dev/null || true
+          fi
+          {
+            echo "signed=${{ steps.apple.outputs.signed || 'n/a' }}"
+            echo "updates=${{ steps.updater.outputs.updates }}"
+          } > "$out/build-${{ matrix.os }}.txt"
+          ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: ${{ runner.temp }}/assets
+          if-no-files-found: error
+
+  # The would-be release, put together and checked on every run; a dry run stops here.
+  assemble:
+    needs: desktop
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/downloaded
+          pattern: desktop-*
+          merge-multiple: true
+      - name: Release notes, latest.json and the checksums
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          cd "$RUNNER_TEMP/downloaded"
+          notes="$out/notes.md"
+          {
+            echo "Kodel $VERSION: the desktop app and the \`kodel\` CLI (\`npm install -g @kodel-ai/kodel@$VERSION\`)."
+            echo
+            echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon), \`Kodel_${VERSION}_x64.dmg\` (Intel)."
+            echo "- Linux (x86_64): \`Kodel_${VERSION}_amd64.AppImage\` (updates itself) or \`Kodel_${VERSION}_amd64.deb\`."
+            if grep -qh 'signed=false' build-*.txt; then
+              echo
+              echo "**The macOS app is not signed yet.** macOS refuses to open it the first time: open it from"
+              echo "System Settings → Privacy & Security → Open Anyway, or run \`xattr -dr com.apple.quarantine /Applications/Kodel.app\`."
+            fi
+            if grep -qh 'updates=false' build-*.txt; then
+              echo
+              echo "This build does not update itself: install the next release by hand."
+            fi
+          } > "$notes"
+          cp ./*.dmg ./*.deb ./*.AppImage "$out/"
+          cp ./*.sig ./*.app.tar.gz "$out/" 2>/dev/null || true
+          if grep -qh 'updates=true' build-*.txt; then
+            bun "$GITHUB_WORKSPACE/apps/desktop/scripts/release.ts" manifest --version "$VERSION" \
+              --repo "$GITHUB_REPOSITORY" --dir "$out" --notes "$notes" --out "$out/latest.json"
+          fi
+          (cd "$out" && shopt -s nullglob && sha256sum -- ./*.dmg ./*.deb ./*.AppImage ./*.app.tar.gz > SHA256SUMS)
+          ls -l "$out"
+          cat "$notes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ inputs.version }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+
+  npm:
+    needs: assemble
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -29,26 +274,8 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Check the version
-        env:
-          VERSION: ${{ inputs.version }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "not a semver version: $VERSION"; exit 1
-          fi
-          if [ "$TAG" = latest ] && echo "$VERSION" | grep -q -- '-'; then
-            echo "a prerelease must not go to the latest tag"; exit 1
-          fi
-          if [ "$TAG" != latest ] && ! echo "$VERSION" | grep -q -- '-'; then
-            echo "a stable version must go to the latest tag"; exit 1
-          fi
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun test
       - name: Set the version
-        # Not `npm version`: it resolves the dependency tree and fails on the workspace: protocol.
         run: npm pkg set version="${{ inputs.version }}"
         working-directory: packages/cli
       - run: bun run build
@@ -56,5 +283,46 @@ jobs:
       - name: Add LICENSE and README to the package
         run: cp LICENSE README.md packages/cli/
       - name: Publish
-        run: npm publish --tag "${{ inputs.tag }}" --provenance --access public
+        run: npm publish --tag "${{ inputs.channel }}" --provenance --access public
         working-directory: packages/cli
+
+  github:
+    needs: npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ inputs.version }}
+          path: ${{ runner.temp }}/release
+      - name: Publish the release
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          pre=()
+          if [ "$CHANNEL" = beta ]; then pre=(--prerelease); fi
+          files=()
+          for f in *; do [ "$f" = notes.md ] || files+=("$f"); done
+          gh release create "v$VERSION" "${pre[@]}" --target "$GITHUB_SHA" --title "Kodel $VERSION" \
+            --notes-file notes.md "${files[@]}"
+      # The address the app asks (https://releases.kodel.ai/desktop/<channel>/latest.json) leads to the latest.json of
+      # the release `updates-<channel>`, which each release replaces.
+      - name: Move the update channels on
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          if [ ! -f latest.json ]; then echo "no latest.json: no channel moves"; exit 0; fi
+          for channel in $(bun "$GITHUB_WORKSPACE/apps/desktop/scripts/release.ts" channels --channel "$CHANNEL"); do
+            tag="updates-$channel"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --prerelease --target "$GITHUB_SHA" --title "Update channel: $channel" \
+                --notes "The manifest the desktop app checks for updates on the $channel channel. Not a release."
+            fi
+            gh release upload "$tag" latest.json --clobber
+          done
