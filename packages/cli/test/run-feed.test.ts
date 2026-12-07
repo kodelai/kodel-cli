@@ -31,6 +31,7 @@ import {
   type RunFeedAnswer,
   type RunFeedStreamEvent,
 } from "@kodel-ai/run-feed";
+import { railOf, systemLines } from "../../ui/src/task-feed-model";
 import { attachmentKey } from "../src/tui/attachments";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -114,7 +115,7 @@ const JOURNAL_ROWS: [number, string, Record<string, unknown>][] = [
   [61_000, "node_finished", { node: "plan", attempt: 1, outcome: "passed", status: "passed" }],
   [62_000, "node_entered", { node: "plan-approval", attempt: 1 }],
   [62_000, "gate_waiting", { node: "plan-approval", attempt: 1 }],
-  [300_000, "gate_decided", { node: "plan-approval", decision: "approve", reason: "Looks good" }],
+  [300_000, "gate_decided", { node: "plan-approval", decision: "approved", reason: "Looks good" }],
   [
     300_000,
     "node_finished",
@@ -408,6 +409,59 @@ describe("run_feed the answer of one run", () => {
         [B, B_EVENTS.length],
       ]),
     );
+  });
+
+  test("e2e_gate_outcome_approved_is_approved_and_a_send_back_reads_sent_back", () => {
+    // The engine writes `approved` and `rejected` (a send-back finishes the gate `failed`): the plan is sent back
+    // once, then approved.
+    const rows: [number, string, Record<string, unknown>][] = [
+      [0, "run_started", { run: RUN, task: "Add a flag" }],
+      [1_000, "node_entered", { node: "plan", attempt: 1 }],
+      [2_000, "node_finished", { node: "plan", attempt: 1, outcome: "passed", status: "passed" }],
+      [3_000, "node_entered", { node: "plan-approval", attempt: 1 }],
+      [3_000, "gate_waiting", { node: "plan-approval", attempt: 1 }],
+      [4_000, "gate_decided", { node: "plan-approval", decision: "rejected", reason: "Too big" }],
+      [
+        4_000,
+        "node_finished",
+        {
+          node: "plan-approval",
+          attempt: 1,
+          outcome: "rejected",
+          status: "failed",
+          source: "human",
+          reason: "Too big",
+        },
+      ],
+      [5_000, "node_entered", { node: "plan", attempt: 2, rework: true }],
+      [6_000, "node_finished", { node: "plan", attempt: 2, outcome: "passed", status: "passed" }],
+      [7_000, "node_entered", { node: "plan-approval", attempt: 2 }],
+      [7_000, "gate_waiting", { node: "plan-approval", attempt: 2 }],
+      [8_000, "gate_decided", { node: "plan-approval", decision: "approved" }],
+      [
+        8_000,
+        "node_finished",
+        { node: "plan-approval", attempt: 2, outcome: "approved", status: "passed" },
+      ],
+      [9_000, "node_entered", { node: "implement", attempt: 1 }],
+    ];
+    const { answer } = buildRunFeed(
+      inputOf({
+        journal: journalOf(rows),
+        state: stateOf({ status: "running", finishedAt: undefined, seq: rows.length }),
+        records: [],
+      }),
+    );
+    expect(answer.ok).toBe(true);
+    const gates = answer.run.steps.filter((s) => s.slug === "plan-approval");
+    expect(gates.map((s) => `${s.attempt}:${s.status}`)).toEqual(["1:rejected", "2:approved"]);
+    expect(gates[0]?.retried).toBeUndefined();
+    const rail = railOf(answer.run, T0 + 10_000).filter((r) => r.step.slug === "plan-approval");
+    expect(rail.map((r) => r.meta)).toEqual(["sent back", "approved"]);
+    expect(systemLines(answer.run, null).map((l) => l.text)).toEqual([
+      "sent back to plan after your decision",
+      "approved, on to implement",
+    ]);
   });
 
   test("run_feed_steps_turns_build_one_block_per_attempt", () => {

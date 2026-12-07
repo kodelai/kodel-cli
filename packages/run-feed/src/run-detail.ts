@@ -391,6 +391,8 @@ function rowToStep(
   // read as closed from the fact of a later attempt; newer data says `failed` with `output.retried`.
   const closedByRetry =
     !!row &&
+    row.outcome !== "approved" &&
+    row.outcome !== "rejected" &&
     ((superseded && AWAITING_STATUSES.has(row.status)) ||
       (row.status === "failed" && out?.retried === true));
   const step: RunStep = {

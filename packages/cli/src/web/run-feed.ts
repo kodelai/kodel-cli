@@ -584,7 +584,7 @@ function journalEvents(
     if (r.event === "node_entered") status = "running";
     else if (r.event === "gate_waiting") status = "waiting";
     else if (r.event === "gate_decided")
-      status = r.decision === "approve" ? "approved" : "rejected";
+      status = r.decision === "approved" ? "approved" : "rejected";
     else if (r.event === "node_finished") status = r.status === "passed" ? "passed" : "failed";
     if (status === undefined) continue;
     out.push({
@@ -698,7 +698,7 @@ function rowOf(
           : "running";
   const outcome: RunNode["outcome"] =
     type === "human" && a.decision
-      ? a.decision.decision === "approve"
+      ? a.decision.decision === "approved"
         ? "approved"
         : "rejected"
       : finished
@@ -732,7 +732,8 @@ function rowOf(
   } else {
     output = a.decision?.reason ? { feedback: a.decision.reason } : {};
   }
-  if (failed && superseded) output.retried = true;
+  // A gate the person sent back is closed by its decision, not by a retry: it reads "sent back", never "failed".
+  if (failed && superseded && type !== "human") output.retried = true;
 
   const holder: RunNodeHolder | null =
     type === "human"

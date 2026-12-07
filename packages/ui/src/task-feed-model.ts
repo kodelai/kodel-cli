@@ -120,7 +120,7 @@ export function systemLines(run: RunView, start: RunStartInfo | null): SystemLin
       id: `sys:decided:${run.runId}:${gate.slug}:${gate.attempt}`,
       text:
         gate.status === "approved"
-          ? "resumed after your decision"
+          ? `approved, on to ${stepLabel(next)}`
           : `sent back to ${stepLabel(next)} after your decision`,
       // Just after the gate's card, which stands at the same moment.
       at: later(gate.endedAt, 1),
@@ -301,8 +301,9 @@ export function statusMark(step: Pick<RunStep, "status">): string {
     case "approved":
       return "✓";
     case "failed":
-    case "rejected":
       return "✕";
+    case "rejected":
+      return "↩";
     case "running":
       return "●";
     case "waiting":

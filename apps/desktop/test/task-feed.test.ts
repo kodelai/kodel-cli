@@ -80,7 +80,7 @@ describe("the task screen's feed", () => {
       "system run started · pipeline feature",
       "card plan:1",
       "card plan-approval:1",
-      "system resumed after your decision",
+      "system approved, on to Implement",
       "card implement:1",
       "card tests:1",
       "card implement:2",
