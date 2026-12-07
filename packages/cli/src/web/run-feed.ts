@@ -59,6 +59,17 @@ export interface FeedRun {
   keptOutput?(ref: string): Promise<string | undefined>;
   /** The files each gate and each agent hand-in changed, from the trees the run kept. */
   changeWindows?(): Promise<RunChangeWindows>;
+  /** What was recorded against one attempt of a step: at a gate, the person's comments. */
+  resultsOf?(
+    node: string,
+    attempt: number,
+  ): Promise<{ rows: Record<string, unknown>[] } | undefined>;
+}
+
+/** A comment a person sent a gate back with: its place (`path:from-to`) and what it says. */
+export interface SentComment {
+  location: string;
+  description: string;
 }
 
 /** One session record of a run's agent (`worker: sdk`): its feed is read by `id`. */
@@ -154,6 +165,8 @@ export interface RunFeedInput {
   changes?: RunChangeWindows;
   /** The moment the feed is read at: whether a stopped agent waited long enough to be said so. */
   now?: number;
+  /** The comments each gate was sent back with, by `<node>:<attempt>`. */
+  sentBack?: ReadonlyMap<string, readonly SentComment[]>;
 }
 
 /**
@@ -730,7 +743,11 @@ function rowOf(
       ...(a.command?.exit === undefined ? why : {}),
     };
   } else {
-    output = a.decision?.reason ? { feedback: a.decision.reason } : {};
+    const sent = input.sentBack?.get(`${a.node}:${a.attempt}`);
+    output = {
+      ...(a.decision?.reason ? { feedback: a.decision.reason } : {}),
+      ...(sent === undefined || sent.length === 0 ? {} : { comments: sent }),
+    };
   }
   // A gate the person sent back is closed by its decision, not by a retry: it reads "sent back", never "failed".
   if (failed && superseded && type !== "human") output.retried = true;
@@ -957,7 +974,7 @@ export async function loadRunFeed(
       ? kept
       : await readRun(run, state);
   if (cache) cache.read = read;
-  const { journal, spec, next, report, attachments, outputs, changes } = read;
+  const { journal, spec, next, report, attachments, outputs, changes, sentBack } = read;
   return buildRunFeed({
     runId,
     project: deps.project,
@@ -970,6 +987,7 @@ export async function loadRunFeed(
     outputs,
     records,
     ...(changes === undefined ? {} : { changes }),
+    ...(sentBack.size === 0 ? {} : { sentBack }),
     now: Date.now(),
   });
 }
@@ -992,6 +1010,35 @@ interface RunRead {
   attachments: AttachmentInfo[];
   outputs: Map<string, string>;
   changes: RunChangeWindows | undefined;
+  sentBack: Map<string, SentComment[]>;
+}
+
+/** The comments every gate of the run was sent back with: what the person asked of the next attempt. */
+async function readSentBack(
+  run: FeedRun,
+  journal: readonly JournalRecord[],
+): Promise<Map<string, SentComment[]>> {
+  const out = new Map<string, SentComment[]>();
+  if (!run.resultsOf) return out;
+  const current = new Map<string, number>();
+  const asked: { node: string; attempt: number }[] = [];
+  for (const r of journal) {
+    if (typeof r.node !== "string") continue;
+    if (r.event === "node_entered" && typeof r.attempt === "number") current.set(r.node, r.attempt);
+    if (r.event !== "gate_decided" || r.decision === "approved") continue;
+    const attempt = num(r.attempt) ?? current.get(r.node);
+    if (attempt !== undefined) asked.push({ node: r.node, attempt });
+  }
+  for (const { node, attempt } of asked) {
+    const rows = (await run.resultsOf(node, attempt).catch(() => undefined))?.rows ?? [];
+    const comments = rows.flatMap((row): SentComment[] =>
+      typeof row.description === "string" && row.description !== ""
+        ? [{ location: String(row.location ?? ""), description: row.description }]
+        : [],
+    );
+    if (comments.length > 0) out.set(`${node}:${attempt}`, comments);
+  }
+  return out;
 }
 
 async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
@@ -1014,9 +1061,11 @@ async function readRun(run: FeedRun, state: RunState): Promise<RunRead> {
       if (kept !== undefined) outputs.set(ref, kept);
     }
   }
+  const sentBack = await readSentBack(run, journal);
   return {
     seq: state.seq,
     status: state.status,
+    sentBack,
     journal,
     spec,
     next,

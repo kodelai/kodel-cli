@@ -464,6 +464,56 @@ describe("run_feed the answer of one run", () => {
     ]);
   });
 
+  test("e2e_ux_14_a_send_back_carries_its_comments_and_the_next_gate_lists_them_marked", async () => {
+    const rows: [number, string, Record<string, unknown>][] = [
+      [0, "run_started", { run: RUN, task: "Add a flag" }],
+      [1_000, "node_entered", { node: "plan", attempt: 1 }],
+      [2_000, "node_finished", { node: "plan", attempt: 1, outcome: "passed", status: "passed" }],
+      [3_000, "node_entered", { node: "plan-approval", attempt: 1 }],
+      [3_000, "gate_waiting", { node: "plan-approval", attempt: 1 }],
+      [4_000, "gate_decided", { node: "plan-approval", decision: "rejected", reason: "Too big" }],
+      [
+        4_000,
+        "node_finished",
+        { node: "plan-approval", attempt: 1, outcome: "rejected", status: "failed" },
+      ],
+      [5_000, "node_entered", { node: "plan", attempt: 2, rework: true }],
+      [6_000, "node_finished", { node: "plan", attempt: 2, outcome: "passed", status: "passed" }],
+      [7_000, "node_entered", { node: "plan-approval", attempt: 2 }],
+      [7_000, "gate_waiting", { node: "plan-approval", attempt: 2 }],
+    ];
+    const results = new Map([
+      [
+        "plan-approval:1",
+        {
+          rows: [
+            { location: "docs/plans/x.md:3-4", description: "Split this step" },
+            { location: "src/cli.ts:10", description: "Keep the old flag" },
+            { location: "", description: "" },
+          ],
+        },
+      ],
+    ]);
+    const run: FeedRun = {
+      state: async () => stateOf({ status: "running", finishedAt: undefined, seq: rows.length }),
+      journal: async () => journalOf(rows),
+      currentSpec: async () => SPEC,
+      inspect: async () =>
+        ({ waiting: { reason: "gate", node_slug: "plan-approval", prompt: "Look" } }) as NextStep,
+      resultsOf: async (node, attempt) => results.get(`${node}:${attempt}`),
+    };
+    const feed = await loadRunFeed({ project: "demo", open: async () => run }, RUN);
+    if (!feed) throw new Error("no feed");
+    const gates = feed.answer.run.steps.filter((s) => s.slug === "plan-approval");
+    // The send-back carries its comments on files (an empty row is dropped); its overall comment is its summary.
+    expect(gates[0]?.comments).toEqual([
+      { location: "docs/plans/x.md:3-4", description: "Split this step" },
+      { location: "src/cli.ts:10", description: "Keep the old flag" },
+    ]);
+    expect(gates[0]?.summary).toBe("Too big");
+    expect(gates[1]?.comments).toBeUndefined();
+  });
+
   test("e2e_run_panel_a_finished_run_ends_its_feed_and_its_agent_reads_finished", () => {
     const { answer } = buildRunFeed(inputOf());
     expect(answer.run.endedAt).toBe(new Date(T0 + 511_000).toISOString());

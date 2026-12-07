@@ -4560,6 +4560,28 @@ button.tf-art:hover {
   border-radius: 8px;
   padding: 0 6px;
 }
+.tf-gc-mark {
+  flex: none;
+  font-size: 11px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.tf-gc-mark.m-changed {
+  color: var(--ws-done);
+}
+.tf-gc-mark.m-unchanged {
+  color: var(--ws-wait);
+}
+.tf-gprev-all {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tf-gsent {
+  margin-top: 6px;
+}
 .tf-gc-quote {
   font-size: 12px;
   font-style: italic;

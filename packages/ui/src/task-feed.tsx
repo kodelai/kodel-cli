@@ -55,10 +55,12 @@ import {
   gateCommentsOf,
   isAttachmentKey,
   placeLabel,
+  previousOf,
   type ReviewFile,
   type ReviewFiles,
   reviewDraftKey,
   reviewFilesOf,
+  sentBackMark,
   shortQuote,
 } from "./review-model";
 import {
@@ -621,6 +623,53 @@ export interface GateLook {
   files: ReviewFiles | undefined;
   /** What the run's steps kept with it that can be read (a plan), the latest of each name. */
   artifacts: { name: string; fileId: string }[];
+  /** The attempt of this gate the person sent back last, with what they said then. */
+  previous?: { attempt: number; comments: GateComment[]; overall?: string };
+}
+
+/**
+ * At the next attempt of a gate: what the person sent the last one back with, each comment marked by whether its file
+ * changed since (a sign it was taken up; the agent's own words say how).
+ */
+function PreviousComments(props: { project: string; runId: string; look: GateLook }) {
+  const { previous } = props.look;
+  if (previous === undefined) return null;
+  const count = previous.comments.length + (previous.overall === undefined ? 0 : 1);
+  return (
+    <div class="tf-gcomments tf-gprev" id="tf-gate-previous" data-attempt={previous.attempt}>
+      <div class="tf-rh">
+        Sent back at attempt {previous.attempt}
+        <span class="ws-faint"> · {count}</span>
+      </div>
+      {previous.overall === undefined ? null : (
+        <p class="tf-gprev-all" data-overall="">
+          <q>{previous.overall}</q>
+        </p>
+      )}
+      {previous.comments.length > 0 ? (
+        <CommentList
+          comments={previous.comments}
+          onOpen={(c) => openComment(props.project, props.runId, c, undefined)}
+          mark={(c) => {
+            const mark = sentBackMark(c, props.look.files, props.look.artifacts);
+            return mark === undefined ? null : (
+              <span
+                class={`tf-gc-mark m-${mark}`}
+                data-mark={mark}
+                title={
+                  mark === "changed"
+                    ? "Its file changed since it was sent back"
+                    : "Its file did not change since it was sent back"
+                }
+              >
+                {mark === "changed" ? "changed since" : "not changed"}
+              </span>
+            );
+          }}
+        />
+      ) : null}
+    </div>
+  );
 }
 
 /** Opens a comment's file in its window, at the comment's lines. */
@@ -698,6 +747,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
       <div class="tf-rh">
         {files?.since ? `Changed since ${files.since.label}` : "Changed in this run"}
@@ -873,6 +923,17 @@ function CardView(props: {
             ) : null}
           </div>
         )}
+        {step.status !== "waiting" && step.comments && step.comments.length > 0 ? (
+          <div class="tf-gcomments tf-gsent" data-sent={`${step.slug}:${step.attempt}`}>
+            <div class="tf-rh">
+              Comments sent back<span class="ws-faint"> · {step.comments.length}</span>
+            </div>
+            <CommentList
+              comments={gateCommentsOf(undefined, step.comments)}
+              onOpen={(c) => openComment(props.project, runId, c, undefined)}
+            />
+          </div>
+        ) : null}
         {arts}
         {props.tech ? deep : null}
       </>
@@ -1629,6 +1690,7 @@ export function TaskFeedScreen(props: {
           )
         : undefined,
       artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
+      ...previousOf(run.steps, gateStep),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(

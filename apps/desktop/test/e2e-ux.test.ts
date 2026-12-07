@@ -8,8 +8,14 @@ const { body } = installMiniDom("#/");
 
 import { afterEach, describe, expect, test } from "bun:test";
 import type { NodeClient } from "@kodel-ai/node-client";
+import type { RunStep } from "@kodel-ai/run-feed";
 import { h, render } from "preact";
 import { ClientContext } from "../../../packages/ui/src/context.ts";
+import {
+  previousOf,
+  type ReviewFiles,
+  sentBackMark,
+} from "../../../packages/ui/src/review-model.ts";
 import { type StartAsk, StartSheet } from "../../../packages/ui/src/tasks.tsx";
 
 const root = body as unknown as Element;
@@ -45,5 +51,57 @@ describe("e2e_ux_10 the Start dialog", () => {
       warnings: [],
     } as StartAsk);
     expect(body.textContent).toContain("github");
+  });
+});
+
+describe("e2e_ux_14 the comments of a send-back at the next attempt", () => {
+  const sent = (attempt: number, status: RunStep["status"], extra: Partial<RunStep> = {}) =>
+    ({
+      slug: "plan-approval",
+      name: "plan-approval",
+      status,
+      attempt,
+      holder: null,
+      ...extra,
+    }) as RunStep;
+
+  test("e2e_ux_14_the_last_send_back_is_listed_with_a_mark_of_what_changed_since", () => {
+    const steps = [
+      sent(1, "rejected", {
+        summary: "Too big",
+        comments: [
+          { location: "docs/plans/x.md:3-4", description: "Split this step" },
+          { location: "src/cli.ts:10", description: "Keep the old flag" },
+          { location: "attachment:plan.md@1:2", description: "Say why" },
+        ],
+      }),
+      sent(2, "waiting"),
+    ];
+    const prev = previousOf(steps, { slug: "plan-approval", attempt: 2 }).previous;
+    expect(prev?.attempt).toBe(1);
+    expect(prev?.overall).toBe("Too big");
+    const files: ReviewFiles = {
+      since: { node: "plan-approval", attempt: 1, label: "the last gate" },
+      files: [
+        { path: "docs/plans/x.md", lines: 4 },
+        { path: "src/cli.ts", lines: 2, earlier: true },
+      ],
+    };
+    const latest = (v: number) => [{ name: "plan.md", fileId: `/attachment:plan.md@${v}` }];
+    expect(prev?.comments.map((c) => sentBackMark(c, files, latest(2)))).toEqual([
+      "changed",
+      "unchanged",
+      "changed",
+    ]);
+    expect(prev?.comments.map((c) => sentBackMark(c, undefined, latest(1)))).toEqual([
+      undefined,
+      undefined,
+      "unchanged",
+    ]);
+    // No send-back before, or one without a word: nothing to list.
+    expect(previousOf([sent(1, "waiting")], { slug: "plan-approval", attempt: 1 })).toEqual({});
+    expect(
+      previousOf([sent(1, "rejected"), sent(2, "waiting")], { slug: "plan-approval", attempt: 2 }),
+    ).toEqual({});
   });
 });

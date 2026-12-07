@@ -6,7 +6,12 @@
  * reads it without a browser.
  */
 import { ApiError, type Comment, type NodeClient, type WebDiffRow } from "@kodel-ai/node-client";
-import { changeWindowOf, type RunFeedChanges, type RunView } from "@kodel-ai/run-feed";
+import {
+  changeWindowOf,
+  type RunFeedChanges,
+  type RunStep,
+  type RunView,
+} from "@kodel-ai/run-feed";
 import { type Block, blocksOf } from "./md";
 
 /**
@@ -241,6 +246,50 @@ export function gateCommentsOf(
     .filter((c) => !c.sent && c.text.trim() !== "")
     .map((c): GateComment => ({ ...gateItem(c), key: c.id, draft: c.id }));
   return [...fromNode, ...sentOnly, ...drafts];
+}
+
+/**
+ * The attempt of a gate the person sent back last, before `gate`: its comments on files and its overall comment.
+ * Nothing when there is none, or it was sent back without a word.
+ */
+export function previousOf(
+  steps: readonly RunStep[],
+  gate: { slug: string; attempt: number },
+): { previous?: { attempt: number; comments: GateComment[]; overall?: string } } {
+  const last = steps.findLast(
+    (s) => s.slug === gate.slug && s.attempt < gate.attempt && s.status !== "waiting",
+  );
+  if (last === undefined) return {};
+  const comments = gateCommentsOf(undefined, last.comments ?? []);
+  const overall = (last.summary ?? last.note)?.trim() || undefined;
+  if (comments.length === 0 && overall === undefined) return {};
+  return {
+    previous: {
+      attempt: last.attempt,
+      comments,
+      ...(overall === undefined ? {} : { overall }),
+    },
+  };
+}
+
+/**
+ * Whether the place a comment of an earlier attempt points at changed since that attempt was sent back: a file in
+ * the gate's list of files changed since, an attachment with a newer version. A sign the comment was taken up, not
+ * proof. Undefined where it cannot be told (no list of changes since that gate, an attachment nobody kept again).
+ */
+export function sentBackMark(
+  c: Pick<GateComment, "path">,
+  files: ReviewFiles | undefined,
+  artifacts: readonly { name: string; fileId: string }[],
+): "changed" | "unchanged" | undefined {
+  if (isAttachmentKey(c.path)) {
+    const name = pathLabel(c.path).replace(/@\d+$/, "");
+    const latest = artifacts.find((a) => a.name === name)?.fileId;
+    if (latest === undefined) return undefined;
+    return latest === c.path ? "unchanged" : "changed";
+  }
+  if (files?.since === undefined) return undefined;
+  return files.files.some((f) => f.path === c.path && !f.earlier) ? "changed" : "unchanged";
 }
 
 const gateItem = (c: ReviewComment): Omit<GateComment, "key"> => ({

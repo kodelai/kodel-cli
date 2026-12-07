@@ -8,6 +8,7 @@
  * person.
  */
 import type { CommentsChoice } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { PLAIN_TEXT } from "./prompt";
 import { type GateComment, placeLabel, shortQuote } from "./review-model";
@@ -18,6 +19,8 @@ export function CommentList(props: {
   onOpen: (c: GateComment) => void;
   /** The list's id, for a screen and a test that look for it. */
   id?: string;
+  /** A mark at the top of a comment, beside its place. */
+  mark?: (c: GateComment) => ComponentChildren;
 }) {
   return (
     <div class="tf-gclist" {...(props.id === undefined ? {} : { id: props.id })}>
@@ -34,6 +37,7 @@ export function CommentList(props: {
           <span class="tf-gc-top">
             <span class="tf-gc-at">{placeLabel(c)}</span>
             {c.draft ? <span class="tf-gc-draft">draft</span> : null}
+            {props.mark?.(c)}
           </span>
           {c.quote ? <span class="tf-gc-quote">“{shortQuote(c.quote)}”</span> : null}
           <span class="tf-gc-text">{c.text}</span>

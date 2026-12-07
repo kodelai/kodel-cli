@@ -284,6 +284,21 @@ export function summaryOf(row: RunNode): string | undefined {
   return str(row.note);
 }
 
+/** The comments a person sent a gate back with (`output.comments`), well formed only. */
+export function commentsOf(row: RunNode): RunStep["comments"] | undefined {
+  if (row.type !== "human") return undefined;
+  const list = record(row.output)?.comments;
+  if (!Array.isArray(list)) return undefined;
+  const out = list.flatMap((c) => {
+    const r = record(c);
+    const description = str(r?.description);
+    return description === undefined
+      ? []
+      : [{ location: typeof r?.location === "string" ? r.location : "", description }];
+  });
+  return out.length ? out : undefined;
+}
+
 /** The output of a platform check. */
 export function outputOf(row: RunNode): string | undefined {
   const r = record(row.output);
@@ -424,6 +439,8 @@ function rowToStep(
   const artifacts = toArtifacts(row);
   if (artifacts) step.artifacts = artifacts;
   if (row.params?.length) step.params = row.params;
+  const sent = commentsOf(row);
+  if (sent) step.comments = sent;
   // A failed check gives only a code: its output is shown with the command, not repeated in the error.
   const check = checkOf(row);
   if (check) step.check = check;
