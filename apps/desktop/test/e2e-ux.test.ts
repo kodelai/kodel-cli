@@ -7,7 +7,7 @@ import { installMiniDom } from "./mini-dom.ts";
 const { body } = installMiniDom("#/");
 
 import { afterEach, describe, expect, test } from "bun:test";
-import type { NodeClient } from "@kodel-ai/node-client";
+import type { NodeClient, WebDiffRow } from "@kodel-ai/node-client";
 import type { RunStep } from "@kodel-ai/run-feed";
 import { h, render } from "preact";
 import { ClientContext } from "../../../packages/ui/src/context.ts";
@@ -15,8 +15,10 @@ import {
   previousOf,
   type ReviewFiles,
   sentBackMark,
+  wordless,
 } from "../../../packages/ui/src/review-model.ts";
 import { type StartAsk, StartSheet } from "../../../packages/ui/src/tasks.tsx";
+import { type Commenting, Viewer } from "../../../packages/ui/src/viewer.tsx";
 import { olderVersionOf } from "../../../packages/ui/src/workspace-model.ts";
 
 const root = body as unknown as Element;
@@ -119,5 +121,62 @@ describe("e2e_ux_15 a file window on an earlier version", () => {
     expect(olderVersionOf("/attachment:plan.md@2", kept)).toBeUndefined();
     expect(olderVersionOf("src/cli.ts", kept)).toBeUndefined();
     expect(olderVersionOf("/attachment:notes.md@1", kept)).toBeUndefined();
+  });
+});
+
+describe("e2e_ux_16 a comment started from a line's number", () => {
+  const rows: WebDiffRow[] = [
+    { kind: "ctx", old: 1, new: 1, segs: [{ text: "const a = 1," }] },
+    { kind: "add", new: 2, segs: [{ text: "  b = 2;" }] },
+    { kind: "del", old: 2, segs: [{ text: "  c = 3;" }] },
+  ];
+  const at = (canComment: boolean): Commenting => ({
+    comments: [],
+    canComment,
+    add: () => undefined,
+    edit: () => undefined,
+    drop: () => undefined,
+  });
+  const view = (canComment: boolean) =>
+    render(
+      h(
+        ClientContext.Provider,
+        { value: api },
+        h(Viewer, {
+          runId: "r1",
+          file: { path: "src/a.ts", lines: 2 },
+          since: undefined,
+          diff: { kind: "rows", rows, truncated: false },
+          at: at(canComment),
+        }),
+      ),
+      root,
+    );
+
+  test("e2e_ux_16_a_line_number_offers_a_comment_where_one_can_be_made", () => {
+    view(true);
+    expect(body.find("can-comment")).toBeDefined();
+    const numbers = body.all((e) => (e.getAttribute("class") ?? "").startsWith("rv-no"));
+    expect(numbers.map((n) => n.getAttribute("title"))).toEqual([
+      "Comment on line 1",
+      "Comment on line 2",
+      null,
+    ]);
+    view(false);
+    expect(body.find("can-comment")).toBeUndefined();
+    expect(
+      body.all((e) => e.getAttribute("title")?.startsWith("Comment on line") === true),
+    ).toEqual([]);
+  });
+
+  test("e2e_ux_16_a_selection_of_no_word_stands_for_its_lines", () => {
+    expect([",", " ; ", "()", "a", "ok,", "1"].map(wordless)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
   });
 });

@@ -33,6 +33,7 @@ import {
   shortQuote,
   spanOfNode,
   touches,
+  wordless,
 } from "./review-model";
 
 /** What the viewer shows of a file. */
@@ -294,7 +295,12 @@ function RenderedView(props: { diff: Extract<WebDiff, { kind: "rows" }>; at: Com
           data-src-from={b.from}
           data-src-to={b.to}
         >
-          <span class="rv-no">{b.from}</span>
+          <span
+            class="rv-no"
+            {...(props.at.canComment ? { title: `Comment on line ${b.from}` } : {})}
+          >
+            {b.from}
+          </span>
           <div class="md" data-text>
             <BlockView b={b.block} />
           </div>
@@ -313,7 +319,12 @@ function CodeRow(props: { item: Extract<DiffItem, { row: unknown }>; at: Comment
       class={`rv-row d-${row.kind}${span ? notedClass(props.at, span) : ""}`}
       {...(n === undefined ? {} : { "data-line": n, "data-src-from": n, "data-src-to": n })}
     >
-      <span class={`rv-no${n === undefined ? " off" : ""}`}>{n ?? row.old ?? ""}</span>
+      <span
+        class={`rv-no${n === undefined ? " off" : ""}`}
+        {...(n !== undefined && props.at.canComment ? { title: `Comment on line ${n}` } : {})}
+      >
+        {n ?? row.old ?? ""}
+      </span>
       <span class="d-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
       <span class="d-code" data-text>
         {row.segs.map((s, j) => (
@@ -415,6 +426,21 @@ function Commentable(props: {
   const onUp = (e: MouseEvent | KeyboardEvent) => {
     if (popup?.kind === "edit") return;
     const root = box.current;
+    // A press on a line's number comments on that line (a block's, in drawn Markdown), its text the quote.
+    const no = e instanceof MouseEvent ? (e.target as Element | null)?.closest?.(".rv-no") : null;
+    if (root && no && root.contains(no) && at.canComment && !no.classList.contains("off")) {
+      const span = spanOfNode(no);
+      if (span) {
+        window.getSelection()?.removeAllRanges();
+        setPopup({
+          kind: "edit",
+          at: where(no.getBoundingClientRect()),
+          span,
+          quote: quoteOf(textOf(root, span).text),
+        });
+        return;
+      }
+    }
     const sel = window.getSelection();
     if (!root || !sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
@@ -429,10 +455,12 @@ function Commentable(props: {
       return;
     }
     if (!at.canComment) return;
-    const quote = quoteOf(selectedText(root, range));
+    let quote = quoteOf(selectedText(root, range));
     if (quote === "") return;
     let span = selectionSpan(spanOfNode(range.startContainer), spanOfNode(range.endContainer));
     if (span && props.rendered && props.lines) span = narrowSpan(props.lines, span, quote);
+    // A selection of no word (a comma a double-click took) stands for its lines: they are the quote.
+    if (span && wordless(quote)) quote = quoteOf(textOf(root, span).text);
     const rects = range.getClientRects();
     const last = rects[rects.length - 1] ?? range.getBoundingClientRect();
     // By the end of the selection, where the drag stopped.
@@ -459,7 +487,7 @@ function Commentable(props: {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a selection of the text ends here; the Comment button it shows is the control
     <div
-      class="rv-fbody"
+      class={`rv-fbody${at.canComment ? " can-comment" : ""}`}
       ref={box}
       onMouseUp={onUp}
       onKeyUp={(e) => {

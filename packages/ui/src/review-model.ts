@@ -94,6 +94,9 @@ export function quoteOf(selected: string): string {
   return text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX - 1).trimEnd()}…` : text;
 }
 
+/** A quote with no letter or digit in it (a comma, a bracket): too little to say what a comment is about. */
+export const wordless = (quote: string): boolean => !/[\p{L}\p{N}]/u.test(quote);
+
 /** A quote short enough for a line of a list. */
 export const shortQuote = (quote: string, max = 80): string =>
   quote.length > max ? `${quote.slice(0, max - 1).trimEnd()}…` : quote;
