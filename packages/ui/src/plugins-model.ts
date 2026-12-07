@@ -15,6 +15,20 @@ export function summaryLines(s: PluginSummaryView): [string, string][] {
       `${s.surfaces.join(", ")}${s.capabilities?.length ? ` (${s.capabilities.join(", ")})` : ""}`,
     ],
     ["Reads", s.reads.join(", ") || "no variable"],
+    ...(s.credentials?.length
+      ? [
+          [
+            "Signs in",
+            s.credentials
+              .map((n) =>
+                n === "github"
+                  ? "the node's GitHub sign-in (every repository that account reaches)"
+                  : n,
+              )
+              .join(", "),
+          ] as [string, string],
+        ]
+      : []),
     ["Talks to", s.talks_to.join(", ") || "no host declared"],
     ["Receives", s.receives.join("; ") || "-"],
     [

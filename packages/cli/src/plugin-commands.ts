@@ -80,12 +80,21 @@ const policy = (v: unknown, fail: (m: string) => never) => {
   return fail(`a policy is off, person or agent, not "${String(v)}"`);
 };
 
+/** The node's sign-ins a plugin asks for, as a person reads them before trusting. */
+const credentialText = (names: readonly string[]): string =>
+  names
+    .map((n) =>
+      n === "github" ? "the node's GitHub sign-in (every repository that account reaches)" : n,
+    )
+    .join(", ");
+
 /** What a person reads before trusting: the same lines the window shows. */
 export function summaryText(s: TrustSummary): string {
   const lines = [
     `${s.plugin} ${s.version}  from ${s.from}`,
     `  provides   ${s.surfaces.join(", ")}${s.capabilities?.length ? ` (${s.capabilities.join(", ")})` : ""}`,
     `  reads      ${s.reads.join(", ") || "no variable"}`,
+    ...(s.credentials.length > 0 ? [`  signs in   ${credentialText(s.credentials)}`] : []),
     `  talks to   ${s.talks_to.join(", ") || "no host declared"}`,
     `  receives   ${s.receives.join("; ") || "-"}`,
     `  source     ${Object.entries(s.source)

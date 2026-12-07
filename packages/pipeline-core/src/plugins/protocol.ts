@@ -6,6 +6,9 @@
  * Calls: `initialize`, then `tasks.<method>` with the adapter's arguments. `$/cancel` (a
  * notification) asks the plugin to abort a call whose caller gave up; the deadline is Kodel's and is
  * kept by killing the process, not by asking.
+ *
+ * The plugin calls Kodel back with the methods of `HOST_METHODS` (`host.credential`). Its ids are strings, so
+ * they never meet Kodel's numeric ones; Kodel answers each on stdin.
  */
 import { ERROR_CODES, type ErrorCode } from "../errors";
 
@@ -28,6 +31,21 @@ export const TASK_METHODS = [
   "approve",
 ] as const;
 export type TaskMethod = (typeof TASK_METHODS)[number];
+
+/** What a plugin may ask of Kodel while it works. */
+export const HOST_METHODS = ["host.credential"] as const;
+export type HostMethod = (typeof HOST_METHODS)[number];
+
+/** The most calls back a plugin may have waiting at once; one more ends the process. */
+export const MAX_HOST_CALLS = 64;
+
+/** A call from the plugin to Kodel: a string id, so it is never mistaken for an answer. */
+export interface RpcPluginRequest {
+  jsonrpc: "2.0";
+  id: string;
+  method: string;
+  params?: unknown;
+}
 
 export interface RpcRequest {
   jsonrpc: "2.0";
@@ -80,7 +98,9 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** One line from the plugin, or `undefined` when it is not a protocol message (the process is ended). */
-export function parsePluginLine(line: string): RpcResponse | RpcNotification | undefined {
+export function parsePluginLine(
+  line: string,
+): RpcResponse | RpcNotification | RpcPluginRequest | undefined {
   if (line.length > PROTOCOL_LIMITS.lineBytes) return undefined;
   let v: unknown;
   try {
@@ -106,6 +126,12 @@ export function parsePluginLine(line: string): RpcResponse | RpcNotification | u
       return { jsonrpc: "2.0", id: v.id, error };
     }
     return undefined;
+  }
+  if (typeof v.id === "string") {
+    if (typeof v.method !== "string" || v.id === "" || v.id.length > 64) return undefined;
+    return v.params === undefined
+      ? { jsonrpc: "2.0", id: v.id, method: v.method }
+      : { jsonrpc: "2.0", id: v.id, method: v.method, params: v.params };
   }
   if (typeof v.method === "string" && v.id === undefined) {
     return v.params === undefined

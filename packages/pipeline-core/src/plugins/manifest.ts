@@ -22,6 +22,13 @@ export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 /** The surfaces this Kodel builds. The others are refused by name, never half-loaded. */
 export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks"];
 
+/**
+ * The node's own sign-ins a plugin may ask for (`host.credentials.get`): read live at every call, so a person who
+ * signs in again is seen at once, and never put in the plugin's environment.
+ */
+export const PLUGIN_CREDENTIALS = ["github"] as const;
+export type PluginCredential = (typeof PLUGIN_CREDENTIALS)[number];
+
 export const PLUGIN_ID = /^[a-z][a-z0-9-]{1,30}$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const HOST =
@@ -46,6 +53,8 @@ export interface PluginManifest {
   env: string[];
   /** Hosts it talks to: shown at trust, not enforced (Node has no network permission). */
   network: string[];
+  /** The node's sign-ins it asks for at run time (`host.credentials.get`); shown at trust. */
+  credentials: PluginCredential[];
   options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
 }
@@ -58,6 +67,7 @@ const KNOWN_KEYS = new Set([
   "description",
   "env",
   "network",
+  "credentials",
   "fs",
   "options",
   ...PLUGIN_SURFACES,
@@ -216,6 +226,14 @@ export function parseManifest(text: string): PluginManifest {
     "a host name",
     issues,
   );
+  const credentials = stringList(
+    "credentials",
+    raw.credentials,
+    PLUGIN_CREDENTIALS.length,
+    new RegExp(`^(${PLUGIN_CREDENTIALS.join("|")})$`),
+    `a sign-in of the node (${PLUGIN_CREDENTIALS.join(", ")})`,
+    issues,
+  ) as PluginCredential[];
   if (raw.fs !== undefined && !(Array.isArray(raw.fs) && raw.fs.length === 0)) {
     issues.push("fs is for the tools surface, which this kodel does not support yet");
   }
@@ -244,6 +262,7 @@ export function parseManifest(text: string): PluginManifest {
     entry: entry as string,
     env,
     network,
+    credentials,
   };
   if (typeof raw.description === "string") manifest.description = raw.description;
   if (options) manifest.options = options;

@@ -503,12 +503,13 @@ shell there.
 
 ### Secrets of a project
 
-`GET /v1/projects/<project>/secrets` answers `{"ok":true,"secrets":[{"name","set","set_by"?,"set_at"?,"expires_at"?,"agents","used_by"}]}`:
+`GET /v1/projects/<project>/secrets` answers `{"ok":true,"secrets":[{"name","set","link"?,"set_by"?,"set_at"?,"expires_at"?,"agents","used_by"}]}`:
 every secret of the project and every name a plugin of it reads that is not set yet (`set: false`), never a value.
 `used_by` says who reads it: `plugin:<id>`, and `agents` when the project's agents get it. `POST
 /v1/projects/<project>/secrets` takes `{"name","value"?,"from"?,"expires_at"?,"agents"?}` (a new secret needs its value;
-without one only the expiry, `null` to take it away, or `agents` changes; `"from":"github"` in place of `value` copies
-the node's GitHub token, `github_not_connected` 409 without one) and answers `{"ok":true,"secret"}`; `DELETE
+without one only the expiry, `null` to take it away, or `agents` changes; `"from":"github"` in place of `value` links
+the secret to the node's GitHub sign-in, read each time it is used and shown as `"link":"github"`, `github_not_connected`
+409 without one) and answers `{"ok":true,"secret"}`; `DELETE
 /v1/projects/<project>/secrets/<name>` answers `{"ok":true,"removed"}`. Any paired device may make them; the audit line
 names the device and the secret, never the value (`device <id> (remote) set the secret GITHUB_TOKEN`). What a secret
 is used for: `docs/plugins.md`, "Secrets" (TASK-PSBC).

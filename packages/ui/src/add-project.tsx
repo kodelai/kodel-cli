@@ -118,7 +118,7 @@ function CheckView(props: { check: ProjectCheck }) {
  */
 type AddProjectProps = { onAdded?: (id: string) => void };
 
-/** What the project keeps of the token a clone used: its value, or a copy of the node's GitHub token. */
+/** What the project keeps of the token a clone used: its value, or a link to the node's GitHub sign-in. */
 type CloneSecret = { name: string; value: string } | { name: string; from: "github" };
 
 /** A project added whose clone token could not be kept as its secret: why, and what the person does instead. */

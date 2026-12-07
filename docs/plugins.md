@@ -97,7 +97,9 @@ password: the window's **Project → Settings → Secrets**, or `kodel secret ls
     environment (on a server, the unit's `EnvironmentFile=` of mode 0600 is the other way: `docs/daemon.md`);
   - the project's agents, and the command steps of its runs, get the secrets marked **the agents get it** (`--agents`
     in the terminal), and only those, only when they work under the project's root (its runs' worktrees too);
-  - a clone with a token from the window keeps that token as such a secret (`docs/web.md`, `POST /v1/projects/clone`).
+  - a clone with a token from the window keeps that token as such a secret (`docs/web.md`, `POST /v1/projects/clone`);
+    a clone with the node's GitHub sign-in keeps a **link** to it instead, read each time it is used (`docs/daemon.md`,
+    "Connect GitHub").
 - **Redacted everywhere.** The node redacts every value it keeps, as a literal, from everything it writes: the
   history, the audit, the answers, the agents' sessions. An agent is told the names of the secrets it got
   (`KODEL_SECRET_NAMES`, never a value), so the kodel it runs (its MCP server) redacts those values too, the results
@@ -115,7 +117,7 @@ For `git push`, the checkout needs a credential helper that reads the variable: 
 with a token (`docs/web.md`), or add one yourself: `git config credential.https://github.com.helper '!f() { test
 "$1" = get && test -n "$GITHUB_TOKEN" && echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f'`.
 
-Later, not now: a "Connect GitHub" button (an OAuth device flow or a GitHub App), references to an outside vault
+Later, not now: a GitHub App in place of the OAuth sign-in, references to an outside vault
 (`op://`, `vault://`), and a value encrypted to the node's key behind a TLS proxy.
 
 ## Writing a plugin
@@ -187,6 +189,12 @@ export default {
   (`<state base>/plugins/logs/<id>.log`, redacted).
 - The process runs on Node 22.18 or later (`KODEL_NODE` names one) under `--permission`: it reads only its own folder
   and writes only `host.storageDir`. A call that passes its deadline kills the process.
+- **The node's GitHub sign-in.** A plugin that works with GitHub declares `"credentials": ["github"]` in its manifest
+  and asks for the token when it needs it: `const token = await host.credentials.get("github")` (undefined when the
+  node is not signed in). The node reads its sign-in at each call, so ask again for every request rather than keeping
+  the token: a person who signs in again is seen at once, with no restart. The token is never in the process's
+  environment, and it is redacted from the plugin's log. Trust shows that the plugin gets the node's GitHub sign-in,
+  which reaches every repository of that account; a name the manifest does not declare is refused.
 - The conformance suite `taskAdapterContract` of `@kodel-ai/testkit` runs against a plugin through its process
   (`packages/local/test/plugin-tracker.test.ts` does it for a fixture).
 

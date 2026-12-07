@@ -9,12 +9,15 @@ import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import {
+  HOST_METHODS,
   type InitializeResult,
+  MAX_HOST_CALLS,
   PLUGIN_API_SUPPORTED,
   PLUGIN_TASK_CODES,
   PROTOCOL_LIMITS,
   parsePluginLine,
   type RpcError,
+  type RpcPluginRequest,
 } from "@kodel-ai/pipeline-core/plugins";
 import { killTree } from "../command";
 
@@ -93,6 +96,10 @@ export interface PluginProcessOptions {
   surfaces: string[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
   prefix?: string;
+  /** The node's sign-ins the manifest declares; the plugin may ask for these and no other. */
+  credentials?: readonly string[];
+  /** The current token of one of them, read when the plugin asks; undefined when the node is not signed in. */
+  credential?: (name: string) => Promise<string | undefined>;
   node?: NodeInfo;
   /** Each line the plugin writes on stderr, already capped; the caller redacts and keeps it. */
   onLog?: (line: string) => void;
@@ -122,6 +129,7 @@ export class PluginProcess {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private ended: string | undefined;
+  private hostCalls = 0;
   provides: InitializeResult["provides"] = {};
 
   constructor(private readonly o: PluginProcessOptions) {}
@@ -193,6 +201,7 @@ export class PluginProcess {
         options: o.options,
         surfaces: o.surfaces,
         env: Object.keys(o.env),
+        credentials: [...(o.credentials ?? [])],
         ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
       },
       o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
@@ -288,12 +297,57 @@ export class PluginProcess {
       return;
     }
     if (!("id" in msg)) return; // a notification from the plugin; none are defined yet
+    if ("method" in msg) {
+      void this.answerHost(msg);
+      return;
+    }
     const p = this.pending.get(msg.id);
     if (!p) return;
     clearTimeout(p.timer);
     this.pending.delete(msg.id);
     if ("error" in msg) p.reject(this.toError(p.method, msg.error));
     else p.resolve(msg.result);
+  }
+
+  /** A call of the plugin to Kodel. A failure is an answer to the plugin, never a failure of Kodel's call. */
+  private async answerHost(req: RpcPluginRequest): Promise<void> {
+    const reply = (body: { result: unknown } | { error: RpcError }) => {
+      if (this.ended !== undefined) return;
+      this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id: req.id, ...body })}\n`);
+    };
+    if (this.hostCalls >= MAX_HOST_CALLS) {
+      this.kill(`it asked kodel more than ${MAX_HOST_CALLS} things at once`);
+      return;
+    }
+    if (!(HOST_METHODS as readonly string[]).includes(req.method)) {
+      reply({ error: { code: -32601, message: `${req.method} is not a method of kodel` } });
+      return;
+    }
+    const name = (req.params as { name?: unknown } | undefined)?.name;
+    if (typeof name !== "string" || !(this.o.credentials ?? []).includes(name)) {
+      reply({
+        error: {
+          code: -32602,
+          message: `the manifest does not declare the credential ${JSON.stringify(name)}`,
+          data: { code: "PLUGIN_INVALID" },
+        },
+      });
+      return;
+    }
+    this.hostCalls += 1;
+    try {
+      const token = await (this.o.credential?.(name) ?? Promise.resolve(undefined));
+      reply({ result: { token: token ?? null } });
+    } catch (e) {
+      reply({
+        error: {
+          code: -32000,
+          message: `kodel could not read its ${name} sign-in: ${(e as Error).message ?? String(e)}`,
+        },
+      });
+    } finally {
+      this.hostCalls -= 1;
+    }
   }
 
   private toError(method: string, e: RpcError): KodelError {

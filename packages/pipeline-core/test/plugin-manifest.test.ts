@@ -263,3 +263,56 @@ describe("protocol lines", () => {
     expect(err).toMatchObject({ error: { data: { code: "TASK_AUTH_FAILED" } } });
   });
 });
+
+describe("the node's sign-ins a plugin asks for", () => {
+  const h = (c: string) => c.repeat(64);
+  test("ghlive_manifest_declares_credentials", () => {
+    expect(parseManifest(JSON.stringify(tracker)).credentials).toEqual([]);
+    const m = parseManifest(JSON.stringify({ ...tracker, credentials: ["github"] }));
+    expect(m.credentials).toEqual(["github"]);
+    const s = trustSummary({
+      manifest: m,
+      from: "x",
+      options: {},
+      source: {},
+      hashes: { tree: h("a"), manifest: h("b"), config: h("c") },
+      files: 1,
+      bytes: 1,
+    });
+    expect(s.credentials).toEqual(["github"]);
+  });
+
+  test("ghlive_unknown_credential_is_refused", () => {
+    for (const credentials of [["gitlab"], ["github", "github"], "github"]) {
+      let e: unknown;
+      try {
+        parseManifest(JSON.stringify({ ...tracker, credentials }));
+      } catch (err) {
+        e = err;
+      }
+      expect((e as KodelError).code).toBe("PLUGIN_INVALID");
+    }
+  });
+
+  test("ghlive_plugin_call_to_kodel_is_parsed_apart_from_answers", () => {
+    expect(
+      parsePluginLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "h1",
+          method: "host.credential",
+          params: { name: "github" },
+        }),
+      ),
+    ).toEqual({ jsonrpc: "2.0", id: "h1", method: "host.credential", params: { name: "github" } });
+    // A string id with no method is not a message.
+    expect(
+      parsePluginLine(JSON.stringify({ jsonrpc: "2.0", id: "h1", result: 1 })),
+    ).toBeUndefined();
+    expect(parsePluginLine(JSON.stringify({ jsonrpc: "2.0", id: 3, result: 1 }))).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      result: 1,
+    });
+  });
+});

@@ -929,6 +929,8 @@ export interface PluginSummaryView {
   surfaces: string[];
   capabilities?: string[];
   reads: string[];
+  /** The node's sign-ins it gets at run time, read live (`github`); absent from an older node. */
+  credentials?: string[];
   talks_to: string[];
   receives: string[];
   options: Record<string, unknown>;
@@ -997,6 +999,8 @@ export interface AddPluginInput {
 export interface ProjectSecretView {
   name: string;
   set: boolean;
+  /** It stands for the node's GitHub sign-in, read each time it is used, in place of a value of its own. */
+  link?: "github";
   /** `local` or `device <id>`. */
   set_by?: string;
   /** Milliseconds since the epoch. */
@@ -1011,7 +1015,7 @@ export interface ProjectSecretView {
 export interface ProjectSecretInput {
   name: string;
   value?: string;
-  /** In place of `value`: a copy of the node's GitHub token, which the client never sees. */
+  /** In place of `value`: a link to the node's GitHub sign-in, read each time it is used; the client never sees it. */
   from?: "github";
   /** `null` takes the expiry away. */
   expires_at?: number | null;

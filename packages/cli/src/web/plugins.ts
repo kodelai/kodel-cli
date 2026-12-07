@@ -51,6 +51,8 @@ export interface AddPluginBody {
 export interface ProjectSecretView {
   name: string;
   set: boolean;
+  /** It stands for the node's sign-in of that name, read when it is used, in place of a value. */
+  link?: "github";
   set_by?: string;
   set_at?: number;
   expires_at?: number;
@@ -63,7 +65,7 @@ export interface ProjectSecretView {
 export interface SecretInput {
   name: string;
   value?: string;
-  /** In place of `value`: a copy of the node's GitHub token (`docs/daemon.md`, "Connect GitHub"). */
+  /** In place of `value`: a link to the node's GitHub sign-in, read when it is used (`docs/daemon.md`, "Connect GitHub"). */
   from?: "github";
   expires_at?: number | null;
   agents?: boolean;
@@ -174,6 +176,7 @@ async function secretViews(p: PluginPlace): Promise<ProjectSecretView[]> {
   const views: ProjectSecretView[] = stored.map((s: SecretView) => ({
     name: s.name,
     set: true,
+    ...(s.link === undefined ? {} : { link: s.link }),
     set_by: s.set_by,
     set_at: s.set_at,
     ...(s.expires_at === undefined ? {} : { expires_at: s.expires_at }),
@@ -288,10 +291,8 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
       guarded<{ secret: ProjectSecretView }>(project, async (p) => {
         const problem = secretNameProblem(input.name);
         if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
-        let value = input.value;
         if (input.from === "github") {
-          // A copy, not a link: the project keeps working with it after the node disconnects GitHub, and the
-          // person sees and replaces it on the project's Secrets screen like any other.
+          // A link, not a copy: a copy dies when the person signs in again; the link is read each time it is used.
           const github = await readGitHubCredential(o.base);
           if (github === undefined) {
             return {
@@ -301,10 +302,11 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
               message: "the node is not signed in to GitHub: connect GitHub in the node's settings",
             };
           }
-          value = github.token;
         }
+        const value = input.value;
         await p.secrets.set(input.name, {
           ...(value === undefined ? {} : { value }),
+          ...(input.from === "github" ? { link: "github" as const } : {}),
           ...(input.expires_at === undefined ? {} : { expires_at: input.expires_at }),
           ...(input.agents === undefined ? {} : { agents: input.agents }),
           by,

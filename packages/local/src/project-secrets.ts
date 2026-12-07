@@ -8,18 +8,28 @@
  * - the node redacts every value it keeps, as a literal, from everything it writes.
  *
  * Nothing here returns a value to a caller that shows it: `list` gives the names and what is known about them.
+ *
+ * A secret may be a link to the node's GitHub sign-in (`link: "github"`) in place of a value: it is read when it is
+ * used, so a person who signs in again is seen by the next plugin, agent and redaction, and a node that signed out
+ * gives none.
  */
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
+import { readGitHubCredential } from "./github-credential";
 
 export const SECRETS_VERSION = 1;
 const MAX_VALUE = 16 * 1024;
 const MAX_SECRETS = 200;
 
+/** What a secret may stand for in place of a value: the node's own sign-in of that name. */
+export type SecretLink = "github";
+
 interface StoredSecret {
+  /** Empty for a link. */
   value: string;
+  link?: SecretLink;
   /** Who set it: `local` (the socket or a terminal) or `device <id>`. */
   set_by: string;
   /** When, in milliseconds since the epoch. */
@@ -38,6 +48,8 @@ interface SecretsFile {
 /** A secret as it may be shown: everything but its value. */
 export interface SecretView {
   name: string;
+  /** The node's sign-in it stands for, read when it is used. */
+  link?: SecretLink;
   set_by: string;
   set_at: number;
   expires_at?: number;
@@ -47,6 +59,8 @@ export interface SecretView {
 export interface SecretChange {
   /** A new value; absent keeps the one there is (a change of `expires_at` or `agents` only). */
   value?: string;
+  /** In place of a value: stand for the node's sign-in of that name from now on. */
+  link?: SecretLink;
   /** `null` takes the expiry away. */
   expires_at?: number | null;
   agents?: boolean;
@@ -99,10 +113,12 @@ export class ProjectSecrets {
     const secrets: Record<string, StoredSecret> = {};
     for (const [name, s] of Object.entries(r.secrets)) {
       const e = s as Partial<StoredSecret> | null;
-      if (typeof e?.value !== "string" || typeof e.set_by !== "string") continue;
-      if (typeof e.set_at !== "number") continue;
+      const link = e?.link === "github" ? e.link : undefined;
+      if (typeof e?.set_by !== "string" || typeof e.set_at !== "number") continue;
+      if (link === undefined && typeof e.value !== "string") continue;
       secrets[name] = {
-        value: e.value,
+        value: link === undefined ? (e.value as string) : "",
+        ...(link === undefined ? {} : { link }),
         set_by: e.set_by,
         set_at: e.set_at,
         ...(typeof e.expires_at === "number" ? { expires_at: e.expires_at } : {}),
@@ -133,7 +149,10 @@ export class ProjectSecrets {
   async set(name: string, change: SecretChange): Promise<SecretView> {
     const problem = secretNameProblem(name);
     if (problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", problem);
-    const { value } = change;
+    const { value, link } = change;
+    if (value !== undefined && link !== undefined) {
+      throw new KodelError("INVALID_ARGUMENTS", `${name}: give a value or a link, not both`);
+    }
     if (
       value !== undefined &&
       (value === "" || value.length > MAX_VALUE || /[\r\n\0]/.test(value))
@@ -145,7 +164,7 @@ export class ProjectSecrets {
     }
     const data = await this.read();
     const before = data.secrets[name];
-    if (before === undefined && value === undefined) {
+    if (before === undefined && value === undefined && link === undefined) {
       throw new KodelError("INVALID_ARGUMENTS", `${name} is not set: give its value`);
     }
     if (before === undefined && Object.keys(data.secrets).length >= MAX_SECRETS) {
@@ -153,11 +172,14 @@ export class ProjectSecrets {
     }
     const expires =
       change.expires_at === undefined ? before?.expires_at : (change.expires_at ?? undefined);
+    const fresh = value !== undefined || link !== undefined;
+    const keptLink = fresh ? link : before?.link;
     const next: StoredSecret = {
-      value: value ?? before?.value ?? "",
+      value: fresh ? (value ?? "") : (before?.value ?? ""),
+      ...(keptLink === undefined ? {} : { link: keptLink }),
       // A new value is a new secret: who set it and when; a change of the rest keeps them.
-      set_by: value === undefined && before ? before.set_by : change.by,
-      set_at: value === undefined && before ? before.set_at : change.at,
+      set_by: !fresh && before ? before.set_by : change.by,
+      set_at: !fresh && before ? before.set_at : change.at,
       ...(expires === undefined ? {} : { expires_at: expires }),
       agents: change.agents ?? before?.agents ?? false,
     };
@@ -182,6 +204,15 @@ export class ProjectSecrets {
     return Object.fromEntries(names.map((n) => [n, secrets[n] !== undefined]));
   }
 
+  /** The value a secret stands for now: its own, or the node's sign-in it links to (none when signed out). */
+  private async valueOf(s: StoredSecret): Promise<string | undefined> {
+    if (s.link === undefined) return s.value;
+    if (s.link === "github") {
+      return (await readGitHubCredential(this.base).catch(() => undefined))?.token;
+    }
+    return undefined;
+  }
+
   /** For each name, the value kept here, else the node's environment: what a plugin's process starts with. */
   async valuesFor(
     names: readonly string[],
@@ -190,7 +221,9 @@ export class ProjectSecrets {
     const { secrets } = await this.read();
     const out: Record<string, string> = {};
     for (const n of names) {
-      const v = secrets[n]?.value ?? env[n];
+      const kept = secrets[n];
+      // A link the node cannot follow (signed out) is not set: the environment does not stand in for it.
+      const v = kept !== undefined ? await this.valueOf(kept) : env[n];
       if (v !== undefined && v !== "") out[n] = v;
     }
     return out;
@@ -199,16 +232,23 @@ export class ProjectSecrets {
   /** The secrets the project's agents get, by name. */
   async forAgents(): Promise<Record<string, string>> {
     const { secrets } = await this.read();
-    return Object.fromEntries(
-      Object.entries(secrets)
-        .filter(([, s]) => s.agents)
-        .map(([n, s]) => [n, s.value]),
-    );
+    const out: Record<string, string> = {};
+    for (const [n, s] of Object.entries(secrets)) {
+      if (!s.agents) continue;
+      const v = await this.valueOf(s);
+      if (v !== undefined && v !== "") out[n] = v;
+    }
+    return out;
   }
 
   /** Every value kept here: what the node redacts. */
   async values(): Promise<string[]> {
     const { secrets } = await this.read();
-    return Object.values(secrets).map((s) => s.value);
+    const out: string[] = [];
+    for (const s of Object.values(secrets)) {
+      const v = await this.valueOf(s);
+      if (v !== undefined && v !== "") out.push(v);
+    }
+    return out;
   }
 }

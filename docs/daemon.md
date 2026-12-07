@@ -334,11 +334,16 @@ What the node does with it:
   every repository and the history base. No answer of the API holds it, it is not in the audit, and the node redacts
   it, as a literal, from everything it writes, as it does a project's secret.
 - The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
-  you pick over https with the token. The project then gets a **copy** of the token as its `GITHUB_TOKEN` secret, given
-  to its agents, so they can push and the GitHub Issues plugin reads it. A copy, not a link: it is a secret like any
-  other in Project → Secrets, it stays when the node disconnects, and replacing it there changes only that project.
-- **Disconnect GitHub** in the node's settings deletes the node's token; the copies in projects stay. To take the
-  access away everywhere, revoke the app on GitHub (Settings → Applications → Authorized OAuth Apps).
+  you pick over https with the token. The project then gets a `GITHUB_TOKEN` secret that is a **link** to the node's
+  sign-in, given to its agents, so they can push and a plugin that reads the variable has it. A link, not a copy: it
+  is read each time it is used, so after you sign in again the next agent and plugin process get the new token (an
+  agent or plugin process already running keeps the one it started with). Project → Secrets shows it as the node's
+  GitHub sign-in; a value typed there replaces the link for that project only.
+- A plugin that declares `"credentials": ["github"]` in its manifest asks the node for the token with
+  `host.credentials.get("github")` at each call, and gets the current one even in a process that is already running
+  (`docs/plugins.md`, "Writing a plugin").
+- **Disconnect GitHub** in the node's settings deletes the node's token; the links in projects then give nothing. To
+  take the access away everywhere, also revoke the app on GitHub (Settings → Applications → Authorized OAuth Apps).
 - A clone by address with a token of your own stays the way for every other host.
 
 ## Projects from the window

@@ -161,6 +161,8 @@ export interface TrustSummary {
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
   reads: string[];
+  /** The node's sign-ins it gets at run time, live (`github`: the node's GitHub token, every repository it reaches). */
+  credentials: string[];
   talks_to: string[];
   receives: string[];
   options: Record<string, unknown>;
@@ -190,6 +192,7 @@ export function trustSummary(input: {
     from: input.from,
     surfaces: manifestSurfaces(m),
     reads: [...m.env],
+    credentials: [...m.credentials],
     talks_to: [...m.network],
     receives: [],
     options: input.options,

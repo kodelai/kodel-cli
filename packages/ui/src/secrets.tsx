@@ -137,7 +137,11 @@ function SecretRow(props: {
       </div>
       <div class="ws-srow-val">
         <span class={s.set ? "ws-faint" : "ws-bad"}>
-          {s.set ? `set by ${s.set_by} on ${when}` : "not set"}
+          {!s.set
+            ? "not set"
+            : s.link === "github"
+              ? `the node's GitHub sign-in, linked by ${s.set_by} on ${when}`
+              : `set by ${s.set_by} on ${when}`}
         </span>
         {state !== "none" ? (
           <span class={state === "ok" ? "ws-faint" : "ws-bad"} data-expiry-text={state}>

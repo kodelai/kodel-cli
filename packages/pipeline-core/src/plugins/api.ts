@@ -44,6 +44,12 @@ export interface PluginHost {
   /** A variable the manifest declares in `env`; undefined for any other name. */
   env(name: string): string | undefined;
   fetch: typeof fetch;
+  /**
+   * The node's sign-ins the manifest declares in `credentials`. `get` asks the node at each call and answers its
+   * current token, or undefined when the node is not signed in; ask again for every request rather than keeping it,
+   * so a person who signs in again is seen at once. A name the manifest does not declare is refused.
+   */
+  credentials: { get(name: "github"): Promise<string | undefined> };
   /** To the plugin's log (redacted by Kodel). Never print to stdout: it is the protocol. */
   log(...args: unknown[]): void;
   /** The plugin's own writable folder on this machine. */

@@ -64,6 +64,18 @@ if (!entry) {
 
 const tasks = new Map<string, Handler>();
 let declaredEnv: string[] = [];
+let declaredCredentials: string[] = [];
+// Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
+const hostCalls = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+let nextHostCall = 1;
+
+function askKodel(method: string, params: Record<string, unknown>): Promise<unknown> {
+  const id = `h${nextHostCall++}`;
+  return new Promise((resolve, reject) => {
+    hostCalls.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+}
 let initialized = false;
 const calls = new Map<number, AbortController>();
 
@@ -86,6 +98,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
   const options = (params.options ?? {}) as Record<string, unknown>;
   const surfaces = Array.isArray(params.surfaces) ? (params.surfaces as string[]) : [];
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
+  declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
   const mod = (await import(pathToFileURL(entry as string).href)) as { default?: unknown };
   const plugin = mod.default as { setup?: (host: unknown) => unknown } | undefined;
   if (!plugin || typeof plugin.setup !== "function") {
@@ -99,6 +112,18 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
     fetch: globalThis.fetch,
+    credentials: Object.freeze({
+      async get(name: string): Promise<string | undefined> {
+        if (!declaredCredentials.includes(name)) {
+          throw Object.assign(
+            new Error(`the manifest does not declare the credential ${JSON.stringify(name)}`),
+            { code: "PLUGIN_INVALID" },
+          );
+        }
+        const r = (await askKodel("host.credential", { name })) as { token?: unknown } | null;
+        return typeof r?.token === "string" ? r.token : undefined;
+      },
+    }),
     log: (...args: unknown[]) => toErr(...args),
     storageDir,
     tasks: {
@@ -166,12 +191,27 @@ lines.on("line", (line) => {
     toErr("kodel-plugin-host: a message from kodel is too long");
     process.exit(2);
   }
-  let msg: { id?: unknown; method?: unknown; params?: unknown };
+  let msg: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown };
   try {
     msg = JSON.parse(line);
   } catch {
     toErr("kodel-plugin-host: a line from kodel is not JSON");
     process.exit(2);
+  }
+  if (typeof msg.id === "string") {
+    // Kodel's answer to a call of the plugin.
+    const waiting = hostCalls.get(msg.id);
+    if (!waiting) return;
+    hostCalls.delete(msg.id);
+    const error = msg.error as { message?: unknown; data?: { code?: unknown } } | undefined;
+    if (error) {
+      waiting.reject(
+        Object.assign(new Error(String(error.message ?? "kodel refused the call")), {
+          ...(typeof error.data?.code === "string" ? { code: error.data.code } : {}),
+        }),
+      );
+    } else waiting.resolve(msg.result);
+    return;
   }
   if (msg.method === "$/cancel") {
     const target = (msg.params as { id?: unknown } | undefined)?.id;

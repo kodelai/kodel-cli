@@ -27,6 +27,7 @@ import {
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
 import { pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import { readGitHubCredential } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
 import { PluginProcess } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
@@ -49,6 +50,11 @@ export interface PluginTrackerOptions {
   rules?: RedactRule[];
   /** The node's environment, for the declared variables the secret store does not hold. */
   env?: NodeJS.ProcessEnv;
+  /**
+   * The node's sign-in of a name the manifest declares in `credentials`, read at each call. By default the node's own
+   * GitHub sign-in in the state base (`github-credential.ts`).
+   */
+  credential?: (name: string) => Promise<string | undefined>;
   /** For tests: run without `--permission`. */
   noPermission?: boolean;
 }
@@ -197,6 +203,19 @@ class PluginTrackerAdapter implements TaskAdapter {
         env,
         options: this.p.options,
         surfaces: ["tasks"],
+        credentials: this.p.manifest.credentials,
+        credential: async (name) => {
+          const token = await (this.o.credential
+            ? this.o.credential(name)
+            : name === "github"
+              ? readGitHubCredential(this.o.store.base).then((c) => c?.token)
+              : Promise.resolve(undefined));
+          // What the plugin is given is redacted from what it logs, like its variables.
+          if (token !== undefined && !this.secretValues.includes(token)) {
+            this.secretValues = [...this.secretValues, token];
+          }
+          return token;
+        },
         ...(() => {
           const prefix = prefixOf(this.o.entry);
           return prefix === undefined ? {} : { prefix };
