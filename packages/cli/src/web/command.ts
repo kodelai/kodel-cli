@@ -8,7 +8,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
-import type { DecidedVia } from "@kodel-ai/pipeline-core";
+import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
@@ -33,9 +33,61 @@ import { type McpToken, TokenStore } from "./tokens";
 
 export const DEFAULT_PORT = 4317;
 
+/** A run as `kodel ack` reads and accepts it; `LocalRun` fits it. */
+export interface AckSource {
+  open(runId: string): Promise<
+    | {
+        state(): Promise<RunState>;
+        integrityStatus(): Promise<"ok" | "modified" | "unknown">;
+        acknowledge(note?: string, source?: DecidedVia): Promise<Decision>;
+      }
+    | undefined
+  >;
+}
+
+/** The longest text of a state shown to a person; the rest is cut. */
+const STATE_SHOWN = 40_000;
+
+/** A run changed outside kodel, as the page shows it and accepts it (`kodel ack`). */
+export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
+  return {
+    async look(runId) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { kind: "missing" };
+      const state = await run.state();
+      if (
+        state.status === "completed" ||
+        state.status === "failed" ||
+        state.status === "canceled"
+      ) {
+        return { kind: "ended" };
+      }
+      if ((await run.integrityStatus()) !== "modified") return { kind: "ok" };
+      const text = JSON.stringify(state, null, 2);
+      return {
+        kind: "modified",
+        look: {
+          message: `The state of run ${runId} is not the one kodel wrote last: it was changed outside kodel. kodel keeps only a fingerprint of what it wrote, so the earlier state cannot be shown; this is the state as it reads now.`,
+          status: state.status,
+          at: state.active.map((v) => `${v.node}#${v.attempt}`),
+          state: text.length > STATE_SHOWN ? `${text.slice(0, STATE_SHOWN)}\n…` : text,
+        },
+      };
+    },
+    async accept(runId, note, source) {
+      const run = await host.open(runId);
+      if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      const done = await run.acknowledge(note, source);
+      return done.ok
+        ? { ok: true }
+        : { ok: false, code: done.error.code, message: done.error.message };
+    },
+  };
+}
+
 /** What a project's server reads and does: the same functions the terminal UI is given. */
 export function projectApi(
-  host: SessionSource & GateSource & DecisionSource,
+  host: SessionSource & GateSource & DecisionSource & AckSource,
   root: string,
   tools: Pick<DecisionTools, "check" | "decide">,
   asker?: Asker,
@@ -65,6 +117,7 @@ export function projectApi(
           askThread: (runId: string) => asker.thread(runId),
         }
       : {}),
+    handEdit: handEditApi(host),
     source: "project",
     project: root.split(/[\\/]/).filter(Boolean).pop() ?? root,
     sessions: () => loadSessions(host, Date.now()),

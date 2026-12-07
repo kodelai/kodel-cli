@@ -2635,9 +2635,13 @@ export class LocalRun {
   }
 
   /** A human accepts the files as they are now; this is journaled as a manual edit. */
-  acknowledge(note?: string): Promise<Decision> {
+  acknowledge(note?: string, source?: DecidedVia): Promise<Decision> {
     return this.apply(
-      { type: "acknowledge", ...(note === undefined ? {} : { note }) },
+      {
+        type: "acknowledge",
+        ...(note === undefined ? {} : { note }),
+        ...(source === undefined ? {} : { source }),
+      },
       { trust: true },
     );
   }

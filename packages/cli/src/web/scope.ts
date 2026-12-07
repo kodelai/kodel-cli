@@ -97,6 +97,9 @@ export const SCOPE = [
   { method: "DELETE", path: `${R}/comments`, auth: "device" },
   { method: "POST", path: `${R}/decisions/check`, auth: "device" },
   { method: "POST", path: `${R}/decisions`, auth: "device" },
+  // A state changed outside kodel, shown and accepted by the person as `kodel ack` does.
+  { method: "POST", path: `${R}/ack/check`, auth: "device" },
+  { method: "POST", path: `${R}/ack`, auth: "device" },
   { method: "POST", path: `${R}/cancel/check`, auth: "device" },
   { method: "POST", path: `${R}/cancel/decide`, auth: "device" },
   { method: "POST", path: `${R}/stop`, auth: "device" },

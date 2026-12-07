@@ -947,7 +947,7 @@ export type RunEvent =
   /** Tool calls could not be recorded, for this reason; journaled once per reason. */
   | { type: "tool_calls_failed"; reason: ToolCallsFailure; session?: string }
   /** A human accepted a change made to the run's files outside kodel. Journaled; changes nothing else. */
-  | { type: "acknowledge"; note?: string }
+  | { type: "acknowledge"; note?: string; source?: DecidedVia }
   /**
    * Look for engine work that was interrupted. `deadOwners` are the owners (see `Visit.owner`) the
    * host knows to be gone, so their work restarts at once instead of after `staleMs`.
@@ -2178,7 +2178,7 @@ class Machine {
   apply(event: RunEvent) {
     if (event.type === "start") return this.start(event);
     if (event.type === "acknowledge") {
-      this.log("manual_edit", { note: event.note ?? null });
+      this.log("manual_edit", { note: event.note ?? null, ...sourceMark(event.source, this.caps) });
       return;
     }
     if (event.type === "changes_recorded") {

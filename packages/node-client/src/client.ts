@@ -30,6 +30,7 @@ import type {
   GitHubFlowView,
   GitHubRepo,
   GitHubView,
+  HandEditLook,
   InboxView,
   LogPage,
   ManagerEngine,
@@ -582,6 +583,15 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ thread: AskThread }>("POST", `${run(id)}/ask`, { question, refs }).then(
         (r) => r.thread,
       ),
+    /** A run changed outside kodel: what its state says now, and the `flow` its acceptance names. */
+    checkAck: (id: string, project?: string) =>
+      call<{ flow: number; look: HandEditLook }>("POST", `${run(id, project)}/ack/check`, {}),
+    /** Accepts the state shown by `checkAck`, as `kodel ack` does. */
+    ack: (id: string, flow: number, note?: string, project?: string) =>
+      call<{ ok: true }>("POST", `${run(id, project)}/ack`, {
+        flow,
+        ...(note === undefined || note === "" ? {} : { note }),
+      }).then(() => undefined),
     checkCancel: (id: string, reason: string) =>
       call<{ flow: number; task: string | null }>("POST", `${run(id)}/cancel/check`, { reason }),
     cancel: (id: string, flow: number) =>

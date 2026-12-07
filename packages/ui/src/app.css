@@ -4211,6 +4211,28 @@ body:has(.ws) {
   border-color: var(--ws-fail);
   background: var(--tf-fail-soft);
 }
+/* A run changed outside kodel: the state as it reads now, before the person accepts it. */
+.tf-hand-edit {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-hand-edit p {
+  margin: 0;
+}
+.tf-hand-edit-state {
+  max-height: 240px;
+  overflow: auto;
+}
+.tf-hand-edit-note {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
 .tf-pin-top {
   display: flex;
   gap: 8px;

@@ -622,6 +622,21 @@ export interface CancelAnswer {
   notes: string[];
 }
 
+/**
+ * A run whose state was changed outside kodel, as a person is shown it before they accept it (`kodel ack`): kodel
+ * keeps only a fingerprint of the state it wrote, so what is shown is the state as it reads now.
+ */
+export interface HandEditLook {
+  /** What kodel found, in its words. */
+  message: string;
+  /** The run's status as the state says now. */
+  status: string;
+  /** The steps the state says the run stands at, `slug#attempt`. */
+  at: string[];
+  /** The state as it reads now, as JSON; cut when it is long. */
+  state: string;
+}
+
 export interface Me {
   device: { id: string; name: string };
   project: string;
@@ -642,6 +657,8 @@ export interface Me {
   canStopRun?: boolean;
   /** Tie a run made without a task to one afterwards (`kodel run link`, TS5): off where nothing is written. */
   canLinkTask?: boolean;
+  /** Accept the state of a run changed outside kodel, as `kodel ack` does: off where nothing is written. */
+  canAck?: boolean;
   /** Messages to and interrupts of an agent of `worker: sdk`: off in the demo and where the server writes nothing. */
   canChat: boolean;
   /** Sessions started by hand with no run: off in the demo, on Windows and where the server writes nothing. */

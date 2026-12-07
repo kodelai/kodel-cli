@@ -11,6 +11,7 @@ import type {
   DecisionRef,
   EventStream,
   GateDetail,
+  HandEditLook,
   Me,
   Session,
 } from "@kodel-ai/node-client";
@@ -1152,6 +1153,119 @@ function IdlePin(props: { step: RunStep }) {
   );
 }
 
+/**
+ * A run whose state was changed outside kodel: nothing moves it until a person accepts the state as it is now
+ * (`kodel ack`). The pin says so; "Show and accept the changes" shows the state as it reads now and accepts it.
+ */
+function HandEditPin(props: {
+  project: string;
+  runId: string;
+  prompt: string | undefined;
+  canAck: boolean;
+  notify: (text: string, ok: boolean) => void;
+  onAccepted: () => void;
+}) {
+  const api = useClient();
+  const [shown, setShown] = useState<{ flow: number; look: HandEditLook } | undefined>();
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const look = async () => {
+    setBusy(true);
+    try {
+      setShown(await api.checkAck(props.runId, props.project));
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const accept = async () => {
+    if (!shown) return;
+    setBusy(true);
+    try {
+      await api.ack(props.runId, shown.flow, note.trim(), props.project);
+      props.notify(`Accepted the state of ${props.runId} as it is now`, true);
+      setShown(undefined);
+      props.onAccepted();
+    } catch (e) {
+      props.notify((e as Error).message, false);
+      setShown(undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="tf-pin err" id="tf-pin-hand-edit">
+      <div class="tf-pin-top">
+        <span class="tf-st failed">!</span>
+        <b>Its state was changed outside kodel</b>
+      </div>
+      <div class="tf-pin-why">
+        {props.prompt ??
+          "Files of this run are not as kodel wrote them. Nothing moves the run until you accept them as they are now."}
+      </div>
+      {shown ? (
+        <div class="tf-hand-edit" id="tf-hand-edit-look">
+          <p class="tf-small">{shown.look.message}</p>
+          <p class="tf-small">
+            Status: <b>{shown.look.status}</b>
+            {shown.look.at.length > 0 ? <> · at {shown.look.at.join(", ")}</> : null}
+          </p>
+          <details>
+            <summary class="tf-small">The state as it reads now</summary>
+            <pre class="tf-out tf-hand-edit-state">{shown.look.state}</pre>
+          </details>
+          <input
+            class="tf-hand-edit-note"
+            type="text"
+            value={note}
+            placeholder="What you changed (optional)"
+            aria-label="What you changed"
+            onInput={(e) => setNote((e.target as HTMLInputElement).value)}
+          />
+        </div>
+      ) : null}
+      <div class="tf-pin-acts">
+        {!props.canAck ? (
+          <span class="tf-note">
+            Accept it at the node's machine: <code>kodel ack {props.runId}</code>
+          </span>
+        ) : shown ? (
+          <>
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={busy}
+              onClick={() => setShown(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-hand-edit-accept"
+              disabled={busy}
+              onClick={accept}
+            >
+              Accept the state as it is now
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-hand-edit-show"
+            disabled={busy}
+            onClick={look}
+          >
+            Show and accept the changes
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AgentPin(props: {
   step: RunStep;
   agent: AgentView;
@@ -1943,7 +2057,16 @@ export function TaskFeedScreen(props: {
       </div>
       <div class="ws-composer tf-dock">
         <div class="ws-comp">
-          {gate && ref && draftKey ? (
+          {session?.need === "hand_edit" ? (
+            <HandEditPin
+              project={project}
+              runId={runId}
+              prompt={session.prompt}
+              canAck={me.canDecide && me.canAck === true}
+              notify={data.notify}
+              onAccepted={reload}
+            />
+          ) : gate && ref && draftKey ? (
             <GatePin
               key={draftKey}
               project={project}

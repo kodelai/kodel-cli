@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import type {
+  HandEditLook,
   NodeReadiness,
   ProjectSettingsPatch,
   RunLinkView,
@@ -165,6 +166,21 @@ export interface WebApi {
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
   publishTask?(key: string, to: string): Promise<PublishedTask>;
+  /**
+   * A run whose state was changed outside kodel: what it says now, and the person's acceptance of it, as `kodel ack`.
+   * Absent where nothing can be written. `look` answers `ended` for a finished run (its files are accepted with
+   * `kodel seal`), `ok` for a run whose state is as kodel wrote it.
+   */
+  handEdit?: {
+    look(
+      runId: string,
+    ): Promise<{ kind: "modified"; look: HandEditLook } | { kind: "ok" | "ended" | "missing" }>;
+    accept(
+      runId: string,
+      note: string | undefined,
+      source?: DecidedVia,
+    ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+  };
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
   cancel?(runId: string, reason: string, source?: DecidedVia): Promise<WebCancelOutcome>;
   /**
@@ -415,6 +431,12 @@ const checkBody = z.object({
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema });
+
+/** The acceptance of a state changed outside kodel: the `flow` of its look, and what the person changed. */
+const ackBody = z.object({
+  flow: z.number().int().min(1),
+  note: z.string().trim().max(1_000).optional(),
+});
 
 /** Longer than a cancel takes, so that the length is refused with `checkReason`'s own words. */
 const cancelCheckBody = z.object({ reason: z.string().max(20_000) });
@@ -732,6 +754,8 @@ function projectRoutes(
     number,
     { device: string; runId: string; request: DecisionRequest; at: number; via?: string }
   >();
+  /** The looks at a state changed outside kodel, by flow: only the device that looked accepts it. */
+  const ackFlows = new Map<number, { device: string; runId: string; at: number }>();
   /** The cancels a device asked for, by flow: only the second request of the same device cancels. */
   const cancelFlows = new Map<
     number,
@@ -1113,6 +1137,7 @@ function projectRoutes(
           canRestartAgent: api.restartAgent !== undefined,
           canStopRun: api.stopRun !== undefined,
           canLinkTask: api.linkTask !== undefined,
+          canAck: api.handEdit !== undefined,
           canChat: api.agentSend !== undefined && api.agentInterrupt !== undefined,
           canWorkers: api.workers !== undefined,
           canPipelines: api.pipelines !== undefined,
@@ -1668,6 +1693,62 @@ function projectRoutes(
         return found.ok
           ? json(200, { ok: true, engines: found.engines })
           : fail(409, "refused", redact(found.reason));
+      }
+      case "POST /v1/projects/{id}/runs/{run}/ack/check": {
+        if (!api.handEdit) return fail(403, "read_only", "Runs cannot be accepted here.");
+        const found = await api.handEdit.look(runId);
+        if (found.kind === "missing") return fail(404, "unknown_run", "There is no such run.");
+        if (found.kind === "ended") {
+          return fail(
+            409,
+            "run_finished",
+            `This run has finished: its files are accepted with "kodel seal ${runId}" at the node's machine.`,
+          );
+        }
+        if (found.kind !== "modified") {
+          return fail(409, "not_modified", "The state of this run is as kodel wrote it.");
+        }
+        const now = clock();
+        for (const [k, f] of ackFlows) if (now - f.at > CANCEL_FLOW_MS) ackFlows.delete(k);
+        const flow = nextFlow++;
+        ackFlows.set(flow, { device: device.id, runId, at: now });
+        const { look } = found;
+        return json(200, {
+          ok: true,
+          flow,
+          look: {
+            message: redact(look.message),
+            status: look.status,
+            at: look.at.map(redact),
+            state: redact(look.state),
+          },
+        });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/ack": {
+        if (!api.handEdit) return fail(403, "read_only", "Runs cannot be accepted here.");
+        const body = parse(ackBody, request.body);
+        if (!body) return fail(400, "bad_request", "The acceptance is not understood.");
+        const looked = ackFlows.get(body.flow);
+        ackFlows.delete(body.flow);
+        if (
+          !looked ||
+          looked.device !== device.id ||
+          looked.runId !== runId ||
+          clock() - looked.at > CANCEL_FLOW_MS
+        ) {
+          return fail(409, "not_checked", "Nothing was shown for this acceptance; look again.");
+        }
+        const note = body.note === undefined || body.note === "" ? undefined : cleanText(body.note);
+        const outcome = await api.handEdit.accept(
+          runId,
+          note,
+          isLocal(device) ? "local" : undefined,
+        );
+        audit(
+          `${whoOf(device, true)}: ack ${runId}${note === undefined ? "" : ` (note: ${cleanLine(redact(note))})`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
+        if (!outcome.ok) return fail(409, outcome.code, redact(outcome.message));
+        return json(200, { ok: true });
       }
       case "POST /v1/projects/{id}/runs/{run}/cancel/check": {
         if (!api.cancel) return fail(403, "read_only", "Runs cannot be canceled here.");
