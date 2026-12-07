@@ -2335,6 +2335,43 @@ body:has(.ws) {
 .ws-qhead.stopped .ws-qwhy {
   color: var(--ws-wait);
 }
+.ws-qmore {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-qmore:hover {
+  text-decoration: underline;
+}
+.ws-qlist {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.ws-qlist li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-qlist li > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ws-qbtn {
   flex: none;
   display: inline-flex;

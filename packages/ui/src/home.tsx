@@ -336,6 +336,7 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
   const { head } = props;
   // What was asked, until the node's next look says it: the node reads the registry every 5 s.
   const [asked, setAsked] = useState<boolean | undefined>(undefined);
+  const [open, setOpen] = useState(false);
   const paused = asked ?? head.paused;
   useEffect(() => setAsked(undefined), [head.paused, head.pause?.at]);
   const target = head.target;
@@ -354,32 +355,89 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
     head.pause !== undefined
       ? `${target?.scope === "node" ? "Node paused" : "Paused"} by ${head.pause.by} · ${clock(head.pause.at)}`
       : head.line;
-  const what = target?.scope === "node" ? "every project's queue" : "this project's queue";
+  const node = target?.scope === "node";
+  const what = node ? "every project's queue" : "this project's queue";
+  // Every project's board: the node's button acts on all of them, so it says so; a project held by its own pause
+  // gets its own Start in the list of reasons.
+  const word = paused ? (node ? "Start all" : "Start") : node ? "Stop all" : "Stop";
+  const reasons = head.projects ?? [];
   return (
-    <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
-      {line === undefined ? (
-        <span class="ws-faint">Starts on its own</span>
-      ) : (
-        <span class="ws-qwhy" title={head.detail ?? line}>
-          {line}
-        </span>
-      )}
-      {target === undefined ? null : (
-        <button
-          type="button"
-          class="ws-chip ws-qbtn"
-          title={
-            paused
-              ? `Resume ${what}: ready tasks start on their own`
-              : `Pause ${what}: nothing new starts; runs go on`
-          }
-          onClick={toggle}
-        >
-          <Icon name={paused ? "play" : "pause"} size={13} />
-          {paused ? "Start" : "Stop"}
-        </button>
-      )}
-    </div>
+    <>
+      <div class={`ws-qhead${paused ? " stopped" : ""}`} data-queue={paused ? "paused" : "on"}>
+        {line === undefined ? (
+          <span class="ws-faint">Starts on its own</span>
+        ) : reasons.length > 1 ? (
+          <button
+            type="button"
+            class="ws-qwhy ws-qmore"
+            id="ws-qwhy"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            {line} · {open ? "hide" : "see why"}
+          </button>
+        ) : (
+          <span class="ws-qwhy" title={head.detail ?? line}>
+            {line}
+          </span>
+        )}
+        {reasons.length === 1 && reasons[0]?.paused ? (
+          <ProjectStart project={reasons[0].id} notify={props.notify} />
+        ) : null}
+        {target === undefined ? null : (
+          <button
+            type="button"
+            class="ws-chip ws-qbtn"
+            title={
+              paused
+                ? `Resume ${what}: ready tasks start on their own`
+                : `Pause ${what}: nothing new starts; runs go on`
+            }
+            onClick={toggle}
+          >
+            <Icon name={paused ? "play" : "pause"} size={13} />
+            {word}
+          </button>
+        )}
+      </div>
+      {open && reasons.length > 1 ? (
+        <ul class="ws-qlist" id="ws-qlist">
+          {reasons.map((r) => (
+            <li key={r.id} data-project={r.id}>
+              <span>
+                <b>{r.id}</b> <span class="ws-faint">{r.why}</span>
+              </span>
+              {r.paused ? <ProjectStart project={r.id} notify={props.notify} /> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+/** Start of one project's queue that its own pause holds, on the board of every project. */
+function ProjectStart(props: { project: string; notify: (text: string, ok: boolean) => void }) {
+  const api = useClient();
+  const [asked, setAsked] = useState(false);
+  return (
+    <button
+      type="button"
+      class="ws-chip ws-qbtn"
+      data-start={props.project}
+      disabled={asked}
+      title={`Resume the queue of ${props.project}: its ready tasks start on their own`}
+      onClick={() => {
+        setAsked(true);
+        api.pauseQueue(false, props.project).catch((e: unknown) => {
+          setAsked(false);
+          props.notify(`The queue of ${props.project} could not be resumed: ${String(e)}`, false);
+        });
+      }}
+    >
+      <Icon name="play" size={13} />
+      Start {props.project}
+    </button>
   );
 }
 

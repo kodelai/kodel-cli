@@ -198,6 +198,11 @@ export interface QueueHead {
   /** One line under the title when the queue does not start everything it holds; its full text in `detail`. */
   line?: string;
   detail?: string;
+  /**
+   * On the board of every project: each project that does not start, why, and whether its own pause holds it (then
+   * Start of that project lifts it; the node's button pauses or resumes every project).
+   */
+  projects?: { id: string; why: string; paused: boolean }[];
 }
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
@@ -226,12 +231,19 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
   if (all) {
     const stopped = known.filter((k) => k.a.paused !== undefined || k.a.why !== undefined);
     const full = known.filter((k) => k.a.why === undefined && k.a.full !== undefined);
-    const lines = [
-      ...stopped.map(
-        (k) => `${k.id}: ${k.a.paused === undefined ? k.a.why : `paused by ${k.a.paused.by}`}`,
-      ),
-      ...full.map((k) => `${k.id}: ${k.a.full === undefined ? "" : fullWords(k.a.full)}`),
+    const projects = [
+      ...stopped.map((k) => ({
+        id: k.id,
+        why: k.a.paused === undefined ? (k.a.why ?? "") : `paused by ${k.a.paused.by}`,
+        paused: k.a.paused !== undefined,
+      })),
+      ...full.map((k) => ({
+        id: k.id,
+        why: k.a.full === undefined ? "" : fullWords(k.a.full),
+        paused: false,
+      })),
     ];
+    const lines = projects.map((p) => `${p.id}: ${p.why}`);
     const [one] = lines;
     return {
       target: { scope: "node" },
@@ -239,8 +251,9 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
       ...(one === undefined
         ? {}
         : {
-            line: lines.length === 1 ? one : `${lines.length} projects do not start: see why`,
+            line: lines.length === 1 ? one : `${lines.length} projects do not start`,
             detail: lines.join("\n"),
+            projects,
           }),
     };
   }

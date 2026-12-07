@@ -295,4 +295,30 @@ describe("zdxq the queue says why it does not start", () => {
       line: "a: paused by laptop",
     });
   });
+
+  test("e2e_board_every_project_lists_why_each_queue_waits_and_which_one_start_lifts", () => {
+    const pause = { by: "laptop", at: 1 };
+    const all = queueHead(
+      [
+        { id: "a", autostart: { on: false, setting: true, paused: pause, why: "x" }, sessions: [] },
+        {
+          id: "b",
+          autostart: { on: false, setting: true, why: "no pipeline loads" },
+          sessions: [],
+        },
+        { id: "c", autostart: ON, sessions: [] },
+      ],
+      true,
+    );
+    // The node's button pauses every project; the paused one is listed with its own Start.
+    expect(all).toMatchObject({
+      target: { scope: "node" },
+      paused: false,
+      line: "2 projects do not start",
+      projects: [
+        { id: "a", why: "paused by laptop", paused: true },
+        { id: "b", why: "no pipeline loads", paused: false },
+      ],
+    });
+  });
 });
