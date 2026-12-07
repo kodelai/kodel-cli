@@ -6,10 +6,12 @@
  * workspace's root or on a secret file (`SECRET_PATH_GLOBS`). Git runs with the hardened configuration of `git.ts`,
  * never with an external diff or a text conversion, and every command is bounded in time and in output.
  */
+
 import { spawn } from "node:child_process";
 import { lstat, open, readdir, readFile, stat } from "node:fs/promises";
 import { hostname, platform, release, userInfo } from "node:os";
 import { basename, join, relative, sep } from "node:path";
+import type { ProcessSandbox } from "@kodel-ai/pipeline-core";
 import {
   type ChangeCode,
   type ChangesData,
@@ -58,6 +60,8 @@ import {
 import { runCommand } from "./command";
 import { git, SAFE_CONFIG } from "./git";
 import { realPath } from "./real-path";
+import { commandSandbox } from "./sandbox";
+import { resolveBase } from "./storage-paths";
 
 /** A workspace other than the main checkout, as the host found it (a run's state, a session's record). */
 export interface WorkspaceLocation {
@@ -83,6 +87,11 @@ export interface LocalWorkspacesDeps {
   repoName?: string;
   /** This machine, as a place shows it; read from the system by default. */
   machine?: () => Pick<WorkspaceMachine, "host" | "user" | "os">;
+  /**
+   * The sandbox a manager's command runs in (TASK-M4CA); by default the node's, from the registry of the state base
+   * of `environment`. A command a manager runs is always an agent's.
+   */
+  sandbox?: () => ProcessSandbox;
 }
 
 export interface LocalWorkspaces {
@@ -753,6 +762,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
   };
 
+  const sandboxOfNode =
+    deps.sandbox ??
+    commandSandbox({
+      stateBase: resolveBase(deps.environment ?? process.env),
+      // The node's own override (`KODEL_SANDBOX`) holds unless the environment given names another.
+      env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...(deps.environment ?? process.env) },
+    });
   const exec: WorkspaceExec = {
     async run(ref, input: ExecInput): Promise<ExecData> {
       const { path: cwd } = await folderOf(ref);
@@ -764,6 +780,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         inheritEnv: false,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
         ...(deps.redact === undefined ? {} : { redact: deps.redact }),
+        sandbox: () => ({ sandbox: sandboxOfNode(), area: cwd }),
       });
       return {
         exit: result.exit,

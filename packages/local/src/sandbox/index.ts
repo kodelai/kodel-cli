@@ -18,7 +18,7 @@ import {
   sandboxModeFromEnv,
 } from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
-import { readRegistry } from "../node/registry-file";
+import { readRegistry, readRegistrySync } from "../node/registry-file";
 import { type BackendMissing, type DetectDeps, detectDiskBackend } from "./detect";
 import { DiskSandbox } from "./disk";
 import { createDockerSandbox, type DockerDeps, detectDockerBackend } from "./docker";
@@ -169,4 +169,40 @@ export async function sandboxSettingsOf(
 ): Promise<SandboxSettings> {
   const settings = sandboxOf(await readRegistry(stateBase));
   return { ...settings, mode: effectiveMode({ settings, env }) };
+}
+
+/** How long the settings read from the registry are used before they are read again. */
+const SETTINGS_TTL_MS = 5_000;
+
+/**
+ * The sandbox of the commands a process runs for agents (TASK-M4CA): the run's commands and checks served to a
+ * background agent, the commands a manager runs in a working copy. The registry is read again every few seconds (a
+ * person's change applies to the next command), and a sandbox is made once for each set of settings.
+ * Throws when the mode's backend does not work here: the command is then refused, never run without it.
+ */
+export function commandSandbox(input: {
+  stateBase: string;
+  env: Record<string, string | undefined>;
+  homeDir?: string;
+}): () => ProcessSandbox {
+  let read: { at: number; key: string; settings: SandboxSettings } | undefined;
+  let made: { key: string; sandbox: ProcessSandbox } | undefined;
+  return () => {
+    const now = Date.now();
+    if (read === undefined || now - read.at > SETTINGS_TTL_MS) {
+      const raw = sandboxOf(readRegistrySync(input.stateBase));
+      const settings = { ...raw, mode: effectiveMode({ settings: raw, env: input.env }) };
+      read = { at: now, key: JSON.stringify(settings), settings };
+    }
+    if (made?.key !== read.key) {
+      made = {
+        key: read.key,
+        sandbox: createSandbox(
+          { settings: read.settings, stateBase: input.stateBase, env: {} },
+          input.homeDir === undefined ? {} : { homeDir: input.homeDir },
+        ),
+      };
+    }
+    return made.sandbox;
+  };
 }

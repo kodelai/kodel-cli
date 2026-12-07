@@ -3,8 +3,10 @@
  * stdin is closed, stdout and stderr are merged into a bounded tail, and a timeout or an abort
  * kills the whole process tree, not just the shell.
  */
+
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
+import type { ProcessSandbox } from "@kodel-ai/pipeline-core";
 import { redactCutPrivateKey } from "@kodel-ai/pipeline-core";
 import {
   liveProcess,
@@ -26,6 +28,11 @@ export interface CommandOptions {
   signal?: AbortSignal;
   /** Applied to the tail before it is returned (secret redaction). */
   redact?: (text: string) => string;
+  /**
+   * The sandbox the command runs in (TASK-M4CA) and its area, the working copy it may write; a function is asked at
+   * the start and may throw (the sandbox is unavailable): the command then does not run.
+   */
+  sandbox?: () => { sandbox: ProcessSandbox; area: string } | undefined;
 }
 
 export interface CommandResult {
@@ -182,14 +189,44 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
       });
     };
 
-    const child = spawn(command, {
-      shell: true,
-      cwd: options.cwd,
-      env: options.inheritEnv === false ? options.env : { ...process.env, ...options.env },
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-      windowsHide: true,
-    });
+    const env = (
+      options.inheritEnv === false ? options.env : { ...process.env, ...options.env }
+    ) as Record<string, string | undefined>;
+    let boxed: { sandbox: ProcessSandbox; area: string } | undefined;
+    let run: { argv: string[]; cwd: string; env: Record<string, string> } | undefined;
+    try {
+      boxed = options.sandbox?.();
+      if (boxed !== undefined && boxed.sandbox.mode !== "none") {
+        run = boxed.sandbox.wrap({
+          argv: ["/bin/sh", "-c", command],
+          cwd: options.cwd,
+          env: Object.fromEntries(
+            Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined),
+          ),
+          area: boxed.area,
+        });
+      }
+    } catch (error) {
+      chunks = [Buffer.from(`the command was not started: ${(error as Error).message}`)];
+      finish(127);
+      return;
+    }
+    const child =
+      run === undefined
+        ? spawn(command, {
+            shell: true,
+            cwd: options.cwd,
+            env,
+            stdio: ["ignore", "pipe", "pipe"],
+            detached: process.platform !== "win32",
+            windowsHide: true,
+          })
+        : spawn(run.argv[0] as string, run.argv.slice(1), {
+            cwd: run.cwd,
+            env: run.env,
+            stdio: ["ignore", "pipe", "pipe"],
+            detached: true,
+          });
 
     const collect = (data: Buffer) => {
       chunks.push(data);
