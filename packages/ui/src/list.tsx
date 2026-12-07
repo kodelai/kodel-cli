@@ -10,9 +10,11 @@ import {
   rowLabels,
   type Session,
   sortSessions,
+  waitsForPerson,
 } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
+import { agentStoppedText } from "./board-model";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
 import { type InboxView, inboxLink, inboxText, isWaiting, type ProjectRuns } from "./projects";
@@ -90,6 +92,9 @@ function Meta(props: { s: Session }) {
     const p = progress(s);
     const at = s.steps.find((x) => x.state === "running")?.name ?? s.step;
     parts.push(p.total > 0 ? `${at} ${p.done}/${p.total}` : at);
+    if (s.agentStopped !== undefined) {
+      parts.push(<span class="t-wait">{agentStoppedText(s)}</span>);
+    }
     if (s.activity === "quiet" && s.quietMs !== undefined) {
       parts.push(<span class="t-wait">quiet {formatAge(s.quietMs)}</span>);
     }
@@ -139,7 +144,9 @@ function Row(props: { s: Session; now: number; label: RowLabel | undefined; onOp
   const label = s.status === "waiting" && s.need ? NEED_LABEL[s.need] : undefined;
   return (
     <a class="row" href={`#/run/${encodeURIComponent(s.id)}`} onClick={props.onOpen}>
-      <span class={`dot dot-${s.status}`} />
+      <span
+        class={`dot dot-${waitsForPerson(s) && s.status === "running" ? "waiting" : s.status}`}
+      />
       <span class="row-main">
         <span class="row-title">
           {props.label?.name ?? s.title}
@@ -296,7 +303,7 @@ function ProjectBody(props: { group: ProjectRuns; q: string; now: number; onOpen
       <Section
         id={id("waiting")}
         title="Needs you"
-        rows={sorted.filter((s) => s.status === "waiting")}
+        rows={sorted.filter(waitsForPerson)}
         now={now}
         labels={labels}
         onOpen={onOpen}
@@ -304,7 +311,7 @@ function ProjectBody(props: { group: ProjectRuns; q: string; now: number; onOpen
       <Section
         id={id("running")}
         title="Working"
-        rows={sorted.filter((s) => s.status === "running")}
+        rows={sorted.filter((s) => s.status === "running" && !waitsForPerson(s))}
         now={now}
         labels={labels}
         onOpen={onOpen}

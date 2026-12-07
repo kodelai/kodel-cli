@@ -31,11 +31,12 @@ import {
   type RunTaskLink,
   runIdTime,
   runStartedId,
+  type SessionEvent,
   type SessionListEntry,
   shortId,
   type Task,
 } from "@kodel-ai/pipeline-core";
-import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
+import { idleSinceOf, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import {
   type EventHint,
   type EventHints,
@@ -102,7 +103,11 @@ export function processesVisible(view: Pick<ProcessView, "rows"> = systemProcess
  * they are not asked for, and the type does not let them in.
  */
 export function sessionAgents(deps: {
-  sessions: { list(): Promise<SessionListEntry[]> };
+  /** `feed`: an sdk session's events, to tell a live agent that waits for a message (`idleSince`). */
+  sessions: {
+    list(): Promise<SessionListEntry[]>;
+    feed?(id: string, from?: number): Promise<SessionEvent[]>;
+  };
   /** The run a session name stands for (`kw-<run>`, `kw-<run>-d<seq>`); nothing for another name. */
   runOf(name: string): string | undefined;
   /** The records of one run as one worker (`workerStatusOf`). */
@@ -132,8 +137,18 @@ export function sessionAgents(deps: {
       for (const [run, entries] of byRun) {
         const status = deps.statusOf(entries);
         if (status === undefined) continue;
-        const problem = entries.find((entry) => entry.id === status.id)?.problem;
-        workers.set(run, { ...status, ...(problem === undefined ? {} : { problem }) });
+        const entry = entries.find((e) => e.id === status.id);
+        const problem = entry?.problem;
+        // A live sdk session that ended its turn waits for a message: its run may wait for the person.
+        const idleSince =
+          status.state === "running" && entry?.mode === "sdk" && deps.sessions.feed !== undefined
+            ? idleSinceOf(await deps.sessions.feed(status.id).catch(() => []))
+            : undefined;
+        workers.set(run, {
+          ...status,
+          ...(idleSince === undefined ? {} : { idleSince }),
+          ...(problem === undefined ? {} : { problem }),
+        });
       }
       return { workers, ...(blind === undefined ? {} : { blind }) };
     },

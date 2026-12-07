@@ -62,6 +62,7 @@ import {
   shortQuote,
 } from "./review-model";
 import {
+  agentStoppedWords,
   artifactsOf,
   cardIdOf,
   cardMeta,
@@ -74,6 +75,7 @@ import {
   type GateReview,
   gateReviewOf,
   holderLabel,
+  idleAgentStep,
   openByDefault,
   type RailItem,
   type RunChanges,
@@ -482,7 +484,13 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
 // A step's card.
 
 const statusClass = (step: RunStep, stopped: boolean) =>
-  stopped ? "failed" : step.status === "rejected" ? "failed" : step.status;
+  stopped
+    ? "failed"
+    : step.status === "rejected"
+      ? "failed"
+      : step.status === "running" && step.agentStopped !== undefined
+        ? "waiting"
+        : step.status;
 
 // The files the run changed or kept, each opening in a window of its own on the right.
 
@@ -897,7 +905,7 @@ function CardView(props: {
         {log.map((e) => (
           <EntryLine key={e.id} entry={e} view={view} tech={props.tech} />
         ))}
-        {log.at(-1)?.streaming ? null : (
+        {log.at(-1)?.streaming || step.agentStopped !== undefined ? null : (
           <div class="tf-tool faint">
             <Typing />
           </div>
@@ -974,7 +982,7 @@ function CardView(props: {
       <button type="button" class="tf-ch" aria-expanded={props.open} onClick={props.onToggle}>
         <span class="tf-chev">▶</span>
         <span class={`tf-st ${statusClass(step, stopped)}`}>
-          {stopped ? "✕" : statusMark(step)}
+          {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
         </span>
         <span class="tf-name">{stepLabel(step)}</span>
         <span class="tf-holder">{label}</span>
@@ -1060,6 +1068,24 @@ function GatePin(props: {
         )}
       </div>
       <GateConfirm flow={flow} comments={props.comments} onOpen={props.onOpen} />
+    </div>
+  );
+}
+
+/** The pin of a run whose agent ended its turn without handing in its step: the person writes to it below. */
+function IdlePin(props: { step: RunStep }) {
+  const { step } = props;
+  return (
+    <div class="tf-pin" id="tf-pin-idle">
+      <div class="tf-pin-top">
+        <span class="tf-st waiting">!</span>
+        <b>{agentStoppedWords(step)}</b>
+      </div>
+      <div class="tf-pin-why">
+        The agent ended its turn without handing in {stepLabel(step)}
+        {showAttempt(step) ? `, attempt ${step.attempt}` : ""}, and nothing wakes it. Tell it what
+        to do next below.
+      </div>
     </div>
   );
 }
@@ -1287,6 +1313,7 @@ function StopAfterStep(props: {
 function runWord(run: RunView, gate: PendingGate | null, stopped: RunStep | null) {
   if (gate) return { word: "waiting for you", dot: "wait" };
   if (stopped) return { word: "agent stopped", dot: "fail" };
+  if (idleAgentStep(run)) return { word: "waiting for you", dot: "wait" };
   switch (run.status) {
     case "running":
       return { word: "running", dot: "run" };
@@ -1662,6 +1689,8 @@ export function TaskFeedScreen(props: {
 
   const agentLive =
     agent !== undefined && (agent.state === "running" || agent.state === "starting");
+  // The agent ended its turn at its step and nobody wakes it: the person writes to it here.
+  const idle = run && !stopped && !gate ? idleAgentStep(run) : null;
   // At a gate the agent may have ended there: the node continues its session for the question.
   const canSend = (atGate || agentLive) && me.canChat && !sending && text.trim() !== "";
   const send = async () => {
@@ -1875,6 +1904,8 @@ export function TaskFeedScreen(props: {
                 />
               ) : null}
             </AgentPin>
+          ) : idle ? (
+            <IdlePin step={idle} />
           ) : null}
           <div class={`ws-cbox tf-cbox${atGate ? " gate" : ""}`}>
             <textarea
@@ -1892,7 +1923,9 @@ export function TaskFeedScreen(props: {
                       ? "Ask the agent about this step"
                       : !agentLive
                         ? "No agent works this run now."
-                        : "Message the agent…"
+                        : idle
+                          ? "Tell the agent what to do next…"
+                          : "Message the agent…"
               }
               aria-label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
               {...PLAIN_TEXT}
@@ -1903,9 +1936,11 @@ export function TaskFeedScreen(props: {
               <span class="ws-hint" id="tf-text-hint">
                 {atGate
                   ? "The agent answers here; it changes nothing, and the gate keeps waiting."
-                  : agentLive
-                    ? "It reaches the agent at the end of its turn."
-                    : ""}
+                  : idle
+                    ? "It wakes the agent: it goes on from what you write."
+                    : agentLive
+                      ? "It reaches the agent at the end of its turn."
+                      : ""}
               </span>
               <button
                 type="button"

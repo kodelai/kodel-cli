@@ -383,9 +383,17 @@ const KINDS: Record<string, { label: string; mark: string; tone: string }> = {
   unreadable: { label: "Can't be read", mark: "?", tone: "failed" },
 };
 
+/** An agent that ended its turn at a step open for it: nobody wakes it, so it waits for the person. */
+const AGENT_STOPPED = { label: "Agent stopped · waiting for you", mark: "!", tone: "waiting" };
+
 /** How a row of the inbox names its kind, and the mark before it. */
-export const inboxKindOf = (kind: string): { label: string; mark: string; tone: string } =>
-  KINDS[kind] ?? { label: kind.replace(/_/g, " "), mark: "·", tone: "" };
+export const inboxKindOf = (
+  kind: string,
+  why?: string,
+): { label: string; mark: string; tone: string } =>
+  kind === "worker_not_moving" && why === "agent_stopped"
+    ? AGENT_STOPPED
+    : (KINDS[kind] ?? { label: kind.replace(/_/g, " "), mark: "·", tone: "" });
 
 /** The few words after a row's title: the gate's slug, the failed step, how long an agent was quiet. */
 export function inboxSubOf(row: InboxCardRow): string | undefined {

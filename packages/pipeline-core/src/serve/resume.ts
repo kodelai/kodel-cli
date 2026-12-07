@@ -212,6 +212,11 @@ export interface ServeWorkerView {
   /** The last time the session printed anything (milliseconds), when the record says. */
   lastOutputAt?: number;
   /**
+   * A live session kodel drives over the agent's protocol (`worker: sdk`): when its last turn ended, if none started
+   * since (`idleSinceOf`): it waits for a message. Absent while a turn goes, or where the feed is not read.
+   */
+  idleSince?: number;
+  /**
    * A person stopped it (`kodel agent stop`): it is not a worker that died. The stop record says so, whatever
    * end the status record names (`endedBy`); a session kodel ended because its run was over does not carry it.
    */

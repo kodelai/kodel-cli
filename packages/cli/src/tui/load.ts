@@ -11,7 +11,7 @@ import {
   runSlug,
   SAFE_SESSION_ID,
 } from "@kodel-ai/pipeline-core";
-import { NOT_A_SIGN_OF_LIFE } from "@kodel-ai/pipeline-core/serve";
+import { agentStoppedAt, NOT_A_SIGN_OF_LIFE, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import { agentExitedOf, type RunAgents } from "../agent-exited";
 import { type WorkerStatus, workerNotesOf } from "../worker-launcher";
 import type { PipeEntry } from "./pipelines";
@@ -238,10 +238,29 @@ async function buildSession(
     dead === undefined || worker === undefined
       ? undefined
       : await exited?.agents.lastError(worker.id).catch(() => undefined);
-  const session: Session =
+  const withExit: Session =
     dead === undefined
       ? ran
       : { ...ran, agentExited: { ...dead, ...(line === undefined ? {} : { line }) } };
+  // A live sdk agent that ended its turn at the step open for it, and that nobody woke: the run waits for the person.
+  const idle = exited?.agents.idleSince;
+  const stoppedAt =
+    dead === undefined &&
+    "node" in next &&
+    worker !== undefined &&
+    worker.state === "running" &&
+    idle !== undefined
+      ? agentStoppedAt({
+          live: true,
+          idleSince: await idle(worker.id).catch(() => undefined),
+          enteredAt: stepEnteredAt(journal),
+          now,
+        })
+      : undefined;
+  const session: Session =
+    stoppedAt === undefined || worker === undefined
+      ? withExit
+      : { ...withExit, agentStopped: { agent: worker.name, at: stoppedAt } };
   // Besides what the run does, a person is wanted: the answer names it with an open agent step
   // (`node`) or with the engine's own work (`running`).
   const others =

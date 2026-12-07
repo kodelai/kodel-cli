@@ -22,7 +22,7 @@ import {
 } from "@kodel-ai/node-client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AskNoteSheet, AskPanel } from "./ask";
-import { agentExitedText } from "./board-model";
+import { agentExitedText, agentStoppedClock } from "./board-model";
 import { ChatPanel } from "./chat";
 import { useClient } from "./context";
 import { Icon } from "./icons";
@@ -1202,6 +1202,15 @@ export function RunScreen(props: {
           {me.canRestartAgent === true ? (
             <RestartButton runId={id} project={undefined} notify={props.notify} class="text-btn" />
           ) : null}
+        </div>
+      ) : null}
+
+      {session?.status === "running" && session.agentStopped !== undefined ? (
+        <div class="warn-line" id="run-agent-stopped">
+          <span>
+            Waiting for you: the agent ended its turn at {agentStoppedClock(session)} without
+            handing in its step. Nothing wakes it: write to it in the run's feed.
+          </span>
         </div>
       ) : null}
 

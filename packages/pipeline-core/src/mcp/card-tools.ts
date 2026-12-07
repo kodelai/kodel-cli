@@ -226,6 +226,7 @@ const inboxRowOf = (item: Obj): InboxCardRow | undefined => {
     node_slug: nameOf(item.node_slug),
     attempt: countOf(item.attempt),
     quiet_s: typeof item.quiet_s === "number" ? secondsOf(item.quiet_s) : undefined,
+    why: nameOf(item.why),
     at: timeOf(item.at),
   });
 };

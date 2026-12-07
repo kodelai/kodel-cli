@@ -9,6 +9,7 @@ import type { JournalRecord, SessionAdapter, SessionListEntry } from "@kodel-ai/
 import {
   type DecisionInfo,
   decisionOf,
+  idleSinceOf,
   lastAgentCallOf,
   workerGoneReason,
 } from "@kodel-ai/pipeline-core/serve";
@@ -19,6 +20,8 @@ import { workerStatusOf } from "./worker-launcher-session";
 /** What the list of runs reads of the agents: the latest record of each run, and the last error of a record's log. */
 export interface RunAgents {
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
+  /** When a live sdk session's last turn ended, if none started since (`idleSinceOf`); nothing while one goes. */
+  idleSince?(id: string): Promise<number | undefined>;
   /** The last error line of a record's log, redacted and short; nothing when it has none. */
   lastError(id: string): Promise<string | undefined>;
 }
@@ -86,11 +89,17 @@ export function lastErrorLine(text: string): string | undefined {
  * the log of an ended record read once (an ended record does not change).
  */
 export function runAgentsOver(
-  adapter: Pick<SessionAdapter, "list" | "tail">,
+  adapter: Pick<SessionAdapter, "list" | "tail" | "feed">,
   redact: (text: string) => string,
 ): RunAgents {
   const lines = new Map<string, string | null>();
+  const feed = adapter.feed?.bind(adapter);
   return {
+    ...(feed === undefined
+      ? {}
+      : {
+          idleSince: async (id: string) => idleSinceOf(await feed(id, 0).catch(() => [])),
+        }),
     async statuses(runIds) {
       const wanted = new Set(runIds);
       const byRun = new Map<string, SessionListEntry[]>();

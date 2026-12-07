@@ -314,7 +314,7 @@ function InboxRow(props: {
 }) {
   const { r, data, mark, opened } = props;
   const { row, project } = r;
-  const kind = inboxKindOf(row.kind);
+  const kind = inboxKindOf(row.kind, row.why);
   const opens = inboxOpensAs(row);
   const sub = inboxSubOf(row);
   const isGate = opens === "gate" && mark.live;

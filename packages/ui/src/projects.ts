@@ -89,6 +89,9 @@ export function inboxText(entry: InboxView): string {
     unreadable: "Can't be read",
     node_serving: "Agents start here",
   };
+  if (entry.kind === "worker_not_moving" && entry.why === "agent_stopped") {
+    what[entry.kind] = "Agent stopped, waiting for you";
+  }
   const subject = entry.title ?? entry.run_id ?? entry.task ?? entry.key ?? "";
   return `${what[entry.kind] ?? entry.kind}${subject === "" ? "" : ` · ${subject}`}`;
 }

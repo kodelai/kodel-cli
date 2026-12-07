@@ -347,7 +347,9 @@ export function cardMeta(step: RunStep, now: number): MetaPart[] {
     else parts.push(span);
     return parts.filter(Boolean).map((text) => ({ text }));
   }
-  if (step.status === "running") parts.push(`running ${span}`.trim());
+  if (step.status === "running" && step.agentStopped !== undefined) {
+    parts.push(agentStoppedWords(step));
+  } else if (step.status === "running") parts.push(`running ${span}`.trim());
   else if (step.status === "failed" && step.stopped) parts.push("stopped");
   else parts.push(span);
   const tok = tokensText(step.metrics?.tokens);
@@ -382,8 +384,12 @@ export function railOf(run: RunView, now: number): RailItem[] {
   return run.steps.map((step) => {
     const label = holderLabel(step);
     let meta = "";
-    if (step.status === "waiting") meta = "waiting";
-    else if (label === "you" && step.status === "approved") meta = "approved";
+    if (
+      step.status === "waiting" ||
+      (step.status === "running" && step.agentStopped !== undefined)
+    ) {
+      meta = "waiting";
+    } else if (label === "you" && step.status === "approved") meta = "approved";
     else if (label === "you" && step.status === "rejected") meta = "sent back";
     else if (step.status === "failed") meta = "failed";
     else if (step.status === "running") {
@@ -698,6 +704,22 @@ export function timeOf(run: RunView, now: number): RunTime {
   // The wait goes last, as the legend reads it.
   const list = [...parts.values()].sort((a, b) => Number(a.wait) - Number(b.wait));
   return { parts: list, totalMs: list.reduce((n, p) => n + p.ms, 0), tokens, costUsd };
+}
+
+/**
+ * The step whose agent ended its turn without handing it in, as the node marks it (`agentStopped`): the agent lives
+ * but nothing wakes it, so the run waits for the person to write to it. Nothing once the run ended.
+ */
+export function idleAgentStep(run: RunView): RunStep | null {
+  if (run.status !== "running") return null;
+  const cur = currentStep(run);
+  return cur?.status === "running" && cur.agentStopped !== undefined ? cur : null;
+}
+
+/** `Waiting for you · the agent stopped (17:37)`: what an idle agent's step and the run say. */
+export function agentStoppedWords(step: RunStep): string {
+  const at = clockOf(step.agentStopped);
+  return `Waiting for you · the agent stopped${at === "" ? "" : ` (${at})`}`;
 }
 
 /** The states of an agent that is gone: its holder ended, was killed or lost. */

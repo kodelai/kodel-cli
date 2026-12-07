@@ -25,6 +25,7 @@ import type {
   SessionAdapter,
   SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { agentStoppedAt, idleSinceOf, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
 import {
   detailToRunView,
   type FeedChangeWindow,
@@ -151,7 +152,36 @@ export interface RunFeedInput {
   records: readonly { record: FeedRecord; events: readonly SessionEvent[] }[];
   /** What each gate and each hand-in changed; absent where the run kept no trees. */
   changes?: RunChangeWindows;
+  /** The moment the feed is read at: whether a stopped agent waited long enough to be said so. */
+  now?: number;
 }
+
+/**
+ * The open step of a run whose agent stopped (`agentStoppedAt`): its latest session is live and ended its turn after
+ * the step was entered, `AGENT_STOPPED_MS` ago or more. The view is given back with that step marked.
+ */
+function markAgentStopped(
+  view: RunView,
+  input: RunFeedInput,
+  latest: RecordRead | undefined,
+): RunView {
+  if (input.next === undefined || !("node" in input.next) || latest === undefined) return view;
+  const at = agentStoppedAt({
+    live: latest.record.live,
+    idleSince: idleSinceOf(latest.events),
+    enteredAt: stepEnteredAt(input.journal),
+    now: input.now ?? Date.now(),
+  });
+  if (at === undefined) return view;
+  const open = view.steps.findIndex(
+    (s) => s.status === "running" && s.holder !== null && s.holder.kind !== "human",
+  );
+  if (open < 0) return view;
+  const steps = view.steps.map((s, i) => (i === open ? { ...s, agentStopped: iso(at) } : s));
+  return { ...view, steps };
+}
+
+type RecordRead = RunFeedInput["records"][number];
 
 /** An event of the feed with the place of the record it came from: what a cursor counts. */
 export interface SourcedEvent {
@@ -873,7 +903,11 @@ export function buildRunFeed(input: RunFeedInput): RunFeedSnapshot {
     ...(state.taskKey === undefined ? {} : { taskKey: state.taskKey, taskRef: state.taskKey }),
     task: state.task,
   };
-  const run = markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []);
+  const run = markAgentStopped(
+    markUnscanned(detailToRunView(detail, ctx), input.attachments ?? []),
+    input,
+    records.at(-1),
+  );
   const live = records.filter((r) => r.record.live).map((r) => r.record.id);
   const changes = feedChanges(input.changes);
   const answer: RunFeedAnswer = {
@@ -935,6 +969,7 @@ export async function loadRunFeed(
     outputs,
     records,
     ...(changes === undefined ? {} : { changes }),
+    now: Date.now(),
   });
 }
 

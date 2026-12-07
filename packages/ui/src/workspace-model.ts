@@ -313,7 +313,8 @@ export function dotOf(s: Session): Dot {
     case "unreadable":
       return "fail";
     case "running":
-      return "run";
+      // Its agent ended outside a wait, or stopped at its step: the person is wanted.
+      return s.agentExited !== undefined ? "fail" : s.agentStopped !== undefined ? "wait" : "run";
     case "done":
       return "done";
     case "canceled":

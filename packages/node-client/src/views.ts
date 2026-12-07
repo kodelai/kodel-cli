@@ -24,10 +24,12 @@ export function formatAge(ms: number): string {
 
 /**
  * Whether a run waits for the person: at a gate, a pause or another decision, or running with its agent ended outside
- * a wait (`agentExited`), which nothing drives until the person restarts the agent or cancels the run.
+ * a wait (`agentExited`), which nothing drives until the person restarts the agent or cancels the run, or with its
+ * agent stopped at its step (`agentStopped`), which nothing wakes until the person writes to it.
  */
 export const waitsForPerson = (s: Session): boolean =>
-  s.status === "waiting" || (s.status === "running" && s.agentExited !== undefined);
+  s.status === "waiting" ||
+  (s.status === "running" && (s.agentExited !== undefined || s.agentStopped !== undefined));
 
 /** Waiting sessions first, then running, then failed, then the rest, then the ones nobody can read; the newest on top in each. */
 export function sortSessions(sessions: Session[]): Session[] {

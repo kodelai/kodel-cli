@@ -165,6 +165,11 @@ export interface Session {
   /** Set on a `running` run whose latest background agent ended outside a wait: it waits for the person. */
   agentExited?: AgentExited;
   /**
+   * Set on a `running` run whose agent is alive but ended its turn at the step open for it, and that nobody woke
+   * (`worker: sdk`, idle at least `AGENT_STOPPED_MS`): it waits for the person to write to it.
+   */
+  agentStopped?: AgentStopped;
+  /**
    * The run was asked to stop after its current step (`kodel run stop`): `marked` while a step still
    * runs to its end, `stopped` once it stands and waits for `kodel resume`.
    */
@@ -351,6 +356,14 @@ export interface AgentExited {
   line?: string;
   /** When it ended (milliseconds), when the record says. */
   at?: number;
+}
+
+/** The agent of a running run ended its turn without handing in its step: nobody wakes it. */
+export interface AgentStopped {
+  /** The record's name (`kw-<run>`, or `kw-<run>-d<seq>`). */
+  agent: string;
+  /** When its turn ended (milliseconds). */
+  at: number;
 }
 
 // The tasks.
@@ -1032,6 +1045,8 @@ export interface InboxView {
   title?: string;
   node_slug?: string;
   command?: string;
+  /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` (its turn ended at its step) waits for the person. */
+  why?: string;
 }
 
 /**

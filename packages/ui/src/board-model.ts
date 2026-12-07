@@ -7,7 +7,8 @@
  * - Queue: open tasks the node starts by itself, in its order (`ProjectView.autostart.queue`); while the queue is
  *   stopped (a pause, the node's setting, a limit) the column says why and its cards say it short.
  * - Running: runs at work. Waiting for me: runs at a gate or a pause, failed runs, and running runs whose agent ended
- *   outside a wait (`agentExited`: nothing drives them until the person restarts the agent or cancels the run).
+ *   outside a wait (`agentExited`: nothing drives them until the person restarts the agent or cancels the run), or
+ *   whose agent stopped at its step (`agentStopped`: nothing wakes it until the person writes to it).
  *   Done: finished runs, newest first, at most `DONE_SHOWN`.
  *
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
@@ -51,7 +52,7 @@ export interface BoardProject {
 
 const runColumn = (s: Session): "running" | "waiting" | "done" =>
   s.status === "running"
-    ? s.agentExited === undefined
+    ? s.agentExited === undefined && s.agentStopped === undefined
       ? "running"
       : "waiting"
     : s.status === "waiting" || s.status === "failed" || s.status === "unreadable"
@@ -138,6 +139,8 @@ export function cardNote(c: Card): string {
     return c.task.state === "progress" ? "in progress" : "backlog";
   }
   if (c.run.status === "running" && c.run.agentExited !== undefined) return agentExitedText(c.run);
+  if (c.run.status === "running" && c.run.agentStopped !== undefined)
+    return agentStoppedText(c.run);
   return runStateText(c.run);
 }
 
@@ -163,6 +166,19 @@ export function agentExitedText(r: Session): string {
   const gone = r.agentExited;
   if (gone === undefined) return "";
   return `agent ${gone.label}${gone.line === undefined ? "" : `: ${gone.line}`}`;
+}
+
+/** `17:37`: when the agent of a run stopped at its step, in the time of this device; empty when it did not. */
+export function agentStoppedClock(r: Session): string {
+  if (r.agentStopped === undefined) return "";
+  const d = new Date(r.agentStopped.at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** `waiting for you · the agent stopped (17:37)`: what a run whose agent ended its turn at its step says. */
+export function agentStoppedText(r: Session): string {
+  if (r.agentStopped === undefined) return "";
+  return `waiting for you · the agent stopped (${agentStoppedClock(r)})`;
 }
 
 /** Whether a card is an error: a failed run, or a run whose agent ended outside a wait. */

@@ -260,7 +260,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
 | `worker_gone` | yes | an open run has no agent: the person decides whether one is started again |
 | `worker_stalled` | yes | an agent has been quiet longer than `serve.stalled_after_s` |
-| `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`) | yes | after the person's decision, or after its start, the agent did not go on |
+| `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`, `agent_stopped`) | yes | after the person's decision, or after its start, the agent did not go on; `agent_stopped`: a live `worker: sdk` agent ended its turn at the step open for it and nobody woke it for 20 s (the run waits for the person to write to it) |
 | `run_failed` | only when the run has a task | a run failed |
 | `run_started` | no, an event only | a new run appeared |
 | `run_completed` | no, an event only | a run reached its end |
@@ -331,7 +331,7 @@ with a new cursor version.
 | `task_open` | run id; task key |
 | `worker_gone` | run id; the session's id (the name of its record's folder, never the name `kw-…`); for a daemon's note without an id, empty and the number of the note's journal line |
 | `worker_stalled` | run id; session id; the moment the quiet began, from the disk |
-| `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id) |
+| `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id; for `agent_stopped`, when the turn ended) |
 | `run_started`, `run_completed`, `run_failed`, `run_canceled` | run id |
 
 A pause whose journal line has not been written yet is not a fact: the source waits for the line at its next looks,

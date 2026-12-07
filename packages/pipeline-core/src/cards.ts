@@ -177,6 +177,8 @@ const inboxRow = z
     node_slug: name.optional(),
     attempt: count.optional(),
     quiet_s: seconds.optional(),
+    /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` waits for the person. */
+    why: name.optional(),
     at: time.optional(),
   })
   .strict();

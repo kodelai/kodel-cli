@@ -137,6 +137,10 @@ export interface ServeRunView {
   idleAtWait?: boolean;
   /** When an agent last called the engine for this run (served, claimed or completed a step), by the journal. */
   lastAgentAt?: number;
+  /** A step is open for the agent (the run's answer is a `node`); read with the journal of a live worker. */
+  agentStep?: boolean;
+  /** When the run last entered a step, by the journal (`stepEnteredAt`). */
+  enteredAt?: number;
   /** When the journal behind `marks` and `lastAgentAt` was read; absent when it was not read. */
   marksAt?: number;
 }

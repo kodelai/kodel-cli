@@ -94,6 +94,11 @@ export interface RunStep {
   taskPrompt?: string;
   /** The step failed with no route for that, so the run did not fail: it stands here and waits for a person. */
   stopped?: boolean;
+  /**
+   * The agent's session is alive but ended its turn at this open step, at this time, without handing it in. Nothing
+   * wakes it, so the step waits for a person to write to the agent. Set by the source after a short grace.
+   */
+  agentStopped?: string;
   /** What the worker said of an escalated step (`STEP_RESULT`), and why, in one line. */
   stepResult?: "done" | "partial" | "blocked";
   stepResultReason?: string;
