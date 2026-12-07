@@ -1018,9 +1018,9 @@ if (ENGINES.includes("codex")) {
       "codex",
       "fhxb_codex_has_one_kodel_server_and_no_foreign_hooks",
       probed((probe) => {
+        // kodel's server is the holder's own child, outside the engine (TASK-M4CA): none below codex.
         const servers = probe.descendants.filter((c) => / mcp( |$)/.test(c));
-        expect(servers, probe.descendants.join("\n")).toHaveLength(1);
-        expect(servers[0]).toContain("mcp --role worker --no-decisions --no-wait-hint");
+        expect(servers, probe.descendants.join("\n")).toHaveLength(0);
         // The worktree's own `.codex/config.toml`: its server and its notify did not run.
         expect(probe.projectRan).toEqual([]);
       }),
@@ -1164,11 +1164,15 @@ if (ENGINES.includes("opencode")) {
       const { run, first } = await atGate(w, "Create notes.txt with the word hello");
       const record = JSON.parse(
         readFileSync(join(w.adapter.place.dir, first.id, "status.json"), "utf8"),
-      ) as { child?: { pid?: number } };
+      ) as { child?: { pid?: number }; holder?: { pid?: number } };
       const pid = record.child?.pid;
-      if (pid === undefined) throw new Error("opencode's pid is not recorded");
-      // One MCP server below opencode: kodel's, a worker that serves no decision tool.
-      const servers = descendantsOf(pid).filter((p) => / mcp( |$)/.test(p.args));
+      const holder = record.holder?.pid;
+      if (pid === undefined || holder === undefined)
+        throw new Error("opencode's pid is not recorded");
+      // No MCP server below opencode: kodel's is the holder's own child, outside the engine (TASK-M4CA), and one, a
+      // worker that serves no decision tool.
+      expect(descendantsOf(pid).filter((p) => / mcp( |$)/.test(p.args))).toHaveLength(0);
+      const servers = descendantsOf(holder).filter((p) => / mcp( |$)/.test(p.args));
       expect(servers).toHaveLength(1);
       expect(servers[0]?.args).toContain("mcp --role worker --no-decisions --no-wait-hint");
       const { http } = await opencodeServerOf(w, first.id);

@@ -91,6 +91,7 @@ import {
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
+  type ProcessSandbox,
   type ProposeOutcome,
   parsePipeline,
   type RecordStamp,
@@ -870,12 +871,17 @@ export class LocalHost {
     // The commands and checks of a run served to a background agent (this server runs in its session, outside the
     // engine) run in the node's sandbox (TASK-M4CA); a person's own server runs them as before.
     const environment = options.environment ?? process.env;
+    // Made at the first command: a state base that cannot be resolved refuses the command, not the server.
+    let made: (() => ProcessSandbox) | undefined;
     const sandboxed =
       environment.KODEL_ENGINE === "1"
-        ? commandSandbox({
-            stateBase: resolveBase(environment),
-            env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
-          })
+        ? () => {
+            made ??= commandSandbox({
+              stateBase: resolveBase(environment),
+              env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
+            });
+            return made();
+          }
         : undefined;
     this.runner =
       options.runCommand ??

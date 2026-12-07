@@ -1,6 +1,6 @@
 // TASK-M4CA: the worker's MCP server is served by the holder over HTTP with a session token, outside the sandbox.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -19,15 +19,18 @@ await server.connect(new StdioServerTransport());
 `;
 
 let bridges: McpBridge[] = [];
+const scripts: string[] = [];
 afterEach(async () => {
   await Promise.all(bridges.map((b) => b.close()));
   bridges = [];
+  for (const file of scripts.splice(0)) rmSync(file, { force: true });
 });
 
 const start = async () => {
   const dir = mkdtempSync(join(tmpdir(), "m4ca-bridge-"));
   const script = join(__dirname, `.fake-mcp-${process.pid}.ts`);
   writeFileSync(script, SERVER);
+  scripts.push(script);
   const bridge = await startMcpBridge({
     argv: [process.execPath, script],
     env: { ...(process.env as Record<string, string>), MARK: "outside" },

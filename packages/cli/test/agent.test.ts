@@ -120,6 +120,7 @@ describe("kodel agent", () => {
       "agent exec --pty": ["agent", "exec", "--pty", "--", "true"],
       "agent start": ["agent", "start", "hello"],
       "agent prune": ["agent", "prune"],
+      "agent login": ["agent", "login", "codex"],
       // forms of the commands above, each refused like its plain one
       "agent exec --pty --attach": ["agent", "exec", "--pty", "--attach", "--", "true"],
       "agent exec --pty -a": ["agent", "exec", "--pty", "-a", "--", "true"],
