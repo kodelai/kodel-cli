@@ -29,14 +29,34 @@ describe("TASK-M4CA kodel agent login", () => {
       {},
       {
         run: (argv) => (ran.push(argv), 0),
-        readToken: async () => "  sk-ant-oat01-abcdefghijklmnopqrstuvwxyz \n",
+        readToken: async () => `  sk-ant-oat01-${"x".repeat(100)} \n`,
       },
     );
     expect(ran).toEqual([["claude", "setup-token"]]);
     const file = join(base, "engines", "claude", "oauth-token");
-    expect(readFileSync(file, "utf8")).toBe("sk-ant-oat01-abcdefghijklmnopqrstuvwxyz\n");
+    expect(readFileSync(file, "utf8")).toBe(`sk-ant-oat01-${"x".repeat(100)}\n`);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(out.join("")).toContain("signed in for the sandbox");
+  });
+
+  test("m4ca_login_claude_joins_a_wrapped_paste_and_refuses_a_cut_one", async () => {
+    const { base, ctx } = context();
+    const full = `sk-ant-oat01-${"a".repeat(66)}${"b".repeat(29)}`;
+    await runAgentLogin(
+      ctx,
+      "claude",
+      { tokenStdin: true },
+      { readToken: async () => `${full.slice(0, 79)}\n ${full.slice(79)}\n` },
+    );
+    expect(readFileSync(join(base, "engines", "claude", "oauth-token"), "utf8")).toBe(`${full}\n`);
+    await expect(
+      runAgentLogin(
+        ctx,
+        "claude",
+        { tokenStdin: true },
+        { readToken: async () => full.slice(0, 79) },
+      ),
+    ).rejects.toThrow(/looks cut/);
   });
 
   test("m4ca_login_claude_refuses_what_is_no_token", async () => {

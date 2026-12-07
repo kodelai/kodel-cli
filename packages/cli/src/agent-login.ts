@@ -48,14 +48,36 @@ const readAll = async (): Promise<string> => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
+/** How long the lines of one paste may keep coming after the first. */
+const PASTE_MS = 500;
+
+/**
+ * What the person pastes: `claude setup-token` wraps its long token over two lines, so every line that arrives
+ * within a moment of the first is part of it.
+ */
 const ask = async (question: string): Promise<string> => {
   const lines = createInterface({ input: process.stdin, output: process.stdout });
+  process.stdout.write(question);
   try {
-    return await lines.question(question);
+    return await new Promise<string>((resolve) => {
+      const got: string[] = [];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => resolve(got.join(""));
+      lines.on("line", (line) => {
+        if (line.trim() === "" && got.length === 0) return;
+        got.push(line);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(done, PASTE_MS);
+      });
+      lines.on("close", done);
+    });
   } finally {
     lines.close();
   }
 };
+
+/** A token of `claude setup-token`: its prefix, and at least the length it has (a cut paste is refused). */
+const CLAUDE_TOKEN = /^sk-ant-oat\d+-[A-Za-z0-9_-]{80,}$/;
 
 export async function runAgentLogin(
   ctx: AgentContext,
@@ -81,8 +103,14 @@ export async function runAgentLogin(
       if (code !== 0) ctx.fail(`${plain(login.argv.join(" "))} exited with ${code}`);
       token = await (deps.readToken ?? ask)("Token: ");
     }
-    token = token.trim();
+    // A wrapped paste: the line break and the indent of the second line are not part of the token.
+    token = token.replace(/\s+/g, "");
     if (!TOKEN.test(token)) ctx.fail("that is not a token of claude (one word, no spaces)");
+    if (token.startsWith("sk-ant-oat") && !CLAUDE_TOKEN.test(token)) {
+      ctx.fail(
+        "that token looks cut (it is shorter than claude's tokens): paste all of it, both lines if it was wrapped",
+      );
+    }
     const file = join(home, CLAUDE_TOKEN_FILE);
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, `${token}\n`, { mode: 0o600 });
