@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type NodeRecordHandle,
+  pluginPlace,
   projectStamp,
   readRegistry,
   type ServeDaemon,
@@ -140,6 +141,34 @@ describe("the node meets the calls of the window", () => {
     expect(world.opened.length).toBe(2);
     // The node sends no `event: node` for a rebuild with the same state: the window polls.
     expect(world.changed.length).toBe(changedBefore);
+  });
+
+  test("e2e_plugin_trust_change_opens_the_project_again", async () => {
+    const admin = createNodeAdmin({ base, home });
+    const world = node();
+    await admin.add({ path: join(tmp, "app") });
+    await world.daemon.tick();
+    await settle();
+    expect(world.opened.length).toBe(1);
+    const stamp = await projectStamp(join(tmp, "app"), base);
+
+    // Trusting a plugin writes its record under `trust/<project folder>/`: the project's task sources change.
+    const place = await pluginPlace(join(tmp, "app"), { ...process.env, KODEL_STATE_DIR: base });
+    const record = place.store.trustFile(place.project, "gh");
+    await mkdir(dirname(record), { recursive: true });
+    await writeFile(record, "{}");
+    const trusted = await projectStamp(join(tmp, "app"), base);
+    expect(trusted).not.toBe(stamp);
+    await world.daemon.tick();
+    await settle();
+    expect(world.opened.length).toBe(2);
+
+    // Untrusting it opens the project again too.
+    await rm(record);
+    expect(await projectStamp(join(tmp, "app"), base)).not.toBe(trusted);
+    await world.daemon.tick();
+    await settle();
+    expect(world.opened.length).toBe(3);
   });
 
   test("onboard_settings_rebuild_waits_for_the_serve_cycle_in_hand", async () => {

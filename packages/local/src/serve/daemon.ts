@@ -10,8 +10,8 @@
  * all) in that cycle.
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
 import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
   type Caller,
@@ -66,7 +66,7 @@ import { DEFAULT_WORKER_ENGINE } from "../engines";
 import { readRegistry } from "../node/registry-file";
 import { nodeProjectOf } from "../node-roots";
 import type { RunSummary } from "../pipeline-host";
-import { readAgentLimits, settingsStamp } from "../project-settings";
+import { projectHome, readAgentLimits, settingsStamp } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
@@ -539,7 +539,39 @@ export async function projectStamp(root: string, base: string): Promise<string |
   const node = await nodeProjectOf(base, root);
   const config = await configStamp(node?.folder ?? join(root, ".kodel"));
   if (config === undefined) return undefined;
-  return `${config}:${await settingsStamp(root, { ...process.env, KODEL_STATE_DIR: base })}`;
+  const env = { ...process.env, KODEL_STATE_DIR: base };
+  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}`;
+}
+
+/**
+ * The person's trust records of the project's plugins (`trust/<project folder>/` under the base): trusting or
+ * untrusting a plugin changes which task sources the project has, so it opens the project again.
+ */
+async function trustStamp(
+  root: string,
+  base: string,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  let dir: string;
+  try {
+    const home = await projectHome(root, env);
+    dir = join(base, "trust", ...relative(base, home.folder).split(sep));
+  } catch {
+    return "unplaced";
+  }
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((n) => n.endsWith(".json")).sort();
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
+  }
+  const hash = createHash("sha256");
+  for (const name of names) {
+    hash.update(`${name}\0`);
+    hash.update(await readFile(join(dir, name)).catch(() => ""));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
 }
 
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
