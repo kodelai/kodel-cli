@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
-import { readinessSummary } from "@kodel-ai/ui/readiness-model";
+import {
+  checkingText,
+  gaveUpText,
+  READINESS_GIVE_UP_MS,
+  readinessSummary,
+} from "@kodel-ai/ui/readiness-model";
 import {
   CENTER_ROOM,
   closeWindow,
@@ -385,5 +390,16 @@ describe("the open row of the left column", () => {
     const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
     expect(css).not.toMatch(/\.ws-sess:hover,\s*\.ws-sess\[aria-current="true"\]/);
     expect(css).toMatch(/\.ws-sess\[aria-current="true"\] \{[^}]*box-shadow/);
+  });
+});
+
+describe("the node's readiness while it is checked", () => {
+  test("e2e_left_10_the_wait_is_counted_and_has_an_end_with_a_reason", () => {
+    expect(checkingText(500)).toBe("Checking the engines, git and the projects on the node…");
+    expect(checkingText(7_400)).toContain("7 s.");
+    expect(checkingText(20_000)).toContain("slow to answer");
+    expect(READINESS_GIVE_UP_MS).toBeLessThan(60_000);
+    expect(gaveUpText(45_000)).toContain("in 45 s");
+    expect(gaveUpText()).toContain("kodel daemon check");
   });
 });
