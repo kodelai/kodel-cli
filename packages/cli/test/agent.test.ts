@@ -73,6 +73,8 @@ interface Opts {
   agent?: CliEnv["agent"];
   /** Every question a command asked, in order. */
   asked?: string[];
+  /** Whether the output is a terminal (stdin may be piped). */
+  outIsTerminal?: boolean;
 }
 
 async function cli(opts: Opts, ...args: string[]) {
@@ -98,6 +100,7 @@ async function cli(opts: Opts, ...args: string[]) {
     ...(opts.platform ? { platform: opts.platform } : {}),
     ...(opts.size ? { terminalSize: opts.size } : {}),
     ...(opts.agent ? { agent: opts.agent } : {}),
+    ...(opts.outIsTerminal ? { outIsTerminal: true } : {}),
   });
   return { code, out, err };
 }
@@ -107,6 +110,36 @@ describe("kodel agent", () => {
     const empty = await cli({ interactive: false, engine: true, platform: "linux" }, "agent", "ls");
     expect(empty).toMatchObject({ code: 0, out: "no agents\n" });
     expect(AGENT_READ_COMMANDS).toContain("agent ls");
+  });
+
+  test("m4ca_agent_login_token_stdin_takes_a_pipe_but_never_from_an_agent", async () => {
+    // A token piped in, at a person's terminal: the guard lets it through (the token itself is refused here).
+    const piped = await cli(
+      { interactive: false, outIsTerminal: true, platform: "linux" },
+      "agent",
+      "login",
+      "nope",
+      "--token-stdin",
+    );
+    expect(piped.err).toContain("knows no sign-in");
+    // From a script with no terminal at all, or under an engine, it refuses as every person's command does.
+    const script = await cli(
+      { interactive: false, platform: "linux" },
+      "agent",
+      "login",
+      "claude",
+      "--token-stdin",
+    );
+    expect(script.err).toContain("for a person at a terminal");
+    const engine = await cli(
+      { interactive: false, outIsTerminal: true, engine: true, platform: "linux" },
+      "agent",
+      "login",
+      "claude",
+      "--token-stdin",
+    );
+    expect(engine.err).toContain("for a person");
+    expect(engine.code).not.toBe(0);
   });
 
   test("tA_every_human_command_refuses_in_session", async () => {

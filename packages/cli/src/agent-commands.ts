@@ -121,7 +121,7 @@ export interface AgentContext {
   /** The project root and a way to fail with a message and no stack trace. */
   root(): Promise<string>;
   fail(message: string): never;
-  requireHuman(): void;
+  requireHuman(opts?: { pipedInput?: boolean }): void;
   mustConfirm(question: string): Promise<void>;
   /** How to start the holder processes; the CLI's own entry by default. */
   launcher?: { exec: string; args: string[] };
@@ -973,7 +973,7 @@ export function registerAgentCommands(
     .option("--token-stdin", "claude: read a token made by `claude setup-token` from stdin")
     .action(async (engine: string, opts: { tokenStdin?: boolean }) => {
       platform();
-      ctx.requireHuman();
+      ctx.requireHuman(opts.tokenStdin === true ? { pipedInput: true } : {});
       const { runAgentLogin } = await import("./agent-login");
       await guard(async () => runAgentLogin(ctx, engine, opts));
     });
