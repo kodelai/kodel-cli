@@ -433,13 +433,16 @@ describe("t_decisions: the agent accepts a change of the pipeline on the person'
 });
 
 describe("t_decisions: the answers give the agent what the tools need", () => {
-  test("t_decisions_every_gate_answer_has_the_attempt_even_without_comment_columns", async () => {
+  test("t_decisions_every_gate_answer_has_the_attempt_and_the_default_comment_columns", async () => {
     const s = await connect({ gate: true });
     const { done } = await toGate(s);
     expect(done.next.waiting.reason).toBe("gate");
     expect(done.next.waiting.node_slug).toBe("approve");
     expect(done.next.waiting.attempt).toBe(1);
-    expect(done.next.waiting.result_spec).toBeUndefined();
+    // A gate that names no columns takes the window's comments in the default ones.
+    expect(done.next.waiting.result_spec).toEqual({
+      columns: { location: "location", description: "text" },
+    });
     await s.close();
   });
 

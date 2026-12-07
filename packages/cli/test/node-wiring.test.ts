@@ -476,10 +476,19 @@ describe("jegn a config change through the node's MCP", () => {
       const config = (gate: boolean) =>
         `version: 1\nworktree:\n  mode: off\ndecisions:\n  agent:\n    gate: ${gate}\n`;
       const root = makeProject(config(true));
-      const host = hostOf(root);
+      await addProject(stateDir, { root, id: "proj" });
+      // A registered project keeps its config and its runs in its folder under the state base.
+      const folder = join(stateDir, "projects", "proj");
+      const host = new LocalPipelineHost({
+        root,
+        storeRoot: folder,
+        heartbeatMs: 0,
+        environment: { KODEL_STATE_DIR: stateDir },
+      });
       const runId = await startRun(host, "decided by the agent");
       const other = await startRun(host, "left for the person");
-      await addProject(stateDir, { root, id: "proj" });
+      const journalOf = async (_root: string, id: string): Promise<JournalRecord[]> =>
+        (await openRun(host, id)).journal();
       const tokens = new TokenStore(join(stateDir, "web"));
       const { token } = await tokens.add({ name: "laptop", readOnly: false });
       const main = join(import.meta.dir, "..", "src", "main.ts");
@@ -539,7 +548,7 @@ describe("jegn a config change through the node's MCP", () => {
       expect(line?.decided_by).toBe("agent");
 
       // The person turns the agent's gate decisions off.
-      writeFileSync(join(root, ".kodel", "config.yaml"), config(false));
+      writeFileSync(join(folder, "config.yaml"), config(false));
       const changedAt = Date.now();
       await until(
         "the project is built again",

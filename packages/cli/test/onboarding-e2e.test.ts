@@ -154,7 +154,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       const check = checked.json.check as Record<string, unknown>;
       expect(check.git).toBe(false);
       expect(check.kodel).toBe(false);
-      expect(check.init).toEqual({ git: true, kodel: true, storage: "home" });
+      expect(check.init).toEqual({ git: true, kodel: true });
       expect(existsSync(join(folder, ".git"))).toBe(false);
       expect(existsSync(join(folder, ".kodel"))).toBe(false);
 
@@ -164,7 +164,8 @@ describe("onboard the desktop's first steps against a real node", () => {
       // The add answers once the node has opened the project: it is served from this answer on.
       expect(added.json.status).toBe("served");
       expect(existsSync(join(folder, ".git"))).toBe(true);
-      expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
+      // The project's config lives in its folder under the state base, not in the checkout.
+      expect(existsSync(join(stateDir, "projects", "app", "config.yaml"))).toBe(true);
 
       // The project is listed, with no pipelines, and its pages answer at once; its tasks are on (TASK-SCVH).
       const listed = await call(socket, "GET", "/v1/projects");
@@ -242,8 +243,9 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect(((after.json.projects ?? []) as { id: string }[]).some((p) => p.id === "app")).toBe(
         false,
       );
-      // The files stay.
-      expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
+      // The files stay: the checkout, and the project's folder under the state base.
+      expect(existsSync(join(folder, ".git"))).toBe(true);
+      expect(existsSync(join(stateDir, "projects", "app", "config.yaml"))).toBe(true);
     },
     120_000,
   );
