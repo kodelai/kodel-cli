@@ -74,7 +74,7 @@ import type {
   WorkerView,
   WorkspacePlace,
 } from "./contract";
-import { type EventHandlers, type EventStream, fetchEvents } from "./events";
+import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
 
 /** How a client proves the device to the node. */
 export type NodeAuth =
@@ -97,7 +97,14 @@ export type EventSourceLike = new (
 ) => {
   addEventListener(type: string, listener: (e: Event) => void): void;
   close(): void;
+  /** 2 once the browser gave the stream up; a stand-in without it is never reopened. */
+  readonly readyState?: number;
 };
+
+/** `EventSource.CLOSED`: the browser does not try this stream again. */
+const SOURCE_CLOSED = 2;
+/** The longest wait before a stream the browser gave up is opened again. */
+export const MAX_REOPEN_MS = 30_000;
 
 /** The part of `fetch` the client uses: a stand-in only needs this much. */
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -205,15 +212,41 @@ export function createNodeClient(options: NodeClientOptions) {
     if (auth.kind !== "cookie") {
       return fetchEvents(doFetch, url(path), authHeaders(), handlers);
     }
-    const Source = options.EventSource ?? globalThis.EventSource;
-    const source = new Source(url(path));
-    if (handlers.open) source.addEventListener("open", handlers.open);
-    const onError = handlers.error;
-    if (onError) source.addEventListener("error", () => onError());
-    for (const [name, listener] of Object.entries(handlers.events)) {
-      source.addEventListener(name, (e) => listener((e as MessageEvent<string>).data));
-    }
-    return { close: () => source.close() };
+    const Source: EventSourceLike = options.EventSource ?? globalThis.EventSource;
+    let closed = false;
+    let delay = DEFAULT_RETRY_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let source: InstanceType<EventSourceLike>;
+    const open = () => {
+      const current = new Source(url(path));
+      source = current;
+      current.addEventListener("open", () => {
+        delay = DEFAULT_RETRY_MS;
+        handlers.open?.();
+      });
+      current.addEventListener("error", () => {
+        handlers.error?.();
+        // The browser tries a dropped stream again by itself, but an answer that is not a stream closes it for good:
+        // a proxy's 502 while the node restarts would leave the page offline. Such a stream is opened again, slower
+        // each time; a revoked device is let go by its screen, which closes the stream.
+        if (closed || current.readyState !== SOURCE_CLOSED) return;
+        timer = setTimeout(() => {
+          if (!closed) open();
+        }, delay);
+        delay = Math.min(delay * 2, MAX_REOPEN_MS);
+      });
+      for (const [name, listener] of Object.entries(handlers.events)) {
+        current.addEventListener(name, (e) => listener((e as MessageEvent<string>).data));
+      }
+    };
+    open();
+    return {
+      close: () => {
+        closed = true;
+        if (timer !== undefined) clearTimeout(timer);
+        source.close();
+      },
+    };
   }
 
   return {

@@ -329,7 +329,7 @@ describe("event streams", () => {
     expect(opened).toEqual([
       {
         url: "http://127.0.0.1:4317/v1/projects/p/runs/r%201/agent/events",
-        types: ["open", "agent", "message"],
+        types: ["open", "error", "agent", "message"],
         closed: true,
       },
     ]);
@@ -409,6 +409,58 @@ describe("a transport that is the way in", () => {
   });
 });
 
+test("e2e_reconnect_a_browser_stream_given_up_is_opened_again", async () => {
+  const opened: { readyState: number; fire: (type: string) => void; closed: boolean }[] = [];
+  class FakeSource {
+    readyState = 0;
+    closed = false;
+    private readonly on = new Map<string, (e: Event) => void>();
+    constructor(_url: string) {
+      opened.push(this as unknown as (typeof opened)[number]);
+    }
+    addEventListener(type: string, listener: (e: Event) => void) {
+      this.on.set(type, listener);
+    }
+    fire(type: string) {
+      this.on.get(type)?.(new Event(type));
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const client = createNodeClient({
+    baseUrl: "http://127.0.0.1:4317",
+    auth: { kind: "cookie" },
+    fetch: recorder().fetch,
+    EventSource: FakeSource satisfies EventSourceLike,
+  });
+  let errors = 0;
+  const real = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    delays.push(ms);
+    fn();
+    return 0;
+  }) as unknown as typeof setTimeout;
+  try {
+    const s = client.nodeEvents({ error: () => errors++, events: {} });
+    // A dropped stream the browser retries itself is left to it.
+    const first = opened[0];
+    first?.fire("error");
+    expect(opened).toHaveLength(1);
+    // One it gave up (a proxy's 502) is opened again.
+    if (first) first.readyState = 2;
+    first?.fire("error");
+    expect(opened).toHaveLength(2);
+    s.close();
+    expect(opened[1]?.closed).toBe(true);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  expect(errors).toBe(2);
+  expect(delays).toEqual([3_000]);
+});
+
 describe("fetchEvents", () => {
   const stream = (text: string) =>
     new Response(text, { headers: { "content-type": "text/event-stream" } });
@@ -456,6 +508,39 @@ describe("fetchEvents", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
     expect(calls).toBe(1);
+  });
+
+  test("e2e_reconnect_a_proxy_502_while_the_node_restarts_is_asked_again", async () => {
+    const waits: number[] = [];
+    const answers = [
+      () => Response.json({}, { status: 502 }),
+      () => Response.json({}, { status: 503 }),
+      () => stream("data: back\n\n"),
+    ];
+    const got: string[] = [];
+    await new Promise<void>((resolve) => {
+      const s = fetchEvents(
+        async () => (answers.shift() ?? (() => Response.json({}, { status: 401 })))(),
+        "https://node.test/v1/events",
+        {},
+        {
+          open: () => got.push("open"),
+          events: {
+            message: (d) => {
+              got.push(d);
+              s.close();
+              resolve();
+            },
+          },
+        },
+        async (ms) => {
+          waits.push(ms);
+        },
+      );
+    });
+    expect(got).toEqual(["open", "back"]);
+    // Slower each time, from the default wait.
+    expect(waits).toEqual([6_000, 12_000]);
   });
 
   test("a listener that throws ends neither the stream nor the events after it", async () => {
