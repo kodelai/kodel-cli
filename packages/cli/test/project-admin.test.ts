@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -1017,6 +1018,41 @@ describe("settings", () => {
     expect(await admin().settings("app")).toMatchObject({
       settings: { pipelines: { store: "project" } },
     });
+  });
+
+  test("e2e_left_13_a_switch_of_the_place_brings_the_pipelines_over_at_the_persons_word", async () => {
+    const root = await registered();
+    const homeDir = join(base, "projects", "app", "pipelines");
+    await mkdir(homeDir, { recursive: true });
+    await writeFile(join(homeDir, "dev.yaml"), "version: 1\n# dev\n");
+    await writeFile(join(homeDir, "notes.txt"), "not a pipeline\n");
+    // Chosen on the machine first, then moved to the project with bring: the file is copied, the old one stays.
+    await admin().setSettings("app", { pipelines: { store: "home" } });
+    const answer = await admin().setSettings("app", {
+      pipelines: { store: "project", bring: true },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      pipelines: { in_project: ["dev"], on_machine: ["dev"] },
+    });
+    expect(await readFile(join(root, ".kodel", "pipelines", "dev.yaml"), "utf8")).toBe(
+      "version: 1\n# dev\n",
+    );
+    expect(existsSync(join(root, ".kodel", "pipelines", "notes.txt"))).toBe(false);
+    // Back to the machine, whose folder has its own: nothing is written over.
+    await writeFile(join(root, ".kodel", "pipelines", "dev.yaml"), "version: 1\n# changed\n");
+    await admin().setSettings("app", { pipelines: { store: "home", bring: true } });
+    expect(await readFile(join(homeDir, "dev.yaml"), "utf8")).toBe("version: 1\n# dev\n");
+  });
+
+  test("e2e_left_13_a_switch_without_bring_moves_nothing", async () => {
+    const root = await registered();
+    const homeDir = join(base, "projects", "app", "pipelines");
+    await mkdir(homeDir, { recursive: true });
+    await writeFile(join(homeDir, "dev.yaml"), "version: 1\n");
+    await admin().setSettings("app", { pipelines: { store: "home" } });
+    await admin().setSettings("app", { pipelines: { store: "project" } });
+    expect(existsSync(join(root, ".kodel", "pipelines", "dev.yaml"))).toBe(false);
   });
 
   test("task_scvh_settings_of_a_project_of_the_node_live_in_its_folder", async () => {

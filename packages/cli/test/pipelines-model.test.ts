@@ -18,7 +18,7 @@ import {
   TEMPLATES,
   unchangedSteps,
 } from "../../ui/src/pipelines-model";
-import { draftOf, patchOf } from "../../ui/src/settings-model";
+import { draftOf, patchOf, pipelinesLeft } from "../../ui/src/settings-model";
 import { hashOf, stepRefOf, stepWinId, targetOf } from "../../ui/src/workspace-model";
 import { specView } from "../src/web/pipelines";
 
@@ -119,8 +119,27 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
     expect(draft.pipelines).toBe("home");
     expect(patchOf(settings, draft)).toEqual({});
     expect(patchOf(settings, { ...draft, pipelines: "project" })).toEqual({
+      pipelines: { store: "project", bring: true },
+    });
+    expect(patchOf(settings, { ...draft, pipelines: "project", bringPipelines: false })).toEqual({
       pipelines: { store: "project" },
     });
+  });
+
+  test("e2e_left_13_the_screen_offers_to_bring_the_pipelines_only_into_an_empty_place", () => {
+    const view = { pipelines: { in_project: [], on_machine: ["dev", "fix"] } };
+    expect(pipelinesLeft(view, "home", "project")).toEqual({
+      names: ["dev", "fix"],
+      canBring: true,
+    });
+    expect(
+      pipelinesLeft({ pipelines: { in_project: ["dev"], on_machine: ["dev"] } }, "home", "project"),
+    ).toEqual({
+      names: ["dev"],
+      canBring: false,
+    });
+    expect(pipelinesLeft(view, "home", "home")).toBeUndefined();
+    expect(pipelinesLeft(view, "project", "home")).toBeUndefined();
   });
 });
 
