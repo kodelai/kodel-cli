@@ -10,6 +10,7 @@ import { Icon, type IconName } from "./icons";
 import { RunsTab } from "./list";
 import { type NodeData, useNodeData } from "./node-data";
 import { NodeSwitch } from "./node-switch";
+import { pairCodeOf } from "./pair-link";
 import { groupRuns, isWaiting } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -32,9 +33,23 @@ const TABS: { tab: TabName; label: string; icon: IconName }[] = [
   { tab: "stats", label: "Stats", icon: "chart" },
 ];
 
+/**
+ * The pairing code of the page's address, followed as it changes: a `#pair=` link opened in a tab that is already
+ * open changes only the hash, and the screen that pairs must show without a reload.
+ */
+function usePairCode(): string | undefined {
+  const [code, setCode] = useState(() => pairCodeOf(location.hash));
+  useEffect(() => {
+    const onHash = () => setCode(pairCodeOf(location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return code;
+}
+
 function routeOf(hash: string): Route {
-  const pair = /^#pair=([A-Za-z0-9_-]+)$/.exec(hash);
-  if (pair?.[1]) return { kind: "pair", code: pair[1] };
+  const pair = pairCodeOf(hash);
+  if (pair) return { kind: "pair", code: pair };
   const step = /^#\/run\/([^/]+)\/(?:step\/(\d+)|(journal))$/.exec(hash);
   if (step?.[1]) {
     return {
@@ -228,6 +243,7 @@ function Screens(props: {
 }) {
   const { node, data, notice } = props;
   const wide = useWide();
+  const pairCode = usePairCode();
   // Only an app that opens one of several nodes keeps the frame while it asks one: the web UI, with its one node,
   // shows a device that is not paired the pairing screen and no frame before it.
   const framed = node !== undefined;
@@ -236,9 +252,8 @@ function Screens(props: {
     return <>{notice ?? LOADING}</>;
   }
   const { me, unreachable, noProject, whoami } = data;
-  const route = routeOf(location.hash);
-  if (route.kind === "pair" && !me) {
-    return <PairScreen code={route.code} onPaired={whoami} />;
+  if (pairCode !== undefined && !me) {
+    return <PairScreen key={pairCode} code={pairCode} onPaired={whoami} />;
   }
   if (me === undefined && noProject && wide) {
     return <Workspace node={node} data={{ ...data, me: NO_PROJECT_ME }} empty />;
