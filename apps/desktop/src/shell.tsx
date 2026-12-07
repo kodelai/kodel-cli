@@ -476,7 +476,7 @@ export function Shell() {
             location.hash = "#/node-add";
           }}
           onSettings={(id) => {
-            location.hash = "#/readiness";
+            location.hash = "#/node";
             if (id !== list.current) void choose(id);
           }}
         />

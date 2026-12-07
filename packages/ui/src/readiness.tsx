@@ -70,7 +70,7 @@ export function ReadinessScreen() {
         <header class="ws-set-head">
           <div>
             <h1>{name}</h1>
-            <p class="ws-faint">Node on {where}</p>
+            <p class="ws-faint">Settings of the node on {where}</p>
           </div>
           <div class="ws-set-acts">
             {summary !== undefined ? (

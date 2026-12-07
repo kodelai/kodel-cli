@@ -130,7 +130,8 @@ export function targetOf(hash: string): WsTarget {
     if (project !== undefined) return { route: { kind: "settings", project } };
   }
   if (hash === "#/tasks") return { route: { kind: "tasks" } };
-  if (hash === "#/readiness") return { route: { kind: "readiness" } };
+  // The node's settings; `#/readiness` is its older address, still opened by links made before.
+  if (hash === "#/node" || hash === "#/readiness") return { route: { kind: "readiness" } };
   if (hash === "#/node-add") return { route: { kind: "node-add" } };
   const made = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
   if (made) {
@@ -163,7 +164,7 @@ export function hashOf(route: WsRoute): string {
     case "settings":
       return settingsHash(route.project);
     case "readiness":
-      return "#/readiness";
+      return "#/node";
     case "node-add":
       return "#/node-add";
     case "task-new":

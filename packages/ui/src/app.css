@@ -2048,6 +2048,14 @@ button.ws-sproj:hover {
   color: var(--ws-ink);
   font-weight: 400;
 }
+.ws-node .ws-nodegear {
+  display: inline-flex;
+  padding: 3px;
+  color: var(--ws-faint);
+}
+.ws-node .ws-nodegear:hover {
+  color: var(--ws-ink);
+}
 
 /* What shows only when a wait lasts: a quick switch of node or project flashes nothing. */
 .ws-late {

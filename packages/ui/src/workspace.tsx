@@ -453,6 +453,15 @@ function Left(props: {
             <b>This node</b>
             <span class="ws-sp" />
             <span class="ws-faint">{data?.live ? "live" : "offline"}</span>
+            <a
+              class="ws-nodegear"
+              id="ws-node-settings"
+              href={hashOf({ kind: "readiness" })}
+              title="Settings of this node"
+              aria-label="Settings of this node"
+            >
+              <Icon name="gear" size={14} />
+            </a>
           </div>
         )}
         <div class="ws-footer">

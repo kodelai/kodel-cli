@@ -58,6 +58,9 @@ describe("ws the places of the workspace", () => {
 
   test("ws_addresses_of_the_narrow_screens_lead_to_the_same_things", () => {
     expect(targetOf("#/runs")).toEqual({ route: { kind: "home" } });
+    // The node's settings, at its address and at the older one links still carry.
+    expect(hashOf({ kind: "readiness" })).toBe("#/node");
+    expect(targetOf("#/readiness")).toEqual({ route: { kind: "readiness" } });
     expect(targetOf("")).toEqual({ route: { kind: "home" } });
     expect(targetOf("#/task/TASK-E63M")).toEqual({ task: "TASK-E63M" });
     expect(targetOf("#/task/T-1?project=my%20app")).toEqual({ task: "T-1", project: "my app" });
