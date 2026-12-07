@@ -8,7 +8,7 @@
 import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { Markdown } from "./md";
+import { Markdown, TitleText } from "./md";
 import { PLAIN_TEXT } from "./prompt";
 import { PublishButton } from "./publish";
 import { nameOf } from "./run";
@@ -92,7 +92,9 @@ export function TaskPanel(props: {
   if ((card.blockedBy?.length ?? 0) > 0) waits.push(`Held back by ${card.blockedBy?.join(", ")}.`);
   return (
     <div class="ws-tp" data-task={card.key}>
-      <div class="ws-tp-title">{card.title}</div>
+      <div class="ws-tp-title">
+        <TitleText text={card.title} />
+      </div>
       <div class="ws-tp-meta">
         <span class={`ws-pill p-task-${card.state}`}>{card.status}</span>
         {card.priority ? <span>{card.priority}</span> : null}

@@ -302,3 +302,21 @@ export function Markdown(props: { text: string; linker?: Linker }) {
     </div>
   );
 }
+
+/** A title as written: its first line; what follows a line break is the body, never part of the title. */
+export function titleLine(text: string): { title: string; rest: string } {
+  const [first = "", ...more] = text.replace(/\r\n?/g, "\n").trim().split("\n");
+  return { title: first.trim(), rest: more.join("\n").trim() };
+}
+
+/** A task's title: its first line, with its `code` and emphasis drawn; no link, so it may sit inside one. */
+export function TitleText(props: { text: string }) {
+  const { title } = titleLine(props.text);
+  return <>{inline(title).map((c) => (isLink(c) ? linkText(c) : c))}</>;
+}
+
+const isLink = (c: ComponentChildren): c is JSX.Element =>
+  typeof c === "object" && c !== null && "type" in c && (c as JSX.Element).type === "a";
+
+const linkText = (c: JSX.Element): ComponentChildren =>
+  (c.props as { children?: ComponentChildren }).children;

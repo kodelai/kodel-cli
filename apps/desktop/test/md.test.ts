@@ -1,7 +1,7 @@
 /** The Markdown of an agent's text in the window (`packages/ui/src/md.tsx`). */
 import { describe, expect, test } from "bun:test";
 import type { VNode } from "preact";
-import { blocksOf, inline } from "../../../packages/ui/src/md.tsx";
+import { blocksOf, inline, TitleText, titleLine } from "../../../packages/ui/src/md.tsx";
 
 type Props = { href?: string; target?: string; rel?: string; children?: unknown };
 
@@ -42,5 +42,28 @@ describe("markdown of agent text", () => {
     expect(links[0]?.props.target).toBe("_blank");
     expect(links[0]?.props.rel).toBe("noopener noreferrer");
     expect(out).toContain(". Then ");
+  });
+});
+
+describe("a task's title", () => {
+  test("e2e_left_7_the_title_is_its_first_line_and_its_code_is_drawn", () => {
+    expect(titleLine("Percent coupons lose a cent in formatMoney\nAdd `JPY` too")).toEqual({
+      title: "Percent coupons lose a cent in formatMoney",
+      rest: "Add `JPY` too",
+    });
+    const el = TitleText({ text: "Use `formatMoney` for [JPY](https://x.test)\nbody" }) as VNode<{
+      children: unknown[];
+    }>;
+    const parts = el.props.children;
+    const code = parts.find(
+      (c) => typeof c === "object" && c !== null && (c as VNode).type === "code",
+    ) as VNode<Props>;
+    expect(code.props.children).toBe("formatMoney");
+    // No link inside the title: it sits inside the card's own link.
+    expect(
+      parts.some((c) => typeof c === "object" && c !== null && (c as VNode).type === "a"),
+    ).toBe(false);
+    expect(parts).toContain("JPY");
+    expect(JSON.stringify(parts)).not.toContain("body");
   });
 });
