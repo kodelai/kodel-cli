@@ -148,3 +148,42 @@ export function transportLines(entry: ConnectorEntryView): [string, string][] {
     ...Object.entries(t.env ?? {}).map(([k, v]): [string, string] => ["Variable", `${k}=${v}`]),
   ];
 }
+
+/** The colour of a state's dot: `done` ready, `wait` needs the person, `off` serves nothing yet. */
+export type Tone = "done" | "wait" | "off";
+
+/** A connector of the catalog in a few words, with its tone: what a person scans a list for. */
+export function catalogBadge(c: NodeConnectorView): { tone: Tone; text: string } {
+  if (c.approval === undefined) return { tone: "off", text: "Not approved" };
+  if (!c.approval.fits) return { tone: "wait", text: "Changed · approve again" };
+  if (c.secrets.some((s) => !s.node))
+    return { tone: "wait", text: `Approved · ${c.approval.served.length} tools` };
+  return { tone: "done", text: `Approved · ${c.approval.served.length} tools` };
+}
+
+/** How a connector is reached, on one line: its url, or its command. */
+export function reachLine(c: NodeConnectorView): string {
+  const t = c.entry.transport;
+  return t.kind === "http" ? t.url : t.command.join(" ");
+}
+
+/** A connector as a project sees it, in a few words, with its tone. */
+export function projectBadge(c: ProjectConnectorView): { tone: Tone; text: string } {
+  const f = c.facts;
+  if (f.state === "untrusted") return { tone: "off", text: "Not approved on the node" };
+  if (f.state === "needs_secret") return { tone: "wait", text: "Needs a secret" };
+  if (f.state === "needs_auth") return { tone: "wait", text: "Needs a sign-in" };
+  if (f.state === "unavailable") return { tone: "wait", text: "Does not answer" };
+  if (f.grant === undefined) return { tone: "off", text: "Off" };
+  return { tone: "done", text: f.grant === "all" ? "All tools" : f.grant.join(", ") };
+}
+
+/** The names of the secrets a project's state says are missing (`not set: A, B (…)`). */
+export const missingSecrets = (c: ProjectConnectorView): string[] =>
+  c.facts.state === "needs_secret" && c.facts.detail !== undefined
+    ? c.facts.detail
+        .replace(/^not set: /, "")
+        .replace(/ \(.*\)$/, "")
+        .split(/,\s*/)
+        .filter((n) => n !== "")
+    : [];

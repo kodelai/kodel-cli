@@ -6,6 +6,9 @@
  *   look at its tools as they are now and approve them; nothing is served before that, and a change of how it is
  *   reached or of a tool's definition waits for a new approval. Listing a local server's tools starts its program.
  * - A project's settings: which connectors of the catalog its agents may call, and which of their tools.
+ *
+ * A list a person scans: one card a connector, its state as a dot and a few words, how it is reached on one line,
+ * the one thing to do now as the button that stands out; the rest behind Details.
  */
 import type {
   ConnectorProbeView,
@@ -16,10 +19,13 @@ import type {
 import { useEffect, useState } from "preact/hooks";
 import {
   type ConnectorForm,
-  catalogState,
+  catalogBadge,
   emptyConnectorForm,
   entryOfForm,
-  projectState,
+  missingSecrets,
+  projectBadge,
+  reachLine,
+  type Tone,
   toolMark,
   transportLines,
 } from "./connectors-model";
@@ -46,6 +52,15 @@ function useBusy(load: () => Promise<unknown>) {
   return { busy, error, setError, act };
 }
 
+function Badge(props: { tone: Tone; text: string }) {
+  return (
+    <span class={`ws-cn-badge t-${props.tone}`}>
+      <span class={`ws-dot d-${props.tone}`} />
+      {props.text}
+    </span>
+  );
+}
+
 // ── the node's catalog ──────────────────────────────────────────────────────
 
 export function NodeConnectorsSection() {
@@ -53,6 +68,7 @@ export function NodeConnectorsSection() {
   const [list, setList] = useState<NodeConnectorView[] | undefined>(undefined);
   const [secrets, setSecrets] = useState<NodeSecretView[]>([]);
   const [missing, setMissing] = useState(false);
+  const [adding, setAdding] = useState(false);
   const load = async () => {
     const [connectors, nodeSecrets] = await Promise.all([api.connectors(), api.nodeSecrets()]);
     setList(connectors);
@@ -68,42 +84,62 @@ export function NodeConnectorsSection() {
   }, []);
   if (missing) return null;
   return (
-    <section class="ws-set-sec" id="ws-node-connectors">
-      <h2 class="ws-set-h">Connectors</h2>
-      <p class="ws-faint ws-set-note">
-        Outside MCP servers the agents of this node's projects may call, once you approve each one
-        and grant it to a project. A secret is named here, never written: the node puts it in when
-        it reaches the server, and no agent sees it.
-      </p>
+    <section class="ws-set-sec ws-cn" id="ws-node-connectors">
+      <div class="ws-cn-head">
+        <div>
+          <h2 class="ws-set-h">Connectors</h2>
+          <p class="ws-cn-lead">
+            MCP servers your agents may call. Each serves nothing until you approve its tools, and
+            only to projects you grant it to.
+          </p>
+        </div>
+        {adding ? null : (
+          <button
+            type="button"
+            class="ws-btn"
+            id="ws-connector-add-open"
+            onClick={() => setAdding(true)}
+          >
+            Add connector
+          </button>
+        )}
+      </div>
       {error !== undefined ? (
-        <p class="ws-bad" id="ws-connectors-error">
+        <p class="ws-bad ws-cn-error" id="ws-connectors-error">
           {error}
         </p>
       ) : null}
+      {adding ? (
+        <AddConnector
+          busy={busy}
+          onCancel={() => setAdding(false)}
+          onAdd={(id, entry) => {
+            setAdding(false);
+            void act(() => api.putConnector(id, entry));
+          }}
+        />
+      ) : null}
       {list === undefined ? (
         <p class="ws-faint">Reading the connectors…</p>
+      ) : list.length === 0 ? (
+        adding ? null : (
+          <p class="ws-cn-empty" id="ws-connectors-none">
+            No connector yet.
+          </p>
+        )
       ) : (
-        <>
-          {list.length === 0 ? (
-            <p class="ws-faint" id="ws-connectors-none">
-              No connector yet.
-            </p>
-          ) : (
-            <ul class="ws-plugins" id="ws-connectors">
-              {list.map((c) => (
-                <ConnectorItem key={c.id} connector={c} busy={busy} act={act} onError={setError} />
-              ))}
-            </ul>
-          )}
-          <AddConnector busy={busy} onAdd={(id, entry) => act(() => api.putConnector(id, entry))} />
-          <NodeSecrets secrets={secrets} busy={busy} act={act} />
-        </>
+        <div class="ws-cn-list" id="ws-connectors">
+          {list.map((c) => (
+            <ConnectorCard key={c.id} connector={c} busy={busy} act={act} onError={setError} />
+          ))}
+        </div>
       )}
+      {list !== undefined ? <NodeSecrets secrets={secrets} busy={busy} act={act} /> : null}
     </section>
   );
 }
 
-function ConnectorItem(props: {
+function ConnectorCard(props: {
   connector: NodeConnectorView;
   busy: boolean;
   act(work: () => Promise<unknown>): Promise<void>;
@@ -113,15 +149,15 @@ function ConnectorItem(props: {
   const c = props.connector;
   const [probe, setProbe] = useState<ConnectorProbeView | undefined>(undefined);
   const [probing, setProbing] = useState(false);
+  const [open, setOpen] = useState(false);
   const stdio = c.entry.transport.kind === "stdio";
+  const badge = catalogBadge(c);
+  const needsApproval = c.approval?.fits !== true;
+  const missing = c.secrets.filter((s) => !s.node).map((s) => s.name);
   const review = async () => {
     if (
       stdio &&
-      !(
-        globalThis.confirm?.(
-          `Start "${(c.entry.transport as { command: string[] }).command.join(" ")}" on the node to list its tools?`,
-        ) ?? true
-      )
+      !(globalThis.confirm?.(`Start "${reachLine(c)}" on the node to list its tools?`) ?? true)
     ) {
       return;
     }
@@ -135,141 +171,208 @@ function ConnectorItem(props: {
       setProbing(false);
     }
   };
-  const missing = c.secrets.filter((s) => !s.node);
   return (
-    <li class="ws-plugin" data-connector={c.id} data-approved={c.approval?.fits === true}>
-      <div class="ws-plugin-head">
-        <b>{c.id}</b>
-        <span class="ws-faint">
-          {" "}
-          {c.entry.title ? `${c.entry.title} · ` : ""}
-          {c.entry.transport.kind === "http" ? "HTTP" : "local program"} · {catalogState(c)}
-        </span>
-      </div>
-      <dl class="ws-conn-how">
-        {transportLines(c.entry).map(([k, v], i) => (
-          <div key={`${k}${i}`}>
-            <dt>{k}</dt>
-            <dd>
-              <code>{v}</code>
-            </dd>
-          </div>
-        ))}
-        {c.entry.tools ? (
-          <div>
-            <dt>Serves at most</dt>
-            <dd>
-              <code>{c.entry.tools.allow.join(", ")}</code>
-            </dd>
-          </div>
-        ) : null}
-      </dl>
-      {c.secrets.length > 0 ? (
-        <div class="ws-plugin-secrets" data-connector-secrets={c.id}>
-          <span class="ws-faint">Reads the secrets </span>
-          {c.secrets.map((s) => (
-            <span key={s.name} data-secret={s.name} data-set={s.node}>
-              <code>{s.name}</code>{" "}
-              <span class={s.node ? "ws-faint" : "ws-bad"}>
-                {s.node ? "set on the node" : "not set on the node"}
-              </span>{" "}
-            </span>
-          ))}
-          {missing.length > 0 ? (
-            <span class="ws-faint">
-              {" "}
-              (set below, or in a project's Secrets for that project only)
-            </span>
-          ) : null}
+    <article class="ws-cn-card" data-connector={c.id} data-approved={!needsApproval}>
+      <div class="ws-cn-row">
+        <div class="ws-cn-name">
+          <b>{c.entry.title ?? c.id}</b>
+          {c.entry.title ? <span class="ws-cn-id">{c.id}</span> : null}
+          <span class="ws-cn-kind">{stdio ? "Local" : "HTTP"}</span>
         </div>
-      ) : null}
-      <div class="ws-plugin-acts">
-        <button
-          type="button"
-          class={c.approval?.fits === true ? "ws-btn" : "ws-btn primary"}
-          disabled={props.busy || probing}
-          onClick={() => void (probe === undefined ? review() : setProbe(undefined))}
-        >
-          {probing ? "Reaching it…" : probe === undefined ? "Review the tools" : "Hide"}
-        </button>
-        {c.approval !== undefined ? (
+        <Badge {...badge} />
+        <div class="ws-cn-acts">
+          {probe === undefined ? (
+            <button
+              type="button"
+              class={needsApproval ? "ws-btn primary" : "ws-btn"}
+              disabled={props.busy || probing}
+              onClick={() => void review()}
+            >
+              {probing ? "Reaching it…" : needsApproval ? "Review & approve" : "Review tools"}
+            </button>
+          ) : null}
           <button
             type="button"
-            class="ws-btn"
-            disabled={props.busy}
-            onClick={() => {
-              if (globalThis.confirm?.(`Stop serving ${c.id} to every project?`) ?? true)
-                void props.act(() => api.unapproveConnector(c.id));
-            }}
+            class="ws-btn ws-cn-more"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
           >
-            Withdraw approval
+            {open ? "Less" : "Details"}
           </button>
-        ) : null}
-        <button
-          type="button"
-          class="ws-btn"
-          disabled={props.busy}
-          onClick={() => {
-            if (globalThis.confirm?.(`Remove ${c.id} from the node, for every project?`) ?? true)
-              void props.act(() => api.removeConnector(c.id));
-          }}
-        >
-          Remove
-        </button>
+        </div>
       </div>
-      {probe !== undefined ? (
-        <div class="ws-plugin-trust" id={`ws-connector-tools-${c.id}`}>
-          <p class="ws-faint">
-            {probe.tools.length} tool{probe.tools.length === 1 ? "" : "s"} as the server lists them
-            now
-            {probe.diff?.removed.length
-              ? `; gone since the last approval: ${probe.diff.removed.join(", ")}`
-              : ""}
-            .
-          </p>
-          <ul class="ws-conn-tools">
-            {probe.tools.map((t) => {
-              const mark = toolMark(probe, t.name);
-              return (
-                <li key={t.name} data-tool={t.name} data-mark={mark ?? ""}>
-                  <code>{t.name}</code>
-                  {t.read_only === true ? <span class="ws-faint"> read-only</span> : null}
-                  {mark !== undefined ? <span class="ws-bad"> {mark}</span> : null}
-                  {t.description ? (
-                    <span class="ws-faint"> — {t.description.split("\n")[0]}</span>
+      {open ? null : (
+        <div class="ws-cn-reach" title={reachLine(c)}>
+          {reachLine(c)}
+        </div>
+      )}
+      {missing.length > 0 ? (
+        <div class="ws-cn-warn">
+          <span class="ws-dot d-wait" /> Needs <code>{missing.join(", ")}</code>: set it below for
+          every project, or in a project's Secrets for that one.
+        </div>
+      ) : null}
+      {open ? (
+        <div class="ws-cn-details">
+          <dl class="ws-cn-dl">
+            {transportLines(c.entry).map(([k, v], i) => (
+              <div key={`${k}${i}`}>
+                <dt>{k}</dt>
+                <dd>
+                  <code>{v}</code>
+                </dd>
+              </div>
+            ))}
+            {c.entry.tools ? (
+              <div>
+                <dt>Serves at most</dt>
+                <dd>
+                  <code>{c.entry.tools.allow.join(", ")}</code>
+                </dd>
+              </div>
+            ) : null}
+            {c.approval !== undefined ? (
+              <div>
+                <dt>Approved</dt>
+                <dd>
+                  {c.approval.at.slice(0, 10)} by {c.approval.by}
+                  {c.approval.served.length > 0 ? (
+                    <>
+                      {" · "}
+                      <code>{c.approval.served.join(", ")}</code>
+                    </>
                   ) : null}
-                  {t.problem ? <div class="ws-bad">{t.problem}</div> : null}
-                </li>
-              );
-            })}
-          </ul>
-          <p class="ws-faint">
-            {stdio
-              ? "Its program runs on the node with the variables above, as the node's user."
-              : "The node sends it the headers above."}{" "}
-            An agent of a project you grant it to may call these tools with what it chooses.
-          </p>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+          <div class="ws-cn-quiet">
+            {c.approval !== undefined ? (
+              <button
+                type="button"
+                class="ws-btn"
+                disabled={props.busy}
+                onClick={() => {
+                  if (globalThis.confirm?.(`Stop serving ${c.id} to every project?`) ?? true)
+                    void props.act(() => api.unapproveConnector(c.id));
+                }}
+              >
+                Withdraw approval
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="ws-btn ws-cn-danger"
+              disabled={props.busy}
+              onClick={() => {
+                if (
+                  globalThis.confirm?.(`Remove ${c.id} from the node, for every project?`) ??
+                  true
+                )
+                  void props.act(() => api.removeConnector(c.id));
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {probe !== undefined ? (
+        <ToolReview
+          id={c.id}
+          probe={probe}
+          stdio={stdio}
+          busy={props.busy}
+          onCancel={() => setProbe(undefined)}
+          onApprove={() => {
+            const shown = { config: probe.config, tools_hash: probe.tools_hash };
+            setProbe(undefined);
+            void props.act(() => api.approveConnector(c.id, shown));
+          }}
+        />
+      ) : null}
+    </article>
+  );
+}
+
+function ToolReview(props: {
+  id: string;
+  probe: ConnectorProbeView;
+  stdio: boolean;
+  busy: boolean;
+  onCancel(): void;
+  onApprove(): void;
+}) {
+  const { probe } = props;
+  const served = probe.tools.filter((t) => t.problem === undefined).length;
+  return (
+    <div class="ws-cn-review" id={`ws-connector-tools-${props.id}`}>
+      <div class="ws-cn-review-head">
+        <b>
+          {probe.tools.length} tool{probe.tools.length === 1 ? "" : "s"}
+        </b>
+        <span class="ws-faint">as the server lists them now</span>
+      </div>
+      <table class="ws-cn-tools">
+        <tbody>
+          {probe.tools.map((t) => {
+            const mark = toolMark(probe, t.name);
+            return (
+              <tr key={t.name} data-tool={t.name} data-mark={mark ?? ""}>
+                <td class="ws-cn-tool">
+                  <code title={t.name}>{t.name}</code>
+                </td>
+                <td class="ws-cn-tags">
+                  {mark !== undefined ? <span class={`ws-cn-tag g-${mark}`}>{mark}</span> : null}
+                  {t.read_only === true ? <span class="ws-cn-tag">read-only</span> : null}
+                  {t.problem !== undefined ? (
+                    <span class="ws-cn-tag g-bad" title={t.problem}>
+                      not served
+                    </span>
+                  ) : null}
+                </td>
+                <td class="ws-cn-desc" title={t.description}>
+                  {t.description?.split("\n")[0] ?? ""}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {probe.diff?.removed.length ? (
+        <p class="ws-cn-note">
+          Gone since the last approval: <code>{probe.diff.removed.join(", ")}</code>
+        </p>
+      ) : null}
+      <div class="ws-cn-review-foot">
+        <span class="ws-cn-note">
+          {props.stdio
+            ? "Its program runs on the node as the node's user."
+            : "The node sends it the headers in Details."}{" "}
+          Agents of granted projects call these tools with what they choose.
+        </span>
+        <div class="ws-cn-acts">
+          <button type="button" class="ws-btn" onClick={props.onCancel}>
+            Cancel
+          </button>
           <button
             type="button"
             class="ws-btn primary"
-            id={`ws-connector-approve-${c.id}`}
+            id={`ws-connector-approve-${props.id}`}
             disabled={props.busy}
-            onClick={() => {
-              const shown = { config: probe.config, tools_hash: probe.tools_hash };
-              setProbe(undefined);
-              void props.act(() => api.approveConnector(c.id, shown));
-            }}
+            onClick={props.onApprove}
           >
-            Approve {c.id} with these {probe.tools.length} tools
+            Approve {served} tool{served === 1 ? "" : "s"}
           </button>
         </div>
-      ) : null}
-    </li>
+      </div>
+    </div>
   );
 }
 
 function AddConnector(props: {
   busy: boolean;
+  onCancel(): void;
   onAdd(id: string, entry: Parameters<ReturnType<typeof useClient>["putConnector"]>[1]): void;
 }) {
   const [form, setForm] = useState<ConnectorForm>(emptyConnectorForm());
@@ -278,9 +381,10 @@ function AddConnector(props: {
     (key: keyof ConnectorForm) =>
     (e: Event): void =>
       setForm({ ...form, [key]: (e.target as HTMLInputElement | HTMLTextAreaElement).value });
+  const http = form.kind === "http";
   return (
     <form
-      class="ws-plugin-add"
+      class="ws-cn-card ws-cn-form"
       id="ws-connector-add"
       onSubmit={(e) => {
         e.preventDefault();
@@ -292,104 +396,130 @@ function AddConnector(props: {
         }
         setProblem(undefined);
         props.onAdd(made.id, made.entry);
-        setForm(emptyConnectorForm());
       }}
     >
-      <h3>Add a connector</h3>
-      <fieldset class="ws-seg" aria-label="How it is reached">
-        <button
-          type="button"
-          aria-pressed={form.kind === "http"}
-          onClick={() => setForm({ ...form, kind: "http" })}
-        >
-          HTTP server
-        </button>
-        <button
-          type="button"
-          aria-pressed={form.kind === "stdio"}
-          onClick={() => setForm({ ...form, kind: "stdio" })}
-        >
-          Local program
-        </button>
-      </fieldset>
-      <input
-        class="ws-ap-input ws-set-short"
-        id="ws-connector-id"
-        placeholder="github"
-        aria-label="Id"
-        value={form.id}
-        {...PLAIN_TEXT}
-        onInput={field("id")}
-      />
-      <input
-        class="ws-ap-input"
-        placeholder="Title (optional)"
-        aria-label="Title"
-        value={form.title}
-        onInput={field("title")}
-      />
-      {form.kind === "http" ? (
-        <>
+      <div class="ws-cn-row">
+        <b>New connector</b>
+        <fieldset class="ws-seg" aria-label="How it is reached">
+          <button
+            type="button"
+            aria-pressed={http}
+            onClick={() => setForm({ ...form, kind: "http" })}
+          >
+            HTTP server
+          </button>
+          <button
+            type="button"
+            aria-pressed={!http}
+            onClick={() => setForm({ ...form, kind: "stdio" })}
+          >
+            Local program
+          </button>
+        </fieldset>
+      </div>
+      <div class="ws-cn-grid">
+        <label>
+          <span>Id</span>
+          <input
+            class="ws-ap-input ws-mono"
+            id="ws-connector-id"
+            placeholder="github"
+            value={form.id}
+            {...PLAIN_TEXT}
+            onInput={field("id")}
+          />
+        </label>
+        <label>
+          <span>Title</span>
           <input
             class="ws-ap-input"
-            id="ws-connector-url"
-            placeholder="https://api.example.com/mcp"
-            aria-label="URL"
-            value={form.url}
-            {...PLAIN_TEXT}
-            onInput={field("url")}
+            placeholder="GitHub (optional)"
+            value={form.title}
+            onInput={field("title")}
           />
-          <textarea
+        </label>
+        {http ? (
+          <>
+            <label class="ws-cn-wide">
+              <span>URL</span>
+              <input
+                class="ws-ap-input ws-mono"
+                id="ws-connector-url"
+                placeholder="https://api.example.com/mcp"
+                value={form.url}
+                {...PLAIN_TEXT}
+                onInput={field("url")}
+              />
+            </label>
+            <label class="ws-cn-wide">
+              <span>Headers</span>
+              <textarea
+                class="ws-ap-input ws-mono"
+                id="ws-connector-headers"
+                rows={2}
+                placeholder={"Authorization: Bearer ${secret:GITHUB_TOKEN}"}
+                value={form.headers}
+                {...PLAIN_TEXT}
+                onInput={field("headers")}
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            <label class="ws-cn-wide">
+              <span>Command, one word a line</span>
+              <textarea
+                class="ws-ap-input ws-mono"
+                id="ws-connector-command"
+                rows={3}
+                placeholder={"npx\n-y\n@playwright/mcp@0.0.41"}
+                value={form.command}
+                {...PLAIN_TEXT}
+                onInput={field("command")}
+              />
+            </label>
+            <label class="ws-cn-wide">
+              <span>Variables</span>
+              <textarea
+                class="ws-ap-input ws-mono"
+                id="ws-connector-env"
+                rows={2}
+                placeholder={"API_KEY=${secret:API_KEY}"}
+                value={form.env}
+                {...PLAIN_TEXT}
+                onInput={field("env")}
+              />
+            </label>
+          </>
+        )}
+        <label class="ws-cn-wide">
+          <span>Serve at most</span>
+          <input
             class="ws-ap-input ws-mono"
-            id="ws-connector-headers"
-            rows={2}
-            placeholder={"Authorization: Bearer ${secret:GITHUB_TOKEN}"}
-            aria-label="Headers, one a line"
-            value={form.headers}
+            placeholder="get_* list_* (optional)"
+            value={form.allow}
             {...PLAIN_TEXT}
-            onInput={field("headers")}
+            onInput={field("allow")}
           />
-        </>
-      ) : (
-        <>
-          <textarea
-            class="ws-ap-input ws-mono"
-            id="ws-connector-command"
-            rows={3}
-            placeholder={"npx\n-y\n@playwright/mcp@0.0.41"}
-            aria-label="The program and its arguments, one a line"
-            value={form.command}
-            {...PLAIN_TEXT}
-            onInput={field("command")}
-          />
-          <textarea
-            class="ws-ap-input ws-mono"
-            id="ws-connector-env"
-            rows={2}
-            placeholder={"API_KEY=${secret:API_KEY}"}
-            aria-label="Variables, one a line"
-            value={form.env}
-            {...PLAIN_TEXT}
-            onInput={field("env")}
-          />
-        </>
-      )}
-      <input
-        class="ws-ap-input"
-        placeholder="Serve at most these tools: get_* list_* (optional)"
-        aria-label="Tools served at most"
-        value={form.allow}
-        {...PLAIN_TEXT}
-        onInput={field("allow")}
-      />
-      <p class="ws-faint">
-        Write a secret as <code>{"${secret:NAME}"}</code> in a header or a variable. Adding runs
-        nothing: you review its tools and approve them next.
+        </label>
+      </div>
+      <p class="ws-cn-note">
+        Write a secret as <code>{"${secret:NAME}"}</code>. Adding runs nothing.
       </p>
-      {problem !== undefined ? <p class="ws-bad">{problem}</p> : null}
-      <button type="submit" class="ws-btn" id="ws-connector-add-submit" disabled={props.busy}>
-        Add
-      </button>
+      {problem !== undefined ? <p class="ws-bad ws-cn-error">{problem}</p> : null}
+      <div class="ws-cn-acts ws-cn-end">
+        <button type="button" class="ws-btn" onClick={props.onCancel}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          class="ws-btn primary"
+          id="ws-connector-add-submit"
+          disabled={props.busy}
+        >
+          Add
+        </button>
+      </div>
     </form>
   );
 }
@@ -404,23 +534,22 @@ function NodeSecrets(props: {
   const [value, setValue] = useState("");
   const ready = /^[A-Z_][A-Z0-9_]{0,127}$/.test(name) && value !== "";
   return (
-    <div class="ws-conn-secrets" id="ws-node-secrets">
-      <h3>Secrets of the node</h3>
-      <p class="ws-faint">
-        For connectors of every project. Never shown again, never given to an agent; a project's own
-        secret of the same name wins for that project.
+    <div class="ws-cn-secrets" id="ws-node-secrets">
+      <h3 class="ws-cn-sub">Secrets of the node</h3>
+      <p class="ws-cn-note">
+        For every project's connectors. Never shown again, never given to an agent.
       </p>
       {props.secrets.length > 0 ? (
-        <ul class="ws-conn-secret-list">
+        <div class="ws-cn-secret-list">
           {props.secrets.map((s) => (
-            <li key={s.name} data-node-secret={s.name}>
-              <code>{s.name}</code>{" "}
+            <div class="ws-cn-secret" key={s.name} data-node-secret={s.name}>
+              <code>{s.name}</code>
               <span class="ws-faint">
-                set by {s.set_by} on {new Date(s.set_at).toISOString().slice(0, 10)}
-              </span>{" "}
+                {s.set_by} · {new Date(s.set_at).toISOString().slice(0, 10)}
+              </span>
               <button
                 type="button"
-                class="ws-btn"
+                class="ws-btn ws-cn-danger"
                 disabled={props.busy}
                 onClick={() => {
                   if (globalThis.confirm?.(`Remove the node's secret ${s.name}?`) ?? true)
@@ -429,22 +558,23 @@ function NodeSecrets(props: {
               >
                 Remove
               </button>
-            </li>
+            </div>
           ))}
-        </ul>
+        </div>
       ) : null}
       <form
-        class="ws-ap-row"
+        class="ws-cn-secret-form"
         onSubmit={(e) => {
           e.preventDefault();
           if (!ready || props.busy) return;
           const input = { name, value };
           setValue("");
+          setName("");
           void props.act(() => api.setNodeSecret(input));
         }}
       >
         <input
-          class="ws-ap-input ws-set-short ws-mono"
+          class="ws-ap-input ws-mono"
           id="ws-node-secret-name"
           placeholder="NAME"
           aria-label="Name"
@@ -456,7 +586,7 @@ function NodeSecrets(props: {
           class="ws-ap-input"
           id="ws-node-secret-value"
           type="password"
-          placeholder="value"
+          placeholder="Value"
           aria-label="Value"
           autocomplete="off"
           value={value}
@@ -488,23 +618,26 @@ export function ProjectConnectorsSection(props: { project: string }) {
   }, [project]);
   if (missing) return null;
   return (
-    <section class="ws-set-sec" id="ws-set-connectors">
-      <h2 class="ws-set-h">Connectors</h2>
-      <p class="ws-faint ws-set-note">
-        The node's connectors this project's agents may call. A pipeline asks for them by name and a
-        step gets no more than you grant here. The node's settings keep the catalog.
-      </p>
-      {error !== undefined ? <p class="ws-bad">{error}</p> : null}
+    <section class="ws-set-sec ws-cn" id="ws-set-connectors">
+      <div class="ws-cn-head">
+        <div>
+          <h2 class="ws-set-h">Connectors</h2>
+          <p class="ws-cn-lead">
+            Which of the node's MCP servers this project's agents may call. A step never gets more.
+          </p>
+        </div>
+      </div>
+      {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
       {list === undefined ? (
         <p class="ws-faint">Reading the connectors…</p>
       ) : list.length === 0 ? (
-        <p class="ws-faint" id="ws-set-connectors-none">
-          The node has no connector yet: add one in the node's settings.
+        <p class="ws-cn-empty" id="ws-set-connectors-none">
+          The node has no connector yet. Add one in the node's settings.
         </p>
       ) : (
-        <ul class="ws-plugins" id="ws-set-connectors-list">
+        <div class="ws-cn-list" id="ws-set-connectors-list">
           {list.map((c) => (
-            <GrantItem
+            <GrantCard
               key={c.id}
               connector={c}
               busy={busy}
@@ -512,13 +645,15 @@ export function ProjectConnectorsSection(props: { project: string }) {
               onRevoke={() => act(() => api.revokeConnector(project, c.id))}
             />
           ))}
-        </ul>
+        </div>
       )}
     </section>
   );
 }
 
-function GrantItem(props: {
+type GrantMode = "off" | "all" | "some";
+
+function GrantCard(props: {
   connector: ProjectConnectorView;
   busy: boolean;
   onGrant(tools: string[] | undefined): void;
@@ -526,65 +661,84 @@ function GrantItem(props: {
 }) {
   const c = props.connector;
   const grant = c.facts.grant;
-  const [masks, setMasks] = useState(grant === undefined || grant === "all" ? "" : grant.join(" "));
+  const mode: GrantMode = grant === undefined ? "off" : grant === "all" ? "all" : "some";
+  const [masks, setMasks] = useState(Array.isArray(grant) ? grant.join(" ") : "");
+  const [editing, setEditing] = useState(false);
   const list = masks.split(/[\s,]+/).filter((m) => m !== "");
+  const badge = projectBadge(c);
+  const secrets = missingSecrets(c);
+  const shown: GrantMode = editing ? "some" : mode;
+  const choose = (next: GrantMode) => {
+    if (next === "off") {
+      setEditing(false);
+      if (mode !== "off") props.onRevoke();
+    } else if (next === "all") {
+      setEditing(false);
+      if (mode !== "all") props.onGrant(undefined);
+    } else {
+      setEditing(!editing || mode !== "some");
+    }
+  };
   return (
-    <li class="ws-plugin" data-project-connector={c.id} data-granted={grant !== undefined}>
-      <div class="ws-plugin-head">
-        <b>{c.id}</b>
-        <span class="ws-faint">
-          {" "}
-          {c.title ? `${c.title} · ` : ""}
-          {projectState(c)}
-          {grant === undefined
-            ? ""
-            : grant === "all"
-              ? " · every approved tool"
-              : ` · ${grant.join(", ")}`}
-        </span>
+    <article class="ws-cn-card" data-project-connector={c.id} data-granted={grant !== undefined}>
+      <div class="ws-cn-row">
+        <div class="ws-cn-name">
+          <b>{c.title ?? c.id}</b>
+          {c.title ? <span class="ws-cn-id">{c.id}</span> : null}
+          <span class="ws-cn-kind">{c.transport === "stdio" ? "Local" : "HTTP"}</span>
+        </div>
+        <Badge {...badge} />
+        <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>
+          {(["off", "all", "some"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={shown === m}
+              disabled={props.busy}
+              onClick={() => choose(m)}
+            >
+              {m === "off" ? "Off" : m === "all" ? "All tools" : "Some"}
+            </button>
+          ))}
+        </fieldset>
       </div>
-      {c.facts.state === "needs_secret" && c.facts.detail !== undefined ? (
-        <p class="ws-faint">
-          {c.facts.detail.replace(/^not set: /, "").replace(/ \(kodel [^)]*\)$/, "")} not set: set
-          it in Secrets above, or on the node.
-        </p>
-      ) : null}
       {c.facts.state === "untrusted" ? (
-        <p class="ws-faint">Approve it in the node's settings first.</p>
+        <div class="ws-cn-quiet-line">Approve it in the node's settings to use it here.</div>
+      ) : null}
+      {secrets.length > 0 ? (
+        <div class="ws-cn-warn">
+          <span class="ws-dot d-wait" /> Needs <code>{secrets.join(", ")}</code>: set it in Secrets
+          above, or on the node.
+        </div>
+      ) : null}
+      {editing ? (
+        <form
+          class="ws-cn-masks"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (props.busy || list.length === 0) return;
+            setEditing(false);
+            props.onGrant(list);
+          }}
+        >
+          <input
+            class="ws-ap-input ws-mono"
+            placeholder="get_* list_*"
+            aria-label={`Tool names or masks of ${c.id}`}
+            value={masks}
+            {...PLAIN_TEXT}
+            onInput={(e) => setMasks((e.target as HTMLInputElement).value)}
+          />
+          <button type="submit" class="ws-btn primary" disabled={props.busy || list.length === 0}>
+            Save
+          </button>
+        </form>
       ) : null}
       {c.facts.tools.length > 0 ? (
-        <p class="ws-faint">
-          Approved tools: <code>{c.facts.tools.join(", ")}</code>
-        </p>
+        <div class="ws-cn-reach" title={c.facts.tools.join(", ")}>
+          {c.facts.tools.length} approved: {c.facts.tools.join(", ")}
+        </div>
       ) : null}
-      <form
-        class="ws-ap-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!props.busy) props.onGrant(list.length === 0 ? undefined : list);
-        }}
-      >
-        <input
-          class="ws-ap-input ws-mono"
-          placeholder="every approved tool, or masks: get_* list_*"
-          aria-label={`Tools of ${c.id} this project may call`}
-          value={masks}
-          {...PLAIN_TEXT}
-          onInput={(e) => setMasks((e.target as HTMLInputElement).value)}
-        />
-        <button
-          type="submit"
-          class={grant === undefined ? "ws-btn primary" : "ws-btn"}
-          disabled={props.busy}
-        >
-          {grant === undefined ? "Grant" : "Change"}
-        </button>
-        {grant !== undefined ? (
-          <button type="button" class="ws-btn" disabled={props.busy} onClick={props.onRevoke}>
-            Revoke
-          </button>
-        ) : null}
-      </form>
-    </li>
+    </article>
   );
 }

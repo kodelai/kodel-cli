@@ -2,10 +2,14 @@
 import { describe, expect, test } from "bun:test";
 import type { NodeConnectorView, ProjectConnectorView } from "@kodel-ai/node-client";
 import {
+  catalogBadge,
   catalogState,
   emptyConnectorForm,
   entryOfForm,
+  missingSecrets,
+  projectBadge,
   projectState,
+  reachLine,
   toolMark,
   transportLines,
 } from "../../ui/src/connectors-model";
@@ -108,5 +112,34 @@ describe("yx58 connectors in the window", () => {
       ["Command", "a b"],
       ["Variable", "K=v"],
     ]);
+  });
+
+  test("yx58_a_card_says_its_state_in_a_few_words_and_a_colour", () => {
+    const c = (o: Partial<NodeConnectorView>): NodeConnectorView => ({
+      id: "play",
+      entry: { transport: { kind: "stdio", command: ["npx", "-y", "pw"] } },
+      secrets: [],
+      config: "c",
+      ...o,
+    });
+    expect(catalogBadge(c({}))).toEqual({ tone: "off", text: "Not approved" });
+    const approval = { at: "t", by: "local", fits: true, tools: 2, served: ["a", "b"] };
+    expect(catalogBadge(c({ approval }))).toEqual({ tone: "done", text: "Approved · 2 tools" });
+    expect(catalogBadge(c({ approval, secrets: [{ name: "K", node: false }] })).tone).toBe("wait");
+    expect(catalogBadge(c({ approval: { ...approval, fits: false } })).tone).toBe("wait");
+    expect(reachLine(c({}))).toBe("npx -y pw");
+    const p = (facts: Partial<ProjectConnectorView["facts"]>): ProjectConnectorView => ({
+      id: "play",
+      transport: "stdio",
+      source: "local",
+      facts: { id: "play", state: "ready", tools: [], ...facts },
+    });
+    expect(projectBadge(p({}))).toEqual({ tone: "off", text: "Off" });
+    expect(projectBadge(p({ grant: "all" }))).toEqual({ tone: "done", text: "All tools" });
+    expect(projectBadge(p({ grant: ["get_*"] })).text).toBe("get_*");
+    expect(projectBadge(p({ state: "untrusted", grant: "all" })).tone).toBe("off");
+    expect(
+      missingSecrets(p({ state: "needs_secret", detail: "not set: A, B (kodel secret set A)" })),
+    ).toEqual(["A", "B"]);
   });
 });
