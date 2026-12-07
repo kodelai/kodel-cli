@@ -1,0 +1,399 @@
+/**
+ * The `docker` sandbox (TASK-M4CA), after Kodel Server's runner (`docker.ts`): one container per AREA (a working
+ * copy), not per command. It is made at the first start in the area and lives until `release` (or the sweep). The
+ * area and the other opened folders are mounted at the SAME paths, so a path the node names is the path inside. One
+ * start is one `docker exec`.
+ *
+ * Stopping the `docker` client on the host does not stop what it started in the container, so every start runs
+ * under a small shim on the host (`SHIM_MARKER`): the callers keep stopping a process group, and the shim passes the
+ * signal into the container (`KILL_SCRIPT`). A SIGKILL cannot be passed on; what it leaves ends with the container.
+ *
+ * The engine must be in the image (a program of the host does not run in a Linux container). Engines that serve
+ * their own protocol on a loopback port inside the process (codex's app-server, opencode's server) cannot be reached
+ * from the host there yet: they are refused with a reason (`docs/sandbox.md`).
+ */
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  type DockerSandboxSettings,
+  type ProcessSandbox,
+  SANDBOX_CAPABILITIES,
+  type SandboxedSpawn,
+  type SandboxSpawn,
+} from "@kodel-ai/pipeline-core";
+import type { BackendMissing } from "./detect";
+import {
+  assertImageName,
+  buildExecArgs,
+  buildRunArgs,
+  configHash,
+  containerName,
+  EXEC_ID_VAR,
+  envFileContent,
+  HOST_ALIAS,
+  KILL_SCRIPT,
+  LABEL_CFG,
+  LABEL_OWNER,
+  type Mount,
+  ownerLabel,
+} from "./docker-policy";
+import { engineAccessFor, engineHomeOf, SANDBOX_ENGINES } from "./engines";
+import { gitAccessOf } from "./git-paths";
+import {
+  assertSafePath,
+  buildDiskPolicy,
+  canonicalPath,
+  type DiskPolicy,
+  sandboxEnvOverrides,
+} from "./policy";
+
+export * from "./docker-policy";
+
+export interface DockerRunResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface DockerDeps {
+  /** One `docker` command, waited for (tests replace it). */
+  run?(args: readonly string[], timeoutMs: number): DockerRunResult;
+  platform?: NodeJS.Platform;
+  uid?: number;
+  gid?: number;
+  /** The program that runs the shim (this process's runtime). */
+  execPath?: string;
+  /** The `docker` program. */
+  docker?: string;
+}
+
+export interface DockerBackendOk {
+  ok: true;
+  kind: "docker";
+  serverVersion: string;
+  warnings: string[];
+}
+
+/** The engines that cannot run in a container yet (their protocol is a loopback port inside it). */
+export const DOCKER_REFUSED_ENGINES = ["codex", "opencode"] as const;
+
+/** The variables the `docker` client needs to find its daemon, and nothing else of the node's environment. */
+export function dockerClientEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of [
+    "PATH",
+    "HOME",
+    "USER",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "XDG_RUNTIME_DIR",
+  ]) {
+    const v = env[key];
+    if (v !== undefined) out[key] = v;
+  }
+  return out;
+}
+
+const defaultRun =
+  (docker: string) =>
+  (args: readonly string[], timeoutMs: number): DockerRunResult => {
+    const r = spawnSync(docker, args as string[], {
+      encoding: "utf8",
+      timeout: timeoutMs,
+      env: dockerClientEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return {
+      code: r.status,
+      stdout: r.stdout ?? "",
+      stderr: `${r.stderr ?? ""}${r.error ? String(r.error.message) : ""}`,
+    };
+  };
+
+/** Without these the container is no place to work in. */
+const REQUIRED_TOOLS = ["sh", "cat", "tr", "grep", "kill", "env"];
+const OPTIONAL_TOOLS = ["git", "claude"];
+
+export function detectDockerBackend(
+  settings: DockerSandboxSettings,
+  deps: DockerDeps = {},
+): DockerBackendOk | BackendMissing {
+  const run = deps.run ?? defaultRun(deps.docker ?? "docker");
+  const missing = (reason: string, hint: string): BackendMissing => ({ ok: false, reason, hint });
+  try {
+    assertImageName(settings.image);
+  } catch (error) {
+    return missing((error as Error).message, "fix executor.sandbox.docker.image in the registry");
+  }
+  const version = run(["version", "--format", "{{.Server.Version}}"], 15_000);
+  if (version.code !== 0 || version.stdout.trim() === "") {
+    return missing(
+      `the Docker daemon does not answer (${version.stderr.trim().slice(-200) || `exit ${version.code}`})`,
+      "start Docker (Docker Desktop, OrbStack, Colima or dockerd) and check `docker version`",
+    );
+  }
+  if (run(["image", "inspect", settings.image], 15_000).code !== 0) {
+    return missing(
+      `the image ${settings.image} is not on this machine`,
+      `pull or build it here (docker pull ${settings.image})`,
+    );
+  }
+  const probe = run(
+    [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--entrypoint",
+      "sh",
+      settings.image,
+      "-c",
+      `for t in ${REQUIRED_TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo MISSING:$t; done; ` +
+        `for t in ${OPTIONAL_TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo OPTIONAL:$t; done`,
+    ],
+    60_000,
+  );
+  if (probe.code !== 0) {
+    return missing(
+      `the image ${settings.image} cannot run a shell (${probe.stderr.trim().slice(-200) || `exit ${probe.code}`})`,
+      "the image must have /bin/sh and the standard tools",
+    );
+  }
+  const lines = probe.stdout.split("\n").map((l) => l.trim());
+  const absent = lines.filter((l) => l.startsWith("MISSING:")).map((l) => l.slice(8));
+  if (absent.length > 0) {
+    return missing(
+      `the image ${settings.image} lacks ${absent.join(", ")}`,
+      `use an image that has ${REQUIRED_TOOLS.join(", ")}`,
+    );
+  }
+  const warnings = lines
+    .filter((l) => l.startsWith("OPTIONAL:"))
+    .map((l) => `the image ${settings.image} has no ${l.slice(9)}`);
+  return { ok: true, kind: "docker", serverVersion: version.stdout.trim(), warnings };
+}
+
+/** The mark that tells the shim's argv from anything else. */
+export const SHIM_MARKER = "--kodel-docker-shim";
+
+/**
+ * The shim, run by this process's runtime with `-e`: starts `docker exec`, passes TERM, INT and HUP into the
+ * container, removes the env file once the client has read it, and exits with the client's code.
+ */
+export const SHIM_SCRIPT = [
+  'const a=process.argv;const i=a.indexOf("--kodel-docker-shim");',
+  "const [docker,name,id,envFile,...rest]=a.slice(i+1);",
+  'const cp=require("node:child_process"),fs=require("node:fs");',
+  'const env={};for(const k of ["PATH","HOME","USER","DOCKER_HOST","DOCKER_CONTEXT","DOCKER_CONFIG","DOCKER_CERT_PATH","DOCKER_TLS_VERIFY","XDG_RUNTIME_DIR"])if(process.env[k]!==undefined)env[k]=process.env[k];',
+  'const c=cp.spawn(docker,rest,{stdio:"inherit",env});',
+  "const drop=()=>{try{fs.unlinkSync(envFile)}catch{}};setTimeout(drop,5000).unref();",
+  `const stop=(s)=>{try{cp.spawnSync(docker,["exec",name,"sh","-c",${JSON.stringify(KILL_SCRIPT)},"sh",id,s.replace("SIG","")],{stdio:"ignore",timeout:10000,env})}catch{}};`,
+  'for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>{stop(s);try{c.kill(s)}catch{}});',
+  'c.on("error",()=>{drop();process.exit(127)});',
+  'c.on("exit",(code,sig)=>{drop();process.exit(code===null?1:code)});',
+].join("");
+
+export interface DockerSandboxOptions {
+  stateBase: string;
+  settings: DockerSandboxSettings;
+  homeDir?: string;
+}
+
+class DockerSandbox implements ProcessSandbox {
+  readonly mode = "docker" as const;
+  readonly capabilities = SANDBOX_CAPABILITIES.docker;
+  private readonly run: (args: readonly string[], timeoutMs: number) => DockerRunResult;
+  private readonly stateBase: string;
+  private readonly homeDir: string;
+  private readonly owner: string;
+  private readonly ready = new Set<string>();
+  private gateway: string | undefined;
+
+  constructor(
+    private readonly opts: DockerSandboxOptions,
+    private readonly deps: DockerDeps,
+  ) {
+    this.run = deps.run ?? defaultRun(deps.docker ?? "docker");
+    this.stateBase = canonicalPath(assertSafePath(opts.stateBase, "sandbox state base"));
+    this.homeDir = canonicalPath(assertSafePath(opts.homeDir ?? homedir(), "sandbox home"));
+    this.owner = ownerLabel(this.stateBase);
+  }
+
+  /** The folders of an area, as `disk` would open them (programs come from the image). */
+  private policyOf(area: string): DiskPolicy {
+    const git = gitAccessOf(area);
+    return buildDiskPolicy({
+      platform: "linux",
+      stateBase: this.stateBase,
+      homeDir: this.homeDir,
+      area,
+      ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
+      gitWrite: git.write,
+      engine: {
+        readPaths: [],
+        writePaths: SANDBOX_ENGINES.map((e) => engineHomeOf(this.stateBase, e)),
+        links: [],
+        env: {},
+      },
+    });
+  }
+
+  private mounts(policy: DiskPolicy): Mount[] {
+    return [
+      ...policy.allowRead.map((path) => ({ path, readOnly: true })),
+      ...policy.allowReadWrite.map((path) => ({ path, readOnly: false })),
+      ...policy.readOnly.map((path) => ({ path, readOnly: true })),
+    ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+  }
+
+  private ensureContainer(area: string, policy: DiskPolicy): string {
+    const name = containerName(area);
+    if (this.ready.has(name)) return name;
+    for (const m of [...policy.allowReadWrite]) mkdirSync(m, { recursive: true, mode: 0o700 });
+    mkdirSync(policy.privateTmp, { recursive: true, mode: 0o700 });
+    const uid = this.deps.uid ?? process.getuid?.() ?? 1000;
+    const gid = this.deps.gid ?? process.getgid?.() ?? 1000;
+    const mounts = this.mounts(policy);
+    const cfg = configHash(this.opts.settings, uid, gid, mounts);
+    const seen = this.run(
+      ["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${LABEL_CFG}"}}`, name],
+      15_000,
+    );
+    if (seen.code === 0) {
+      const [running, label] = seen.stdout.trim().split(" ");
+      if (running === "true" && label === cfg) {
+        this.ready.add(name);
+        return name;
+      }
+      this.run(["rm", "-f", name], 30_000);
+    }
+    const made = this.run(
+      buildRunArgs({
+        name,
+        area,
+        uid,
+        gid,
+        owner: this.owner,
+        settings: this.opts.settings,
+        mounts,
+      }),
+      120_000,
+    );
+    if (made.code !== 0) {
+      throw new Error(
+        `sandbox docker: the container of ${area} did not start (${made.stderr.trim().slice(-300)})`,
+      );
+    }
+    this.ready.add(name);
+    return name;
+  }
+
+  wrap(spec: SandboxSpawn): SandboxedSpawn {
+    if (
+      spec.engine !== undefined &&
+      (DOCKER_REFUSED_ENGINES as readonly string[]).includes(spec.engine)
+    ) {
+      throw new Error(
+        `sandbox docker: ${spec.engine} cannot run in a container yet (its protocol is a loopback port inside it); use the disk mode for it`,
+      );
+    }
+    const area = canonicalPath(assertSafePath(spec.area, "sandbox area"));
+    const policy = this.policyOf(area);
+    const cwd = canonicalPath(assertSafePath(spec.cwd, "cwd"));
+    const name = this.ensureContainer(area, policy);
+    const execId = randomUUID();
+    const engineEnv = engineAccessFor(spec.engine, { stateBase: this.stateBase }).env;
+    const env = {
+      ...spec.env,
+      ...sandboxEnvOverrides(policy),
+      ...engineEnv,
+      [EXEC_ID_VAR]: execId,
+    };
+    const dir = join(this.stateBase, "sandbox", "docker-env");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const envFile = join(dir, `${execId}.env`);
+    writeFileSync(envFile, envFileContent(env), { mode: 0o600, flag: "wx" });
+    const docker = this.deps.docker ?? "docker";
+    return {
+      argv: [
+        this.deps.execPath ?? process.execPath,
+        "-e",
+        SHIM_SCRIPT,
+        SHIM_MARKER,
+        docker,
+        name,
+        execId,
+        envFile,
+        ...buildExecArgs({ name, cwd, envFile, command: spec.argv }),
+      ],
+      cwd: policy.privateHome,
+      env: dockerClientEnv(spec.env),
+    };
+  }
+
+  endpoint(): { listen: string; connect: string } {
+    const platform = this.deps.platform ?? process.platform;
+    if (platform !== "linux") return { listen: "127.0.0.1", connect: HOST_ALIAS };
+    this.gateway ??= this.bridgeGateway();
+    return { listen: this.gateway, connect: HOST_ALIAS };
+  }
+
+  private bridgeGateway(): string {
+    const r = this.run(
+      ["network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"],
+      15_000,
+    );
+    const ip = r.stdout.trim();
+    if (r.code !== 0 || !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+      throw new Error(
+        `sandbox docker: the address of the host on the bridge network is unknown (${r.stderr.trim()})`,
+      );
+    }
+    return ip;
+  }
+
+  async release(area: string): Promise<void> {
+    const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
+    this.ready.delete(name);
+    this.run(["rm", "-f", name], 60_000);
+  }
+
+  /** Removes the containers of this node whose area is gone; returns how many. */
+  sweep(isAlive: (name: string) => boolean): number {
+    const r = this.run(
+      [
+        "ps",
+        "-a",
+        "-q",
+        "--filter",
+        `label=${LABEL_OWNER}=${this.owner}`,
+        "--format",
+        "{{.Names}}",
+      ],
+      30_000,
+    );
+    let removed = 0;
+    for (const name of r.stdout
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)) {
+      if (isAlive(name)) continue;
+      this.ready.delete(name);
+      if (this.run(["rm", "-f", name], 60_000).code === 0) removed++;
+    }
+    return removed;
+  }
+}
+
+export function createDockerSandbox(
+  opts: DockerSandboxOptions,
+  deps: DockerDeps = {},
+): ProcessSandbox {
+  return new DockerSandbox(opts, deps);
+}
