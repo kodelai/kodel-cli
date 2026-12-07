@@ -579,6 +579,7 @@ export function detailToRunView(detail: RunDetail, ctx: RunContext): RunView {
   if (ctx.taskKey) view.taskKey = ctx.taskKey;
   if (ctx.projectKey) view.projectKey = ctx.projectKey;
   if (detail.started_at) view.startedAt = detail.started_at;
+  if (detail.ended_at && view.status !== "running") view.endedAt = detail.ended_at;
   return view;
 }
 

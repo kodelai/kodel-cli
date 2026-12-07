@@ -62,6 +62,7 @@ import {
   shortQuote,
 } from "./review-model";
 import {
+  agentStateWord,
   agentStoppedWords,
   artifactsOf,
   cardIdOf,
@@ -1477,7 +1478,9 @@ export function RunPanel(props: {
           {agent ? (
             <>
               <span>Agent</span>
-              <span>{[agent.engine, agent.state].filter(Boolean).join(" · ")}</span>
+              <span id="tf-agent-state">
+                {[agent.engine, agentStateWord(agent.state, live)].filter(Boolean).join(" · ")}
+              </span>
             </>
           ) : null}
           {run.startedAt ? (
@@ -1502,42 +1505,48 @@ export function RunPanel(props: {
           ) : null}
         </div>
       </section>
-      <section class="tf-sec" id="tf-actions">
-        <h3>Actions</h3>
-        <div class="tf-racts" title={notHere}>
-          <StopAfterStep
-            runId={runId}
-            allowed={holdable}
-            marked={session?.stopAfterStep !== undefined}
-            notify={data.notify}
-          />
-          <button
-            type="button"
-            class="ws-btn danger"
-            id="tf-cancel-run"
-            disabled={!cancelable || canceling !== undefined}
-            onClick={() => setCanceling({ step: "reason", reason: "" })}
-          >
-            Cancel run
-          </button>
-          {props.feedOpen ? null : (
-            <a class="ws-btn" id="tf-open-feed" href={workHash(project, runId)}>
-              Open the feed
-            </a>
-          )}
-        </div>
-        {canceling ? (
-          <CancelFlow
-            runId={runId}
-            state={canceling}
-            set={setCanceling}
-            notify={data.notify}
-            onDone={() => {
-              if (!api.canStream) reload();
-            }}
-          />
-        ) : null}
-      </section>
+      {live || !props.feedOpen ? (
+        <section class="tf-sec" id="tf-actions">
+          <h3>Actions</h3>
+          <div class="tf-racts" title={notHere}>
+            {live ? (
+              <>
+                <StopAfterStep
+                  runId={runId}
+                  allowed={holdable}
+                  marked={session?.stopAfterStep !== undefined}
+                  notify={data.notify}
+                />
+                <button
+                  type="button"
+                  class="ws-btn danger"
+                  id="tf-cancel-run"
+                  disabled={!cancelable || canceling !== undefined}
+                  onClick={() => setCanceling({ step: "reason", reason: "" })}
+                >
+                  Cancel run
+                </button>
+              </>
+            ) : null}
+            {props.feedOpen ? null : (
+              <a class="ws-btn" id="tf-open-feed" href={workHash(project, runId)}>
+                Open the feed
+              </a>
+            )}
+          </div>
+          {canceling ? (
+            <CancelFlow
+              runId={runId}
+              state={canceling}
+              set={setCanceling}
+              notify={data.notify}
+              onDone={() => {
+                if (!api.canStream) reload();
+              }}
+            />
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -1687,8 +1696,9 @@ export function TaskFeedScreen(props: {
     ? `Tests: ${lastCheck.passed} of ${lastCheck.passed + lastCheck.failed} passed`
     : undefined;
 
+  // A run that is over has no agent to reach, whatever state its holder is left in.
   const agentLive =
-    agent !== undefined && (agent.state === "running" || agent.state === "starting");
+    live && agent !== undefined && (agent.state === "running" || agent.state === "starting");
   // The agent ended its turn at its step and nobody wakes it: the person writes to it here.
   const idle = run && !stopped && !gate ? idleAgentStep(run) : null;
   // At a gate the agent may have ended there: the node continues its session for the question.

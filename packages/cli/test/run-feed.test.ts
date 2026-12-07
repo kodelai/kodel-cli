@@ -31,7 +31,7 @@ import {
   type RunFeedAnswer,
   type RunFeedStreamEvent,
 } from "@kodel-ai/run-feed";
-import { railOf, systemLines } from "../../ui/src/task-feed-model";
+import { agentStateWord, railOf, systemLines } from "../../ui/src/task-feed-model";
 import { attachmentKey } from "../src/tui/attachments";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
@@ -462,6 +462,28 @@ describe("run_feed the answer of one run", () => {
       "sent back to plan after your decision",
       "approved, on to implement",
     ]);
+  });
+
+  test("e2e_run_panel_a_finished_run_ends_its_feed_and_its_agent_reads_finished", () => {
+    const { answer } = buildRunFeed(inputOf());
+    expect(answer.run.endedAt).toBe(new Date(T0 + 511_000).toISOString());
+    const lines = systemLines(answer.run, null);
+    expect(lines.at(-1)).toEqual({
+      id: `sys:end:${RUN}`,
+      text: "run completed",
+      at: new Date(T0 + 511_000).toISOString(),
+    });
+    const failed = buildRunFeed(inputOf({ state: stateOf({ status: "failed" }) })).answer;
+    expect(systemLines(failed.run, null).at(-1)?.text).toBe("run failed");
+    // A run that goes on has no end line.
+    const going = buildRunFeed(
+      inputOf({ state: stateOf({ status: "running", finishedAt: undefined }) }),
+    ).answer;
+    expect(going.run.endedAt).toBeUndefined();
+    expect(systemLines(going.run, null).some((l) => l.id.startsWith("sys:end:"))).toBe(false);
+    // The holder's last state is not the run's: once it is over its agent finished.
+    expect(agentStateWord("killed", false)).toBe("finished");
+    expect(agentStateWord("running", true)).toBe("running");
   });
 
   test("run_feed_steps_turns_build_one_block_per_attempt", () => {

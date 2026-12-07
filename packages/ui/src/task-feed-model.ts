@@ -126,7 +126,31 @@ export function systemLines(run: RunView, start: RunStartInfo | null): SystemLin
       at: later(gate.endedAt, 1),
     });
   }
+  const end = runEndLine(run);
+  if (end) lines.push(end);
   return lines;
+}
+
+/** The last line of a run that is over: how it ended, after everything else it did. */
+function runEndLine(run: RunView): SystemLine | undefined {
+  if (run.status === "running") return undefined;
+  const times = run.steps
+    .flatMap((s) => [s.endedAt, s.startedAt])
+    .filter((t): t is string => t !== undefined && Number.isFinite(parseTs(t)));
+  const last = times.sort((a, b) => parseTs(a) - parseTs(b)).at(-1);
+  const at =
+    run.endedAt !== undefined && (last === undefined || parseTs(run.endedAt) > parseTs(last))
+      ? run.endedAt
+      : last === undefined
+        ? (run.endedAt ?? run.startedAt)
+        : later(last, 2);
+  if (at === undefined) return undefined;
+  return { id: `sys:end:${run.runId}`, text: `run ${run.status}`, at };
+}
+
+/** What the panel says of the run's agent: once the run is over its session ended with it, however it was closed. */
+export function agentStateWord(state: string, live: boolean): string {
+  return live ? state : "finished";
 }
 
 /** What a `pipeline.step` line the node sent and no card took says: a restart, a resume. */

@@ -122,6 +122,8 @@ export interface RunView {
   projectKey?: string;
   status: RunStatus;
   startedAt?: string;
+  /** When the run completed, failed or was canceled. */
+  endedAt?: string;
   /**
    * The chronology of executions: one element per attempt, in the order they started; steps not started yet come
    * last, in the order of the spec. So a step that ran twice, with a gate sending it back between, shows twice.
