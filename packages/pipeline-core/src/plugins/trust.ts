@@ -15,10 +15,15 @@ export const TRUST_RECORD_VERSION = 1;
 /** Where a plugin's code comes from, as the person named it. */
 export type PluginFrom =
   | { kind: "folder"; path: string }
+  /** A plugin that ships inside kodel (`builtin:github`): trusted with kodel, never with a record. */
+  | { kind: "builtin"; name: string }
   | { kind: "git"; url: string; commit: string; subdir?: string };
 
+/** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
+export const BUILTIN_PLUGINS = ["github"] as const;
+
 /**
- * Parse the `from` of a source entry: `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
+ * Parse the `from` of a source entry: `builtin:<name>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
  * or `~/…`, which the host expands). A git ref that is not a commit is refused here: the window and
  * `kodel plugin add` resolve a branch or a tag to a commit before they write the entry.
  */
@@ -28,6 +33,16 @@ export function parseFrom(value: string): PluginFrom {
       "CONFIG_INVALID",
       `npm sources are not supported by this kodel yet: ${value}`,
     );
+  }
+  if (value.startsWith("builtin:")) {
+    const name = value.slice("builtin:".length);
+    if (!(BUILTIN_PLUGINS as readonly string[]).includes(name)) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `kodel bundles no plugin "${name}" (${BUILTIN_PLUGINS.map((n) => `builtin:${n}`).join(", ")})`,
+      );
+    }
+    return { kind: "builtin", name };
   }
   if (value.startsWith("git:")) {
     const bad = () =>
@@ -76,7 +91,9 @@ export function parseFrom(value: string): PluginFrom {
 export const formatFrom = (from: PluginFrom): string =>
   from.kind === "folder"
     ? from.path
-    : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
+    : from.kind === "builtin"
+      ? `builtin:${from.name}`
+      : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
 
 /** How the trust was given. */
 export type TrustVia =
@@ -160,6 +177,8 @@ export interface TrustSummary {
   surfaces: string[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
+  /** The hosts of the remotes its code host serves (`github.com`). */
+  code_hosts?: string[];
   reads: string[];
   /** The node's sign-ins it gets at run time, live (`github`: the node's GitHub token, every repository it reaches). */
   credentials: string[];
@@ -216,6 +235,14 @@ export function trustSummary(input: {
       "task titles, bodies and comments the agent writes",
       "statuses and fields the agent sets",
       "run ids",
+    );
+  }
+  if (m.code) {
+    summary.code_hosts = [...m.code.hosts];
+    summary.receives.push(
+      "the remote urls of the project's repositories",
+      "the branches, titles and bodies of the pull requests of its runs",
+      "the commits a person approved for a merge",
     );
   }
   return summary;

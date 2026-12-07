@@ -26,9 +26,10 @@ import {
   type TaskSchema,
   type TaskSummary,
 } from "@kodel-ai/pipeline-core";
-import { pluginKind } from "@kodel-ai/pipeline-core/plugins";
+import { manifestSurfaces, pluginKind } from "@kodel-ai/pipeline-core/plugins";
 import { readGitHubCredential } from "../github-credential";
 import type { ProjectSecrets } from "../project-secrets";
+import { GITHUB_API_ENV, projectRepos } from "./bundled";
 import { PluginProcess } from "./process";
 import type { PluginEntry, PluginStore } from "./store";
 
@@ -44,6 +45,8 @@ export interface PluginTrackerOptions {
   /** The project's secrets: the plugin reads the names of its manifest's `env` from there (TASK-PSBC). */
   secrets: ProjectSecrets;
   hostScript: string;
+  /** The project's checkout: its git remotes are the plugin's `host.project.repos`. */
+  projectRoot?: string;
   /** The hard deadline of one call: past it the process is killed. */
   timeoutMs?: number;
   /** The project's redaction rules, besides the built-in ones. */
@@ -194,6 +197,9 @@ class PluginTrackerAdapter implements TaskAdapter {
     this.starting = (async () => {
       const env = await this.o.secrets.valuesFor(this.p.manifest.env, this.o.env);
       this.secretValues = Object.values(env);
+      // The bundled GitHub plugin may be pointed at another API (a fake one in tests); a url, never a secret.
+      const api = (this.o.env ?? process.env)[GITHUB_API_ENV];
+      if (this.p.bundled && api) env[GITHUB_API_ENV] = api;
       const proc = new PluginProcess({
         plugin: this.o.id,
         hostScript: this.o.hostScript,
@@ -202,7 +208,9 @@ class PluginTrackerAdapter implements TaskAdapter {
         storageDir: this.p.storageDir,
         env,
         options: this.p.options,
-        surfaces: ["tasks"],
+        surfaces: manifestSurfaces(this.p.manifest),
+        serve: ["tasks"],
+        repos: this.o.projectRoot ? await projectRepos(this.o.projectRoot) : [],
         credentials: this.p.manifest.credentials,
         credential: async (name) => {
           const token = await (this.o.credential

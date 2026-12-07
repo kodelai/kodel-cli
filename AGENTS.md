@@ -229,6 +229,7 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
 - `apps/desktop` (`@kodel-ai/desktop`, private): the desktop app, a Tauri 2 shell in Rust (`src-tauri/`) around the `kodel` CLI, with a TypeScript frontend. Rust owns only the window and the system services; the logic stays in `kodel` (`docs/desktop.md`).
+- `plugins/`: the plugins bundled with kodel (`github`: GitHub issues as tasks and the code host), plain erasable TypeScript with no imports at run time; the build copies them to `dist/plugins/` (`docs/plugins.md`).
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.
 

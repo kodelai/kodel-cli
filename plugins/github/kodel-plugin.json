@@ -1,0 +1,34 @@
+{
+  "id": "github",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "plugin.ts",
+  "description": "GitHub, bundled with kodel: the issues of the project's repository as tasks, and its pull requests, checks and merges as the code host.",
+  "credentials": ["github"],
+  "network": ["api.github.com"],
+  "options": {
+    "type": "object",
+    "properties": {
+      "api_url": {
+        "type": "string",
+        "format": "url",
+        "description": "The API of a GitHub Enterprise server (https://github.example.com/api/v3); api.github.com when not set."
+      },
+      "web_host": {
+        "type": "string",
+        "description": "The host of the repositories' remotes on that server (github.example.com); github.com when not set."
+      }
+    }
+  },
+  "tasks": {
+    "capabilities": {
+      "subtasks": false,
+      "runs": "attach",
+      "comment": "append",
+      "fields": false,
+      "priority": false,
+      "types": false
+    }
+  },
+  "code": { "hosts": ["github.com"] }
+}

@@ -661,6 +661,11 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",
+      // The code host surface of plugins (the bundled GitHub plugin).
+      "CODE_AUTH_FAILED",
+      "CODE_RATE_LIMITED",
+      "CODE_NOT_FOUND",
+      "CODE_ADAPTER_FAILED",
     ]);
   });
 });

@@ -3,7 +3,7 @@
  * (NDJSON) over the process's stdin and stdout. stdout is the protocol only: the host shim sends
  * `console.*` to stderr, and a line that is not a protocol message ends the process.
  *
- * Calls: `initialize`, then `tasks.<method>` with the adapter's arguments. `$/cancel` (a
+ * Calls: `initialize`, then `tasks.<method>` or `code.<method>` with the adapter's arguments. `$/cancel` (a
  * notification) asks the plugin to abort a call whose caller gave up; the deadline is Kodel's and is
  * kept by killing the process, not by asking.
  *
@@ -76,12 +76,22 @@ export interface InitializeParams {
   options: Record<string, unknown>;
   /** What the manifest declares, so the plugin cannot serve more. */
   surfaces: string[];
+  /** The surfaces this process serves, of those; all of them when absent. */
+  serve?: string[];
+  /** The project the plugin works for: its repositories, so a plugin needs no option to name them. */
+  project?: { repos: ProjectRepo[] };
+}
+
+/** A git remote of the project's checkout: its name (`origin`) and its url. */
+export interface ProjectRepo {
+  remote: string;
+  url: string;
 }
 
 export interface InitializeResult {
   api: number;
   /** What the plugin registered in `setup`: each surface with its methods. */
-  provides: { tasks?: string[] };
+  provides: { tasks?: string[]; code?: string[] };
 }
 
 /** JSON-RPC's own codes; the plugin's failures use -32000. */
@@ -147,4 +157,9 @@ export function parsePluginLine(
  */
 export const PLUGIN_TASK_CODES: readonly ErrorCode[] = ERROR_CODES.filter(
   (c) => c.startsWith("TASK_") || c === "INVALID_TASK",
+);
+
+/** The code host codes a plugin may answer with; anything else becomes `CODE_ADAPTER_FAILED`. */
+export const PLUGIN_CODE_CODES: readonly ErrorCode[] = ERROR_CODES.filter((c) =>
+  c.startsWith("CODE_"),
 );
