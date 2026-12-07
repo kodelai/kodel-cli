@@ -912,3 +912,40 @@ export function toolSummary(tool: string, preview: string): { text: string; raw?
   }
   return { text: text.slice(0, 160), raw: body };
 }
+
+/** The code a refusal of kodel carries in its answer (`{"ok":false,"code":"STATE_MODIFIED_EXTERNALLY",…}`). */
+export function refusalCode(output: string): string | undefined {
+  if (!/"ok"\s*:\s*false/.test(output)) return undefined;
+  return /"code"\s*:\s*"([A-Z][A-Z0-9_]+)"/.exec(output)?.[1];
+}
+
+/**
+ * Why an agent stopped at its step, as far as its feed tells: the last refusal or error of the attempt (a kodel code
+ * such as `STATE_MODIFIED_EXTERNALLY`, a failed turn, a failed tool) when its last turn ended with one. Nothing when
+ * the turn ended on words after its last error, or when the feed has no such line.
+ */
+export function stopReasonOf(
+  log: readonly FeedEntry[],
+  bodies: FeedView["bodies"],
+): string | undefined {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i];
+    if (!e) continue;
+    if (e.kind === "turn_failed") {
+      if (e.decision === "aborted") return undefined;
+      return e.error_code || e.preview || undefined;
+    }
+    if (e.kind === "tool_call") {
+      const out = bodies[e.id]?.output ?? "";
+      const code = refusalCode(out);
+      if (code) return code;
+      if (e.status === "error") {
+        const first = out.trim().split("\n")[0]?.trim();
+        return first ? first.slice(0, 160) : `${toolLabel(e.tool_name)} failed`;
+      }
+      // A call that went through after the error: the agent went on.
+      if (/^mcp__kodel__|^kodel\./.test(e.tool_name)) return undefined;
+    }
+  }
+  return undefined;
+}

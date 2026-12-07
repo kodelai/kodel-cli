@@ -3944,6 +3944,7 @@ body:has(.ws) {
   white-space: nowrap;
 }
 .tf-tool .tf-args {
+  flex: 1 1 auto;
   white-space: normal;
 }
 .tf-tool .tf-args > summary {
@@ -3966,7 +3967,12 @@ body:has(.ws) {
   color: var(--ws-ink);
 }
 .tf-tool .x {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ws-faint);
 }
 .tf-tool.faint {
