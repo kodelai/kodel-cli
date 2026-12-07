@@ -81,6 +81,32 @@ describe("redactText: assignments, URLs and headers", () => {
     expect(redactText("Authorization: Basic")).toBe("Authorization: Basic");
   });
 
+  test("e2e_redact_a_secret_word_inside_another_word_names_no_secret", () => {
+    // A commit trailer: "auth" is part of "Authored".
+    const trailer = "Co-Authored-By: Claude <noreply@anthropic.com>";
+    expect(redactText(trailer)).toBe(trailer);
+    for (const line of [
+      "author: someone-else",
+      "tokenizer: sentencepiece",
+      "secretary=Jane-Doe",
+      "AUTHORED_BY=reviewer",
+    ]) {
+      expect(redactText(line)).toBe(line);
+    }
+    // A secret word that ends where a part of the name ends still counts.
+    for (const line of [
+      "authToken: abcdef123456",
+      "AUTH=abcdef123456",
+      "oauth_token=abcdef123456",
+      "GITHUB_TOKEN_VALUE=abcdef123456",
+      "client_secrets=abcdef123456",
+      "x-auth-key: abcdef123456",
+      "privateKey=abcdef123456",
+    ]) {
+      expect(redactText(line), line).toContain("[REDACTED:");
+    }
+  });
+
   test("fhxb_json_numbers_and_literals_are_not_assignments", () => {
     // what an engine's usage says in JSON text: a number or a literal ends at a brace or a bracket too
     const usage = '{"usage":{"ephemeral_1h_input_tokens":15602},"estimated_tokens":null}}';

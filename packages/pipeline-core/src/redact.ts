@@ -77,11 +77,33 @@ export const BUILTIN_RULES: RedactRule[] = [
     pattern:
       /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!(?:\d+|null|true|false)(?:[\s"',;&}\]\\]|$))([^\s"',;&]{6,})/gi,
     replace: (match, head: string, value: string) =>
-      value.startsWith("[REDACTED:") || /^(?:bearer|basic|token)$/i.test(value)
+      value.startsWith("[REDACTED:") ||
+      /^(?:bearer|basic|token)$/i.test(value) ||
+      !namesASecret(head)
         ? match
         : `${head}${tag("assignment")}`,
   },
 ];
+
+const SECRET_WORD =
+  /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
+
+/**
+ * Whether the name of an assignment holds a secret word as a word of its own: where the word ends, the name ends,
+ * goes on past a separator or a plural `s`, or starts a camel-case part (githubToken, authKey). A word that goes on
+ * in letters is another word ("Co-Authored-By", "author", "tokenizer", "secretary") and names no secret.
+ */
+function namesASecret(head: string): boolean {
+  const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
+  for (const m of name.matchAll(SECRET_WORD)) {
+    const end = m.index + m[0].length;
+    const next = name[end];
+    if (next === undefined || !/[A-Za-z]/.test(next)) return true;
+    if (/[A-Z]/.test(next) && /[a-z]/.test(m[0].at(-1) ?? "")) return true;
+    if ((next === "s" || next === "S") && !/[A-Za-z]/.test(name[end + 1] ?? "")) return true;
+  }
+  return false;
+}
 
 /** Long, high-entropy words that no rule named: random tokens, base64 blobs. */
 const ENTROPY_WORD = /[A-Za-z0-9+/_=-]{32,}/g;
