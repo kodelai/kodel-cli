@@ -709,7 +709,7 @@ function GateComments(props: { project: string; runId: string; look: GateLook })
       </div>
       {comments.length === 0 ? (
         <p class="ws-faint tf-small">
-          None yet. Open a file below and select text in it to comment.
+          None yet. Open a file below and press a line's number, or select text, to comment.
         </p>
       ) : (
         <CommentList

@@ -675,7 +675,7 @@ export function Viewer(props: {
       ) : null}
       {at.canComment && diff?.kind === "rows" && at.comments.length === 0 ? (
         <div class="rv-since ws-faint tf-small" id="rv-hint">
-          Select text to comment on it: a word, a sentence or lines.
+          Press a line's number to comment on it, or select text: a word, a sentence or lines.
         </div>
       ) : null}
       {whole.length > 0 ? (
