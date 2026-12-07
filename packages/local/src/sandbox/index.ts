@@ -17,6 +17,8 @@ import {
   type SandboxSpawn,
   sandboxModeFromEnv,
 } from "@kodel-ai/pipeline-core";
+import { sandboxOf } from "@kodel-ai/pipeline-core/node";
+import { readRegistry } from "../node/registry-file";
 import { type BackendMissing, type DetectDeps, detectDiskBackend } from "./detect";
 import { DiskSandbox } from "./disk";
 import { createDockerSandbox, type DockerDeps, detectDockerBackend } from "./docker";
@@ -154,4 +156,17 @@ export function sandboxReadiness(
   return state.ok
     ? { mode, ok: true, backend: state.kind, ...overridden }
     : { mode, ok: false, reason: state.reason, hint: state.hint, ...overridden };
+}
+
+/**
+ * The sandbox settings of this node with the mode in force (TASK-M4CA): the registry's `executor.sandbox` (its
+ * default `disk` when the block or the file is absent), the mode overridden by `KODEL_SANDBOX` of the environment.
+ * A registry that cannot be read is an error: the start is refused rather than left unsandboxed.
+ */
+export async function sandboxSettingsOf(
+  stateBase: string,
+  env: Record<string, string | undefined>,
+): Promise<SandboxSettings> {
+  const settings = sandboxOf(await readRegistry(stateBase));
+  return { ...settings, mode: effectiveMode({ settings, env }) };
 }

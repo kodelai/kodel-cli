@@ -475,7 +475,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     // `env` holds secrets, and the size is the attached terminal's from the first resize on: neither is stored.
     // The agent goes into a record of its own, written before `session.json`. What drives an sdk session (its
     // prompt, its watcher and the watcher's environment) goes to the holder only.
-    const { env: _env, size, command, agent, startedBy, sdk, worker, ...safeSpec } = spec;
+    const { env: _env, size, command, agent, startedBy, sdk, worker, sandbox, ...safeSpec } = spec;
     const workerRecord: SessionWorkerRecord | undefined =
       worker === undefined ? undefined : { v: SESSION_FORMAT_VERSION, ...worker };
     const agentRecord: AgentRecord | undefined =
@@ -553,6 +553,7 @@ export class PipesSessionAdapter implements SessionAdapter {
             mode: spec.mode,
             ...(size !== undefined ? { size } : {}),
             ...(sdk !== undefined ? { sdk } : {}),
+            ...(sandbox !== undefined ? { sandbox } : {}),
             socket: {
               runDir: this.place.runDir,
               uid: this.place.uid,

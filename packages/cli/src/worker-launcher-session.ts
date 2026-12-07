@@ -8,6 +8,7 @@
  * `list()` is synchronous and asks the process table; starting and stopping go through the adapter.
  * Everything with a side effect is injected, so the tests run it with fakes.
  */
+
 import { execFile } from "node:child_process";
 import { access, constants, readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
@@ -20,6 +21,7 @@ import {
   type WorkerSettings,
 } from "@kodel-ai/local";
 import type {
+  SandboxSettings,
   SessionAdapter,
   SessionListEntry,
   SessionState,
@@ -180,6 +182,29 @@ export interface SessionLauncherDeps {
   terminalSize?: () => { cols: number; rows: number } | undefined;
   /** Reads a text file, or nothing when it cannot be read: the agent's own files, for the trust probe. */
   readText?: (path: string) => Promise<string | undefined>;
+  /**
+   * The sandbox of the agents (TASK-M4CA): the registry's `executor.sandbox` with the mode in force, read at every
+   * start and resume. Without it nothing is sandboxed.
+   */
+  sandbox?: () => Promise<SandboxSettings>;
+}
+
+/** The worker's MCP server as the holder runs it (TASK-M4CA): the `kodel` entry of the config the profile built. */
+export function workerMcpServerOf(mcpConfig: string): {
+  argv: string[];
+  env: Record<string, string>;
+} {
+  const parsed = JSON.parse(mcpConfig) as {
+    mcpServers?: { kodel?: { command?: unknown; args?: unknown; env?: unknown } };
+  };
+  const server = parsed.mcpServers?.kodel;
+  if (server === undefined || typeof server.command !== "string" || !Array.isArray(server.args)) {
+    throw new Error("the kodel server of the agent is not given");
+  }
+  const env = isObject(server.env)
+    ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, String(v)]))
+    : {};
+  return { argv: [server.command, ...server.args.map(String)], env };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -626,6 +651,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
     const env = p.env(deps.environment);
+    const sandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    if (sandbox !== undefined && sandbox.mode !== "none" && !sdk) {
+      throw new Error(
+        `the agent's command was not started: the sandbox (executor.sandbox.mode: ${sandbox.mode}) runs sdk agents only, and this start asks for a ${mechanism} one; set the engine's worker to sdk, or the sandbox mode to none`,
+      );
+    }
     const started = await deps.adapter.start(
       {
         argv,
@@ -659,6 +690,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     : { session: id }),
                 ...(input.personFirst === true ? { person_first: true } : {}),
                 ...(input.personText === undefined ? {} : { personText: input.personText }),
+                // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
+                mcp: workerMcpServerOf(mcpConfig),
                 // A session with no run waits for a person: idle, it frees its process, and a message continues it.
                 ...(input.runId === undefined
                   ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
@@ -675,6 +708,9 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
                     }),
               },
             }
+          : {}),
+        ...(sdk && sandbox !== undefined && sandbox.mode !== "none"
+          ? { sandbox: { settings: sandbox, stateBase: deps.stateBase, area: input.workdir } }
           : {}),
         // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
         // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).

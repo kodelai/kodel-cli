@@ -18,6 +18,7 @@ import {
   type RedactRule,
   redactCutPrivateKey,
   redactText,
+  SANDBOX_MODES,
   SESSION_FORMAT_VERSION,
 } from "@kodel-ai/pipeline-core";
 import { z } from "zod";
@@ -32,7 +33,12 @@ import {
   STOP_FILE,
   type StatusRecord,
 } from "./session-records";
-import { type EngineAdapters, runSdkHolder, type SdkHolderParts } from "./session-sdk";
+import {
+  type EngineAdapters,
+  type McpBridgeStarter,
+  runSdkHolder,
+  type SdkHolderParts,
+} from "./session-sdk";
 
 /** A redaction rule that can cross to the holder: a pattern, no function. */
 export interface WireRule {
@@ -77,6 +83,35 @@ const holderInputSchema = z.object({
       person_first: z.boolean().optional(),
       /** Ends the session after this long without a turn (`SessionSdk.idle_stop_ms`). */
       idle_stop_ms: z.number().int().min(IDLE_STOP_LIMITS.min).max(IDLE_STOP_LIMITS.max).optional(),
+      /** The worker's MCP server the holder runs and serves over HTTP (TASK-M4CA). */
+      mcp: z
+        .object({ argv: z.array(z.string()).min(1), env: z.record(z.string()) })
+        .strict()
+        .optional(),
+    })
+    .strict()
+    .optional(),
+  /** The sandbox of the engine (TASK-M4CA, `mode: sdk`). */
+  sandbox: z
+    .object({
+      settings: z
+        .object({
+          mode: z.enum(SANDBOX_MODES),
+          read_paths: z.array(z.string()),
+          write_paths: z.array(z.string()),
+          docker: z
+            .object({
+              image: z.string(),
+              memory: z.string(),
+              pids: z.number().int(),
+              cpus: z.number(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+      stateBase: z.string().min(1),
+      area: z.string().min(1),
     })
     .strict()
     .optional(),
@@ -472,7 +507,7 @@ export const writeBoot = (dir: string, line: string): void => {
 
 /** Process entry of the holder: the framed input is stdin; the boot report goes to the session folder. */
 export async function holderMain(
-  parts: { loadPty?: PtyLoader; engines?: EngineAdapters } = {},
+  parts: { loadPty?: PtyLoader; engines?: EngineAdapters; mcpBridge?: McpBridgeStarter } = {},
 ): Promise<number> {
   process.chdir("/");
   const raw = await readInput(process.stdin);
@@ -489,7 +524,14 @@ export async function holderMain(
     input,
     boot: (line) => writeBoot(input.dir, line),
     ...(parts.loadPty ? { pty: { load: parts.loadPty } } : {}),
-    ...(parts.engines ? { sdk: { engines: parts.engines } } : {}),
+    ...(parts.engines || parts.mcpBridge
+      ? {
+          sdk: {
+            ...(parts.engines ? { engines: parts.engines } : {}),
+            ...(parts.mcpBridge ? { mcpBridge: parts.mcpBridge } : {}),
+          },
+        }
+      : {}),
   });
 }
 

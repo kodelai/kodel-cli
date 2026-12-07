@@ -8,6 +8,7 @@
 
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
+import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
 import type { SessionEvent } from "./sessions/events";
@@ -209,6 +210,21 @@ export interface SessionSdk {
    * conversation in a new session (`resume`). The end is `exited` with code 0, and no stop record. Absent: never.
    */
   idle_stop_ms?: number;
+  /**
+   * The worker's MCP server, which the HOLDER runs outside the engine and serves to it over HTTP with a token of the
+   * session (TASK-M4CA): the engine never starts kodel's server itself. Absent: the engine's argv says what it starts.
+   */
+  mcp?: { argv: string[]; env: Record<string, string> };
+}
+
+/** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
+export interface SessionSandbox {
+  /** The person's settings with the mode in force (`KODEL_SANDBOX` already applied by the starter). */
+  settings: SandboxSettings;
+  /** The node's state base: closed to the engine, but for its private home and its engine's sign-in folder. */
+  stateBase: string;
+  /** The working copy the engine may write. */
+  area: string;
 }
 
 /** The shortest and the longest `idle_stop_ms`: a minute, a week. */
@@ -228,6 +244,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     wake,
     person_first,
     idle_stop_ms,
+    mcp,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -268,6 +285,22 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (mcp !== undefined) {
+    const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
+      argv?: unknown;
+      env?: unknown;
+    };
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) {
+      return "sdk.mcp.argv is not valid";
+    }
+    if (
+      typeof env !== "object" ||
+      env === null ||
+      Object.entries(env).some(([k, v]) => !ENV_NAME.test(k) || typeof v !== "string")
+    ) {
+      return "sdk.mcp.env is not valid";
+    }
+  }
   if (wake !== undefined) {
     if (typeof wake !== "object" || wake === null) return "sdk.wake is not an object";
     const { argv, env, kind, name } = wake as {
@@ -320,6 +353,8 @@ export interface SessionSpec {
   worker?: SessionWorker;
   /** Only with `mode: sdk`, and needed by it. Never stored. */
   sdk?: SessionSdk;
+  /** The sandbox of the child (TASK-M4CA); only with `mode: sdk`. Never stored. */
+  sandbox?: SessionSandbox;
 }
 
 /** The longest timer a process can set (Node fires at once above it). */
@@ -378,6 +413,7 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
       return "sdk.engine is not agent.engine";
     }
   } else if (spec.sdk !== undefined) return "sdk needs mode sdk";
+  if (spec.sandbox !== undefined && spec.mode !== "sdk") return "a sandbox needs mode sdk";
   if (spec.size !== undefined) {
     if (spec.mode !== "pty") return "size needs mode pty";
     if (!isTerminalSize(spec.size)) return "size is not valid";

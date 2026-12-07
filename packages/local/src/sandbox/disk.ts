@@ -170,7 +170,13 @@ export class DiskSandbox implements ProcessSandbox {
       throw new Error(`sandbox disk: the folder ${cwd} is outside the area ${policy.area}`);
     }
     this.ensure(entry);
-    const overrides = sandboxEnvOverrides(policy);
+    const overrides = {
+      ...sandboxEnvOverrides(policy),
+      // opencode is kept from the person's config by an empty folder of its own; the adapter's is in the state base.
+      ...(spec.engine === "opencode"
+        ? { OPENCODE_CONFIG_DIR: this.opencodeConfigDir(policy) }
+        : {}),
+    };
     const env = { ...spec.env, ...overrides };
     if (this.opts.backend.kind === "seatbelt") {
       entry.profile ??= this.buildProfile(policy);
@@ -229,6 +235,12 @@ export class DiskSandbox implements ProcessSandbox {
       if (this.removeHome(dir)) removed++;
     }
     return removed;
+  }
+
+  private opencodeConfigDir(policy: DiskPolicy): string {
+    const dir = join(policy.privateHome, ".config", "kodel-opencode");
+    ensureRealDir(dir);
+    return dir;
   }
 
   private buildProfile(policy: DiskPolicy): string {
