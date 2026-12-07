@@ -1415,11 +1415,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     let sandbox: ProcessSandbox | undefined;
     if (input.sandbox !== undefined) {
       try {
-        sandbox = createSandbox({
-          settings: input.sandbox.settings,
-          stateBase: input.sandbox.stateBase,
-          env: {},
-        });
+        sandbox = createSandbox(
+          { settings: input.sandbox.settings, stateBase: input.sandbox.stateBase, env: {} },
+          input.sandbox.homeDir === undefined ? {} : { homeDir: input.sandbox.homeDir },
+        );
       } catch (error) {
         leave({ reason: "holder_error", text: "the sandbox is not available" });
         return failBoot("holder_error", (error as Error).message);

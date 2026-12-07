@@ -112,6 +112,7 @@ const holderInputSchema = z.object({
         .strict(),
       stateBase: z.string().min(1),
       area: z.string().min(1),
+      homeDir: z.string().min(1).optional(),
     })
     .strict()
     .optional(),

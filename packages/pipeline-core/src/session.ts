@@ -225,6 +225,8 @@ export interface SessionSandbox {
   stateBase: string;
   /** The working copy the engine may write. */
   area: string;
+  /** The person's home folder, closed to the engine; the holder's own `HOME` when absent. */
+  homeDir?: string;
 }
 
 /** The shortest and the longest `idle_stop_ms`: a minute, a week. */

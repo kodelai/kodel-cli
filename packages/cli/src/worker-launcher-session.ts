@@ -710,7 +710,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
             }
           : {}),
         ...(sdk && sandbox !== undefined && sandbox.mode !== "none"
-          ? { sandbox: { settings: sandbox, stateBase: deps.stateBase, area: input.workdir } }
+          ? {
+              sandbox: {
+                settings: sandbox,
+                stateBase: deps.stateBase,
+                area: input.workdir,
+                ...(deps.environment.HOME ? { homeDir: deps.environment.HOME } : {}),
+              },
+            }
           : {}),
         // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
         // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
