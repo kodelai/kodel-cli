@@ -10,6 +10,7 @@ import {
   type Card,
   cardError,
   cardNote,
+  cardNoteHint,
   cardTitle,
   cardTone,
   DONE_SHOWN,
@@ -104,7 +105,7 @@ describe("board the columns of the home", () => {
     expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
     const cncc = board.backlog[0];
     expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
-      "waits for task approve · last run canceled",
+      "waits for your approval · last run canceled",
     );
   });
 
@@ -177,8 +178,24 @@ describe("board the columns of the home", () => {
     if (!gate || !approval || !queued) throw new Error("missing cards");
     expect(taskOfCard(gate)).toBe("T-1");
     expect(cardNote(gate)).toBe("waiting for you · review");
-    expect(cardNote(approval)).toBe("waits for task approve");
+    expect(cardNote(approval)).toBe("waits for your approval");
     expect(cardNote(queued)).toBe("queued");
+  });
+
+  test("e2e_left_8_a_task_that_waits_for_approval_says_it_in_the_windows_words_and_how", () => {
+    const board = boardOf([
+      {
+        id: "p",
+        sessions: [],
+        tasks: [task("T-2", "todo", { waitsForApproval: true }), task("T-3", "todo")],
+      },
+    ]);
+    const [approval, other] = board.backlog;
+    if (!approval || !other) throw new Error("missing cards");
+    expect(cardNote(approval)).not.toContain("task approve");
+    expect(cardNoteHint(approval)).toContain("kodel task approve T-2");
+    expect(cardNoteHint(approval)).toContain("Start runs it now");
+    expect(cardNoteHint(other)).toBeUndefined();
   });
 
   test("run_feed_a_waiting_run_says_it_waits_for_you_at_its_step_not_the_need_twice", () => {

@@ -190,8 +190,17 @@ export function cardNote(c: Card): string {
   return runStateText(c.run);
 }
 
+/**
+ * The longer words of a card's note, for its tooltip: how a task that waits for the person's approval gets started.
+ * The window cannot approve a task (the approval is a command of the person's terminal); it can start one by hand.
+ */
+export function cardNoteHint(c: Card): string | undefined {
+  if (c.kind !== "task" || !c.task.waitsForApproval) return undefined;
+  return `The node starts this task on its own once you approve it: run kodel task approve ${c.task.key} in a terminal. Start runs it now without the approval.`;
+}
+
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
-  if (c.task.waitsForApproval) return "waits for task approve";
+  if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
   if (c.stop !== undefined) return c.stop;
   if (c.column === "queue") return "queued";

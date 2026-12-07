@@ -20,6 +20,7 @@ import {
   type Column,
   cardError,
   cardNote,
+  cardNoteHint,
   cardTitle,
   cardTone,
   pauseLine,
@@ -164,7 +165,9 @@ function CardView(props: {
           <span class="ws-ct">{title}</span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+        <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+          {cardNote(card)}
+        </span>
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -183,7 +186,9 @@ function CardView(props: {
         <span class="ws-ct">{title}</span>
         {card.kind === "task" ? (
           <span class="ws-foot">
-            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+            <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+              {cardNote(card)}
+            </span>
           </span>
         ) : null}
       </a>
