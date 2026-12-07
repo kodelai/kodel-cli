@@ -63,7 +63,7 @@ export interface GateDecideFlow {
   close: () => void;
   /** Comments the node recorded that this page did not know of when the person approved. */
   unseen: number;
-  /** The node's questions about a confirmed decision, asked before it is written. */
+  /** What the node warns of about a confirmed decision, asked before it is written: none, most of the time. */
   confirm: { decision: GateDecision; flow: number; questions: string[] } | undefined;
   /** Back from the questions to the panel. */
   back: () => void;
@@ -151,7 +151,9 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
         return;
       }
       setChoice(comments);
-      if (result.questions.length > 0) setConfirm({ decision, flow, questions: result.questions });
+      // The panel was the person's confirmation: the node asks again only of what the panel did not show.
+      const warnings = result.warnings ?? result.questions;
+      if (warnings.length > 0) setConfirm({ decision, flow, questions: warnings });
       else await finish(decision, flow, comments);
     } catch (e) {
       notify(e instanceof ApiError ? e.message : String(e), false);

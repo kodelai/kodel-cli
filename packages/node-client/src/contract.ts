@@ -84,7 +84,16 @@ export type CommentsChoice = "carry" | "drop";
  * say what becomes of them; ask the person and check again with the choice.
  */
 export type CheckResult =
-  | { ok: true; questions: string[] }
+  | {
+      ok: true;
+      questions: string[];
+      /**
+       * Of a gate: only what the person could not have seen in the window's own confirmation (files changed since
+       * the run stopped here, a check that could not tell, a run made in another checkout). Empty: the window's
+       * confirmation was the only one, and the decision is written without another question.
+       */
+      warnings?: string[];
+    }
   | {
       ok: false;
       message: string;

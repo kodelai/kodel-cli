@@ -1056,6 +1056,23 @@ describe("task_dxn6 the record", () => {
   }, 15_000);
 });
 
+describe("a window's confirmation is the only one", () => {
+  test("gate_check_warns_a_window_only_of_what_its_panel_did_not_show", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "plan.md:7", problem: "pin 24.19" }] });
+    const tools = createDecisionTools(h);
+    const checked = await tools.check(run.runId, {
+      flow: 1,
+      ref: { kind: "gate", node: "approve", attempt: 1, prompt: "", command: "" },
+      decision: "reject",
+    });
+    // The terminal still asks its question; a window, whose panel showed the comments, is warned of nothing.
+    expect(checked).toMatchObject({ ok: true, warnings: [] });
+    expect(checked.ok && checked.questions[0]).toContain('Reject "approve"');
+  });
+});
+
 describe("task_dxn6 one function for the command and the screen", () => {
   test("task_dxn6_gate_checks_are_one_function_for_command_and_tui", async () => {
     const h = host();

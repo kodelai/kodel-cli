@@ -471,6 +471,49 @@ describe("deciding from the card, as at the gate pin", () => {
     expect(fake.calls.decide).toHaveLength(1);
     expect(text()).not.toContain("sent to the agent");
   });
+
+  test("cards_the_panel_is_the_one_confirmation_and_the_node_asks_again_only_of_a_warning", async () => {
+    // The node's own question (the terminal's "Reject ...?") is not asked again: the panel was the confirmation.
+    const plain = fakeClient({
+      run: waitingRun(),
+      comments: [{ location: "plan.md:7", description: "Pin 24.19." }],
+      check: () => ({
+        ok: true,
+        questions: ['1 comment(s) recorded ...\nReject "plan-approval" of run r_x?'],
+        warnings: [],
+      }),
+    });
+    mount(plain.api, cardOf(reduce([show()])), dataOf());
+    await settle();
+    byClass("uc-sendback")?.fire("click");
+    await settle();
+    byId("tf-gate-send-back")?.fire("click");
+    await settle();
+    expect(plain.calls.decide).toHaveLength(1);
+    expect(text()).not.toContain("Send back anyway");
+    render(null, root);
+    // Files changed since the run stopped here: the panel did not show that, so the node asks.
+    const warned = fakeClient({
+      run: waitingRun(),
+      comments: [{ location: "plan.md:7", description: "Pin 24.19." }],
+      check: () => ({
+        ok: true,
+        questions: ["..."],
+        warnings: ["1 file(s) changed since the run stopped here:\n  a.ts"],
+      }),
+    });
+    mount(warned.api, cardOf(reduce([show()])), dataOf());
+    await settle();
+    byClass("uc-sendback")?.fire("click");
+    await settle();
+    byId("tf-gate-send-back")?.fire("click");
+    await settle();
+    expect(warned.calls.decide).toEqual([]);
+    expect(text()).toContain("1 file(s) changed since the run stopped here");
+    byId("tf-gate-confirm")?.fire("click");
+    await settle();
+    expect(warned.calls.decide).toHaveLength(1);
+  });
 });
 
 // The lists, the run card and the task card (PR 3).

@@ -7,6 +7,7 @@
  * hours, so the run is looked at again just before anything is written.
  */
 import type { DecidedVia } from "@kodel-ai/pipeline-core";
+import { gateChangesText } from "../decide-text";
 import {
   type CommentsChoice,
   commitGateDecision,
@@ -115,7 +116,15 @@ export function createDecisionTools(
       remember(request.flow, { kind: "gate", run, prepared });
       const [first = "", ...rest] = prepared.questions;
       const lead = prepared.foreign ? `${foreignText(prepared.runId, prepared.foreign)}\n` : "";
-      return { ok: true, questions: [`${lead}${first}`, ...rest] };
+      const found = prepared.found;
+      const warnings = [
+        prepared.foreign ? foreignText(prepared.runId, prepared.foreign) : undefined,
+        (found.kind === "changes" && Object.keys(found.files).length > 0) ||
+        found.kind === "unavailable"
+          ? gateChangesText(found)
+          : undefined,
+      ].filter((w): w is string => w !== undefined);
+      return { ok: true, questions: [`${lead}${first}`, ...rest], warnings };
     } catch (error) {
       if (error instanceof DecisionRefused) {
         if (error.code === "comments_undecided") {
