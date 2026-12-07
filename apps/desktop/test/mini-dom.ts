@@ -152,6 +152,8 @@ export function installMiniDom(hash = "#/"): { body: MiniElement } {
   const windowListeners = new Map<string, Set<Listener>>();
   const doc = {
     body,
+    // The theme of the shared screens is drawn on the root element (`packages/ui/src/theme.tsx`).
+    documentElement: { dataset: {} as Record<string, string> },
     title: "",
     createElement: (name: string) => new MiniElement(name),
     createElementNS: (ns: string, name: string) => new MiniElement(name, ns),
