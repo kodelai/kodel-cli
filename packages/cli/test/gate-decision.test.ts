@@ -307,3 +307,19 @@ describe("task_dxn6 gate-decision: resume", () => {
     expect(fine.calls).toContain("resume");
   });
 });
+
+describe("ghcode: the commit a person saw at a gate", () => {
+  test("ghcode_the_head_given_to_the_check_reaches_the_write", async () => {
+    const run = fake();
+    let seen: string | undefined;
+    run.decideHuman = async (...args) => {
+      seen = args[7];
+      return OK;
+    };
+    const head = "d".repeat(40);
+    const prepared = await prepareGateDecision(run, { decision: "approve", node: "g", head });
+    expect(prepared.head).toBe(head);
+    await commitGateDecision(run, prepared, undefined);
+    expect(seen).toBe(head);
+  });
+});

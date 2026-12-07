@@ -552,6 +552,8 @@ export function createNodeClient(options: NodeClientOptions) {
       project?: string,
       /** `card:<ui.show event id>`: the decision is made from a manager's card, and the node tells that manager. */
       via?: string,
+      /** The commit the person was shown at the gate (40 hex digits); an approval records it for a merge. */
+      head?: string,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
@@ -559,6 +561,7 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(reason === undefined ? {} : { reason }),
         ...(comments === undefined ? {} : { comments }),
         ...(via === undefined ? {} : { via }),
+        ...(head === undefined ? {} : { head }),
       }),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
@@ -773,10 +776,11 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
-    decide: (id: string, flow: number, project?: string, via?: string) =>
+    decide: (id: string, flow: number, project?: string, via?: string, head?: string) =>
       call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, {
         flow,
         ...(via === undefined ? {} : { via }),
+        ...(head === undefined ? {} : { head }),
       }).then((r) => r.outcome),
   };
 }

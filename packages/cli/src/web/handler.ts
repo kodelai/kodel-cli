@@ -422,15 +422,22 @@ const deleteCommentBody = z.object({
 /** A decision made from a manager's card (`card:<ui.show event id>`): the node tells that manager what was done. */
 const viaSchema = z.string().regex(CARD_VIA_PATTERN).optional();
 
+/** The commit the person was shown at a gate (the head of its pull request); an approval records it. */
+const headSchema = z
+  .string()
+  .regex(/^[0-9a-f]{40}$/)
+  .optional();
+
 const checkBody = z.object({
   ref: refSchema,
   decision: z.enum(["approve", "reject", "resume"]),
   reason: z.string().trim().max(10_000).optional(),
   comments: z.enum(["carry", "drop"]).optional(),
   via: viaSchema,
+  head: headSchema,
 });
 
-const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema });
+const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
 
 /** The acceptance of a state changed outside kodel: the `flow` of its look, and what the person changed. */
 const ackBody = z.object({
@@ -1288,6 +1295,7 @@ function projectRoutes(
           decision: body.decision,
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
+          ...(body.head === undefined ? {} : { head: body.head }),
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
@@ -1316,7 +1324,21 @@ function projectRoutes(
           return fail(400, "bad_request", "The decision was checked from another card.");
         }
         const via = body.via ?? checked.via;
-        const outcome = await api.decide(runId, checked.request);
+        if (
+          body.head !== undefined &&
+          checked.request.head !== undefined &&
+          body.head !== checked.request.head
+        ) {
+          return fail(
+            400,
+            "bad_request",
+            "The decision was checked for another commit; look again.",
+          );
+        }
+        const outcome = await api.decide(
+          runId,
+          body.head === undefined ? checked.request : { ...checked.request, head: body.head },
+        );
         const { decision, ref } = checked.request;
         audit(
           `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}${via === undefined ? "" : " from a card"}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,

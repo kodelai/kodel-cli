@@ -60,6 +60,8 @@ export interface DecisionRun {
     source?: DecidedVia,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: CommentsChoice,
+    /** The commit the person was shown; an approval keeps it for a `merge` that names the step. */
+    head?: string,
   ): Promise<Decision>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
   resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
@@ -96,6 +98,8 @@ export interface GateInput {
   offerIgnore?: boolean;
   /** What an approval does with the comments recorded at the step; asked for when there are some. */
   comments?: CommentsChoice;
+  /** The commit the person was shown (the head of the pull request), recorded with the decision. */
+  head?: string;
 }
 
 export interface PreparedGate {
@@ -114,6 +118,8 @@ export interface PreparedGate {
   attachments: GateAttachments | undefined;
   /** The root of the checkout that made the run, when it is not this one. */
   foreign: string | undefined;
+  /** The commit the person was shown, recorded with the decision. */
+  head?: string;
 }
 
 export async function prepareGateDecision(
@@ -198,6 +204,7 @@ export async function prepareGateDecision(
     commentsChoice,
     attachments,
     foreign,
+    ...(input.head === undefined ? {} : { head: input.head }),
   };
 }
 
@@ -237,6 +244,7 @@ export async function commitGateDecision(
     approving ? { attachments: prepared.attachments?.fingerprint } : undefined,
     options.source,
     prepared.commentsChoice,
+    prepared.head,
   );
 }
 

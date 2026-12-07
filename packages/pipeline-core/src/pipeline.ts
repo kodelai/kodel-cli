@@ -21,6 +21,7 @@ import {
   labelsOf,
   RESTART_FAILED,
   type Registry,
+  routeLabel,
 } from "./registry";
 import { MAX_SUPPORTED_MAJOR, parseVersion, resolveVersion } from "./version";
 
@@ -892,13 +893,19 @@ function validateParallel(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], re
 function validateGraph(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], registry: Registry) {
   const index = new Map(nodes.map((n, i) => [n.slug, i]));
 
+  // A label with no edge of its own may follow the edges of another (`NodeHandler.fallbackLabel`).
+  const leads = (node: NodeSpec, label: string): boolean => {
+    const hasEdge = (l: string) => edges.some((e) => e.from === node.slug && e.when === l);
+    return hasEdge(routeLabel(registry, node, label, hasEdge));
+  };
+
   // Every failure label of a node nobody else can retry must lead somewhere.
   nodes.forEach((node, i) => {
     const handler = registry.node(node.kind);
     if (!handler?.requiresRoutes) return;
     const { failure } = handler.labels(node);
     for (const label of new Set(failure)) {
-      if (!edges.some((e) => e.from === node.slug && e.when === label)) {
+      if (!leads(node, label)) {
         c.add(
           ["nodes", i, "slug"],
           `node "${node.slug}" (kind ${node.kind}) can fail with "${label}" but has no outgoing edge for it`,
@@ -941,10 +948,28 @@ function validateGraph(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], regis
           ["nodes", i, "slug"],
           `node "${node.slug}": "${label}" is both an outcome and a way to fail`,
         );
-      } else if (!edges.some((e) => e.from === node.slug && e.when === label)) {
+      } else if (!leads(node, label)) {
         c.add(
           ["nodes", i, "slug"],
           `node "${node.slug}" can finish with "${label}" but has no outgoing edge for it`,
+        );
+      }
+    }
+  });
+
+  // A node that names another (`merge` its `approval` gate) names one of the right kind.
+  nodes.forEach((node, i) => {
+    for (const ref of registry.node(node.kind)?.refersTo?.(node.params) ?? []) {
+      const target = nodes.find((n) => n.slug === ref.slug);
+      if (target === undefined) {
+        c.add(
+          ["nodes", i, ref.field],
+          `node "${node.slug}": ${ref.field} names "${ref.slug}", which is not a node of this pipeline`,
+        );
+      } else if (target.kind !== ref.kind) {
+        c.add(
+          ["nodes", i, ref.field],
+          `node "${node.slug}": ${ref.field} names "${ref.slug}", a node of kind ${target.kind}; it must be of kind ${ref.kind}`,
         );
       }
     }

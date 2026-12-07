@@ -76,6 +76,7 @@ import {
   isTreeId,
   type JournalRecord,
   KodelError,
+  labelsOf,
   latestAttachments,
   liveClaim,
   MAX_ATTACHMENTS_SHOWN,
@@ -100,10 +101,12 @@ import {
   type ResultReport,
   type RunEvent,
   type RunFacts,
+  type RunHostEffect,
   type RunOrigin,
   type RunReport,
   type RunState,
   type RunTaskLink,
+  redactDeep,
   redactText,
   renderContextOf,
   renderDeep,
@@ -229,6 +232,30 @@ export interface KeptOutput {
   output_error?: string;
 }
 
+/** Where a `run_host` operation works: the run, its directory and branch, and the commit its work began at. */
+export interface RunHostContext {
+  runId: string;
+  /** The directory the run's commands run in. */
+  cwd: string;
+  /** The branch the host made for the run; absent when the run works in the repository root. */
+  branch?: string;
+  /** The commit the run's work began at; absent without a repository or a commit. */
+  baseCommit?: string;
+  /** Aborted when the work is stopped or its time is up. */
+  signal: AbortSignal;
+}
+
+/** What a code-host operation answers: one of the node's labels, and what it found, for the journal. */
+export interface RunHostAnswer {
+  outcome: string;
+  result?: Record<string, unknown>;
+  /** Why, for a failure label: shown to the agent that works the step it leads to. */
+  reason?: string;
+}
+
+/** Does the operation of a `pr`, `ci` or `merge` node on the code host of the run's repository. */
+export type RunHostOp = (effect: RunHostEffect, ctx: RunHostContext) => Promise<RunHostAnswer>;
+
 export interface HostOptions {
   /** The working directory commands run in; usually the repository root. */
   root: string;
@@ -261,6 +288,11 @@ export interface HostOptions {
   engine?: EngineOptions;
   clock?: () => number;
   runCommand?: RunCommandFn;
+  /**
+   * Does the work of the nodes on the code host (`pr`, `ci`, `merge`). Absent: such a node fails with a
+   * reason that says this host has none.
+   */
+  runHostOp?: RunHostOp;
   snapshotter?: GitSnapshotter;
   /** Makes and checks the directories runs work in; by default git worktrees of `root`. */
   workdirs?: WorkdirProvider;
@@ -2661,7 +2693,7 @@ export class LocalRun {
     const total = deadlineIn(options.dispatchDeadlineMs ?? DISPATCH_DEADLINE_MS);
     const each = options.snapshotDeadlineMs ?? SNAPSHOT_DEADLINE_MS;
     const keys: { key: string; gate: boolean }[] = [];
-    const work: Extract<Effect, { type: "run_command" | "run_check" }>[] = [];
+    const work: Extract<Effect, { type: "run_command" | "run_check" | "run_host" }>[] = [];
     const sessions: Extract<Effect, { type: "run_engine_step" }>[] = [];
     for (const effect of effects) {
       switch (effect.type) {
@@ -2676,6 +2708,7 @@ export class LocalRun {
           break;
         case "run_command":
         case "run_check":
+        case "run_host":
           work.push(effect);
           break;
         default:
@@ -3052,7 +3085,7 @@ export class LocalRun {
 
   // engine work
 
-  private spawn(effect: Extract<Effect, { type: "run_command" | "run_check" }>) {
+  private spawn(effect: Extract<Effect, { type: "run_command" | "run_check" | "run_host" }>) {
     // One task per piece of work: the node's command, or one numbered check. The work after this
     // piece (the next check) is started while this task is still being wound up.
     const key =
@@ -3085,12 +3118,14 @@ export class LocalRun {
           event =
             effect.type === "run_command"
               ? await this.runNodeCommand(effect, controller.signal)
-              : await this.runCheck(effect, controller.signal);
+              : effect.type === "run_host"
+                ? await this.runHostWork(effect, controller.signal)
+                : await this.runCheck(effect, controller.signal);
         } catch (error) {
           if (controller.signal.aborted) return;
           const reason = `the host could not finish this: ${scrubHome(describeError(error), this.host.options.storage)}`;
           event =
-            effect.type === "run_command"
+            effect.type !== "run_check"
               ? {
                   type: "work_finished",
                   node: effect.node,
@@ -3207,6 +3242,83 @@ export class LocalRun {
       ...kept,
       specHash,
     };
+  }
+
+  /**
+   * The work of a node on the code host, through `runHostOp`, under the node's timeout (the default of a
+   * command when it has none). What it answers is redacted before the engine journals it.
+   */
+  private async runHostWork(effect: RunHostEffect, signal: AbortSignal): Promise<RunEvent> {
+    const started = Date.now();
+    const specHash = effect.spec ?? (await this.state()).specHash;
+    const finished = (
+      passed: boolean,
+      reason: string,
+      extra: { outcome?: string; result?: Record<string, unknown> } = {},
+    ): RunEvent => ({
+      type: "work_finished",
+      node: effect.node,
+      attempt: effect.attempt,
+      passed,
+      reason: redactText(reason, this.host.rules),
+      duration_ms: Date.now() - started,
+      ...(extra.outcome === undefined ? {} : { outcome: extra.outcome }),
+      ...(extra.result === undefined ? {} : { result: redactDeep(extra.result, this.host.rules) }),
+      specHash,
+    });
+    const op = this.host.options.runHostOp;
+    if (op === undefined) {
+      return finished(
+        false,
+        `this node has no code host: kodel here has nothing that opens pull requests, reads checks or merges (node kind ${effect.op})`,
+      );
+    }
+    const cwd = await this.cwd();
+    const where = await this.location();
+    const journal = await this.host.store.readJournal(this.runId);
+    const base = journal.find((r) => r.event === "run_started")?.base_commit;
+    const limitS = effect.timeout ?? DEFAULT_COMMAND_TIMEOUT_S;
+    const timed = new AbortController();
+    const stop = () => timed.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(stop, limitS * 1000);
+    timer.unref?.();
+    try {
+      const answer = await new Promise<RunHostAnswer>((resolve, reject) => {
+        timed.signal.addEventListener(
+          "abort",
+          () => reject(new Error(`the operation on the code host took longer than ${limitS} s`)),
+          { once: true },
+        );
+        op(effect, {
+          runId: this.runId,
+          cwd,
+          ...(where?.branch === undefined ? {} : { branch: where.branch }),
+          ...(typeof base === "string" ? { baseCommit: base } : {}),
+          signal: timed.signal,
+        }).then(resolve, reject);
+      });
+      // Whether the label is one the node ends well with: the engine checks it against the node again.
+      const node = (await this.specFor(specHash)).nodes.find((n) => n.slug === effect.node);
+      const labels =
+        node === undefined
+          ? undefined
+          : labelsOf(this.host.engine.registry ?? defaultRegistry(), node);
+      const success = labels?.success.includes(answer.outcome) === true;
+      return finished(success, answer.reason ?? `the code host answered ${answer.outcome}`, {
+        outcome: answer.outcome,
+        ...(answer.result === undefined ? {} : { result: answer.result }),
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return finished(
+        false,
+        `the code host could not do this: ${scrubHome(describeError(error), this.host.options.storage)}`,
+      );
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    }
   }
 
   private async runCheck(effect: RunCheckEffect, signal: AbortSignal): Promise<RunEvent> {
@@ -4197,6 +4309,8 @@ export class LocalRun {
     source?: DecidedVia,
     /** What an approval does with the comments recorded at the step; needed when there are some. */
     comments?: "carry" | "drop",
+    /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
+    head?: string,
   ): Promise<Decision> {
     const recorded = await this.gateResults(node);
     const approved = decision === "approved";
@@ -4236,6 +4350,7 @@ export class LocalRun {
         ...(full === undefined ? {} : { reason: full }),
         ...(byAgent === undefined ? {} : { byAgent }),
         ...(source === undefined ? {} : { source }),
+        ...(head === undefined ? {} : { head }),
         ...(choice === undefined || recorded === undefined
           ? {}
           : {
