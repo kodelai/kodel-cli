@@ -3943,6 +3943,28 @@ body:has(.ws) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tf-tool .tf-args {
+  white-space: normal;
+}
+.tf-tool .tf-args > summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-tool .tf-args[open] {
+  flex: 1;
+}
+.tf-tool .tf-args > pre {
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--ws-ink);
+}
 .tf-tool .x {
   flex: none;
   color: var(--ws-faint);

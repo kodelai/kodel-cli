@@ -830,3 +830,85 @@ export function frameOf(name: string, data: string): RunFeedStreamEvent | null {
       return null;
   }
 }
+
+// What a tool call was given, in a person's words.
+
+/** The string fields of a tool's input, read leniently: the input may be cut (`…`) and no longer parse. */
+function stringFields(raw: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of raw.matchAll(/"([A-Za-z_][A-Za-z0-9_]*)"\s*:\s*"((?:[^"\\]|\\.)*)/g)) {
+    const key = m[1] ?? "";
+    if (out.has(key)) continue;
+    let value = m[2] ?? "";
+    try {
+      value = JSON.parse(`"${value.replace(/\\$/, "")}"`) as string;
+    } catch {
+      // A value cut inside an escape: keep it as written.
+    }
+    out.set(key, value);
+  }
+  return out;
+}
+
+const firstOf = (s: string): string => (s.trim().split("\n")[0] ?? "").trim();
+
+/** The few kodel tools whose input says more in words than as a field. */
+const KODEL_SUMMARY: Record<string, (f: Map<string, string>) => string> = {
+  next_step: () => "",
+  complete_step: (f) => (f.get("node_slug") ? `step ${f.get("node_slug")}` : ""),
+  take_step: (f) => (f.get("node_slug") ? `step ${f.get("node_slug")}` : ""),
+  report_result: (f) => (f.get("node_slug") ? `step ${f.get("node_slug")}` : ""),
+  propose_change: (f) => {
+    const why = f.get("reason") ?? f.get("summary") ?? f.get("description");
+    return why ? `pipeline change: ${firstOf(why)}` : "a change of the pipeline";
+  },
+  start: (f) =>
+    [f.get("pipeline"), f.get("task_key") ?? f.get("task")]
+      .filter((x) => x && !x.includes("\n"))
+      .join(" · "),
+  attachment_write: (f) => f.get("name") ?? f.get("path") ?? "",
+};
+
+/** The fields that name what a call is about, most telling first. */
+const SUMMARY_KEYS = [
+  "command",
+  "file_path",
+  "path",
+  "pattern",
+  "query",
+  "url",
+  "title",
+  "key",
+  "task_key",
+  "node_slug",
+  "description",
+  "prompt",
+  "name",
+];
+
+/**
+ * A tool line's words: a short summary of the call (`step plan`, `pipeline change: …`, a command), and the raw arguments
+ * when they were JSON, to be folded under it. A preview that is already words stays as it is.
+ */
+export function toolSummary(tool: string, preview: string): { text: string; raw?: string } {
+  const trimmed = preview.trim();
+  // Some engines write `<tool>: {…}`.
+  const body = trimmed.replace(/^[A-Za-z0-9_.:-]+:\s*(?=[{[])/, "");
+  if (!/^[{[]/.test(body)) return { text: trimmed };
+  const fields = stringFields(body);
+  const mcp = /^mcp__(.+?)__(.+)$/i.exec(tool.trim()) ?? /^(kodel)[.](.+)$/i.exec(tool.trim());
+  const kodelTool =
+    mcp && mcp[1] === "kodel" ? (mcp[2] ?? "").replace(/^pipeline_/, "") : undefined;
+  const known = kodelTool === undefined ? undefined : KODEL_SUMMARY[kodelTool];
+  let text = known ? known(fields) : "";
+  if (!known) {
+    for (const k of SUMMARY_KEYS) {
+      const v = fields.get(k);
+      if (v?.trim()) {
+        text = firstOf(v);
+        break;
+      }
+    }
+  }
+  return { text: text.slice(0, 160), raw: body };
+}

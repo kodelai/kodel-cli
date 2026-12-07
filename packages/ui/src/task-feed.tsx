@@ -93,6 +93,7 @@ import {
   timeOf,
   tokensText,
   toolLabel,
+  toolSummary,
   withoutDecisionHints,
 } from "./task-feed-model";
 import { WhereLine } from "./where";
@@ -430,6 +431,7 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
         e.lines_added !== undefined || e.lines_removed !== undefined
           ? `+${e.lines_added ?? 0}${e.lines_removed ? ` −${e.lines_removed}` : ""}`
           : "";
+      const said = e.file_path ? { text: e.file_path } : toolSummary(e.tool_name, e.preview ?? "");
       return (
         <div class={`tf-tool${e.status === "error" ? " bad" : ""}`} data-entry={e.id}>
           <span class="t" title={e.tool_name}>
@@ -438,7 +440,14 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
           {props.tech && e.tool_name.toLowerCase() !== toolLabel(e.tool_name).toLowerCase() ? (
             <span class="tf-tech">{e.tool_name}</span>
           ) : null}
-          <span class="o">{e.file_path ?? e.preview ?? ""}</span>
+          {said.raw === undefined ? (
+            <span class="o">{said.text}</span>
+          ) : (
+            <details class="o tf-args">
+              <summary>{said.text || "arguments"}</summary>
+              <pre>{said.raw}</pre>
+            </details>
+          )}
           {e.pending ? (
             <Typing />
           ) : e.status === "error" ? (
