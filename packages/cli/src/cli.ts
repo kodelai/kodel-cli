@@ -94,6 +94,7 @@ import {
   checkReason,
 } from "./cancel-run";
 import { monitorCommand } from "./claude-worker";
+import { registerConnectorCommands } from "./connector-commands";
 import { attachmentLine, describePendingChange } from "./decide-text";
 import { engineHostOptions } from "./engine-steps";
 import {
@@ -3908,6 +3909,17 @@ Examples:
     mustConfirm,
     ...(env.readStdin ? { readStdin: env.readStdin } : {}),
     ...(env.readSecretLine ? { readSecretLine: env.readSecretLine } : {}),
+  });
+
+  registerConnectorCommands(program, {
+    out: env.out,
+    environment: env.environment ?? {},
+    root: async () => (await project()).root,
+    fail: (message: string): never => {
+      throw new UserError(message);
+    },
+    requireHuman,
+    mustConfirm,
   });
 
   const task = withPlural(program.command("task")).description(

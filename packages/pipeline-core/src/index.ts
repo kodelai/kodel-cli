@@ -9,6 +9,7 @@ export * from "./canonical";
 export * from "./cards";
 export * from "./changes";
 export * from "./checks";
+export * from "./connector-catalog";
 export * from "./connectors";
 export * from "./docs";
 export * from "./engine-launch";

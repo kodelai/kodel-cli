@@ -8,6 +8,7 @@ import {
   addPluginSource,
   defaultPluginHost,
   hashTree,
+  NodeSecrets,
   type PluginPlace,
   type PluginStatus,
   pluginPlace,
@@ -367,6 +368,10 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       ctx.out(removed ? `${id} is no longer trusted\n` : `${id} was not trusted\n`);
     });
 
+  const secretsOf = async (node: boolean | undefined) => {
+    const p = await place();
+    return node ? new NodeSecrets(p.base) : p.secrets;
+  };
   const secret = program
     .command("secret")
     .description(
@@ -377,8 +382,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .description(
       "The project's secrets: name, who set it and when, its expiry, whether agents get it",
     )
-    .action(async () => {
-      const list = await (await place()).secrets.list();
+    .option("--node", "the node's secrets (for connectors of every project) instead")
+    .action(async (opts: { node?: boolean }) => {
+      const list = await (await secretsOf(opts.node)).list();
       if (list.length === 0) ctx.out("no secret\n");
       for (const s of list) {
         const when = new Date(s.set_at).toISOString().slice(0, 10);
@@ -399,8 +405,10 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .option("--agents", "give it to the project's agents and to the command steps of its runs")
     .option("--no-agents", "keep it from them")
     .option("--expires <date>", "when it stops working (YYYY-MM-DD), for the window's warning")
-    .action(async (name: string, opts: { agents?: boolean; expires?: string }) => {
+    .option("--node", "a secret of the node, for connectors of every project (docs/connectors.md)")
+    .action(async (name: string, opts: { agents?: boolean; expires?: string; node?: boolean }) => {
       ctx.requireHuman();
+      if (opts.node && opts.agents) ctx.fail("a secret of the node is never given to agents");
       let value: string;
       if (ctx.readSecretLine) {
         // At a terminal: one line, not shown, ended by Enter.
@@ -420,7 +428,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           ctx.fail(`--expires takes a date as YYYY-MM-DD, not "${opts.expires}"`);
         }
       }
-      const shown = await (await place()).secrets.set(name, {
+      const shown = await (await secretsOf(opts.node)).set(name, {
         value,
         ...(expires === undefined ? {} : { expires_at: expires }),
         ...(opts.agents === undefined ? {} : { agents: opts.agents }),
@@ -434,9 +442,10 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
   secret
     .command("rm <NAME>")
     .description("Remove a secret of the project")
-    .action(async (name: string) => {
+    .option("--node", "a secret of the node instead")
+    .action(async (name: string, opts: { node?: boolean }) => {
       ctx.requireHuman();
-      const removed = await (await place()).secrets.remove(name);
+      const removed = await (await secretsOf(opts.node)).remove(name);
       ctx.out(removed ? `${name} is removed\n` : `${name} was not set\n`);
     });
 }
