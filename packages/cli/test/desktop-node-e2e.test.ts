@@ -238,16 +238,14 @@ describe("the desktop window's path against a real node", () => {
 
       // A manager opens a session through its tools (TASK-W6WY), where the project lets it: the session is one like
       // any other, and the window lists it. The manager's own conversation needs a model; its tools do not.
-      const config = join(folder, ".kodel", "config.yaml");
+      // A project of the node keeps its config in its folder under the state base, outside git.
+      const config = join(stateDir, "projects", "app", "config.yaml");
       const text = readFileSync(config, "utf8");
       if (/^decisions:/m.test(text)) throw new Error("the config already has a decisions block");
       writeFileSync(
         config,
         `${text}${text.endsWith("\n") ? "" : "\n"}decisions:\n  agent:\n    start_task: true\n    stop_agent: true\ncommands:\n  hello: echo hello from the manager\n`,
       );
-      // The named commands are read as committed (TASK-WSPC): a working copy cannot add one.
-      git("add", ".kodel/config.yaml");
-      git("commit", "-qm", "Let a manager start sessions and run hello");
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [main, "--root", folder, "mcp", "--role", "manager"],
