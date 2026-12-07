@@ -198,7 +198,10 @@ describe("TASK-M4CA an sdk worker under the disk sandbox", () => {
         ).toBe("greeting");
         // Nothing of the home folder, nothing outside, nothing of the state base.
         expect(readFileSync(join(root, "leak.txt"), "utf8")).not.toContain(canary);
-        expect(readFileSync(join(root, "listing.txt"), "utf8")).toBe("");
+        // macOS lists nothing; Linux shows the empty skeleton bubblewrap made for the private home's mount, and no
+        // file of the base (the registry, node.sock, the runs).
+        const listed = readFileSync(join(root, "listing.txt"), "utf8").split("\n").filter(Boolean);
+        expect(listed.filter((name) => name !== "sandbox")).toEqual([]);
         expect(existsSync(join(outside, "escape.txt"))).toBe(false);
         // Its home is a private one in the state base, not the person's.
         const privateHome = readFileSync(join(root, "home.txt"), "utf8");

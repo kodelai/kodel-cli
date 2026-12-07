@@ -26,6 +26,8 @@ autostart: true                # optional, default true: the node starts the rea
 paused: { by: laptop, at: 1796112001000 }  # written by the node: the queue of every project is paused
 executor:
   max_agents: 4                # optional, 1..64, default 4: agents at work at once on this machine
+  sandbox:                     # optional, default mode disk: the sandbox of the agents (docs/sandbox.md)
+    mode: disk                 # none | disk | docker
 projects_folder: ~/Projects    # optional, default ~/Projects: where a clone from the window goes; ~ is the home folder
 github:
   client_id: Ov23liExample0000 # optional: a GitHub OAuth app of your own in place of Kodel's (Connect GitHub, below)
@@ -67,8 +69,9 @@ when a person pauses or resumes a queue (below); a hand edit is read the same wa
 write.
 
 The `executor:` block is yours too: `max_agents` is how many agents the machine runs at work at once, over every
-project and every kind of start (below, "Host and executor"). The commands keep it as it is; a running node reads it
-again at every look.
+project and every kind of start (below, "Host and executor"), and `sandbox` is what the agents and their commands run
+in: `disk` by default, `none` or `docker` (`docs/sandbox.md`). The commands keep it as it is; a running node reads it
+again at every look, and the sandbox at every start.
 
 ### The `manager:` block
 
@@ -665,7 +668,10 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
 
 ## Accepted risks
 
-- **Any process of your OS user that opens `node.sock` acts with your rights** (the local sign-in, accepted).
+- **Any process of your OS user that opens `node.sock` acts with your rights** (the local sign-in, accepted). A
+  background agent and its commands run in the node's sandbox (`docs/sandbox.md`), which closes the state base and the
+  socket with it, unless the person set `executor.sandbox.mode: none`; what follows holds for every process outside it
+  (an agent in your IDE, a manager session).
   Approving a gate, resuming a pause, cancelling a run, creating and starting a task without `kodel task approve`,
   writing to another agent: all of it is open to a program that runs as you, **an agent with a shell included**,
   though Principle 6 keeps those decisions out of the agent's tools. The page and the terminal screen show such an

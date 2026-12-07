@@ -64,6 +64,9 @@ This repository adds these rules:
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings. A pipeline's `mcp` block only asks for connectors; a step gets
   only what the person granted the project.
+- The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the
+  engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`) and the private homes
+  (`sandbox/`). Never write them, and never ask for a looser mode to get a task done: say what the sandbox refused.
 - A plugin (`docs/plugins.md`) runs only after the person trusted it; never write its trust records, its verified
   copies or the projects' secrets (`trust/`, `verified/`, `secrets/` in the state base; `kodel secret ls` only
   names them and is yours), and never put a plugin's
