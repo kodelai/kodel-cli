@@ -18,6 +18,9 @@
 #     slug and the same path write the same file, so add the date, or let the agent pick another title.
 #   * When a node is re-entered, the engine adds the reason (command output tail, blocking
 #     findings, the human's rejection reason) to the next_step prompt.
+#   * `mcp:` (top level, and on an agent node) asks for outside MCP servers of the node's catalog:
+#     { servers: [{ name, tools?, optional? }] }; a node may set inherit: false and remove: [names].
+#     A request only: a step gets what the person granted the project (docs/connectors.md).
 
 version: 1
 name: feature
