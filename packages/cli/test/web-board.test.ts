@@ -17,6 +17,7 @@ import {
   pauseLine,
   queueHead,
   taskOfCard,
+  whenText,
 } from "@kodel-ai/ui/board-model";
 
 /** The node starts what it holds. */
@@ -433,5 +434,31 @@ describe("the queue's reasons", () => {
       expect(rule).not.toContain("nowrap");
       expect(rule).not.toContain("ellipsis");
     }
+  });
+});
+
+describe("runs of one task", () => {
+  test("e2e_left_9_cards_of_runs_of_one_task_say_when_each_ran", () => {
+    const t1 = new Date(2026, 11, 6, 9, 5).getTime();
+    const t2 = new Date(2026, 11, 7, 21, 4).getTime();
+    const board = boardOf([
+      {
+        id: "p",
+        sessions: [
+          run("a", "canceled", t1, "GH-2"),
+          run("b", "canceled", t2, "GH-2"),
+          run("c", "done", t2, "T-9"),
+        ],
+        tasks: [task("GH-2", "done"), task("T-9", "done")],
+      },
+    ]);
+    const notes = board.done.map((c) => cardNote(c));
+    expect(notes).toHaveLength(3);
+    const [b, , a] = board.done.map((c) => cardNote(c));
+    expect(a).toMatch(/^canceled · Dec 6, 09:05$/);
+    expect(b).toMatch(/^canceled · (Dec 7, )?21:04$/);
+    // A run alone on the board for its task says no time.
+    expect(notes).toContain("done");
+    expect(whenText(t2, t2 + 60_000)).toBe("21:04");
   });
 });
