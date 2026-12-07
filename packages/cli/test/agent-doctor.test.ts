@@ -85,7 +85,7 @@ async function doctor(setup: Setup = {}) {
     out: (text) => {
       out += text;
     },
-    environment: { HOME: "/home/u", PATH: "/usr/bin", ...setup.env },
+    environment: { HOME: "/home/u", PATH: "/usr/bin", KODEL_SANDBOX: "none", ...setup.env },
     ...(setup.terminal ? { outIsTerminal: true } : {}),
     root: async () => "/proj",
     fail: (message: string): never => {
@@ -411,6 +411,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(yes.checks.length).toBe(yes.lines.length);
     expect(yes.checks.map((c) => c.check)).toEqual([
       "platform supported",
+      "sandbox of the agents",
       "a terminal session can run",
       "claude found",
       "claude version",
@@ -442,6 +443,7 @@ describe("t47 kodel agent doctor: how the report reads", () => {
     // One mark a check: what holds, what does not, what cannot be told.
     expect(r.checks.map((c) => `${DOCTOR_MARKS[c.answer]} ${c.check}`)).toEqual([
       "✓ platform supported",
+      "✓ sandbox of the agents",
       "✗ a terminal session can run",
       "✓ claude found",
       "✓ claude version",

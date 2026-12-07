@@ -378,6 +378,11 @@ these engines it finds (`GET /v1/engines` probes the same programs) and runs at 
 at once, over every project and engine; the project's cap and the queue are the host's (`docs/serve.md`, "The limits").
 An engine's profile is not a limit: the same `max_agents` holds whatever the engine.
 
+The executor runs them in the sandbox the person set for the machine (`executor.sandbox`, `disk` by default;
+`docs/sandbox.md`): only sdk agents then, each engine signed in for the sandbox with `kodel agent login`, and kodel's
+own server served to the engine by the session's holder over HTTP rather than started by the engine. Under kodel's
+sandbox codex's own is off (`dangerFullAccess` on every turn): `sandbox-exec` does not run inside another.
+
 ## The node
 
 ```yaml

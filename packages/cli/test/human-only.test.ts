@@ -72,6 +72,7 @@ const ARGS: Record<string, string[]> = {
   // There is no such agent to continue: outside a session the command stops there.
   "agent start": ["agent", "start", "--resume", "none"],
   "agent prune": ["agent", "prune", "--dry-run"],
+  "agent login": ["agent", "login", "no-such-engine"],
 };
 
 let dir: string;
@@ -151,7 +152,8 @@ describe("t47 a person's commands inside an agent session", () => {
     expect(source("connector-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
       CONNECTOR_HUMAN_COMMANDS.length,
     );
-    expect(source("agent-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+    // `agent login --token-stdin` asks it with `pipedInput`: a call all the same.
+    expect(source("agent-commands.ts").match(/ctx\.requireHuman\(/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,
     );
     expect(INSIDE_SESSION_REFUSAL).toBe(

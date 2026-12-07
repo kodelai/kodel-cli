@@ -91,6 +91,7 @@ import {
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
+  type ProcessSandbox,
   type ProposeOutcome,
   parsePipeline,
   type RecordStamp,
@@ -176,10 +177,11 @@ import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { ensureProjectIdentity, newUuid } from "./project-identity";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import { commandSandbox } from "./sandbox";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
 import { suppliedIn, withheldIn } from "./session-env";
 import { RunStartCache } from "./session-finder";
-import { type StoragePlace, scrubHome } from "./storage-paths";
+import { resolveBase, type StoragePlace, scrubHome } from "./storage-paths";
 import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store";
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
@@ -866,7 +868,30 @@ export class LocalHost {
         async () => (await loadConfig(storeRoot)).engines,
         () => options.environment ?? process.env,
       );
-    this.runner = options.runCommand ?? ((command, opts) => runCommand(command, opts));
+    // The commands and checks of a run served to a background agent (this server runs in its session, outside the
+    // engine) run in the node's sandbox (TASK-M4CA); a person's own server runs them as before.
+    const environment = options.environment ?? process.env;
+    // Made at the first command: a state base that cannot be resolved refuses the command, not the server.
+    let made: (() => ProcessSandbox) | undefined;
+    const sandboxed =
+      environment.KODEL_ENGINE === "1"
+        ? () => {
+            made ??= commandSandbox({
+              stateBase: resolveBase(environment),
+              env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
+            });
+            return made();
+          }
+        : undefined;
+    this.runner =
+      options.runCommand ??
+      ((command, opts) =>
+        runCommand(
+          command,
+          sandboxed === undefined
+            ? opts
+            : { ...opts, sandbox: () => ({ sandbox: sandboxed(), area: opts.cwd }) },
+        ));
     this.heartbeatMs =
       options.heartbeatMs ?? Math.max(1_000, (options.engine?.staleMs ?? 30_000) / 3);
     this.agentLogStepWaitMs = options.agentLogStepWaitMs ?? 5_000;

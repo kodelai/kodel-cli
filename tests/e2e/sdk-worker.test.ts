@@ -577,12 +577,15 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
             detail: "touch /etc/kodel-probe",
           }),
         ]);
-        // kodel's server of the agent: a worker by its argv, the state base by its env, approved tools.
+        // kodel's server of the agent: the holder's HTTP endpoint, the token in the environment, approved tools
+        // (TASK-M4CA); the server itself is the holder's child, never the engine's.
         const start = w.codex.starts()[0] as { overrides: string[]; engine: string };
         expect(start.engine).toBe("1");
-        expect(start.overrides.find((o) => o.startsWith("mcp_servers.kodel="))).toContain(
-          '"mcp","--role","worker","--no-decisions","--no-wait-hint"',
-        );
+        const kodel = start.overrides.find((o) => o.startsWith("mcp_servers.kodel=")) ?? "";
+        expect(kodel).toMatch(/^mcp_servers\.kodel=\{url="http:\/\/127\.0\.0\.1:\d+\/mcp"/);
+        expect(kodel).toContain('bearer_token_env_var="KODEL_MCP_TOKEN"');
+        expect(kodel).toContain('default_tools_approval_mode="approve"');
+        expect(kodel).not.toContain("--role");
 
         // The person approves: the holder tells the agent, which drives the run to its end.
         await run.decideHuman("approve", "approved");
@@ -674,12 +677,22 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         // kodel's server of the agent: the one MCP server, a worker by its argv.
         const start = w.opencode.starts()[0] as {
           engine: string;
-          config: { mcp: { servers: Record<string, { command: string[] }> } };
+          config: {
+            mcp: {
+              servers: Record<
+                string,
+                { type: string; url: string; headers: Record<string, string> }
+              >;
+            };
+          };
         };
         expect(start.engine).toBe("1");
         expect(Object.keys(start.config.mcp.servers)).toEqual(["kodel"]);
-        expect(start.config.mcp.servers.kodel?.command.join(" ")).toContain(
-          "mcp --role worker --no-decisions --no-wait-hint",
+        // The holder's HTTP endpoint, the token by opencode's own {env:…} (TASK-M4CA).
+        expect(start.config.mcp.servers.kodel?.type).toBe("remote");
+        expect(start.config.mcp.servers.kodel?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+        expect(start.config.mcp.servers.kodel?.headers.Authorization).toBe(
+          "Bearer {env:KODEL_MCP_TOKEN}",
         );
 
         // The person approves: the holder tells the agent, which drives the run to its end.

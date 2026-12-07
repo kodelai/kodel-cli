@@ -32,6 +32,7 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
   WORKER_ENGINES,
@@ -270,6 +271,33 @@ export function opencodeConfig(mcpConfig: string): Json {
     },
     snapshots: false,
     share: "disabled",
+  };
+}
+
+/**
+ * kodel's server as the HTTP endpoint the holder serves (TASK-M4CA): a remote server in place of the local one, the
+ * token read from the environment by opencode's own `{env:…}`; no OAuth, no Code Mode, the same time limits.
+ */
+export function opencodeOverHttp(config: Json, url: string): Json {
+  const root = isObject(config) ? config : {};
+  const mcp = isObject(root.mcp) ? root.mcp : {};
+  const servers = isObject(mcp.servers) ? mcp.servers : {};
+  const local = isObject(servers[KODEL_SERVER]) ? servers[KODEL_SERVER] : {};
+  return {
+    ...root,
+    mcp: {
+      ...mcp,
+      servers: {
+        [KODEL_SERVER]: {
+          type: "remote",
+          url,
+          headers: { Authorization: `Bearer {env:${MCP_TOKEN_ENV}}` },
+          oauth: false,
+          codemode: false,
+          ...(isObject(local) && local.timeout !== undefined ? { timeout: local.timeout } : {}),
+        },
+      },
+    },
   };
 }
 
@@ -1161,7 +1189,9 @@ export class OpencodeSdkAdapter implements EngineAdapter {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
     const agents = resolve(request.cwd, "AGENTS.md");
     const config = {
-      ...launch.config,
+      ...(request.mcp === undefined
+        ? launch.config
+        : opencodeOverHttp(launch.config, request.mcp.url)),
       ...(existsSync(agents) ? { instructions: [agents] } : {}),
     };
     const isolation = {
@@ -1175,12 +1205,17 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       ...isolation,
       OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       OPENCODE_SERVER_PASSWORD: password,
+      ...(request.mcp === undefined ? {} : { [MCP_TOKEN_ENV]: request.mcp.token }),
     };
-    const child = await spawnEngine({ argv: launch.serve, cwd: request.cwd, env }, [
-      "pipe",
-      "pipe",
-      "pipe",
-    ]);
+    const child = await spawnEngine(
+      {
+        argv: launch.serve,
+        cwd: request.cwd,
+        env,
+        ...(request.wrap === undefined ? {} : { wrap: request.wrap }),
+      },
+      ["pipe", "pipe", "pipe"],
+    );
     const { stdin, stdout, stderr } = child;
     let said = "";
     stderr?.setEncoding("utf8");

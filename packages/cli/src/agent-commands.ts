@@ -57,6 +57,7 @@ export const AGENT_HUMAN_COMMANDS = [
   "agent attach",
   "agent start",
   "agent prune",
+  "agent login",
 ] as const;
 /** Commands an agent may run: they only read. */
 export const AGENT_READ_COMMANDS = ["agent ls", "agent logs", "agent doctor"] as const;
@@ -120,7 +121,7 @@ export interface AgentContext {
   /** The project root and a way to fail with a message and no stack trace. */
   root(): Promise<string>;
   fail(message: string): never;
-  requireHuman(): void;
+  requireHuman(opts?: { pipedInput?: boolean }): void;
   mustConfirm(question: string): Promise<void>;
   /** How to start the holder processes; the CLI's own entry by default. */
   launcher?: { exec: string; args: string[] };
@@ -962,6 +963,19 @@ export function registerAgentCommands(
       await guard(async () =>
         runAgentPrune({ ctx, sessions: await projectSessions(), project: await project() }, opts),
       );
+    });
+
+  agent
+    .command("login <engine>")
+    .description(
+      "Sign an engine in for the sandbox of the agents on this machine: claude, codex or opencode (a person's command)",
+    )
+    .option("--token-stdin", "claude: read a token made by `claude setup-token` from stdin")
+    .action(async (engine: string, opts: { tokenStdin?: boolean }) => {
+      platform();
+      ctx.requireHuman(opts.tokenStdin === true ? { pipedInput: true } : {});
+      const { runAgentLogin } = await import("./agent-login");
+      await guard(async () => runAgentLogin(ctx, engine, opts));
     });
 
   agent

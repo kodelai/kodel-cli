@@ -50,6 +50,7 @@ import {
   type Frame,
   isFeedEvent,
   type NativeLaunch,
+  type ProcessSandbox,
   parseCardNote,
   parseHello,
   parseSend,
@@ -74,6 +75,7 @@ import { KILL_GRACE_MS } from "./command";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
 import { newUuid } from "./project-identity";
+import { createSandbox, noneSandbox } from "./sandbox";
 import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
 import type { HolderInput } from "./session-holder";
 import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
@@ -131,7 +133,37 @@ export interface EngineStart {
    * never anything a reader of the records reads.
    */
   dir?: string;
+  /**
+   * kodel's MCP server for this engine, served by the holder (TASK-M4CA): the adapter points the engine at `url`, with
+   * the token in the engine's environment under `MCP_TOKEN_ENV`, in place of the server its argv starts.
+   */
+  mcp?: { url: string; token: string };
+  /** Wraps the start in the session's sandbox (TASK-M4CA); `spawnEngine` applies it. */
+  wrap?: EngineWrap;
 }
+
+/** What the sandbox makes of one start of the engine's program. */
+export type EngineWrap = (request: {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+}) => {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+};
+
+/** The variable the engine finds the token of kodel's MCP endpoint in (TASK-M4CA). */
+export const MCP_TOKEN_ENV = "KODEL_MCP_TOKEN";
+
+/** Starts the HTTP endpoint of the worker's MCP server (the CLI's `startMcpBridge`). */
+export type McpBridgeStarter = (input: {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  listen: string;
+  connect: string;
+}) => Promise<{ url: string; token: string; close(): Promise<void> }>;
 
 export interface EngineReady {
   /** The id of the engine's conversation. */
@@ -213,15 +245,21 @@ export type EngineAdapters = Readonly<Record<string, () => EngineAdapter>>;
  * session's mark in its environment. Resolves when it runs.
  */
 export const spawnEngine = (
-  request: Pick<EngineStart, "argv" | "cwd" | "env">,
+  request: Pick<EngineStart, "argv" | "cwd" | "env" | "wrap">,
   stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe"],
 ): Promise<ChildProcess> =>
   new Promise((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(request.argv[0] as string, request.argv.slice(1), {
+      const plain = {
+        argv: request.argv,
         cwd: request.cwd,
         env: { ...request.env, KODEL_ENGINE: "1" },
+      };
+      const run = request.wrap === undefined ? plain : request.wrap(plain);
+      child = spawn(run.argv[0] as string, run.argv.slice(1), {
+        cwd: run.cwd,
+        env: run.env,
         detached: true,
         stdio: stdio as ["pipe" | "ignore", "pipe" | "ignore", "pipe" | "ignore"],
       });
@@ -646,6 +684,8 @@ export class SdkServer {
 /** What the sdk branch needs of the outside; every part has a real default except the engines. */
 export interface SdkHolderParts {
   engines?: EngineAdapters;
+  /** Serves the worker's MCP server over HTTP (TASK-M4CA); needed by a session whose input names one. */
+  mcpBridge?: McpBridgeStarter;
   bind?: SocketBinder;
   roots?: SocketRoots;
   timers?: AttachTimers;
@@ -1210,6 +1250,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
 
   // ── the end
   const cleanups: (() => void)[] = [];
+  let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
   /**
@@ -1370,6 +1411,44 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       return 1;
     }
 
+    // ── the sandbox and kodel's MCP endpoint (TASK-M4CA), both outside the engine
+    let sandbox: ProcessSandbox | undefined;
+    if (input.sandbox !== undefined) {
+      try {
+        sandbox = createSandbox(
+          { settings: input.sandbox.settings, stateBase: input.sandbox.stateBase, env: {} },
+          input.sandbox.homeDir === undefined ? {} : { homeDir: input.sandbox.homeDir },
+        );
+      } catch (error) {
+        leave({ reason: "holder_error", text: "the sandbox is not available" });
+        return failBoot("holder_error", (error as Error).message);
+      }
+    }
+    const area = input.sandbox?.area ?? input.cwd;
+    if (sdk.mcp !== undefined) {
+      if (parts.mcpBridge === undefined) {
+        leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
+        return failBoot("holder_error", "this holder cannot serve kodel's MCP server");
+      }
+      try {
+        const endpoint = (sandbox ?? noneSandbox).endpoint(area);
+        bridge = await parts.mcpBridge({
+          argv: sdk.mcp.argv,
+          env: { ...input.env, KODEL_ENGINE: "1", ...sdk.mcp.env },
+          cwd: input.cwd,
+          listen: endpoint.listen,
+          connect: endpoint.connect,
+        });
+      } catch (error) {
+        leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
+        return failBoot("holder_error", `kodel's MCP server: ${(error as Error).message}`);
+      }
+    }
+    const wrap: EngineWrap | undefined =
+      sandbox === undefined
+        ? undefined
+        : (request) => sandbox.wrap({ ...request, area, engine: sdk.engine });
+
     // ── the engine
     let exitInfo: { code: number | null; signal: string | null } = { code: null, signal: null };
     let resolveExit: () => void = () => {};
@@ -1442,6 +1521,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           ...(sdk.session !== undefined ? { session: sdk.session } : {}),
           ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
           dir: input.dir,
+          ...(bridge === undefined ? {} : { mcp: { url: bridge.url, token: bridge.token } }),
+          ...(wrap === undefined ? {} : { wrap }),
         },
         listener,
       );
@@ -1639,5 +1720,6 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     managerWatcher?.stop();
     for (const cleanup of cleanups) cleanup();
     leave({ reason: "holder_error", text: "the holder ended" });
+    await bridge?.close().catch(() => {});
   }
 }

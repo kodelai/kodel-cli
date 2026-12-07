@@ -202,7 +202,9 @@ terminal of its own has `--wait-command <command>` in place of `--no-wait-hint`,
 the node drives one step at a time has `--host-drives` besides: a completion answers `host_drives` in place of the next
 step, and the agent ends its turn, `docs/daemon.md`; a session a person started by hand, with no run, has
 `--manual-session`, and `--session-task <key>` when it was started on a task: its agent is offered a task once, or
-told the key of its own, `docs/tasks.md`). The launcher works
+told the key of its own, `docs/tasks.md`). For an sdk worker that server is run by the session's holder, outside the
+agent's sandbox, and served to the engine over HTTP with a token of the session (`docs/sandbox.md`); the engine never
+starts it. The launcher works
 out the worker's set from the config the way that server does, at the preflight and again just before every
 start and every resume, and allows the worker exactly those tools. If the set does not resolve (an unusable
 `mcp` block), nothing is spawned: `kodel daemon` is idle with the reason (it reads the whole config every cycle),

@@ -11,6 +11,7 @@ import {
   openTaskService,
   resolveBase,
   type ServeLauncherPort,
+  sandboxSettingsOf,
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
@@ -96,6 +97,8 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     // The engine a `serve.start` rule names is held to the commit as well (only the engine: R-4).
     ruleEngines: () => committedRuleEngines({ root, storeRoot: input.dataDir }),
     terminalSize: () => terminalSizeOf(process.stdout),
+    // Read at every start: a person who changes the registry's sandbox changes the next agent's (TASK-M4CA).
+    sandbox: () => sandboxSettingsOf(resolveBase(environment), environment),
   });
 }
 

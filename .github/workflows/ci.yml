@@ -89,6 +89,35 @@ jobs:
         env:
           KODEL_REQUIRE_SOCKET: "1"
 
+  # The sandbox of the agents (TASK-M4CA, docs/sandbox.md) on its real backends: Seatbelt on macOS, bubblewrap on
+  # Linux, and a real Docker daemon on Linux. A test that cannot run its backend here fails instead of skipping.
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      KODEL_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Ubuntu 24.04 keeps unprivileged user namespaces from bubblewrap unless this is lifted.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: bun install --frozen-lockfile
+      - run: bun test packages/local/test/sandbox-policy.test.ts packages/local/test/sandbox-attacks.test.ts tests/e2e/sandbox-worker.test.ts
+      - if: runner.os == 'Linux'
+        run: docker pull -q node:22-bookworm-slim && bun test packages/local/test/sandbox-docker.test.ts
+        env:
+          KODEL_REQUIRE_DOCKER: "1"
+
   # The desktop app (docs/desktop.md): the Rust shell, its tests at every level, the release bundle and its
   # smoke check, and the end-to-end tests in a real window. Only this job needs Rust.
   desktop:

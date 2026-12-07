@@ -14,7 +14,16 @@
  * without it.
  */
 import { readFile } from "node:fs/promises";
-import { type EnginesAgainstHead, enginesQuestion, type WorkerSettings } from "@kodel-ai/local";
+import {
+  type EnginesAgainstHead,
+  engineSignedIn,
+  enginesQuestion,
+  resolveBase,
+  sandboxReadiness,
+  sandboxSettingsOf,
+  type WorkerSettings,
+} from "@kodel-ai/local";
+import type { SandboxSettings } from "@kodel-ai/pipeline-core";
 import type { AgentContext, AgentProject } from "./agent-commands";
 import {
   type AgentProfile,
@@ -103,6 +112,34 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     fix: "agents run on macOS and Linux: use one of them (WSL on Windows)",
   });
 
+  // The sandbox of the agents (TASK-M4CA): the person's mode, and whether its backend works here.
+  const base = resolveBase(environment);
+  let sandbox: SandboxSettings | undefined;
+  try {
+    sandbox = await sandboxSettingsOf(base, environment);
+  } catch (error) {
+    say({
+      check: "sandbox of the agents",
+      answer: "no",
+      value: reasonOf(error),
+      fix: `fix executor.sandbox in ${base}/projects.yaml`,
+    });
+  }
+  if (sandbox !== undefined) {
+    const ready = sandboxReadiness({ settings: sandbox, env: environment });
+    const set = ready.overridden === true ? ", set by KODEL_SANDBOX" : "";
+    say({
+      check: "sandbox of the agents",
+      answer: ready.ok ? "yes" : "no",
+      value: ready.ok
+        ? ready.mode === "none"
+          ? `none: the agents run with your rights${set}`
+          : `${ready.mode} (${ready.backend ?? "?"})${set}`
+        : `${ready.mode}: ${ready.reason ?? "unavailable"}`,
+      ...(ready.ok ? {} : { fix: ready.hint ?? "see docs/sandbox.md" }),
+    });
+  }
+
   // The block of check 6 is read first: the program of check 3 comes from it.
   const found: EnginesAgainstHead = await project
     .engines()
@@ -143,6 +180,15 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   }
 
   async function programRows(p: AgentProfile, program: string): Promise<void> {
+    if (sandbox !== undefined && sandbox.mode !== "none") {
+      const signed = engineSignedIn(base, p.name, environment);
+      say({
+        check: `${p.name} signed in for the sandbox`,
+        // opencode may sign in by a provider's key the person keeps elsewhere: kodel cannot tell.
+        answer: signed ? "yes" : p.name === "opencode" ? "unknown" : "no",
+        ...(signed ? {} : { fix: `run \`kodel agent login ${p.name}\`` }),
+      });
+    }
     const probed = await probeProgram(program, {
       find: which,
       // Run only when the program is to be run (the block is the committed one, or the program is the profile's own).
