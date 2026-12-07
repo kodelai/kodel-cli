@@ -64,6 +64,7 @@ import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig, movedWords, type ProjectConfig } from "../config";
 import { DEFAULT_WORKER_ENGINE } from "../engines";
 import { readRegistry } from "../node/registry-file";
+import { nodeProjectOf } from "../node-roots";
 import type { RunSummary } from "../pipeline-host";
 import { readAgentLimits, settingsStamp } from "../project-settings";
 import { resolveBase } from "../storage-paths";
@@ -535,7 +536,8 @@ export async function configStamp(storeRoot: string): Promise<string | undefined
  * settings of it under the state base `base` (TASK-SCVH). `undefined` when the config does not parse.
  */
 export async function projectStamp(root: string, base: string): Promise<string | undefined> {
-  const config = await configStamp(join(root, ".kodel"));
+  const node = await nodeProjectOf(base, root);
+  const config = await configStamp(node?.folder ?? join(root, ".kodel"));
   if (config === undefined) return undefined;
   return `${config}:${await settingsStamp(root, { ...process.env, KODEL_STATE_DIR: base })}`;
 }

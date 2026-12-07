@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
-import { type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
+import { nodeProjectOfFolder } from "./node-roots";
+import { nodeHome, type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
 
 export interface PipelinePlace {
   /** The folder the pipeline files are in. */
@@ -43,9 +44,21 @@ export async function pipelinePlace(
   root: string,
   options: { env?: Record<string, string | undefined>; dataDir?: string; home?: ProjectHome } = {},
 ): Promise<PipelinePlace> {
-  const home = options.home ?? (await projectHome(root, options.env ?? process.env));
+  // A data folder of a project of the node says which project it is, whatever the environment's state base.
+  const node =
+    options.home === undefined && options.dataDir !== undefined
+      ? await nodeProjectOfFolder(options.dataDir)
+      : undefined;
+  const home =
+    options.home ??
+    (node !== undefined ? nodeHome(node) : await projectHome(root, options.env ?? process.env));
   const settings = await readProjectSettings(home);
-  const projectDir = join(options.dataDir ?? join(root, ".kodel"), "pipelines");
+  // A project of the node has its data folder under the state base: "in the project" is still its checkout's `.kodel`.
+  const dataDir =
+    options.dataDir === home.folder
+      ? join(home.root, ".kodel")
+      : (options.dataDir ?? join(root, ".kodel"));
+  const projectDir = join(dataDir, "pipelines");
   const homeDir = join(home.folder, "pipelines");
   const chosen = settings.pipelines.store;
   const store: PipelineStore =

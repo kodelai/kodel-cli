@@ -4,7 +4,8 @@
  * project changes them. Every reader of the tasks (`kodel mcp`, the daemon, `kodel task`, the node's
  * manager) finds them from the project root alone, so a project that no node knows has them too.
  *
- * The folder of a project: `<base>/projects/<project_id>` when its config keeps the history in `home`
+ * The folder of a project: `<base>/projects/<id>` for a project of the node (`node-roots.ts`); else
+ * `<base>/projects/<project_id>` when its config keeps the history in `home`
  * (the folder of that history, so the settings follow the project when it moves), else
  * `<base>/checkouts/<key of the checkout's real path>`.
  */
@@ -21,6 +22,7 @@ import {
   projectSettingsText,
 } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
+import { type NodeProject, nodeProjectOf } from "./node-roots";
 import { canonicalRoot, DATA_DIR } from "./project-locate";
 import { checkoutKey, placeOfRoot, resolveBase, StoragePathsError } from "./storage-paths";
 
@@ -33,12 +35,27 @@ export interface ProjectHome {
   file: string;
 }
 
+/** The home of a project of the node: its folder under the state base. */
+export const nodeHome = (node: NodeProject): ProjectHome => ({
+  root: node.path,
+  folder: node.folder,
+  file: join(node.folder, PROJECT_SETTINGS_FILE),
+});
+
 /** Where the settings of the project at `root` are kept. Throws `CONFIG_INVALID` for a config that names no usable place. */
 export async function projectHome(
   root: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<ProjectHome> {
-  const real = await canonicalRoot(root);
+  const real = await canonicalRoot(root, env);
+  let base: string | undefined;
+  try {
+    base = resolveBase(env);
+  } catch {
+    base = undefined;
+  }
+  const node = base === undefined ? undefined : await nodeProjectOf(base, real);
+  if (node !== undefined) return nodeHome(node);
   let folder: string;
   try {
     const place = await placeOfRoot(real, env);

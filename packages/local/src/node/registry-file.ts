@@ -12,6 +12,7 @@ import {
   defaultProjectId,
   PAUSED_BY_MAX,
   PROJECT_ID_PATTERN,
+  PROJECT_SETTINGS_FILE,
   parseRegistry,
   REGISTRY_VERSION,
   type Registry,
@@ -19,10 +20,12 @@ import {
   registryText,
 } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
-import { loadConfig } from "../config";
+import { CONFIG_FILE } from "../config";
+import { nodeProjectFolder, writeRoots } from "../node-roots";
 import { processIdentity } from "../process-table";
 import { ensureProjectIdentity } from "../project-identity";
 import { canonicalRoot, DATA_DIR } from "../project-locate";
+import { parseStorageLines } from "../storage-paths";
 import { type NodeProcessCheck, nodePlace, readNodeRecord } from "./record-file";
 
 export const REGISTRY_FILE = "projects.yaml";
@@ -133,8 +136,16 @@ export async function updateRegistry(
       await rm(tmp, { force: true });
       throw error;
     }
-    return parseRegistry(parse(text));
+    const written = parseRegistry(parse(text));
+    await writeRoots(base, written.projects);
+    return written;
   });
+}
+
+/** Write the line copy of the registry (`node-roots.ts`) from the registry as it is: the node does it when it starts. */
+export async function syncRoots(base: string): Promise<void> {
+  await mkdir(base, { recursive: true, mode: 0o700 });
+  await withLock(base, async () => writeRoots(base, (await readRegistry(base)).projects));
 }
 
 /** Why a change of the registry was refused, for a caller that answers with a code of its own. */
@@ -187,31 +198,70 @@ async function guardManagerBlock(
   }
 }
 
-/** The `project_id` of a checkout kept with `storage: home`; nothing when the config cannot be read. */
-async function homeProjectId(root: string): Promise<string | undefined> {
+/** The keys a project of the node does not read: its data is in its folder whatever they say. */
+const PLACE_KEYS = ["storage", "project_id"] as const;
+
+/**
+ * The config of a checkout as a project of the node keeps it: the text of `<root>/.kodel/config.yaml` without the
+ * lines of `storage` and `project_id`; `undefined` when the checkout has none.
+ */
+export async function importedConfigText(root: string): Promise<string | undefined> {
+  let text: string;
   try {
-    const config = await loadConfig(join(root, DATA_DIR));
-    return config.storage === "home" ? config.project_id : undefined;
-  } catch {
-    return undefined;
+    text = await readFile(join(root, DATA_DIR, CONFIG_FILE), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
+  // The matcher refuses a key set twice: such a file is not taken in.
+  parseStorageLines(text);
+  return text
+    .split(/(?<=\n)/)
+    .filter((line) => !PLACE_KEYS.some((key) => line.startsWith(`${key}:`)))
+    .join("");
 }
+
+/** The config a new project of the node starts with when its checkout has none. */
+export const BASIC_NODE_CONFIG = "version: 1\n";
 
 export interface AddProjectInput {
   /** The checkout; brought to its canonical path. */
   root: string;
+  /** The config the project starts with when its folder has none; by default the checkout's (`importedConfigText`), else a basic one. */
+  config?: string;
   /** The id; by default made from the folder's name. */
   id?: string;
   /** The environment the settings of the project are found with; the state base is always `base`. */
   env?: Record<string, string | undefined>;
 }
 
+function checkFree(registry: Registry, path: string, id: string): void {
+  const same = registry.projects.find((other) => other.path === path);
+  if (same !== undefined) {
+    throw refused(
+      "already_registered",
+      `${path} is already registered as ${same.id}; ${LIST_HINT}`,
+    );
+  }
+  if (registry.projects.some((other) => other.id === id)) {
+    throw refused("id_taken", `the id ${id} is taken; give another with --id (${LIST_HINT})`);
+  }
+}
+
+export interface AddedProject extends RegistryEntry {
+  /** The project's folder under the state base: its config, settings and history. */
+  folder: string;
+  /** Where its config came from: the checkout's `.kodel/config.yaml`, one given, a basic one, or the folder had one. */
+  config: "imported" | "given" | "basic" | "kept";
+}
+
 /**
- * Register a checkout. The project gets its uuid from its settings under `base`, made there the first time. Refuses one already registered (under any spelling `canonicalRoot` brings to
- * one), a taken or empty id, and a second checkout of one `storage: home` project (their histories
- * would be one).
+ * Register a checkout. The project's folder is `<base>/projects/<id>`: its config is written there the first time (the
+ * checkout's `.kodel/config.yaml` taken in without `storage` and `project_id`, else a basic one), and its uuid is made
+ * in its settings there. Refuses one already registered (under any spelling `canonicalRoot` brings to one), a taken or
+ * empty id, and a folder that holds the uuid of another registered project.
  */
-export async function addProject(base: string, input: AddProjectInput): Promise<RegistryEntry> {
+export async function addProject(base: string, input: AddProjectInput): Promise<AddedProject> {
   const path = await canonicalRoot(input.root);
   let id = input.id;
   if (id === undefined) {
@@ -229,37 +279,45 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
     );
   }
   const chosen = id;
-  const identity = await ensureProjectIdentity(path, {
-    ...(input.env ?? process.env),
-    KODEL_STATE_DIR: base,
-  });
+  // Refused before anything is written into the folder of the id: it may be another project's.
+  checkFree(await readRegistry(base), path, chosen);
+  const folder = nodeProjectFolder(base, chosen);
+  const configFile = join(folder, CONFIG_FILE);
+  let config: AddedProject["config"] = "kept";
+  const kept = await lstat(configFile).then(
+    () => true,
+    () => false,
+  );
+  if (!kept) {
+    const imported = input.config === undefined ? await importedConfigText(path) : undefined;
+    config = input.config !== undefined ? "given" : imported !== undefined ? "imported" : "basic";
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(configFile, input.config ?? imported ?? BASIC_NODE_CONFIG, {
+        flag: "wx",
+        mode: 0o600,
+      });
+    } catch (error) {
+      // Another add of the same project wrote it first: the registry below decides which one is registered.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      config = "kept";
+    }
+  }
+  const identity = await ensureProjectIdentity(
+    path,
+    {
+      ...(input.env ?? process.env),
+      KODEL_STATE_DIR: base,
+    },
+    { root: path, folder, file: join(folder, PROJECT_SETTINGS_FILE) },
+  );
   const entry: RegistryEntry = {
     id: chosen,
     uuid: identity.uuid,
     path,
   };
-  const projectId = await homeProjectId(path);
   await updateRegistry(base, async (registry) => {
-    const same = registry.projects.find((other) => other.path === path);
-    if (same !== undefined) {
-      throw refused(
-        "already_registered",
-        `${path} is already registered as ${same.id}; ${LIST_HINT}`,
-      );
-    }
-    if (registry.projects.some((other) => other.id === chosen)) {
-      throw refused("id_taken", `the id ${chosen} is taken; give another with --id (${LIST_HINT})`);
-    }
-    if (projectId !== undefined) {
-      for (const other of registry.projects) {
-        if ((await homeProjectId(other.path)) === projectId) {
-          throw refused(
-            "same_history",
-            `${other.id} (${other.path}) keeps its history under the same project_id ${projectId} (storage: home): one checkout of it is served; remove it first or give this clone another project_id`,
-          );
-        }
-      }
-    }
+    checkFree(registry, path, chosen);
     const twin = registry.projects.find((other) => other.uuid === entry.uuid);
     if (twin !== undefined) {
       throw refused(
@@ -269,7 +327,7 @@ export async function addProject(base: string, input: AddProjectInput): Promise<
     }
     return { ...registry, projects: [...registry.projects, entry] };
   });
-  return entry;
+  return { ...entry, folder, config };
 }
 
 const unknownId = (id: string) =>

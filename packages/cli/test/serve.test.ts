@@ -588,9 +588,25 @@ describe("t44 kodel serve stops cleanly", () => {
 describe("t44 kodel serve --status", () => {
   test("t44_serve_status_acts_on_nothing", async () => {
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}${SERVE_ON}`);
-    const orphanKey = await seedTask("A task with a run and no agent");
-    await seedTask("A task the next cycle starts");
-    const h = host();
+    // A registered project keeps its config, tasks and runs in its folder under the state base, where the
+    // command reads them.
+    await register();
+    const folder = join(stateDir, "projects", "one");
+    const nodeEnv = { KODEL_STATE_DIR: stateDir };
+    const seed = async (title: string) => {
+      const opened = await openTaskService({ storeRoot: folder, root: dir, env: nodeEnv });
+      const made_ = await opened.service.create({ title });
+      if (!made_.ok) throw new Error("could not seed the task");
+      return (made_.task as { key: string }).key;
+    };
+    const orphanKey = await seed("A task with a run and no agent");
+    await seed("A task the next cycle starts");
+    const h = new LocalPipelineHost({
+      root: dir,
+      storeRoot: folder,
+      heartbeatMs: 0,
+      environment: nodeEnv,
+    });
     const orphan = await h.start({
       pipeline: "one",
       task: "A task with a run and no agent",
@@ -598,7 +614,6 @@ describe("t44 kodel serve --status", () => {
       task_key: orphanKey,
       caller: { name: "kodel-tui", version: "0.0.0-test" },
     });
-    await register();
     const place = servePlace({ base: stateDir, root: dir });
     const record = await acquireServeRecord(place, { now: Date.now(), build: "test" });
     await record.writeCycle({ state: "active", cycle_at: Date.now() });
@@ -608,7 +623,7 @@ describe("t44 kodel serve --status", () => {
       let out = "";
       await printServeStatus({
         root: dir,
-        dataDir: storeRoot(),
+        dataDir: folder,
         host: h,
         launcher,
         place,
@@ -647,7 +662,7 @@ describe("t44 kodel serve --status", () => {
     let off = "";
     await printServeStatus({
       root: dir,
-      dataDir: storeRoot(),
+      dataDir: folder,
       host: h,
       launcher: new FakeLauncher(),
       place,

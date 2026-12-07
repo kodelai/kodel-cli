@@ -7,7 +7,8 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parse } from "yaml";
 import { CONFIG_FILE, loadConfig } from "./config";
 import { DEFAULT_WORKER_ENGINE, type EngineProfile, enginesSchema } from "./engines";
@@ -79,8 +80,18 @@ export function gitHeadConfigReader(
   exists: (path: string) => boolean = existsSync,
 ): HeadConfigReader {
   return async (root, file) => {
-    if (!inRepository(root, exists)) return { kind: "untracked" };
     const path = relative(root, file).split(sep).join("/");
+    // The config of a project of the node is in its folder under the state base, outside the checkout: no worker's
+    // shell writes there (`node-roots.ts`), so the file as it is is what the person wrote.
+    if (path === ".." || path.startsWith("../") || isAbsolute(path)) {
+      try {
+        return { kind: "held", text: await readFile(file, "utf8") };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "held", text: "" };
+        return { kind: "failed", reason: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (!inRepository(root, exists)) return { kind: "untracked" };
     const run = async (args: readonly string[]) => {
       try {
         return await exec(args, root);

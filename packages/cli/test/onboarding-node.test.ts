@@ -111,7 +111,7 @@ describe("the node meets the calls of the window", () => {
   test("onboard_zdxq_adding_a_project_writes_no_serve_block_and_leaves_its_queue_unpaused", async () => {
     const admin = createNodeAdmin({ base, home });
     await admin.add({ path: join(tmp, "app") });
-    const config = join(tmp, "app", ".kodel", "config.yaml");
+    const config = join(base, "projects", "app", "config.yaml");
     // The node's autostart decides, not a block of the person's config: none is written.
     expect(await readFile(config, "utf8")).not.toContain("serve:");
     const entry = (await readRegistry(base)).projects[0];

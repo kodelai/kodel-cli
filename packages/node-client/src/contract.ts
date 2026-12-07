@@ -769,7 +769,7 @@ export interface ProjectCheck {
   /** The top of the git repository the folder is in, when that is not the folder itself. */
   repo_root?: string;
   /** What `add` will do first; set when there is no `problem`. */
-  init?: { git: boolean; kodel: boolean; storage?: "home" | "project" };
+  init?: { git: boolean; kodel: boolean };
   problem?: string;
 }
 
