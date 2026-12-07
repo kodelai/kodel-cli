@@ -132,6 +132,7 @@ export function parseRow(raw: unknown): TaskRow | undefined {
   const priority = text(raw.priority);
   const parent = text(raw.parent);
   const blockedBy = keyList(raw.blocked_by);
+  const changedAt = timeOf(raw.updated_at) ?? timeOf(raw.created_at);
   return {
     key,
     title,
@@ -142,7 +143,15 @@ export function parseRow(raw: unknown): TaskRow | undefined {
     runCount: typeof raw.run_count === "number" ? raw.run_count : 0,
     ...(raw.needs_approval === true ? { waitsForApproval: true } : {}),
     ...(blockedBy === undefined ? {} : { blockedBy }),
+    ...(changedAt === undefined ? {} : { changedAt }),
   };
+}
+
+/** Milliseconds of an ISO 8601 time a source sent; undefined when it is not one. */
+function timeOf(raw: unknown): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 /** A full task carries the marks, not the summary's flag: the card works it out the same way. */

@@ -590,6 +590,7 @@ export class LocalTaskAdapter implements TaskAdapter {
       priority: record.priority,
       run_count: (record.runs ?? []).length,
       created_at: clip(record.created_at, 40),
+      updated_at: clip(record.updated_at, 40),
       ...this.linksOf(record, loaded),
     };
     const last = comments[comments.length - 1];

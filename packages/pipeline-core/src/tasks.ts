@@ -232,6 +232,8 @@ export interface TaskSummary extends TaskLinks {
   created_in_run?: string;
   /** ISO 8601; the order of `kodel serve` compares it as text. */
   created_at?: string;
+  /** ISO 8601: when the task last changed (the board orders the tasks done with no run by it). */
+  updated_at?: string;
   /** The key the task was published to in another source. */
   moved_to?: string;
 }

@@ -69,7 +69,8 @@ describe("board the columns of the home", () => {
     expect(ids(board.running)).toEqual(["r-run"]);
     // What waits the longest first.
     expect(ids(board.waiting)).toEqual(["r-fail", "r-gate"]);
-    expect(ids(board.done)).toEqual(["r-done"]);
+    // T-7 is done with no run: a card of its own, after the run (its source said no time).
+    expect(ids(board.done)).toEqual(["r-done", "T-7"]);
     // A task a run works on is its run's card; one whose run ended is open again.
     expect(ids(board.queue)).toEqual(["T-4"]);
     expect(ids(board.backlog)).toEqual(["T-3", "T-5", "T-6"]);
@@ -116,6 +117,34 @@ describe("board the columns of the home", () => {
     const board = boardOf([{ id: "p", autostart: ON, sessions: [run("r", "running", 1)] }]);
     expect(ids(board.running)).toEqual(["r"]);
     expect(board.backlog).toEqual([]);
+  });
+
+  test("e2e_ux_11_a_task_done_in_its_tracker_with_no_run_is_in_done_and_the_column_stays_bounded", () => {
+    const sessions = [run("r-1", "done", 50, "T-RUN"), run("r-2", "done", 10)];
+    const closed = Array.from({ length: DONE_SHOWN }, (_, i) =>
+      task(`C-${i}`, "done", { status: "closed", changedAt: 100 + i }),
+    );
+    const board = boardOf([
+      {
+        id: "p",
+        sessions,
+        tasks: [
+          // A run of it stands for it: one card, the run's.
+          task("T-RUN", "done", { changedAt: 999 }),
+          task("T-OLD", "done", { changedAt: 1 }),
+          ...closed,
+        ],
+      },
+    ]);
+    expect(board.done).toHaveLength(DONE_SHOWN);
+    // Newest first, tasks by when they last changed and runs by when they started: the oldest fall off.
+    expect(ids(board.done).slice(0, 2)).toEqual([`C-${DONE_SHOWN - 1}`, `C-${DONE_SHOWN - 2}`]);
+    expect(ids(board.done)).not.toContain("T-RUN");
+    expect(ids(board.done)).not.toContain("T-OLD");
+    expect(ids(board.done)).not.toContain("r-2");
+    const one = board.done[0];
+    expect(one === undefined ? "" : cardNote(one)).toBe("closed · no run");
+    expect(one === undefined ? "" : cardTone(one)).toBe("done");
   });
 
   test("board_done_is_the_newest_few", () => {

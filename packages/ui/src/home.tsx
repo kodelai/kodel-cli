@@ -117,7 +117,7 @@ function CardView(props: {
   const id = card.kind === "task" ? card.task.key : card.run.id;
   const picked = pick !== undefined && task !== undefined && hasRef(pick.refs, card.project, task);
   const start =
-    card.kind === "task" ? (
+    card.kind === "task" && card.column !== "done" ? (
       <span class="ws-cacts">
         <SessionButton
           taskKey={card.task.key}
@@ -134,7 +134,8 @@ function CardView(props: {
           label={card.column === "queue" ? "Start now" : "Start"}
         />
       </span>
-    ) : props.restartable === true &&
+    ) : card.kind === "run" &&
+      props.restartable === true &&
       card.run.status === "running" &&
       card.run.agentExited !== undefined ? (
       <span class="ws-cacts">

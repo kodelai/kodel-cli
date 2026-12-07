@@ -380,6 +380,8 @@ export interface TaskRow {
   waitsForApproval?: boolean;
   /** The dependencies that hold the task back from `kodel serve`; absent when none does. */
   blockedBy?: string[];
+  /** When the task last changed in its source, else when it was made (milliseconds); absent when the source says neither. */
+  changedAt?: number;
 }
 
 /** The links of a task as the card shows them and the start warning reads them. */

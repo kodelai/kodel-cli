@@ -330,6 +330,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     if (needsApproval(task)) s.needs_approval = true;
     if (task.created_in_run !== undefined) s.created_in_run = task.created_in_run;
     s.created_at = task.created_at;
+    s.updated_at = task.updated_at;
     if (this.capabilities.links === true) this.addLinks(s, row);
     const shown = Object.fromEntries(
       Object.entries(row.fields).filter(([name]) => FIELDS.find((f) => f.name === name)?.summary),

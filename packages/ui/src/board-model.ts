@@ -9,8 +9,9 @@
  * - Running: runs at work. Waiting for me: runs at a gate or a pause, failed runs, and running runs whose agent ended
  *   outside a wait (`agentExited`: nothing drives them until the person restarts the agent or cancels the run), or
  *   whose agent stopped at its step (`agentStopped`: nothing wakes it until the person writes to it).
- *   Done: finished runs, newest first, at most `DONE_SHOWN`. A task still open whose newest run was canceled is one
- *   card, the task's, in its column: its canceled runs are not in Done beside it.
+ *   Done: finished runs, and tasks done or closed in their tracker that no run worked on, newest first, at most
+ *   `DONE_SHOWN` in all (a task by when it last changed, else when it was made). A task still open whose newest run was
+ *   canceled is one card, the task's, in its column: its canceled runs are not in Done beside it.
  *
  * A failed run and a run whose agent ended are errors (`cardError`): the card is drawn red.
  */
@@ -27,7 +28,7 @@ export const COLUMNS: readonly { id: Column; title: string }[] = [
   { id: "done", title: "Done" },
 ];
 
-/** How many finished runs the Done column shows. */
+/** How many cards the Done column shows: finished runs and tasks done with no run, the newest. */
 export const DONE_SHOWN = 20;
 
 /** A card: a task no run works on, or a run (with the task it is for, when it has one). */
@@ -36,7 +37,8 @@ export type Card =
       kind: "task";
       project: string;
       task: TaskRow;
-      column: "backlog" | "queue";
+      /** Done: the task is done or closed in its tracker, and no run of it is on the board. */
+      column: "backlog" | "queue" | "done";
       /** Why a ready task does not start now, short: the queue is paused, full, or no rule takes it. */
       stop?: string;
       /** Its last run was canceled: the task is open again, and this card stands for both. */
@@ -129,8 +131,15 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
         ...(title === undefined ? {} : { taskTitle: title }),
       });
     }
+    const ran = new Set(p.sessions.flatMap((s) => (s.taskKey === undefined ? [] : [s.taskKey])));
     for (const task of p.tasks ?? []) {
-      if (task.state === "done" || working.has(task.key)) continue;
+      if (task.state === "done") {
+        // A run of it stands for it on the board; one closed in its tracker without a run is a card of its own.
+        if (!ran.has(task.key))
+          board.done.push({ kind: "task", project: p.id, task, column: "done" });
+        continue;
+      }
+      if (working.has(task.key)) continue;
       const canceled = reopened.has(task.key) ? { canceled: true } : {};
       if (queued(p, task)) {
         const stop = p.autostart === undefined ? undefined : stopOf(p.autostart);
@@ -157,7 +166,7 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
       }
     }
   }
-  const since = (c: Card) => (c.kind === "run" ? c.run.since : 0);
+  const since = (c: Card) => (c.kind === "run" ? c.run.since : (c.task.changedAt ?? 0));
   // What waits the longest comes first; what ran last is on top of Done.
   board.waiting.sort((a, b) => since(a) - since(b));
   board.running.sort((a, b) => since(b) - since(a));
@@ -186,6 +195,7 @@ function taskNote(c: Extract<Card, { kind: "task" }>): string {
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
   if (c.stop !== undefined) return c.stop;
   if (c.column === "queue") return "queued";
+  if (c.column === "done") return `${c.task.status} · no run`;
   return c.task.state === "progress" ? "in progress" : "backlog";
 }
 
