@@ -14,9 +14,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type DockerSandboxSettings,
   type ProcessSandbox,
@@ -183,7 +183,7 @@ export function detectDockerBackend(
 export const SHIM_MARKER = "--kodel-docker-shim";
 
 /**
- * The shim, run by this process's runtime with `-e`: starts `docker exec`, passes TERM, INT and HUP into the
+ * The shim, a file run by this process's runtime: starts `docker exec`, passes TERM, INT and HUP into the
  * container, removes the env file once the client has read it, and exits with the client's code.
  */
 export const SHIM_SCRIPT = [
@@ -323,8 +323,7 @@ class DockerSandbox implements ProcessSandbox {
     return {
       argv: [
         this.deps.execPath ?? process.execPath,
-        "-e",
-        SHIM_SCRIPT,
+        this.shimFile(),
         SHIM_MARKER,
         docker,
         name,
@@ -333,8 +332,27 @@ class DockerSandbox implements ProcessSandbox {
         ...buildExecArgs({ name, cwd, envFile, command: spec.argv }),
       ],
       cwd: policy.privateHome,
-      env: dockerClientEnv(spec.env),
+      // The shim runs on the host: it needs the node's docker client, never the agent's environment.
+      env: dockerClientEnv(process.env),
     };
+  }
+
+  /** The shim as a file of the state base: Node and Bun read the arguments of `-e` differently, of a file alike. */
+  private shimFile(): string {
+    const file = join(this.stateBase, "sandbox", "docker-shim.cjs");
+    let current: string | undefined;
+    try {
+      current = readFileSync(file, "utf8");
+    } catch {
+      // not written yet
+    }
+    if (current !== SHIM_SCRIPT) {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, SHIM_SCRIPT, { mode: 0o600 });
+      renameSync(tmp, file);
+    }
+    return file;
   }
 
   endpoint(): { listen: string; connect: string } {
