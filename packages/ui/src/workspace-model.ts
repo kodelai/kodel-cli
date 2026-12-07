@@ -586,3 +586,29 @@ export function systemCommentOf(c: { text: string; by?: string }): string | unde
 /** The address of the settings of a project. */
 export const settingsHash = (project: string): string =>
   `#/settings/${encodeURIComponent(project)}`;
+
+/** Whether a run's title is a slug of its branch (`percent-coupons-lose-a-cent-on-multi-lin`), not words. */
+export const isSlugTitle = (title: string): boolean =>
+  /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(title.trim());
+
+/** The projects whose listed work has a task run headed by a slug: their tasks are read for the titles. */
+export function slugTaskProjects(work: readonly WorkEntry[]): string[] {
+  return [
+    ...new Set(
+      work
+        .filter((w) => w.run.taskKey !== undefined && isSlugTitle(w.run.title))
+        .map((w) => w.project),
+    ),
+  ].sort();
+}
+
+/** The words a work entry is listed with: its task's title when the run's own is a slug and the task is known. */
+export function workTitle(
+  entry: WorkEntry,
+  tasks: ReadonlyMap<string, readonly { key: string; title: string }[] | undefined>,
+): string {
+  const { run, project } = entry;
+  if (run.taskKey === undefined || !isSlugTitle(run.title)) return run.title;
+  const task = tasks.get(project)?.find((t) => t.key === run.taskKey);
+  return task?.title.trim() || run.title;
+}

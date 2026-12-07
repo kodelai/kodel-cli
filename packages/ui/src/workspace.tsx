@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { AddProject, BrokenProject } from "./add-project";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
-import { Home } from "./home";
+import { Home, useTasks } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
@@ -65,6 +65,7 @@ import {
   roomForWindow,
   runStateText,
   settingsHash,
+  slugTaskProjects,
   stepRefOf,
   targetOf,
   toggleWindow,
@@ -75,6 +76,7 @@ import {
   windowState,
   workerHash,
   workHash,
+  workTitle,
 } from "./workspace-model";
 import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
@@ -490,6 +492,8 @@ function Sessions(props: {
     () => leftColumnOf(data.managers, data.workers, filter, data.runs),
     [data.managers, data.workers, filter, data.runs],
   );
+  // A tracker's task run is headed by a slug of its branch: its task's title is read for it.
+  const [taskRows] = useTasks(data, slugTaskProjects(column.work));
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
@@ -534,8 +538,10 @@ function Sessions(props: {
           onToggle={() => toggle("work")}
         />
       ) : null}
-      {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
+      {(isFolded("work") ? [] : column.work).map((entry) => {
+        const { project, run } = entry;
         const state = runStateText(run);
+        const title = workTitle(entry, taskRows);
         return (
           <a
             key={`r:${project}:${run.id}`}
@@ -545,10 +551,10 @@ function Sessions(props: {
             data-project={project}
             data-task={run.taskKey}
             aria-current={run.id === current}
-            title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
+            title={[run.taskKey, title, state, project].filter(Boolean).join(" · ")}
           >
             <span class={`ws-dot d-${dotOf(run)}`} />
-            <span class="ws-t">{run.title}</span>
+            <span class="ws-t">{title}</span>
             {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
           </a>
         );

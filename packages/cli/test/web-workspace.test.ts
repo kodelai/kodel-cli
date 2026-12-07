@@ -15,6 +15,7 @@ import {
   openWindow,
   projectOfRun,
   roomForWindow,
+  slugTaskProjects,
   systemCommentOf,
   targetOf,
   taskHash,
@@ -23,6 +24,7 @@ import {
   type Win,
   type WsRoute,
   windowState,
+  workTitle,
 } from "@kodel-ai/ui/workspace-model";
 
 const run = (id: string, since: number, status: Session["status"] = "running"): Session => ({
@@ -345,5 +347,27 @@ describe("the readiness screen", () => {
       text: "1 problem to fix",
     });
     expect(readinessSummary(view(["problem", "problem"])).text).toBe("2 problems to fix");
+  });
+});
+
+describe("the work of the left column", () => {
+  test("e2e_left_4_a_tracker_task_run_is_listed_by_its_tasks_title", () => {
+    const gh = {
+      project: "shop",
+      run: { ...run("r1", 1), title: "percent-coupons-lose-a-cent-on-multi-lin", taskKey: "GH-2" },
+    };
+    const local = {
+      project: "shop",
+      run: { ...run("r2", 2), title: "Fix the login", taskKey: "TASK-1" },
+    };
+    expect(slugTaskProjects([gh, local])).toEqual(["shop"]);
+    expect(slugTaskProjects([local])).toEqual([]);
+    const tasks = new Map([
+      ["shop", [{ key: "GH-2", title: "Percent coupons lose a cent on multi-line orders" }]],
+    ]);
+    expect(workTitle(gh, tasks)).toBe("Percent coupons lose a cent on multi-line orders");
+    expect(workTitle(local, tasks)).toBe("Fix the login");
+    // Tasks not read yet: the run's own title.
+    expect(workTitle(gh, new Map())).toBe("percent-coupons-lose-a-cent-on-multi-lin");
   });
 });

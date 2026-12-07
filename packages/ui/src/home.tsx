@@ -48,7 +48,7 @@ import {
 const TASKS_SETTLE_MS = 1_500;
 
 /** The tasks of every project the filter lets through, read again when the runs change. `undefined`: tasks off. */
-function useTasks(
+export function useTasks(
   data: NodeData,
   projects: string[],
 ): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
