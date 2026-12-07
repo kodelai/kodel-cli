@@ -59,6 +59,85 @@ nodes:
 - A name the catalog does not have is not an error of the pipeline: each node has its own catalog, and a pipeline is
   shared. It is a status of the step (below).
 
+## The node's catalog
+
+The connectors a node knows are the person's file `<state base>/connectors/catalog.yaml`. A person changes it with
+`kodel connector add|rm` in a terminal on the node (the window: **later**); an agent never writes it.
+
+```yaml
+version: 1
+connectors:
+  github:
+    title: GitHub
+    transport:
+      kind: http                       # Streamable HTTP, or SSE for an older server
+      url: https://api.githubcopilot.com/mcp/
+      headers: { Authorization: "Bearer ${secret:GITHUB_TOKEN}" }
+    timeout_s: 60                      # one call; 60 without it
+    tools: { allow: ["get_*", "list_*", "create_pull_request"] }   # served at most
+  playwright:
+    transport:
+      kind: stdio                      # a program this node starts; no shell
+      command: [npx, -y, "@playwright/mcp@0.0.41"]
+      env: { }                         # the only variables it gets, besides PATH, HOME, LANG and TMPDIR
+    log: args_off                      # keep the names and times of its calls, not their arguments
+```
+
+- An id is lowercase letters, digits and dashes, 2 to 31 long, starting with a letter; `kodel` is kodel's own server.
+- A secret is named, `${secret:NAME}`, in a header or a variable, never in a url or a command. Its value is looked up
+  in the project's secrets, then the node's (`kodel secret set NAME --node`, `<state base>/secrets/node.json`, never
+  given to agents); never in the node's environment. It is put in when the connector is reached, by kodel, outside
+  the agent; an agent never sees it, and every value is redacted from what the node writes.
+- A stdio connector starts in `<state base>/connectors/run/<id>/` unless `cwd` says otherwise, with the variables its
+  entry names, `PATH`, `HOME`, `LANG` and `TMPDIR` (and `LOGNAME`, `SHELL`, `TERM`, `USER`, which the MCP SDK adds).
+  It runs as the node's user, outside an agent's sandbox: approving one is trusting its code. (**Later**: started
+  under the node's sandbox, with its own folder and the network.)
+
+## The person's approval
+
+A connector in the catalog serves nothing until the person approves it: `kodel connector approve <id>` shows how it is
+reached, starts it (a stdio one only after a yes) and lists its tools, and on a second yes records what was shown in
+`<state base>/trust/connectors/<id>.json`:
+
+- the transport as it stands: another url, header template, command or variable makes it **not approved** again;
+- each tool with its description and input schema. A tool whose definition the server gives otherwise later is not
+  served until the person approves it again (a "rug pull"); a new tool is not served either. `kodel connector doctor`
+  says which.
+
+`tools.allow`, `timeout_s` and `log` are the person's narrowing, not part of what is approved: changing them needs no
+new approval. A tool whose full name for an engine (`mcp__<id>__<tool>`) would be longer than 64 characters, or has
+characters an engine does not take, is never served (`approve` says so).
+
+## A project's grant
+
+A project's agents may call a connector only when the person granted it to the project, in the project's settings on
+the node (`<state base>/projects/<id>/settings.yaml`, `kodel connector grant <id> [--tools <mask>…]`):
+
+```yaml
+connectors:
+  github: { tools: ["get_*", "list_*"] }   # these approved tools only
+  playwright: {}                           # every approved tool
+```
+
+(**Later**: the grants of the node's manager, in the `manager:` block of the registry.)
+
+## Commands
+
+| Command | Who | What |
+| --- | --- | --- |
+| `kodel connector ls [--json]` | anyone | the catalog and each connector's state for this project |
+| `kodel connector tools <id>` | anyone | the tools this project's agents may call |
+| `kodel connector doctor [id]` | anyone | reaches each approved connector and compares its tools with the approval |
+| `kodel connector add <id> --url <url> [--header 'Name: value']…` | person | an HTTP connector |
+| `kodel connector add <id> [--env NAME=value]… -- <command…>` | person | a stdio connector |
+| `kodel connector approve <id>` / `unapprove <id>` | person | approve what is shown / withdraw it |
+| `kodel connector grant <id> [--tools <mask>]…` / `revoke <id>` | person | this project's grant |
+| `kodel connector rm <id>` | person | out of the catalog, with its approval |
+| `kodel secret set <NAME> --node` | person | a secret of the node (`ls` and `rm` take `--node` too) |
+
+`doctor` starts only connectors approved as they stand. The person's commands refuse without a terminal and inside
+an agent's session (`AGENTS.md`).
+
 ## What a step gets
 
 The access of each connector a step asks for is worked out from the facts its source gives
@@ -76,7 +155,9 @@ there":
 | `unavailable` | configured and allowed, but it does not answer |
 | `no_tools_match` | no approved and granted tool matches the masks |
 
-A required connector that is not `available` is `CONNECTOR_UNAVAILABLE`, with each one's status in `details`.
+With the `local` source, `untrusted` is a connector not approved as it stands, `needs_secret` one whose
+`${secret:…}` is set neither for the project nor for the node; `needs_auth` and `unavailable` come with sign-ins and
+the gateway (**later**). A required connector that is not `available` is `CONNECTOR_UNAVAILABLE`, with each one's status in `details`.
 
 ## How the agent reaches them (later)
 
@@ -110,4 +191,5 @@ arguments keeps only the names, the status and the time.
 `ConnectorSource` (`packages/pipeline-core/src/connectors.ts`) is what a source of connectors implements: `list`,
 `facts`, `tools`, `open` (a channel for calls) and an optional `propose`. Every call takes the scope, a project or the
 node's manager, and answers only for what the person granted it. The node's own catalog is the `local` source
-(**later**); Kodel Server's registry, with its grants, sign-ins and managed servers, is another (**later**).
+(`packages/local/src/connectors/`): `open` reaches the connector, lists its tools again and serves only those still as
+approved, granted and allowed; Kodel Server's registry, with its grants, sign-ins and managed servers, is another (**later**).

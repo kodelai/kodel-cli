@@ -1,0 +1,6 @@
+/** MCP connectors of the node (TASK-YX58): the catalog, approvals, grants, the local source and its client. */
+
+export * from "./admin";
+export * from "./client";
+export * from "./source";
+export * from "./store";

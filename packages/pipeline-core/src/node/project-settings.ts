@@ -8,8 +8,10 @@
  * read strictly; a missing file is the defaults, with no identity yet. Version 2 brought `project:`, version 3 the
  * task sources (`tasks.sources`, several trackers at once, in place of one `tasks.adapter`); an older file is not read.
  */
+
 import { stringify } from "yaml";
 import { z } from "zod";
+import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { type ProjectIdentity, parseProjectIdentity } from "../project";
 import { TASK_SOURCE_POLICIES, type TaskSourcePolicy } from "../tasks";
@@ -116,6 +118,11 @@ export interface ProjectSettings {
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
   pipelines: PipelineSettings;
+  /**
+   * The connectors of the node's catalog this project's agents may call, each with its masks (every approved tool
+   * without them): the person's grant (`docs/connectors.md`). Absent: none.
+   */
+  connectors?: ConnectorGrants;
 }
 
 export const defaultProjectSettings = (): ProjectSettings => ({
@@ -188,6 +195,7 @@ const settingsSchema = z
       .object({ store: z.enum(PIPELINE_STORES).optional() })
       .strict()
       .optional(),
+    connectors: connectorGrantsSchema.nullish(),
   })
   .strict();
 
@@ -268,6 +276,9 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     pipelines:
       parsed.data.pipelines?.store === undefined ? {} : { store: parsed.data.pipelines.store },
+    ...(parsed.data.connectors == null || Object.keys(parsed.data.connectors).length === 0
+      ? {}
+      : { connectors: parsed.data.connectors }),
   };
 }
 
@@ -357,6 +368,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
     ...(settings.pipelines?.store === undefined ? {} : { pipelines: settings.pipelines }),
+    ...(settings.connectors === undefined ? {} : { connectors: settings.connectors }),
   });
   const agents = agentsText(checked.agents);
   return stringify({
@@ -381,6 +393,7 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(checked.pipelines.store === undefined
       ? {}
       : { pipelines: { store: checked.pipelines.store } }),
+    ...(checked.connectors === undefined ? {} : { connectors: checked.connectors }),
   });
 }
 

@@ -8,6 +8,7 @@
 
 import {
   addPluginSource,
+  NodeSecrets,
   type PluginPlace,
   type PluginStatus,
   parseFromSafe,
@@ -152,8 +153,11 @@ export async function refreshWithheldVariables(
   setSuppliedVariables(await suppliedValuesOf(places));
   // The node's own GitHub token is redacted like every secret of a project.
   const github = await readGitHubCredential(base).catch(() => undefined);
+  // And so are the node's own secrets, which its connectors read (docs/connectors.md).
+  const node = await new NodeSecrets(base).values().catch(() => []);
   setKnownSecrets([
     ...(await secretValuesOf(places)),
+    ...node,
     ...(github === undefined ? [] : [github.token]),
   ]);
 }
