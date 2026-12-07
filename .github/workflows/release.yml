@@ -234,7 +234,7 @@ jobs:
             echo "Kodel $VERSION: the desktop app and the \`kodel\` CLI (\`npm install -g @kodel-ai/kodel@$VERSION\`)."
             echo
             echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon), \`Kodel_${VERSION}_x64.dmg\` (Intel)."
-            echo "- Linux (x86_64): \`Kodel_${VERSION}_amd64.AppImage\` (updates itself) or \`Kodel_${VERSION}_amd64.deb\`."
+            echo "- Linux (x86_64): \`Kodel_${VERSION}_amd64.AppImage\` or \`Kodel_${VERSION}_amd64.deb\`."
             if grep -qh 'signed=false' build-*.txt; then
               echo
               echo "**The macOS app is not signed yet.** macOS refuses to open it the first time: open it from"
