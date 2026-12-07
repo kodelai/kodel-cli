@@ -14,6 +14,7 @@ import {
   hunks,
   layoutPipeline,
   lineDiff,
+  placeText,
   TEMPLATES,
 } from "../../ui/src/pipelines-model";
 import { draftOf, patchOf } from "../../ui/src/settings-model";
@@ -119,5 +120,15 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
     expect(patchOf(settings, { ...draft, pipelines: "project" })).toEqual({
       pipelines: { store: "project" },
     });
+  });
+});
+
+describe("e2e where the pipelines are kept", () => {
+  test("e2e_left_12_the_window_says_a_save_in_the_repository_is_not_committed", () => {
+    expect(placeText("project")).toContain("commits nothing");
+    expect(placeText("project")).not.toContain("committed like any other");
+    expect(placeText("home")).toContain("needs no commit");
+    const doc = readFileSync(join(import.meta.dir, "../../../docs/pipelines.md"), "utf8");
+    expect(doc).toContain("the node commits nothing, the person commits it like any other change");
   });
 });

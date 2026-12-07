@@ -14,7 +14,7 @@ settings):
 | `store` | Folder | A save |
 | --- | --- | --- |
 | `home` | `<state base>/projects/<project_id>/pipelines` (or `checkouts/<key>/pipelines`): with the project's settings | needs no commit; the node keeps each version |
-| `project` | `.kodel/pipelines` of the repository | is a change of the project, committed like any other |
+| `project` | `.kodel/pipelines` of the repository | writes the file in the working copy; the node commits nothing, the person commits it like any other change |
 
 When the person has not chosen, the node finds the place: the repository's `.kodel/pipelines` when it has pipelines and
 the folder under the state base has none (a project set up before this setting), else the state base. So a new

@@ -497,3 +497,13 @@ Read pipeline_docs first, start from the yaml of pipeline_resolve, and propose t
 export function askToDesign(words: string): string {
   return `/kodel-design ${words.trim()}`.trim();
 }
+
+/**
+ * Where the pipelines are kept and what a save does there, as the list says it (`docs/pipelines.md`). In the repository
+ * the node writes the file in the working copy and commits nothing: the person commits it like any other change.
+ */
+export function placeText(store: "home" | "project"): string {
+  return store === "home"
+    ? "Kept on this machine, by the node: not in the repository, so a save needs no commit."
+    : "Kept in the repository: a save or an accepted proposal writes the file in the working copy and commits nothing; commit it like any other change.";
+}
