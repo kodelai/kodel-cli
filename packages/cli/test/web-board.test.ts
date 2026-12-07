@@ -422,3 +422,16 @@ describe("zdxq the queue says why it does not start", () => {
     });
   });
 });
+
+describe("the queue's reasons", () => {
+  test("e2e_left_6_reason_lines_wrap_instead_of_being_cut", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    for (const sel of [".ws-qhead > span", ".ws-qmore", ".ws-qlist li > span"]) {
+      const at = css.indexOf(`${sel} {`);
+      const rule = css.slice(at, css.indexOf("}", at));
+      expect(at).toBeGreaterThan(-1);
+      expect(rule).not.toContain("nowrap");
+      expect(rule).not.toContain("ellipsis");
+    }
+  });
+});

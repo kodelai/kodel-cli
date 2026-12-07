@@ -2365,18 +2365,19 @@ body:has(.ws) {
 }
 .ws-qhead {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-height: 24px;
   padding: 0 2px;
   font-size: 12px;
 }
+/* Why the queue holds is read in full: it wraps rather than being cut mid-word. */
 .ws-qhead > span {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .ws-qwhy {
   color: var(--ws-muted);
@@ -2393,9 +2394,9 @@ body:has(.ws) {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .ws-qmore:hover {
   text-decoration: underline;
@@ -2417,9 +2418,8 @@ body:has(.ws) {
 .ws-qlist li > span {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .ws-qbtn {
   flex: none;
