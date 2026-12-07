@@ -72,6 +72,7 @@ const ARGS: Record<string, string[]> = {
   // There is no such agent to continue: outside a session the command stops there.
   "agent start": ["agent", "start", "--resume", "none"],
   "agent prune": ["agent", "prune", "--dry-run"],
+  "agent login": ["agent", "login", "no-such-engine"],
 };
 
 let dir: string;

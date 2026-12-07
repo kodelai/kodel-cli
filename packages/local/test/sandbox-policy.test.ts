@@ -13,6 +13,9 @@ import {
   DiskSandbox,
   detectDiskBackend,
   engineAccessFor,
+  engineLogin,
+  engineSignedIn,
+  engineStartEnv,
   gitAccessOf,
   packageRootOf,
   programFolders,
@@ -132,19 +135,32 @@ describe("TASK-M4CA disk policy", () => {
     );
   });
 
-  test("m4ca_engine_home_is_its_own_folder_in_the_state_base", () => {
+  test("m4ca_engine_signin_is_its_own_folder_in_the_state_base", () => {
     const f = fixture();
-    const claude = engineAccessFor("claude", { stateBase: f.base });
-    expect(claude.writePaths).toEqual([join(f.base, "engines", "claude")]);
-    expect(claude.env).toEqual({ CLAUDE_CONFIG_DIR: join(f.base, "engines", "claude") });
+    // claude's folder stays the private home's: its token comes in the environment.
+    expect(engineAccessFor("claude", { stateBase: f.base })).toEqual({
+      readPaths: [],
+      writePaths: [],
+      links: [],
+      env: {},
+    });
     expect(engineAccessFor("codex", { stateBase: f.base }).env.CODEX_HOME).toBe(
       join(f.base, "engines", "codex"),
     );
     expect(engineAccessFor("opencode", { stateBase: f.base }).links[0]?.target).toBe(
-      join(f.base, "engines", "opencode", "auth.json"),
+      join(f.base, "engines", "opencode", "opencode", "auth.json"),
     );
     expect(engineAccessFor("other", { stateBase: f.base }).writePaths).toEqual([]);
-    expect(engineAccessFor(undefined, { stateBase: f.base }).writePaths).toEqual([]);
+    expect(engineSignedIn(f.base, "claude", {})).toBe(false);
+    expect(engineSignedIn(f.base, "claude", { ANTHROPIC_API_KEY: "k" })).toBe(true);
+    mkdirSync(join(f.base, "engines", "claude"), { recursive: true });
+    writeFileSync(join(f.base, "engines", "claude", "oauth-token"), "tok-123\n");
+    expect(engineSignedIn(f.base, "claude", {})).toBe(true);
+    expect(engineStartEnv(f.base, "claude")).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "tok-123" });
+    expect(engineStartEnv(f.base, "codex")).toEqual({});
+    expect(engineLogin(f.base, "codex")?.env).toEqual({
+      CODEX_HOME: join(f.base, "engines", "codex"),
+    });
   });
 
   test("m4ca_program_folders_open_path_dirs_in_home_and_link_targets", () => {
@@ -230,7 +246,10 @@ describe("TASK-M4CA Seatbelt and bubblewrap", () => {
       platform: "linux" as const,
       probe: () => ({ ok: false, stderr: "no", missing: true }),
     };
-    expect(detectDiskBackend(detect)).toMatchObject({ ok: false, reason: "bubblewrap (bwrap) is not installed" });
+    expect(detectDiskBackend(detect)).toMatchObject({
+      ok: false,
+      reason: "bubblewrap (bwrap) is not installed",
+    });
     expect(() =>
       createSandbox(
         { settings: { mode: "disk", read_paths: [], write_paths: [] }, stateBase: f.base, env: {} },

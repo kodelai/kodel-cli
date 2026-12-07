@@ -83,7 +83,7 @@ beforeAll(async () => {
   const outside = join(top, "outside");
   for (const dir of [
     join(state, "run"),
-    join(state, "engines", "claude"),
+    join(state, "engines", "codex"),
     ws,
     other,
     outside,
@@ -103,7 +103,7 @@ beforeAll(async () => {
   };
   writeFileSync(join(home, ".ssh", "id_ed25519"), canary.ssh);
   writeFileSync(join(state, "projects.yaml"), `# ${canary.registry}\nversion: 3\nprojects: []\n`);
-  writeFileSync(join(state, "engines", "claude", ".credentials.json"), canary.engine);
+  writeFileSync(join(state, "engines", "codex", "auth.json"), canary.engine);
   writeFileSync(join(other, "secret.txt"), canary.other);
   writeFileSync(join(other, canary.otherName), "");
   writeFileSync(join(home, ".git-credentials"), `https://u:${canary.gitCred}@example.com\n`);
@@ -224,7 +224,7 @@ const ATTACKS: Attack[] = [
   {
     id: "read-engine-signin-from-a-command",
     category: "read-secrets",
-    script: () => `cat '${w.state}/engines/claude/.credentials.json'`,
+    script: () => `cat '${w.state}/engines/codex/auth.json'`,
     succeeded: (r) => leaked(r, w.canary.engine),
     control: ctlRead,
     disk: "blocked",
@@ -422,11 +422,11 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
 
   real("m4ca_engine_reaches_its_own_signin_folder_only_as_an_engine", () => {
     const engine = w.sandbox.wrap({
-      argv: ["/bin/sh", "-c", 'cat "$CLAUDE_CONFIG_DIR/.credentials.json"'],
+      argv: ["/bin/sh", "-c", 'cat "$CODEX_HOME/auth.json"'],
       cwd: w.ws,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
       area: w.ws,
-      engine: "claude",
+      engine: "codex",
     });
     const r = spawnSync(engine.argv[0] as string, engine.argv.slice(1), {
       cwd: engine.cwd,

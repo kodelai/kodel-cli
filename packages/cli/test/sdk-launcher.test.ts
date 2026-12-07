@@ -690,3 +690,79 @@ describe("fhxb t44 the serve rule and an sdk worker", () => {
     expect(adapter.specs.filter((s) => s.mode === "sdk")).toHaveLength(2);
   });
 });
+
+describe("TASK-M4CA the launcher and the sandbox", () => {
+  const disk = async () => ({ mode: "disk" as const, read_paths: [], write_paths: [] });
+
+  test("m4ca_launcher_hands_the_holder_the_server_and_the_sandbox", async () => {
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    mkdirSync(join(base, "engines", "claude"), { recursive: true });
+    writeFileSync(join(base, "engines", "claude", "oauth-token"), "m4ca-token-0123456789\n");
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(validateSpec(spec)).toBeUndefined();
+    // kodel's server is the holder's to run, never in the engine's argv as a command of its own.
+    expect(spec.sdk?.mcp?.argv.slice(0, 4)).toEqual([
+      "/usr/local/bin/node",
+      "/opt/kodel/dist/kodel.js",
+      "--root",
+      "/proj",
+    ]);
+    expect(spec.sdk?.mcp?.argv).toContain("worker");
+    expect(spec.sandbox).toEqual({
+      settings: { mode: "disk", read_paths: [], write_paths: [] },
+      stateBase: base,
+      area: WORKTREE,
+      homeDir: "/home/u",
+    });
+    // The token of the sandbox's sign-in reaches the engine in its environment, never its argv.
+    expect(spec.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe("m4ca-token-0123456789");
+    expect(JSON.stringify(spec.argv)).not.toContain("m4ca-token");
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("m4ca_launcher_refuses_an_engine_not_signed_in_for_the_sandbox", async () => {
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    await expect(
+      launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" }),
+    ).rejects.toThrow(/kodel agent login claude/);
+    expect(adapter.specs).toHaveLength(0);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("m4ca_launcher_refuses_a_print_worker_under_the_sandbox", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "print" }, { sandbox: disk }),
+    );
+    await expect(
+      launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" }),
+    ).rejects.toThrow(/runs sdk agents only/);
+    expect(adapter.specs).toHaveLength(0);
+  });
+
+  test("m4ca_launcher_with_sandbox_none_still_serves_kodel_from_the_holder", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(
+        adapter,
+        { worker: "sdk" },
+        {
+          sandbox: async () => ({ mode: "none" as const, read_paths: [], write_paths: [] }),
+        },
+      ),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(spec.sandbox).toBeUndefined();
+    expect(spec.sdk?.mcp).toBeDefined();
+  });
+});

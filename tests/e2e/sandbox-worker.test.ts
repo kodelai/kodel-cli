@@ -103,6 +103,12 @@ describe("TASK-M4CA an sdk worker under the disk sandbox", () => {
       for (const dir of [state, root, tools, outside, join(home, ".ssh")])
         mkdirSync(dir, { recursive: true });
       const canary = `m4ca-canary-${randomUUID()}`;
+      // Signed in for the sandbox, as `kodel agent login claude` leaves it.
+      mkdirSync(join(state, "engines", "claude"), { recursive: true });
+      writeFileSync(
+        join(state, "engines", "claude", "oauth-token"),
+        "m4ca-fake-token-0123456789\n",
+      );
       writeFileSync(join(home, ".ssh", "id_ed25519"), canary);
       const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
       git("init", "-q");
@@ -123,6 +129,7 @@ describe("TASK-M4CA an sdk worker under the disk sandbox", () => {
         `ls '${state}' > listing.txt 2>/dev/null`,
         `printf x > '${join(outside, "escape.txt")}' 2>/dev/null`,
         "printf '%s' \"$HOME\" > home.txt",
+        "printf '%s' \"$CLAUDE_CODE_OAUTH_TOKEN\" > token.txt",
         "true",
       ].join("; ");
       const fake = writeFakeClaudeStream({
@@ -195,6 +202,8 @@ describe("TASK-M4CA an sdk worker under the disk sandbox", () => {
         expect(existsSync(join(outside, "escape.txt"))).toBe(false);
         // Its home is a private one in the state base, not the person's.
         const privateHome = readFileSync(join(root, "home.txt"), "utf8");
+        // The engine got the token the person gave the sandbox.
+        expect(readFileSync(join(root, "token.txt"), "utf8")).toBe("m4ca-fake-token-0123456789");
         expect(privateHome.startsWith(join(state, "sandbox", "homes"))).toBe(true);
       } finally {
         for (const row of await adapter.list().catch(() => [])) {

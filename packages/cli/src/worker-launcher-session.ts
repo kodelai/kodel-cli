@@ -15,6 +15,8 @@ import { delimiter, join } from "node:path";
 import {
   type CommittedRuleEngines,
   DEFAULT_WORKER_ENGINE,
+  engineSignedIn,
+  engineStartEnv,
   ruleEngineProblem,
   type UnattendedEngines,
   type WorkerMechanism,
@@ -650,11 +652,22 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     });
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
-    const env = p.env(deps.environment);
     const sandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
-    if (sandbox !== undefined && sandbox.mode !== "none" && !sdk) {
+    const boxed = sandbox !== undefined && sandbox.mode !== "none";
+    if (boxed && !sdk) {
       throw new Error(
         `the agent's command was not started: the sandbox (executor.sandbox.mode: ${sandbox.mode}) runs sdk agents only, and this start asks for a ${mechanism} one; set the engine's worker to sdk, or the sandbox mode to none`,
+      );
+    }
+    // Under a sandbox the engine signs in with what the person gave it for the sandbox (`kodel agent login`), not
+    // with their own sign-in in the home folder it cannot read (TASK-M4CA).
+    const env = {
+      ...p.env(deps.environment),
+      ...(boxed ? engineStartEnv(deps.stateBase, p.name) : {}),
+    };
+    if (boxed && !engineSignedIn(deps.stateBase, p.name, env) && p.name !== "opencode") {
+      throw new Error(
+        `the agent's command was not started: ${p.name} is not signed in for the sandbox; run \`kodel agent login ${p.name}\` once on this machine`,
       );
     }
     const started = await deps.adapter.start(
@@ -709,7 +722,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
               },
             }
           : {}),
-        ...(sdk && sandbox !== undefined && sandbox.mode !== "none"
+        ...(sdk && boxed
           ? {
               sandbox: {
                 settings: sandbox,
