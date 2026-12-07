@@ -26,6 +26,8 @@ if (process.argv[2] === "hook") {
     await holderMain({
       loadPty: async () => (await import("./pty-loader")).loadPty(),
       engines: sdkEngineAdapters(),
+      // The worker's MCP server, served by the holder outside the engine's sandbox (TASK-M4CA).
+      mcpBridge: async (input) => (await import("./mcp-bridge")).startMcpBridge(input),
     }),
   );
 } else if (process.argv[2] === "ws-check") {

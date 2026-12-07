@@ -10,7 +10,7 @@
  * replaces first.
  */
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
 import { nodeProjectOfFolder } from "./node-roots";
@@ -37,6 +37,30 @@ async function hasPipelines(dir: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * The pipeline files of `from` copied into `to`, at the person's word when they choose the other place: only into a
+ * place that has none, so nothing there is written over. The files of `from` stay. The names copied, in order.
+ */
+export async function bringPipelines(from: string, to: string): Promise<string[]> {
+  if (await hasPipelines(to)) return [];
+  let names: string[];
+  try {
+    names = (await readdir(from)).filter(isPipelineFile).sort();
+  } catch {
+    return [];
+  }
+  const files: string[] = [];
+  for (const name of names) {
+    const info = await lstat(join(from, name));
+    // A link or a folder named like a pipeline is not one to copy.
+    if (info.isFile()) files.push(name);
+  }
+  if (files.length === 0) return [];
+  await mkdir(to, { recursive: true });
+  for (const name of files) await copyFile(join(from, name), join(to, name));
+  return files;
 }
 
 /** The place, found from the project's root and the settings of the project on this machine. */

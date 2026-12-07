@@ -4,6 +4,7 @@
  * (or a pause from a client) is picked up without a restart. A change is made under a lock file, from the file as it is then, and
  * written with a rename, so two writers at once both land and a reader never sees half a file.
  */
+import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
@@ -62,6 +63,24 @@ export async function readRegistry(base: string): Promise<Registry> {
   } catch (error) {
     if (error instanceof KodelError) throw new KodelError(error.code, `${file}: ${error.message}`);
     throw error;
+  }
+}
+
+/** `readRegistry`, synchronously: for the sandbox of a command, asked at its start (TASK-M4CA). */
+export function readRegistrySync(base: string): Registry {
+  const file = registryFile(base);
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return parseRegistry(undefined);
+    throw error;
+  }
+  try {
+    return parseRegistry(parse(text));
+  } catch (error) {
+    if (error instanceof KodelError) throw new KodelError(error.code, `${file}: ${error.message}`);
+    throw new KodelError("CONFIG_INVALID", `${file}: not valid YAML: ${(error as Error).message}`);
   }
 }
 

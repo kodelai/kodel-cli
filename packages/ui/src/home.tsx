@@ -13,6 +13,7 @@ import type {
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  BOARD_COLUMN,
   type BoardProject,
   boardOf,
   type Card,
@@ -20,6 +21,7 @@ import {
   type Column,
   cardError,
   cardNote,
+  cardNoteHint,
   cardTitle,
   cardTone,
   pauseLine,
@@ -30,6 +32,7 @@ import {
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
+import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
@@ -50,7 +53,7 @@ import {
 const TASKS_SETTLE_MS = 1_500;
 
 /** The tasks of every project the filter lets through, read again when the runs change. `undefined`: tasks off. */
-function useTasks(
+export function useTasks(
   data: NodeData,
   projects: string[],
 ): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
@@ -163,10 +166,14 @@ function CardView(props: {
         <span class={`ws-dot d-${cardTone(card)}`} />
         <a class="ws-cmain" href={href}>
           {task ? <span class="ws-mono ws-faint">{task}</span> : null}
-          <span class="ws-ct">{title}</span>
+          <span class="ws-ct">
+            <TitleText text={title} />
+          </span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+        <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+          {cardNote(card)}
+        </span>
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -182,10 +189,14 @@ function CardView(props: {
           {task ? <span class="ws-mono">{task}</span> : null}
           <span class="ws-faint">{card.project}</span>
         </span>
-        <span class="ws-ct">{title}</span>
+        <span class="ws-ct">
+          <TitleText text={title} />
+        </span>
         {card.kind === "task" ? (
           <span class="ws-foot">
-            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+            <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+              {cardNote(card)}
+            </span>
           </span>
         ) : null}
       </a>
@@ -299,9 +310,7 @@ function Board(props: {
       data-view="kanban"
       // An empty column shrinks to a strip: the columns with cards get the room.
       style={{
-        gridTemplateColumns: COLUMNS.map((c) =>
-          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
-        ).join(" "),
+        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
       }}
     >
       {COLUMNS.map((c) => (

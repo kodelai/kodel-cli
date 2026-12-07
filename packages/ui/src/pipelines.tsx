@@ -47,9 +47,11 @@ import {
   layoutPipeline,
   lineDiff,
   PIPELINE_NAME,
+  placeText,
   renamed,
   shortDuration,
   TEMPLATES,
+  unchangedSteps,
   workOf,
 } from "./pipelines-model";
 import { PLAIN_TEXT } from "./prompt";
@@ -286,10 +288,7 @@ function ProjectPipelines(props: {
         </div>
       ))}
       <p class="pl-foot ws-faint">
-        {list.place.store === "home"
-          ? "Kept on this machine, by the node: not in the repository, so a save needs no commit. "
-          : "Kept in the repository: a save is a change of the project, committed like any other. "}
-        Folder: <span class="mono">{list.place.folder}</span> ·{" "}
+        {placeText(list.place.store)} Folder: <span class="mono">{list.place.folder}</span> ·{" "}
         <a class="pl-link" href={`#/settings/${encodeURIComponent(project)}`}>
           change in the settings
         </a>
@@ -1129,7 +1128,7 @@ const CHANGE_WORDS: Record<string, string> = {
 };
 
 function ChangesList(props: { changes: { slug: string; changes: string[] }[]; total: number }) {
-  const same = props.total - props.changes.filter((c) => !c.changes.includes("added")).length;
+  const same = unchangedSteps(props.changes, props.total);
   return (
     <div class="pl-changes" id="pl-changes">
       {props.changes.map((c) => (

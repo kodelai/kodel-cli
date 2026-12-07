@@ -882,14 +882,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * What passes all three is what passed before: a process that left its session and got itself a
    * pseudo-terminal of its own (`docs/decisions.md`).
    */
-  function requireHuman(): void {
+  /**
+   * `pipedInput`: the command reads a secret from stdin (`agent login --token-stdin`), so only its output need be a
+   * terminal; the guards of an agent's session hold all the same.
+   */
+  function requireHuman(opts: { pipedInput?: boolean } = {}): void {
     if (env.environment?.KODEL_ENGINE !== undefined) {
       throw new UserError(
         "this command is for a person; it will not run from a command the engine runs",
       );
     }
     if (env.insideSession?.() === "inside") throw new UserError(INSIDE_SESSION_REFUSAL);
-    if (!env.interactive) {
+    if (opts.pipedInput === true ? env.outIsTerminal !== true : !env.interactive) {
       throw new UserError(
         "this command is for a person at a terminal; it will not run from a script or an agent",
       );

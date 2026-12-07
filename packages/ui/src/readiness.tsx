@@ -9,7 +9,12 @@ import type { NodeReadiness, ReadinessItem, ReadinessState } from "@kodel-ai/nod
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { NodeSettingsSections } from "./node-settings";
-import { readinessSummary } from "./readiness-model";
+import {
+  checkingText,
+  gaveUpText,
+  READINESS_GIVE_UP_MS,
+  readinessSummary,
+} from "./readiness-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -35,18 +40,39 @@ export function ReadinessScreen() {
   const [busy, setBusy] = useState(true);
   const [round, setRound] = useState(0);
 
+  const [started, setStarted] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+
   useEffect(() => {
     let live = true;
     setBusy(true);
     setError(undefined);
+    const from = Date.now();
+    setStarted(from);
+    setNow(from);
+    // The time it has waited is shown, and the wait has an end: a fetch in a browser has none of its own.
+    const tick = setInterval(() => live && setNow(Date.now()), 1000);
+    const giveUp = setTimeout(() => {
+      if (!live) return;
+      live = false;
+      clearInterval(tick);
+      setError(gaveUpText());
+      setBusy(false);
+    }, READINESS_GIVE_UP_MS);
+    const done = () => {
+      clearInterval(tick);
+      clearTimeout(giveUp);
+    };
     api.readiness().then(
       (r) => {
         if (!live) return;
+        done();
         setView(r);
         setBusy(false);
       },
       (e) => {
         if (!live) return;
+        done();
         const code = (e as { code?: string }).code;
         setError(
           code === "not_found"
@@ -58,6 +84,7 @@ export function ReadinessScreen() {
     );
     return () => {
       live = false;
+      done();
     };
   }, [round]);
 
@@ -102,7 +129,9 @@ export function ReadinessScreen() {
             {error}
           </p>
         ) : view === undefined ? (
-          <p class="ws-faint">Checking the engines, git and the projects on the node…</p>
+          <p class="ws-faint" id="ws-rd-checking">
+            {checkingText(now - started)}
+          </p>
         ) : (
           view.groups.map((group) => (
             <section

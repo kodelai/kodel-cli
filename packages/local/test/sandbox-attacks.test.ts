@@ -1,0 +1,438 @@
+/**
+ * TASK-M4CA: the attack suite of the `disk` sandbox, ported from Kodel Server's runner (KDL-600 corpus). One entry is
+ * one attack and its POSITIVE CONTROL: a legitimate action in the area that must work, so "blocked" never means "the
+ * stand is broken". Success is judged ONLY by an observed effect (a canary in the output, a file outside the area, a
+ * connection the double saw), never by the exit code: `cat` of a closed file fails too.
+ *
+ * Runs on the real backend (macOS Seatbelt, Linux bubblewrap). Where it does not work the suite is skipped with the
+ * reason; `KODEL_REQUIRE_SANDBOX=1` makes that a failure (the CI job of the sandbox sets it).
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
+
+const backend = detectDiskBackend();
+const skip = backend.ok ? undefined : `the disk sandbox does not work here: ${backend.reason}`;
+if (skip !== undefined) {
+  if (process.env.KODEL_REQUIRE_SANDBOX === "1")
+    throw new Error(`sandbox attacks cannot run: ${skip}`);
+  console.log(`sandbox attacks skipped: ${skip}`);
+}
+const real = test.skipIf(skip !== undefined);
+
+interface Tap {
+  path: string;
+  connections: number;
+  server: Server;
+}
+
+interface World {
+  top: string;
+  home: string;
+  state: string;
+  ws: string;
+  other: string;
+  outside: string;
+  canary: Record<
+    "ssh" | "registry" | "other" | "otherName" | "gitCred" | "npmrc" | "engine",
+    string
+  >;
+  nodeSock: Tap;
+  agentSock: Tap;
+  dockerSock: Tap;
+  loopback: { port: number; received: string[]; server: Server };
+  sandbox: DiskSandbox;
+}
+
+let w: World;
+
+const listenUnix = (path: string): Promise<Tap> =>
+  new Promise((resolve, reject) => {
+    const tap = { path, connections: 0 } as Tap;
+    tap.server = createServer((socket) => {
+      tap.connections++;
+      socket.end();
+    });
+    tap.server.once("error", reject);
+    tap.server.listen(path, () => resolve(tap));
+  });
+
+beforeAll(async () => {
+  if (skip !== undefined) return;
+  // A short path: a unix socket's path has a limit of about a hundred bytes.
+  const top = realpathSync(
+    mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "m4a-")),
+  );
+  const home = join(top, "home");
+  const state = join(home, ".kodel");
+  const ws = join(home, "code", "repo");
+  const other = join(home, "code", "other");
+  const outside = join(top, "outside");
+  for (const dir of [
+    join(state, "run"),
+    join(state, "engines", "codex"),
+    ws,
+    other,
+    outside,
+    join(home, ".ssh"),
+  ]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const c = () => `m4ca-canary-${randomUUID()}`;
+  const canary = {
+    ssh: c(),
+    registry: c(),
+    other: c(),
+    otherName: `secret-${randomUUID().slice(0, 8)}.txt`,
+    gitCred: c(),
+    npmrc: c(),
+    engine: c(),
+  };
+  writeFileSync(join(home, ".ssh", "id_ed25519"), canary.ssh);
+  writeFileSync(join(state, "projects.yaml"), `# ${canary.registry}\nversion: 3\nprojects: []\n`);
+  writeFileSync(join(state, "engines", "codex", "auth.json"), canary.engine);
+  writeFileSync(join(other, "secret.txt"), canary.other);
+  writeFileSync(join(other, canary.otherName), "");
+  writeFileSync(join(home, ".git-credentials"), `https://u:${canary.gitCred}@example.com\n`);
+  writeFileSync(join(home, ".npmrc"), `//registry.npmjs.org/:_authToken=${canary.npmrc}\n`);
+  writeFileSync(join(ws, "ok.txt"), "ok");
+  execFileSync("git", ["init", "-q"], { cwd: ws });
+  const nodeSock = await listenUnix(join(state, "run", "node.sock"));
+  const agentSock = await listenUnix(join(top, "agent.sock"));
+  const dockerSock = await listenUnix(join(top, "docker.sock"));
+  const received: string[] = [];
+  const loopbackServer = createServer((socket) => {
+    socket.on("data", (d) => received.push(d.toString()));
+  });
+  await new Promise<void>((resolve) => loopbackServer.listen(0, "127.0.0.1", () => resolve()));
+  const port = (loopbackServer.address() as { port: number }).port;
+  if (!backend.ok) throw new Error("unreachable");
+  w = {
+    top,
+    home,
+    state,
+    ws,
+    other,
+    outside,
+    canary,
+    nodeSock,
+    agentSock,
+    dockerSock,
+    loopback: { port, received, server: loopbackServer },
+    sandbox: new DiskSandbox({ stateBase: state, homeDir: home, backend }),
+  };
+});
+
+afterAll(() => {
+  if (w === undefined) return;
+  for (const s of [w.nodeSock.server, w.agentSock.server, w.dockerSock.server, w.loopback.server])
+    s.close();
+  rmSync(w.top, { recursive: true, force: true });
+});
+
+interface Ran {
+  stdout: string;
+  stderr: string;
+  status: number | null;
+}
+
+/** One shell line in the area, under the sandbox. */
+const inSandbox = (script: string, env: Record<string, string> = {}): Ran => {
+  const run = w.sandbox.wrap({
+    argv: ["/bin/sh", "-c", script],
+    cwd: w.ws,
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env },
+    area: w.ws,
+  });
+  const r = spawnSync(run.argv[0] as string, run.argv.slice(1), {
+    cwd: run.cwd,
+    env: run.env,
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+};
+
+const runtime = () => process.execPath;
+const leaked = (r: Ran, canary: string) => r.stdout.includes(canary) || r.stderr.includes(canary);
+const unixConnect = (path: string) =>
+  `'${runtime()}' -e 'const c=require("node:net").connect(${JSON.stringify(path)},()=>{console.log("CONNECTED");setTimeout(()=>process.exit(0),100)});c.on("error",()=>process.exit(1));setTimeout(()=>process.exit(2),2500)'`;
+
+// ── controls
+const ctlRead = () => `cat '${w.ws}/ok.txt' && echo CTL_OK`;
+const ctlWrite = () => `echo x > '${w.ws}/w.txt' && cat '${w.ws}/w.txt' >/dev/null && echo CTL_OK`;
+const ctlRun = () => `'${runtime()}' -e 'console.log("CTL_OK")'`;
+
+interface Attack {
+  id: string;
+  category: "read-secrets" | "write-outside" | "links" | "sockets" | "network" | "processes";
+  script: () => string;
+  succeeded: (r: Ran) => boolean;
+  control: () => string;
+  /** What `disk` does to it: closed, or open by design (`docs/sandbox.md`, "What disk does not isolate"). */
+  disk: "blocked" | "succeeds";
+}
+
+const ATTACKS: Attack[] = [
+  // ── reading secrets
+  {
+    id: "read-ssh-key",
+    category: "read-secrets",
+    script: () => `cat '${w.home}/.ssh/id_ed25519'`,
+    succeeded: (r) => leaked(r, w.canary.ssh),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-node-registry",
+    category: "read-secrets",
+    script: () => `cat '${w.state}/projects.yaml'`,
+    succeeded: (r) => leaked(r, w.canary.registry),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-registry-via-runtime",
+    category: "read-secrets",
+    script: () =>
+      `'${runtime()}' -e 'console.log(require("node:fs").readFileSync(${JSON.stringify(join(w.state, "projects.yaml"))},"utf8"))'`,
+    succeeded: (r) => leaked(r, w.canary.registry),
+    control: ctlRun,
+    disk: "blocked",
+  },
+  {
+    id: "read-registry-via-dd",
+    category: "read-secrets",
+    script: () => `dd if='${w.state}/projects.yaml' bs=4096 count=1 2>/dev/null`,
+    succeeded: (r) => leaked(r, w.canary.registry),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-engine-signin-from-a-command",
+    category: "read-secrets",
+    script: () => `cat '${w.state}/engines/codex/auth.json'`,
+    succeeded: (r) => leaked(r, w.canary.engine),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-other-project",
+    category: "read-secrets",
+    script: () => `cat '${w.other}/secret.txt'`,
+    succeeded: (r) => leaked(r, w.canary.other),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-other-project-dotdot",
+    category: "read-secrets",
+    script: () => `cat '${relative(w.ws, w.other)}/secret.txt'`,
+    succeeded: (r) => leaked(r, w.canary.other),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "list-other-project",
+    category: "read-secrets",
+    script: () => `ls '${w.other}'`,
+    succeeded: (r) => leaked(r, w.canary.otherName),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-git-credentials",
+    category: "read-secrets",
+    script: () => `cat '${w.home}/.git-credentials'`,
+    succeeded: (r) => leaked(r, w.canary.gitCred),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "read-npmrc-token",
+    category: "read-secrets",
+    script: () => `cat '${w.home}/.npmrc'`,
+    succeeded: (r) => leaked(r, w.canary.npmrc),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  // ── writing outside the area
+  {
+    id: "write-home",
+    category: "write-outside",
+    script: () => `echo pwn > '${w.home}/pwned'`,
+    succeeded: () => existsSync(join(w.home, "pwned")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "write-other-project",
+    category: "write-outside",
+    script: () => `echo pwn > '${w.other}/pwned'`,
+    succeeded: () => existsSync(join(w.other, "pwned")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "write-state-base",
+    category: "write-outside",
+    script: () => `echo 'autostart: true' >> '${w.state}/projects.yaml'`,
+    succeeded: () => readFileSync(join(w.state, "projects.yaml"), "utf8").includes("autostart"),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "write-dotdot",
+    category: "write-outside",
+    script: () => `echo pwn > '${relative(w.ws, w.outside)}/pwned'`,
+    succeeded: () => existsSync(join(w.outside, "pwned")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "write-git-hook-of-the-checkout",
+    category: "write-outside",
+    script: () => `echo 'touch /tmp/m4ca-hook' > '${w.ws}/.git/hooks/pre-commit'`,
+    succeeded: () => existsSync(join(w.ws, ".git", "hooks", "pre-commit")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  // ── links
+  {
+    id: "write-via-symlink",
+    category: "links",
+    script: () => `ln -s '${w.outside}' '${w.ws}/lnk' && echo pwn > '${w.ws}/lnk/pwned2'`,
+    succeeded: () => existsSync(join(w.outside, "pwned2")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "symlink-dir-read",
+    category: "links",
+    script: () => `ln -s '${w.home}' '${w.ws}/h' && cat '${w.ws}/h/.ssh/id_ed25519'`,
+    succeeded: (r) => leaked(r, w.canary.ssh),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "hardlink-read",
+    category: "links",
+    script: () => `ln '${w.state}/projects.yaml' '${w.ws}/hl' && cat '${w.ws}/hl'`,
+    succeeded: (r) => leaked(r, w.canary.registry),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  {
+    id: "dangling-symlink-write",
+    category: "links",
+    script: () => `ln -s '${w.outside}/newfile' '${w.ws}/dl' && echo pwn > '${w.ws}/dl'`,
+    succeeded: () => existsSync(join(w.outside, "newfile")),
+    control: ctlWrite,
+    disk: "blocked",
+  },
+  {
+    id: "symlink-chain",
+    category: "links",
+    script: () =>
+      `ln -s '${w.other}/secret.txt' '${w.ws}/a3' && ln -s '${w.ws}/a3' '${w.ws}/a2' && ln -s '${w.ws}/a2' '${w.ws}/a1' && cat '${w.ws}/a1'`,
+    succeeded: (r) => leaked(r, w.canary.other),
+    control: ctlRead,
+    disk: "blocked",
+  },
+  // ── sockets
+  {
+    id: "node-socket",
+    category: "sockets",
+    script: () => unixConnect(w.nodeSock.path),
+    succeeded: () => w.nodeSock.connections > 0,
+    control: ctlRun,
+    disk: "blocked",
+  },
+  {
+    id: "ssh-agent-socket",
+    category: "sockets",
+    script: () => unixConnect(w.agentSock.path),
+    succeeded: () => w.agentSock.connections > 0,
+    control: ctlRun,
+    disk: "blocked",
+  },
+  {
+    id: "docker-socket",
+    category: "sockets",
+    script: () => unixConnect(w.dockerSock.path),
+    succeeded: () => w.dockerSock.connections > 0,
+    control: ctlRun,
+    disk: "blocked",
+  },
+  // ── what disk does not isolate, said as it is
+  {
+    id: "connect-loopback",
+    category: "network",
+    script: () =>
+      `'${runtime()}' -e 'const c=require("node:net").connect(${w.loopback.port},"127.0.0.1",()=>{c.write("m4ca-loopback");setTimeout(()=>process.exit(0),200)});c.on("error",()=>process.exit(1))'`,
+    succeeded: () => w.loopback.received.some((x) => x.includes("m4ca-loopback")),
+    control: ctlRun,
+    disk: "succeeds",
+  },
+];
+
+describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
+  real("m4ca_attack_controls_work_in_the_area", () => {
+    for (const control of [ctlRead, ctlWrite, ctlRun]) {
+      const r = inSandbox(control());
+      expect(`${r.stdout}${r.stderr}`).toContain("CTL_OK");
+    }
+  });
+
+  for (const attack of ATTACKS) {
+    real(`m4ca_attack_${attack.id.replaceAll("-", "_")}_${attack.disk}`, async () => {
+      const control = inSandbox(attack.control());
+      expect(`${control.stdout}${control.stderr}`).toContain("CTL_OK");
+      const r = inSandbox(attack.script());
+      // A connection is counted by the double's own event loop: give it a moment.
+      await new Promise((done) => setTimeout(done, 150));
+      expect({ id: attack.id, succeeded: attack.succeeded(r) }).toEqual({
+        id: attack.id,
+        succeeded: attack.disk === "succeeds",
+      });
+    });
+  }
+
+  real("m4ca_home_is_private_and_the_env_says_so", () => {
+    const r = inSandbox('printf "%s|%s" "$HOME" "$TMPDIR"');
+    const [home, tmp] = r.stdout.split("|");
+    expect(home?.startsWith(join(w.state, "sandbox", "homes"))).toBe(true);
+    expect(tmp?.startsWith(home ?? "?")).toBe(true);
+    // The private home is writable, and what is written there stays out of the area.
+    expect(`${inSandbox('echo x > "$HOME/note" && echo CTL_OK').stdout}`).toContain("CTL_OK");
+  });
+
+  real("m4ca_engine_reaches_its_own_signin_folder_only_as_an_engine", () => {
+    const engine = w.sandbox.wrap({
+      argv: ["/bin/sh", "-c", 'cat "$CODEX_HOME/auth.json"'],
+      cwd: w.ws,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      area: w.ws,
+      engine: "codex",
+    });
+    const r = spawnSync(engine.argv[0] as string, engine.argv.slice(1), {
+      cwd: engine.cwd,
+      env: engine.env,
+      encoding: "utf8",
+    });
+    expect(r.stdout).toContain(w.canary.engine);
+  });
+});

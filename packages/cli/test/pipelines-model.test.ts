@@ -14,9 +14,11 @@ import {
   hunks,
   layoutPipeline,
   lineDiff,
+  placeText,
   TEMPLATES,
+  unchangedSteps,
 } from "../../ui/src/pipelines-model";
-import { draftOf, patchOf } from "../../ui/src/settings-model";
+import { draftOf, patchOf, pipelinesLeft } from "../../ui/src/settings-model";
 import { hashOf, stepRefOf, stepWinId, targetOf } from "../../ui/src/workspace-model";
 import { specView } from "../src/web/pipelines";
 
@@ -117,7 +119,52 @@ describe("pe1 where the pipelines are kept, in the settings", () => {
     expect(draft.pipelines).toBe("home");
     expect(patchOf(settings, draft)).toEqual({});
     expect(patchOf(settings, { ...draft, pipelines: "project" })).toEqual({
+      pipelines: { store: "project", bring: true },
+    });
+    expect(patchOf(settings, { ...draft, pipelines: "project", bringPipelines: false })).toEqual({
       pipelines: { store: "project" },
     });
+  });
+
+  test("e2e_left_13_the_screen_offers_to_bring_the_pipelines_only_into_an_empty_place", () => {
+    const view = { pipelines: { in_project: [], on_machine: ["dev", "fix"] } };
+    expect(pipelinesLeft(view, "home", "project")).toEqual({
+      names: ["dev", "fix"],
+      canBring: true,
+    });
+    expect(
+      pipelinesLeft({ pipelines: { in_project: ["dev"], on_machine: ["dev"] } }, "home", "project"),
+    ).toEqual({
+      names: ["dev"],
+      canBring: false,
+    });
+    expect(pipelinesLeft(view, "home", "home")).toBeUndefined();
+    expect(pipelinesLeft(view, "project", "home")).toBeUndefined();
+  });
+});
+
+describe("e2e what a change leaves as it is", () => {
+  test("e2e_left_14_unchanged_steps_count_the_new_pipelines_steps_the_change_leaves", () => {
+    // 13 steps after the change: 2 added, 2 changed, 1 removed from the old text.
+    const changes = [
+      { changes: ["added"] },
+      { changes: ["added"] },
+      { changes: ["work"] },
+      { changes: ["checks", "routing"] },
+      { changes: ["removed"] },
+    ];
+    expect(unchangedSteps(changes, 13)).toBe(9);
+    expect(unchangedSteps([], 13)).toBe(13);
+    expect(unchangedSteps([{ changes: ["removed"] }], 12)).toBe(12);
+  });
+});
+
+describe("e2e where the pipelines are kept", () => {
+  test("e2e_left_12_the_window_says_a_save_in_the_repository_is_not_committed", () => {
+    expect(placeText("project")).toContain("commits nothing");
+    expect(placeText("project")).not.toContain("committed like any other");
+    expect(placeText("home")).toContain("needs no commit");
+    const doc = readFileSync(join(import.meta.dir, "../../../docs/pipelines.md"), "utf8");
+    expect(doc).toContain("the node commits nothing, the person commits it like any other change");
   });
 });

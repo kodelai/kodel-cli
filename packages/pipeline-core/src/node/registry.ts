@@ -10,6 +10,12 @@ import { z } from "zod";
 import { KodelError } from "../errors";
 import { MANAGER_MODEL_ID } from "../model-id";
 import { UUID_PATTERN } from "../project";
+import {
+  DOCKER_SANDBOX_DEFAULTS,
+  defaultSandboxSettings,
+  SANDBOX_MODES,
+  type SandboxSettings,
+} from "../sandbox";
 import { PROJECT_ID_PATTERN } from "./project-id";
 
 /** The one version this build reads and writes. */
@@ -80,14 +86,61 @@ const entrySchema = z
 export const DEFAULT_MAX_AGENTS = 4;
 export const MAX_AGENTS_LIMIT = 64;
 
+const sandboxPathSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  .refine((path) => !/[\u0000-\u001f\u007f]/.test(path), "has a control character in it")
+  .refine(
+    (path) => path.startsWith("/") || path.startsWith("~/"),
+    "must be absolute or start with ~/",
+  );
+
+const dockerSandboxSchema = z
+  .object({
+    image: z.string().min(1).max(512),
+    memory: z
+      .string()
+      .regex(/^[1-9][0-9]*[bkmg]?$/, "is not a docker memory size (4g, 512m)")
+      .optional(),
+    pids: z.number().int().min(16).max(65536).optional(),
+    cpus: z.number().positive().max(256).optional(),
+  })
+  .strict();
+
+const sandboxSchema = z
+  .object({
+    mode: z.enum(SANDBOX_MODES),
+    read_paths: z.array(sandboxPathSchema).max(64).optional(),
+    write_paths: z.array(sandboxPathSchema).max(64).optional(),
+    docker: dockerSandboxSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.mode === "docker" && value.docker === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["docker"],
+        message: 'is required with mode "docker" (at least its image)',
+      });
+    }
+  });
+
 const executorSchema = z
-  .object({ max_agents: z.number().int().min(1).max(MAX_AGENTS_LIMIT).optional() })
+  .object({
+    max_agents: z.number().int().min(1).max(MAX_AGENTS_LIMIT).optional(),
+    /** The sandbox of what the executor starts (TASK-M4CA, `docs/sandbox.md`). */
+    sandbox: sandboxSchema.optional(),
+  })
   .strict();
 
 /** What the person set for the executor of the node: the machine that runs the agents. */
 export interface ExecutorSettings {
   /** Agents at work at once on this machine, over every project and every kind of start. */
-  max_agents: number;
+  max_agents?: number;
+  /** The sandbox, as written; absent: the default (`sandboxOf`). */
+  sandbox?: SandboxSettings;
 }
 
 /** Where a clone goes by default when the registry says nothing: `~` is the node's home folder. */
@@ -174,6 +227,10 @@ export const emptyRegistry = (): Registry => ({ version: REGISTRY_VERSION, proje
 /** The agents the node's executor runs at work at once: the registry's `executor.max_agents`, else the default. */
 export const maxAgentsOf = (registry: Pick<Registry, "executor">): number =>
   registry.executor?.max_agents ?? DEFAULT_MAX_AGENTS;
+
+/** The sandbox of what the executor starts: the registry's `executor.sandbox`, else the default (`disk`). */
+export const sandboxOf = (registry: Pick<Registry, "executor">): SandboxSettings =>
+  registry.executor?.sandbox ?? defaultSandboxSettings();
 
 /** Where a clone goes by default: the registry's `projects_folder`, else `~/Projects`. */
 export const projectsFolderOf = (registry: Pick<Registry, "projects_folder">): string =>
@@ -275,9 +332,7 @@ export function parseRegistry(raw: unknown): Registry {
     projects,
     ...(parsed.data.autostart === undefined ? {} : { autostart: parsed.data.autostart }),
     ...(parsed.data.paused === undefined ? {} : { paused: { ...parsed.data.paused } }),
-    ...(parsed.data.executor?.max_agents === undefined
-      ? {}
-      : { executor: { max_agents: parsed.data.executor.max_agents } }),
+    ...(parsed.data.executor === undefined ? {} : { executor: executorOf(parsed.data.executor) }),
     ...(parsed.data.projects_folder === undefined
       ? {}
       : { projects_folder: parsed.data.projects_folder }),
@@ -293,6 +348,50 @@ export function parseRegistry(raw: unknown): Registry {
   }
   return registry;
 }
+
+const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
+  ...(raw.max_agents === undefined ? {} : { max_agents: raw.max_agents }),
+  ...(raw.sandbox === undefined
+    ? {}
+    : {
+        sandbox: {
+          mode: raw.sandbox.mode,
+          read_paths: [...(raw.sandbox.read_paths ?? [])],
+          write_paths: [...(raw.sandbox.write_paths ?? [])],
+          ...(raw.sandbox.docker === undefined
+            ? {}
+            : {
+                docker: {
+                  image: raw.sandbox.docker.image,
+                  memory: raw.sandbox.docker.memory ?? DOCKER_SANDBOX_DEFAULTS.memory,
+                  pids: raw.sandbox.docker.pids ?? DOCKER_SANDBOX_DEFAULTS.pids,
+                  cpus: raw.sandbox.docker.cpus ?? DOCKER_SANDBOX_DEFAULTS.cpus,
+                },
+              }),
+        },
+      }),
+});
+
+/** The block as the node writes it back: the lists only when they hold something. */
+const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
+  ...(executor.max_agents === undefined ? {} : { max_agents: executor.max_agents }),
+  ...(executor.sandbox === undefined
+    ? {}
+    : {
+        sandbox: {
+          mode: executor.sandbox.mode,
+          ...(executor.sandbox.read_paths.length === 0
+            ? {}
+            : { read_paths: [...executor.sandbox.read_paths] }),
+          ...(executor.sandbox.write_paths.length === 0
+            ? {}
+            : { write_paths: [...executor.sandbox.write_paths] }),
+          ...(executor.sandbox.docker === undefined
+            ? {}
+            : { docker: { ...executor.sandbox.docker } }),
+        },
+      }),
+});
 
 /**
  * The id a project gets from its folder's name: lowercase, every other character a `-`, repeats
@@ -311,8 +410,7 @@ export function defaultProjectId(folderName: string): string | undefined {
 
 /** The text of the registry as the node writes it; a pause is written only while it holds. */
 export function registryText(registry: Registry): string {
-  const executor =
-    registry.executor === undefined ? undefined : { max_agents: registry.executor.max_agents };
+  const executor = registry.executor === undefined ? undefined : executorText(registry.executor);
   const head = {
     version: registry.version,
     ...(registry.autostart === undefined ? {} : { autostart: registry.autostart }),

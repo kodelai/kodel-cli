@@ -63,7 +63,9 @@ const shortDir = () => mkdtempSync(join("/tmp", "kdk-e2e-"));
 const withoutEngine = (env: NodeJS.ProcessEnv): Record<string, string> =>
   Object.fromEntries(
     Object.entries(env).filter(
-      (e): e is [string, string] => !e[0].startsWith("KODEL_") && e[1] !== undefined,
+      // The sandbox's mode passes (TASK-M4CA): the fake engine is not signed in for a sandbox.
+      (e): e is [string, string] =>
+        (!e[0].startsWith("KODEL_") || e[0] === "KODEL_SANDBOX") && e[1] !== undefined,
     ),
   );
 

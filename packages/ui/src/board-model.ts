@@ -51,7 +51,12 @@ export type Card =
       column: "running" | "waiting" | "done";
       /** The title of the run's task, when the project lists it: a run's own title is a slug of its branch. */
       taskTitle?: string;
+      /** Another run of the same task is on the board: the card says when it ran, to tell them apart. */
+      twin?: boolean;
     };
+
+/** A column of the board with cards: it narrows with the room, down to a width a card still reads at. */
+export const BOARD_COLUMN = "minmax(112px, 260px)";
 
 /** The words a card is headed with: the task's title, else the run's. */
 export const cardTitle = (c: Card): string =>
@@ -171,7 +176,27 @@ export function boardOf(projects: readonly BoardProject[]): Record<Column, Card[
   board.waiting.sort((a, b) => since(a) - since(b));
   board.running.sort((a, b) => since(b) - since(a));
   board.done = board.done.sort((a, b) => since(b) - since(a)).slice(0, DONE_SHOWN);
+  const runsOf = new Map<string, number>();
+  const all = [...board.running, ...board.waiting, ...board.done];
+  const taskOf = (c: Card) =>
+    c.kind === "run" && c.run.taskKey !== undefined ? `${c.project}\n${c.run.taskKey}` : undefined;
+  for (const c of all) {
+    const k = taskOf(c);
+    if (k !== undefined) runsOf.set(k, (runsOf.get(k) ?? 0) + 1);
+  }
+  for (const c of all) {
+    const k = taskOf(c);
+    if (c.kind === "run" && k !== undefined && (runsOf.get(k) ?? 0) > 1) c.twin = true;
+  }
   return board;
+}
+
+/** When a run was last moved, short: `21:04` today, `Dec 7, 21:04` before. */
+export function whenText(ms: number, now: number = Date.now()): string {
+  const d = new Date(ms);
+  const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (new Date(now).toDateString() === d.toDateString()) return clock;
+  return `${d.toLocaleString("en", { month: "short" })} ${d.getDate()}, ${clock}`;
 }
 
 /** The task a card is about, if any: what a click opens on the right. */
@@ -184,14 +209,26 @@ export function cardNote(c: Card): string {
     const note = taskNote(c);
     return c.canceled ? `${note} · last run canceled` : note;
   }
-  if (c.run.status === "running" && c.run.agentExited !== undefined) return agentExitedText(c.run);
-  if (c.run.status === "running" && c.run.agentStopped !== undefined)
-    return agentStoppedText(c.run);
-  return runStateText(c.run);
+  const note =
+    c.run.status === "running" && c.run.agentExited !== undefined
+      ? agentExitedText(c.run)
+      : c.run.status === "running" && c.run.agentStopped !== undefined
+        ? agentStoppedText(c.run)
+        : runStateText(c.run);
+  return c.twin ? `${note} · ${whenText(c.run.since)}` : note;
+}
+
+/**
+ * The longer words of a card's note, for its tooltip: how a task that waits for the person's approval gets started.
+ * The window cannot approve a task (the approval is a command of the person's terminal); it can start one by hand.
+ */
+export function cardNoteHint(c: Card): string | undefined {
+  if (c.kind !== "task" || !c.task.waitsForApproval) return undefined;
+  return `The node starts this task on its own once you approve it: run kodel task approve ${c.task.key} in a terminal. Start runs it now without the approval.`;
 }
 
 function taskNote(c: Extract<Card, { kind: "task" }>): string {
-  if (c.task.waitsForApproval) return "waits for task approve";
+  if (c.task.waitsForApproval) return "waits for your approval";
   if ((c.task.blockedBy?.length ?? 0) > 0) return `blocked by ${c.task.blockedBy?.join(", ")}`;
   if (c.stop !== undefined) return c.stop;
   if (c.column === "queue") return "queued";

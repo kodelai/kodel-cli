@@ -44,6 +44,7 @@ export * from "./result";
 export * from "./run";
 export * from "./run-id";
 export * from "./run-task";
+export * from "./sandbox";
 export * from "./schedule";
 export * from "./secret-fields";
 export * from "./service";

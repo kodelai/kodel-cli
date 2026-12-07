@@ -14,12 +14,16 @@ settings):
 | `store` | Folder | A save |
 | --- | --- | --- |
 | `home` | `<state base>/projects/<project_id>/pipelines` (or `checkouts/<key>/pipelines`): with the project's settings | needs no commit; the node keeps each version |
-| `project` | `.kodel/pipelines` of the repository | is a change of the project, committed like any other |
+| `project` | `.kodel/pipelines` of the repository | writes the file in the working copy; the node commits nothing, the person commits it like any other change |
 
 When the person has not chosen, the node finds the place: the repository's `.kodel/pipelines` when it has pipelines and
 the folder under the state base has none (a project set up before this setting), else the state base. So a new
 project keeps its pipelines on the machine, and a project with committed pipelines keeps them where they are until the
-person chooses. Choosing a place moves nothing: the files of the other place stay there and are not used.
+person chooses. Choosing a place moves nothing by itself: the files of the other place stay there and are not used.
+When the new place has no pipeline and the one left has some, the window offers to bring them over at the switch
+(`bring` with `pipelines.store`): it is the person's choice, and the node copies the files when the settings are saved,
+never into a place that already has pipelines. A copy into the repository is a change of its working copy, left for the
+person to commit.
 
 The engine reads the place at every call (`LocalPipelineHost`, `pipeline-store.ts`): a run, `pipeline_list`,
 `pipeline_resolve` and an accepted proposal all use it. A run keeps a copy of the pipeline it started with, wherever the

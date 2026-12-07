@@ -33,6 +33,7 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
   WORKER_ENGINES,
@@ -158,6 +159,21 @@ export function codexKodelServer(mcpConfig: string): string {
     `,startup_timeout_sec=${CODEX_MCP_STARTUP_S},tool_timeout_sec=${CODEX_TOOL_TIMEOUT_S}` +
     `,default_tools_approval_mode="approve"}`
   );
+}
+
+/**
+ * kodel's server as the HTTP endpoint the holder serves (TASK-M4CA): the `-c mcp_servers.kodel` of the argv is
+ * replaced, and the token is read from the environment (`bearer_token_env_var`).
+ */
+export function codexOverHttp(argv: readonly string[], url: string): string[] {
+  const at = argv.findIndex((value) => value.startsWith("mcp_servers.kodel={"));
+  if (at < 0) throw new Error("codex's argv has no kodel server to point at the holder's endpoint");
+  const out = [...argv];
+  out[at] =
+    `mcp_servers.kodel={url=${tomlString(url)},bearer_token_env_var=${tomlString(MCP_TOKEN_ENV)}` +
+    `,startup_timeout_sec=${CODEX_MCP_STARTUP_S},tool_timeout_sec=${CODEX_TOOL_TIMEOUT_S}` +
+    `,default_tools_approval_mode="approve"}`;
+  return out;
 }
 
 /**
@@ -967,9 +983,20 @@ export class CodexSdkAdapter implements EngineAdapter {
       tmp = join(request.dir, "tmp");
       mkdirSync(tmp, { recursive: true, mode: 0o700 });
     }
-    const env = { ...codexEnv(request.env), ...(tmp === undefined ? {} : { TMPDIR: tmp }) };
+    const env = {
+      ...codexEnv(request.env),
+      ...(tmp === undefined ? {} : { TMPDIR: tmp }),
+      ...(request.mcp === undefined ? {} : { [MCP_TOKEN_ENV]: request.mcp.token }),
+    };
+    const argv =
+      request.mcp === undefined ? request.argv : codexOverHttp(request.argv, request.mcp.url);
     const child = await spawnEngine(
-      { argv: [...request.argv, "--ws-token-sha256", hash], cwd: request.cwd, env },
+      {
+        argv: [...argv, "--ws-token-sha256", hash],
+        cwd: request.cwd,
+        env,
+        ...(request.wrap === undefined ? {} : { wrap: request.wrap }),
+      },
       ["ignore", "pipe", "pipe"],
     );
     const { stdout, stderr } = child;
@@ -1012,7 +1039,9 @@ export class CodexSdkAdapter implements EngineAdapter {
     });
 
     const approval = codexApproval(request.permissions);
-    const sandbox = () => codexSandboxPolicy(request.cwd);
+    // Under kodel's sandbox codex's own would nest (`sandbox-exec` refuses to run inside another): kodel's holds.
+    const sandbox = () =>
+      request.wrap === undefined ? codexSandboxPolicy(request.cwd) : { type: "dangerFullAccess" };
 
     const ready = new Promise<EngineReady>((resolveReady, rejectReady) => {
       let settled = false;

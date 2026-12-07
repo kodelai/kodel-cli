@@ -24,6 +24,7 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
 } from "@kodel-ai/local";
@@ -352,7 +353,11 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     if (conversation === undefined) {
       throw new Error("claude is started with the id of its conversation (new or continued)");
     }
-    const child: ChildProcess = await spawnEngine(request, ["pipe", "pipe", "pipe"]);
+    const child: ChildProcess = await spawnEngine(claudeOverHttp(request), [
+      "pipe",
+      "pipe",
+      "pipe",
+    ]);
     const { stdin, stdout, stderr } = child;
     if (stdin === null || stdout === null || stderr === null) {
       child.kill("SIGKILL");
@@ -544,3 +549,27 @@ const sentOf = (line: string): Record<string, unknown> | undefined => {
     return undefined;
   }
 };
+
+/**
+ * The start with kodel's server served by the holder (TASK-M4CA): `--mcp-config` names the HTTP endpoint, and the
+ * token is read from the environment by claude's own expansion, never written into the argv.
+ */
+export function claudeOverHttp(request: EngineStart): EngineStart {
+  if (request.mcp === undefined) return request;
+  const at = request.argv.indexOf("--mcp-config");
+  if (at < 0 || at + 1 >= request.argv.length) {
+    throw new Error("claude's argv has no --mcp-config to point at kodel's server");
+  }
+  const config = JSON.stringify({
+    mcpServers: {
+      kodel: {
+        type: "http",
+        url: request.mcp.url,
+        headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` },
+      },
+    },
+  });
+  const argv = [...request.argv];
+  argv[at + 1] = config;
+  return { ...request, argv, env: { ...request.env, [MCP_TOKEN_ENV]: request.mcp.token } };
+}

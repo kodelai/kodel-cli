@@ -522,7 +522,7 @@ approval is not a warning there. `pipeline_start` with a `task_key` in a session
   agent runs with `--permission-mode dontAsk`, an allowlist (the kodel tools its server serves, `Read`, `Write`,
   `Edit`, `Glob`, `Grep`, `Bash`, `Agent`) and a deny list (the two decision tools; `Bash` patterns for `gate`,
   `ack`, `seal`, `resume`, `migrate`, `pipeline changes apply|discard|restore`, `pipeline proposals
-  apply|discard`, `task approve|publish` and `agent stop|rm|exec|forget-name|attach|start|prune` in the three spellings
+  apply|discard`, `task approve|publish` and `agent stop|rm|exec|forget-name|attach|start|prune|login` in the three spellings
   of the binary, and `wait r_*` for a print agent; `Edit` of
   `.kodel/runs`, `.kodel/pipelines`, `.kodel/tasks`, `.kodel/config.yaml`, `.kodel/proposals`, `.mcp.json` and
   `.claude/settings*.json`, relative and absolute, and of the state base: a terminal agent gets the `Edit(...)`

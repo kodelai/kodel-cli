@@ -1143,7 +1143,10 @@ export interface ProjectSettingsPatch {
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
   agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
-  pipelines?: { store: PipelineStore };
+  /**
+   * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
+   */
+  pipelines?: { store: PipelineStore; bring?: boolean };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */
