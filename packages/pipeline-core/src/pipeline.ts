@@ -5,6 +5,15 @@
 import type { Document } from "yaml";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { z } from "zod";
+import {
+  type McpServerRef,
+  mcpBlockProblems,
+  type NodeMcp,
+  nodeMcpSchema,
+  type PipelineMcp,
+  pipelineMcpSchema,
+  stepConnectors,
+} from "./connectors";
 import { type ErrorCode, KodelError } from "./errors";
 import {
   beginsAsSession,
@@ -60,6 +69,8 @@ export interface NodeSpec {
    * two or more edges with the same `from` and `when`; nested forks are not supported.
    */
   join?: "all";
+  /** What this step changes in the pipeline's connectors (`docs/connectors.md`); agent steps only. */
+  mcp?: NodeMcp;
 }
 
 export interface EdgeSpec {
@@ -77,6 +88,8 @@ export interface PipelineSpec {
   entry: string;
   nodes: NodeSpec[];
   edges: EdgeSpec[];
+  /** The connectors every agent step asks for unless it says otherwise (`docs/connectors.md`). */
+  mcp?: PipelineMcp;
   /**
    * Set on a snapshot written before forks: of two edges for one `(from, when)` the first is taken
    * and the other is never (a run of run-state format 1 ran them so). Absent on every other spec,
@@ -125,6 +138,7 @@ const GENERIC_NODE_FIELDS = new Set([
   "on_fail",
   "checks",
   "join",
+  "mcp",
 ]);
 
 const nonEmpty = z.string().min(1);
@@ -151,6 +165,11 @@ export const topSchema = z
       .optional()
       .describe(
         "Values for timeout, max_consecutive_failures and max_attempts that a node does not set.",
+      ),
+    mcp: pipelineMcpSchema
+      .optional()
+      .describe(
+        "The outside MCP servers (connectors of the node's catalog) each agent step may call: { servers: [{ name, tools?, optional? }] }. A request: a step gets only what the person granted the project.",
       ),
     nodes: z.array(z.unknown()).min(1).describe("The steps; the first one is where a run starts."),
     // `edges:` with nothing under it reads as null; that means no edges.
@@ -183,6 +202,11 @@ export const commonNodeShape = {
     .optional()
     .describe(
       "Where the branches of a fork meet (a fork: several edges with the same from and when). The step starts when every branch has arrived; an agent join may finish with restart_failed to run the failed branches again.",
+    ),
+  mcp: nodeMcpSchema
+    .optional()
+    .describe(
+      "Agent steps only: { inherit?, servers?, remove? }. Starts from the pipeline's connectors (unless inherit: false); an entry of servers replaces the pipeline's entry of that name or adds one; remove drops one.",
     ),
 };
 
@@ -350,7 +374,10 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     c.fromZod(top.error, []);
     return failure(c);
   }
-  const { name, description, defaults, nodes: rawNodes } = top.data;
+  const { name, description, defaults, mcp: pipelineMcp, nodes: rawNodes } = top.data;
+  for (const problem of mcpBlockProblems(pipelineMcp, undefined)) {
+    c.add(["mcp", ...problem.path], problem.message);
+  }
   const rawEdges = top.data.edges ?? [];
 
   let version = "1.0.0";
@@ -486,6 +513,29 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     if (timeout !== undefined) node.timeout = timeout;
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
+    if (data.mcp !== undefined) {
+      const mcp = data.mcp as NodeMcp;
+      let needs: string | undefined;
+      try {
+        needs = handler.begin(params, (text) => text).needs;
+      } catch {
+        needs = undefined;
+      }
+      if (needs !== "agent") {
+        c.add(
+          [...base, "mcp"],
+          `node "${node.slug}": only a step an agent works through the tools takes mcp; ${
+            needs === "session"
+              ? "a step with engine gets no connectors yet"
+              : "no agent works this step"
+          }`,
+        );
+      }
+      for (const problem of mcpBlockProblems(pipelineMcp, mcp)) {
+        c.add([...base, "mcp", ...problem.path], problem.message);
+      }
+      node.mcp = mcp;
+    }
     for (const problem of handler.validateNode?.(node) ?? []) {
       c.add([...base, "slug"], `node "${node.slug}": ${problem}`);
     }
@@ -531,6 +581,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   if (!first) return failure(c);
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
+  if (pipelineMcp !== undefined) spec.mcp = pipelineMcp;
   if (options.firstDuplicateEdgeWins) spec.firstDuplicateEdgeWins = true;
   return { ok: true, spec };
 }
@@ -969,4 +1020,24 @@ export function parsePipeline(text: string, options: ParseOptions = {}): Pipelin
   const result = validatePipeline(text, options);
   if (!result.ok) throw new KodelError(result.code, result.message, result.issues);
   return result.spec;
+}
+
+/**
+ * The connectors a step asks for (`stepConnectors` over the spec): empty for a step no agent works through the
+ * tools, whatever the pipeline lists. Throws `UNKNOWN_NODE` for a slug the pipeline lacks.
+ */
+export function connectorsOfStep(
+  spec: PipelineSpec,
+  slug: string,
+  registry: Registry = defaultRegistry(),
+): McpServerRef[] {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) throw new KodelError("UNKNOWN_NODE", `no node "${slug}" in ${spec.name}`);
+  let needs: string | undefined;
+  try {
+    needs = registry.node(node.kind)?.begin(node.params, (text) => text).needs;
+  } catch {
+    needs = undefined;
+  }
+  return needs === "agent" ? stepConnectors(spec.mcp, node.mcp) : [];
 }

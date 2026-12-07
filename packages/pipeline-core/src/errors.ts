@@ -59,6 +59,8 @@ export const ERROR_CODES = [
   "PLUGIN_FAILED",
   "GATE_COMMENTS_UNDECIDED",
   "NOT_AT_GATE",
+  "CONNECTOR_UNAVAILABLE",
+  "CONNECTOR_NOT_IN_STEP",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
