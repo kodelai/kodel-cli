@@ -13,6 +13,7 @@ import {
   cardTitle,
   cardTone,
   DONE_SHOWN,
+  pauseLine,
   queueHead,
   taskOfCard,
 } from "@kodel-ai/ui/board-model";
@@ -353,8 +354,29 @@ describe("zdxq the queue says why it does not start", () => {
     expect(all).toMatchObject({
       target: { scope: "node" },
       paused: false,
-      line: "a: paused by laptop",
+      line: "a: paused",
     });
+  });
+
+  test("e2e_ux_20_a_pause_is_not_named_by_who_made_it", () => {
+    const pause = { by: "e2e playwright", at: Date.UTC(2026, 11, 7, 20, 37) };
+    const clock = (at: number) => new Date(at).toISOString().slice(11, 16);
+    expect(pauseLine(false, pause, clock)).toBe("Paused · 20:37");
+    expect(pauseLine(true, pause, clock)).toBe("Node paused · 20:37");
+    // Every project's board: a paused project says only that.
+    const all = queueHead(
+      [
+        { id: "a", autostart: { on: false, setting: true, paused: pause, why: "x" }, sessions: [] },
+        {
+          id: "b",
+          autostart: { on: false, setting: true, why: "no pipeline loads" },
+          sessions: [],
+        },
+      ],
+      true,
+    );
+    expect(all.detail).toBe("a: paused\nb: no pipeline loads");
+    expect(JSON.stringify(all)).not.toContain("e2e playwright");
   });
 
   test("e2e_board_every_project_lists_why_each_queue_waits_and_which_one_start_lifts", () => {
@@ -377,7 +399,7 @@ describe("zdxq the queue says why it does not start", () => {
       paused: false,
       line: "2 projects do not start",
       projects: [
-        { id: "a", why: "paused by laptop", paused: true },
+        { id: "a", why: "paused", paused: true },
         { id: "b", why: "no pipeline loads", paused: false },
       ],
     });

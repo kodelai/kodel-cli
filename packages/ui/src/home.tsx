@@ -22,6 +22,7 @@ import {
   cardNote,
   cardTitle,
   cardTone,
+  pauseLine,
   type QueueHead,
   queueHead,
   taskOfCard,
@@ -354,9 +355,7 @@ function QueueHeadView(props: { head: QueueHead; notify: (text: string, ok: bool
       });
   };
   const line =
-    head.pause !== undefined
-      ? `${target?.scope === "node" ? "Node paused" : "Paused"} by ${head.pause.by} · ${clock(head.pause.at)}`
-      : head.line;
+    head.pause !== undefined ? pauseLine(target?.scope === "node", head.pause, clock) : head.line;
   const node = target?.scope === "node";
   const what = node ? "every project's queue" : "this project's queue";
   // Every project's board: the node's button acts on all of them, so it says so; a project held by its own pause

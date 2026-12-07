@@ -248,7 +248,7 @@ export interface QueueHead {
   target?: { scope: "node" } | { scope: "project"; project: string };
   /** Whether the target is paused now: the button says Start, else Stop. */
   paused: boolean;
-  /** Who paused it and when. */
+  /** When it was paused (and who, which the board does not show: a pause is a person's, not a problem). */
   pause?: AutostartPause;
   /** One line under the title when the queue does not start everything it holds; its full text in `detail`. */
   line?: string;
@@ -259,6 +259,13 @@ export interface QueueHead {
    */
   projects?: { id: string; why: string; paused: boolean }[];
 }
+
+/**
+ * `Paused · 20:37` (`Node paused` for the node's): what the head of the Queue says of a pause. A pause is a person's
+ * choice, not a problem, so it is not named who made it; a queue stopped by a problem says why in `line` instead.
+ */
+export const pauseLine = (node: boolean, pause: AutostartPause, clock: (at: number) => string) =>
+  `${node ? "Node paused" : "Paused"} · ${clock(pause.at)}`;
 
 const fullWords = (f: NonNullable<AutostartView["full"]>): string =>
   f.runs >= f.max_runs
@@ -289,7 +296,7 @@ export function queueHead(projects: readonly BoardProject[], all: boolean): Queu
     const projects = [
       ...stopped.map((k) => ({
         id: k.id,
-        why: k.a.paused === undefined ? (k.a.why ?? "") : `paused by ${k.a.paused.by}`,
+        why: k.a.paused === undefined ? (k.a.why ?? "") : "paused",
         paused: k.a.paused !== undefined,
       })),
       ...full.map((k) => ({
