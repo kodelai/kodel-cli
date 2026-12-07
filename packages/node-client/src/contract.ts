@@ -302,6 +302,41 @@ export interface AttachmentView {
   fresh?: boolean;
 }
 
+/** A check of a commit on the code host, as the `ci` step of a run last read it. */
+export interface CodeCheckView {
+  name: string;
+  status: "queued" | "in_progress" | "completed";
+  /** `success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required` or `stale`. */
+  conclusion?: string;
+  /** Required by the branch's protection or rulesets (every check, when the host would not say). */
+  required: boolean;
+  url?: string;
+}
+
+/** The pull request and the checks of a run, as its `pr` and `ci` steps last found them (the journal; no network). */
+export interface GateCode {
+  pr?: {
+    number: number;
+    url: string;
+    /** The commit the pull request was at when the `pr` step looked. */
+    head_sha: string;
+    draft?: boolean;
+    /** False: it does not merge into its base. Null: the host had not computed it yet. */
+    mergeable?: boolean | null;
+  };
+  ci?: {
+    /** The commit the checks are of. */
+    head_sha: string;
+    /** The `ci` step's label: `all_passed`, `required_passed`, `no_ci`, `required_failed` or `failed`. */
+    outcome: string;
+    checks: CodeCheckView[];
+    /** How many times the step ran the failed jobs again. */
+    reruns: number;
+  };
+  /** The commit the latest of those steps pushed: what the pull request is at, as far as the run knows. */
+  pushed?: string;
+}
+
 /** Everything the card of a run waiting at a human step shows beyond the list row. */
 export interface GateDetail {
   /** A run waiting at a human step, or one that is going on: the second has no question to answer. */
@@ -329,6 +364,13 @@ export interface GateDetail {
   agentLog?: LogEntry[];
   /** The journal of the run, oldest first. */
   journal: string[];
+  /**
+   * The commit the run's worktree is at, for a gate: what an approval sends back (`head`), so a `merge` merges only
+   * the commit the person saw. Absent without a repository or a commit.
+   */
+  head?: string;
+  /** The pull request and checks of the run, when it has `pr` or `ci` steps that ran. */
+  code?: GateCode;
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */

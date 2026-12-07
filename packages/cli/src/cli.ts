@@ -1203,8 +1203,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     }
     const only = toolSet({
       overrides,
-      // The local host keeps attachments with its runs.
+      // The local host keeps attachments with its runs, and its runs reach their code host.
       attachments: true,
+      code: true,
       ...(tasks === undefined ? {} : { tasks }),
       ...(runLink === undefined ? {} : { runLink }),
       agentDecisions: settings.agentDecisions,

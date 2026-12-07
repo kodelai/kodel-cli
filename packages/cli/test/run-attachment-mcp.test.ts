@@ -60,6 +60,7 @@ async function connect(host: StoppableHost, role?: "worker" | "manager") {
           const set = serverToolSet({
             role,
             attachments: host.attachments === true,
+            code: host.code === true,
             ...(tasks === undefined ? {} : { tasks }),
             ...(opened?.runLink === undefined ? {} : { runLink: opened.runLink }),
           });
@@ -112,10 +113,13 @@ describe("t45 the tools on the server", () => {
     const engine = journal.find((r) => r.event === "run_started")?.engine as Record<string, string>;
     expect(engine.tools_hash).toBe(
       sha256(
-        toolsFingerprint([...toolsFor({ attachments: true }), ...HISTORY_TOOLS, ...MANAGER_TOOLS], {
-          role: "all",
-          readOnly: false,
-        }),
+        toolsFingerprint(
+          [...toolsFor({ attachments: true, code: true }), ...HISTORY_TOOLS, ...MANAGER_TOOLS],
+          {
+            role: "all",
+            readOnly: false,
+          },
+        ),
       ),
     );
     expect(engine.instructions_hash).toBe(sha256(serverInstructions({ attachments: true })));

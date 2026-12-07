@@ -49,6 +49,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
+import { codeHostRunner } from "./code-runner";
 import { loadConfig, type ProjectConfig, type WorktreeConfig } from "./config";
 import { GitSnapshotter, git } from "./git";
 import {
@@ -61,6 +62,8 @@ import {
   type LocalRun,
   localRegistry,
   normalizeTask,
+  type RunCodeTools,
+  type RunHostOp,
 } from "./host";
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
 import {
@@ -70,7 +73,7 @@ import {
   recordPipelineVersion,
   type VersionAuthor,
 } from "./pipeline-store";
-import { type StoragePlace, samePlace } from "./storage-paths";
+import { resolveBase, type StoragePlace, samePlace } from "./storage-paths";
 import {
   FileStore,
   META_VERSION,
@@ -110,6 +113,25 @@ export interface LocalPipelineHostOptions extends HostOptions {
   agentLogTimer?: boolean | Timers;
   /** How `worker-start.lock` tells its holder and how long it waits; for tests. */
   workerStartLock?: Pick<StoreOptions, "isSame" | "identity" | "workerStartWaitMs" | "sleep">;
+}
+
+/**
+ * The code host runner of the project (`code-runner.ts`) where the caller gave neither its own work of the code-host
+ * nodes nor its own CI tools; none when the state base cannot be found.
+ */
+function defaultCodeRunner(
+  options: LocalPipelineHostOptions,
+): { op: RunHostOp; tools: RunCodeTools | undefined } | undefined {
+  if (options.runHostOp !== undefined && options.codeTools !== undefined) return undefined;
+  const env = options.environment ?? process.env;
+  let base: string;
+  try {
+    base = resolveBase(env);
+  } catch {
+    return undefined;
+  }
+  const runner = codeHostRunner({ base, projectRoot: options.root, env });
+  return { op: runner.op, tools: runner };
 }
 
 /** The methods of the host that read or write the history; see `guardEntryPoints`. */
@@ -244,6 +266,10 @@ export interface PipelineProposalView {
 export class LocalPipelineHost implements PipelineHost {
   /** Runs keep attachments in their own folder (T-45). */
   readonly attachments = true;
+  /** Runs reach the code host of their repository: the agent's CI tools are offered. */
+  readonly code: boolean;
+  /** The work of the code-host nodes and the agent's CI tools, unless the caller gave its own. */
+  private readonly codeRunner: { op: RunHostOp; tools: RunCodeTools | undefined } | undefined;
   /** The kinds of this host: the built-in ones and the `attachment` check, unless the caller gave its own. */
   readonly registry: Registry;
   private readonly store: FileStore;
@@ -268,6 +294,8 @@ export class LocalPipelineHost implements PipelineHost {
       taskMoves: projectTaskMoves(options.root, options.environment ?? process.env),
     });
     this.guardEntryPoints();
+    this.codeRunner = defaultCodeRunner(options);
+    this.code = (options.codeTools ?? this.codeRunner?.tools) !== undefined;
     this.agentLog =
       options.agentLog ??
       new AgentLogWriter({
@@ -830,6 +858,14 @@ export class LocalPipelineHost implements PipelineHost {
         agentLog: this.agentLog,
         ...(this.agentLogTickers === undefined ? {} : { agentLogTickers: this.agentLogTickers }),
         runTaskLink: () => this.taskLink(),
+        ...(this.codeRunner === undefined
+          ? {}
+          : {
+              runHostOp: this.options.runHostOp ?? this.codeRunner.op,
+              ...(this.options.codeTools === undefined && this.codeRunner.tools !== undefined
+                ? { codeTools: this.codeRunner.tools }
+                : {}),
+            }),
         ...(source === undefined ? {} : { source }),
         ...(pipelineFile === undefined ? {} : { pipelineFile }),
       });

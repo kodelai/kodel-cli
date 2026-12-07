@@ -4547,6 +4547,61 @@ button.tf-art:hover {
   text-transform: uppercase;
   color: var(--ws-muted);
 }
+.tf-code {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-code-pr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tf-code-tag {
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.tf-code-tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.tf-code-moved {
+  margin: 0;
+  color: var(--wait);
+}
+.tf-code-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.tf-code-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-code-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--faint);
+}
+.tf-code-check.failed .tf-code-dot {
+  background: var(--bad);
+}
+.tf-code-check.running .tf-code-dot {
+  background: var(--run);
+}
+.tf-code-check.passed .tf-code-dot {
+  background: var(--ok);
+}
 .tf-gcomments {
   display: grid;
   gap: 4px;

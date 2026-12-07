@@ -49,6 +49,8 @@ export interface DecisionRun {
   gateResults(node: string): Promise<{ csv: string; count: number } | undefined>;
   /** The attachments the run keeps, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
+  /** The commit the run's worktree is at; none without a repository or a commit. */
+  head?(): Promise<string | undefined>;
   decideHuman(
     node: string,
     decision: "approved" | "rejected",
@@ -193,6 +195,9 @@ export async function prepareGateDecision(
     );
   }
   const foreign = await run.foreignRoot?.().catch(() => undefined);
+  // An approval is of the commit the person saw: a page names it; the command and the terminal approve the commit
+  // the run is at now. A commit that moved since the page was drawn is refused, so the person looks again.
+  const head = input.decision === "approve" ? await headToApprove(run, input.head) : input.head;
   return {
     runId: run.runId,
     decision: input.decision,
@@ -204,9 +209,24 @@ export async function prepareGateDecision(
     commentsChoice,
     attachments,
     foreign,
-    ...(input.head === undefined ? {} : { head: input.head }),
+    ...(head === undefined ? {} : { head }),
   };
 }
+
+/** The commit an approval records: the one the person was shown, while the run is still at it; else the run's own. */
+async function headToApprove(
+  run: DecisionRun,
+  shown: string | undefined,
+): Promise<string | undefined> {
+  const now = await run.head?.().catch(() => undefined);
+  if (shown !== undefined && now !== undefined && shown !== now) {
+    throw new DecisionRefused(movedText(shown, now));
+  }
+  return shown ?? now;
+}
+
+const movedText = (shown: string, now: string): string =>
+  `the run's commit moved since you looked (you saw ${shown.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`;
 
 const isShared = (report: ChangeReport) => report.kind === "changes" && report.note !== undefined;
 
@@ -254,6 +274,11 @@ async function recheckGate(
   reason: string | undefined,
 ): Promise<void> {
   const state = await run.state();
+  if (prepared.decision === "approve" && prepared.head !== undefined) {
+    const now = await run.head?.().catch(() => undefined);
+    if (now !== undefined && now !== prepared.head)
+      throw new DecisionRefused(movedText(prepared.head, now));
+  }
   const visit = state.active.find((v) => v.node === prepared.node && v.phase === "human");
   if (!visit || visit.attempt !== prepared.attempt) {
     throw new DecisionRefused(

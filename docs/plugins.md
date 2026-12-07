@@ -71,7 +71,8 @@ names the hosts of the remotes it serves, and `host.code.provide(impl)` register
 most), `rerunFailed`, `ready` and `merge` (of exactly `expect_head_sha`: a head that moved is refused, never merged).
 `host.project.repos` lists the git remotes of the project's checkout, so a plugin needs no option to name its
 repository. The engine reads every answer against the contract, so a plugin that answers something else fails
-closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it.
+closed with `CODE_ADAPTER_FAILED`. Push is not part of it: the node does it. What the engine does with a code host
+(the nodes `pr`, `ci` and `merge`, the push, the gate, the agent's CI tools) is in `docs/code-host.md`.
 
 The node picks the code host of a remote (`openCodeHost`): the trusted plugin source of the project whose
 `code.hosts` holds the remote's host, else the bundled GitHub plugin for `github.com`. A source that names the host

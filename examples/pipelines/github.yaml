@@ -1,0 +1,61 @@
+# A change that ends merged on the code host (GitHub through the plugin bundled with kodel, or any host a plugin
+# with the `code` surface serves). The engine pushes the run's branch, opens the pull request, waits for its checks
+# and merges; the agents only commit. An agent has no token and no `gh`: the step that fixes the checks reads their
+# logs with pipeline_ci_logs and may run a flaky one again with pipeline_ci_rerun. A merge merges only the commit
+# the person approved: if a fix landed after the approval, the person approves the new commit first.
+# See `pipeline_docs` (code-host) for the rules.
+version: 1
+name: github
+description: Make a change, open its pull request, get the checks green, and merge what the person approved.
+nodes:
+  - slug: impl
+    kind: agent
+    prompt: |
+      Task: {{task}}
+      Make the change, with tests for the changed behavior, and commit it on the run's branch.
+      Do not push: the engine pushes.
+  - slug: pr
+    kind: pr
+    title: "{{task}}"
+  - slug: ci
+    kind: ci
+    retry: 1
+    timeout: 2700
+  - slug: ci-fix
+    kind: agent
+    prompt: |
+      Task: {{task}}
+      The checks of the pull request failed; the feedback names them. Read their logs with pipeline_ci_logs.
+      If a failure is not caused by the code (a flaky test, a runner that went away), run it again with
+      pipeline_ci_rerun. Otherwise fix the cause and commit. Do not push: the engine pushes.
+  - slug: final-approval
+    kind: human
+    prompt: Merge this pull request? The checks of its commit are shown with it.
+  - slug: merge
+    kind: merge
+    approval: final-approval
+  - slug: approve-ci-fixes
+    kind: human
+    prompt: The pull request changed after you approved it. Merge the commit it is at now?
+  - slug: merge-fixes
+    kind: merge
+    approval: approve-ci-fixes
+edges:
+  - { from: impl, to: pr }
+  - { from: pr, to: ci }
+  - { from: pr, to: impl, when: conflicts }
+  - { from: pr, to: impl, when: failed }
+  # required_passed and no_ci follow this edge too; required_failed follows `failed`.
+  - { from: ci, to: final-approval, when: all_passed }
+  - { from: ci, to: ci-fix, when: failed }
+  - { from: ci-fix, to: ci }
+  - { from: final-approval, to: merge, when: approved }
+  - { from: final-approval, to: impl, when: rejected }
+  - { from: merge, to: approve-ci-fixes, when: changed_after_approval }
+  - { from: merge, to: impl, when: conflicts }
+  - { from: merge, to: impl, when: failed }
+  - { from: approve-ci-fixes, to: merge-fixes, when: approved }
+  - { from: approve-ci-fixes, to: impl, when: rejected }
+  - { from: merge-fixes, to: approve-ci-fixes, when: changed_after_approval }
+  - { from: merge-fixes, to: impl, when: conflicts }
+  - { from: merge-fixes, to: impl, when: failed }

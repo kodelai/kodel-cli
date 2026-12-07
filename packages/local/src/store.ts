@@ -1315,6 +1315,33 @@ export class FileStore {
     await this.writeAtomic(join(this.runDir(runId), ref), `${JSON.stringify(content, null, 2)}\n`);
   }
 
+  /**
+   * The count of the agent's reruns of the failed checks of each head commit of the run (`ci-reruns.json`), under a
+   * lock of its own: `fn` reads and changes it, and what it leaves is written when it returns (not when it throws).
+   */
+  async withCiReruns<T>(
+    runId: string,
+    fn: (counts: Record<string, number>) => Promise<T>,
+  ): Promise<T> {
+    const dir = this.runDir(runId);
+    return this.queued(
+      `ci-reruns:${runId}`,
+      join(dir, "ci-reruns.lock"),
+      async () => {
+        const path = join(dir, "ci-reruns.json");
+        const read = await this.readJson<Record<string, unknown>>(path).catch(() => undefined);
+        const counts: Record<string, number> = {};
+        for (const [sha, n] of Object.entries(read ?? {})) {
+          if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) && typeof n === "number") counts[sha] = n;
+        }
+        const answer = await fn(counts);
+        await this.writeAtomic(path, `${JSON.stringify(counts)}\n`);
+        return answer;
+      },
+      false,
+    );
+  }
+
   async readServed(runId: string, ref: string): Promise<unknown> {
     if (!SERVED_REF.test(ref)) return undefined;
     return this.readJson<unknown>(join(this.runDir(runId), ref));

@@ -10,6 +10,7 @@ import type {
   AgentView,
   DecisionRef,
   EventStream,
+  GateCode,
   GateDetail,
   HandEditLook,
   Me,
@@ -42,6 +43,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { GateCodeBlock } from "./gate-code";
 import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
@@ -626,6 +628,10 @@ export interface GateLook {
   artifacts: { name: string; fileId: string }[];
   /** The attempt of this gate the person sent back last, with what they said then. */
   previous?: { attempt: number; comments: GateComment[]; overall?: string };
+  /** The commit the run is at: what an approval names. */
+  head?: string;
+  /** The pull request and checks of the run, from its `pr` and `ci` steps. */
+  code?: GateCode;
 }
 
 /**
@@ -748,6 +754,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      {look?.code ? <GateCodeBlock code={look.code} head={look.head} /> : null}
       {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
       <div class="tf-rh">
@@ -1085,8 +1092,11 @@ function GatePin(props: {
   canDecide: boolean;
   notify: Notify;
   onDecided: () => void;
+  /** The commit the person is shown: the approval names it. */
+  head?: string | undefined;
 }) {
   const flow = useGateDecide({
+    ...(props.head === undefined ? {} : { head: props.head }),
     project: props.project,
     runId: props.runId,
     slug: props.gate.slug,
@@ -1805,6 +1815,10 @@ export function TaskFeedScreen(props: {
         : undefined,
       artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
       ...previousOf(run.steps, gateStep),
+      ...(detail?.kind === "gate" && detail.node === gateStep.slug && detail.head !== undefined
+        ? { head: detail.head }
+        : {}),
+      ...(detail?.code === undefined ? {} : { code: detail.code }),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
@@ -2079,6 +2093,7 @@ export function TaskFeedScreen(props: {
               canDecide={me.canDecide}
               notify={data.notify}
               onDecided={reload}
+              head={look?.head}
             />
           ) : stopped && agent ? (
             <AgentPin

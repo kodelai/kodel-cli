@@ -241,6 +241,8 @@ export interface RunHostContext {
   branch?: string;
   /** The commit the run's work began at; absent without a repository or a commit. */
   baseCommit?: string;
+  /** The task the run was started with: the title of a pull request that names none. */
+  task?: string;
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -255,6 +257,18 @@ export interface RunHostAnswer {
 
 /** Does the operation of a `pr`, `ci` or `merge` node on the code host of the run's repository. */
 export type RunHostOp = (effect: RunHostEffect, ctx: RunHostContext) => Promise<RunHostAnswer>;
+
+/** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
+export interface RunCodeTools {
+  failedLogs(
+    ctx: RunHostContext,
+    sha: string,
+  ): Promise<{ name: string; url?: string; log: string }[]>;
+  rerunFailed(ctx: RunHostContext, sha: string): Promise<{ rerun: number }>;
+}
+
+/** How many times an agent may run the failed checks of one head commit of its run again. */
+export const CI_RERUN_LIMIT = 2;
 
 export interface HostOptions {
   /** The working directory commands run in; usually the repository root. */
@@ -293,6 +307,8 @@ export interface HostOptions {
    * reason that says this host has none.
    */
   runHostOp?: RunHostOp;
+  /** The agent's reads of the checks of its run (`pipeline_ci_logs`, `pipeline_ci_rerun`); absent: no such tools. */
+  codeTools?: RunCodeTools;
   snapshotter?: GitSnapshotter;
   /** Makes and checks the directories runs work in; by default git worktrees of `root`. */
   workdirs?: WorkdirProvider;
@@ -3244,6 +3260,97 @@ export class LocalRun {
     };
   }
 
+  /** The commit the run's worktree is at: what a person approves at a gate. None without a repository or a commit. */
+  async head(): Promise<string | undefined> {
+    return readHead(await this.cwd());
+  }
+
+  /** Where an operation on the code host works for this run: its directory, branch, first commit and task. */
+  private async hostContext(signal: AbortSignal): Promise<RunHostContext> {
+    const cwd = await this.cwd();
+    const where = await this.location();
+    const journal = await this.host.store.readJournal(this.runId);
+    const base = journal.find((r) => r.event === "run_started")?.base_commit;
+    const task = (await this.meta())?.task;
+    return {
+      runId: this.runId,
+      cwd,
+      ...(where?.branch === undefined ? {} : { branch: where.branch }),
+      ...(typeof base === "string" ? { baseCommit: base } : {}),
+      ...(task === undefined || task === "" ? {} : { task }),
+      signal,
+    };
+  }
+
+  /**
+   * The commit the agent's CI tools are about: the head the latest `ci` step looked at, else the run's `HEAD`.
+   */
+  private async ciHead(cwd: string): Promise<string> {
+    const journal = await this.host.store.readJournal(this.runId);
+    const spec = await this.specFor((await this.state()).specHash).catch(() => undefined);
+    const ciNodes = new Set((spec?.nodes ?? []).filter((n) => n.kind === "ci").map((n) => n.slug));
+    const last = journal.findLast(
+      (r) =>
+        r.event === "command_finished" &&
+        typeof r.node === "string" &&
+        ciNodes.has(r.node) &&
+        typeof (r.result as { head_sha?: unknown } | undefined)?.head_sha === "string",
+    );
+    const fromCi = (last?.result as { head_sha?: string } | undefined)?.head_sha;
+    if (fromCi !== undefined && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(fromCi)) return fromCi;
+    const head = await readHead(cwd);
+    if (head === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        "the run's worktree has no commit, so it has no checks",
+      );
+    }
+    return head;
+  }
+
+  /** The tail of the log of each failed check of the run's head, redacted (`pipeline_ci_logs`). */
+  async ciLogs(): Promise<{
+    head_sha: string;
+    logs: { name: string; url?: string; log: string }[];
+  }> {
+    const tools = this.host.options.codeTools;
+    if (!tools) throw new KodelError("INVALID_ARGUMENTS", "this server reaches no code host");
+    const ctx = await this.hostContext(AbortSignal.timeout(120_000));
+    const head = await this.ciHead(ctx.cwd);
+    const logs = await tools.failedLogs(ctx, head);
+    return {
+      head_sha: head,
+      logs: logs.map((l) => ({
+        name: redactText(l.name, this.host.rules),
+        ...(l.url === undefined ? {} : { url: l.url }),
+        log: redactText(l.log, this.host.rules),
+      })),
+    };
+  }
+
+  /**
+   * Runs the failed checks of the run's head again (`pipeline_ci_rerun`), at most `CI_RERUN_LIMIT` times per head
+   * commit; the count is kept with the run, so another server of the run counts the same.
+   */
+  async ciRerun(): Promise<{ head_sha: string; rerun: number; used: number; limit: number }> {
+    const tools = this.host.options.codeTools;
+    if (!tools) throw new KodelError("INVALID_ARGUMENTS", "this server reaches no code host");
+    const ctx = await this.hostContext(AbortSignal.timeout(120_000));
+    const head = await this.ciHead(ctx.cwd);
+    return this.host.store.withCiReruns(this.runId, async (counts) => {
+      const used = counts[head] ?? 0;
+      if (used >= CI_RERUN_LIMIT) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the failed checks of ${head.slice(0, 12)} were run again ${used} times already (the limit is ${CI_RERUN_LIMIT} per commit): fix the cause and commit`,
+        );
+      }
+      const { rerun } = await tools.rerunFailed(ctx, head);
+      counts[head] = used + 1;
+      return { head_sha: head, rerun, used: used + 1, limit: CI_RERUN_LIMIT };
+    });
+  }
+
   /**
    * The work of a node on the code host, through `runHostOp`, under the node's timeout (the default of a
    * command when it has none). What it answers is redacted before the engine journals it.
@@ -3273,10 +3380,6 @@ export class LocalRun {
         `this node has no code host: kodel here has nothing that opens pull requests, reads checks or merges (node kind ${effect.op})`,
       );
     }
-    const cwd = await this.cwd();
-    const where = await this.location();
-    const journal = await this.host.store.readJournal(this.runId);
-    const base = journal.find((r) => r.event === "run_started")?.base_commit;
     const limitS = effect.timeout ?? DEFAULT_COMMAND_TIMEOUT_S;
     const timed = new AbortController();
     const stop = () => timed.abort();
@@ -3290,13 +3393,9 @@ export class LocalRun {
           () => reject(new Error(`the operation on the code host took longer than ${limitS} s`)),
           { once: true },
         );
-        op(effect, {
-          runId: this.runId,
-          cwd,
-          ...(where?.branch === undefined ? {} : { branch: where.branch }),
-          ...(typeof base === "string" ? { baseCommit: base } : {}),
-          signal: timed.signal,
-        }).then(resolve, reject);
+        this.hostContext(timed.signal)
+          .then((ctx) => op(effect, ctx))
+          .then(resolve, reject);
       });
       // Whether the label is one the node ends well with: the engine checks it against the node again.
       const node = (await this.specFor(specHash)).nodes.find((n) => n.slug === effect.node);

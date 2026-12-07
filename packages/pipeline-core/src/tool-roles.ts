@@ -123,6 +123,12 @@ export const ATTACHMENT_TOOL_NAMES: readonly string[] = [
   "pipeline_attachment_list",
 ];
 
+/**
+ * The agent's tools of the checks of its run on the code host (`mcp/tools.ts`), served only by a host whose runs
+ * reach one; a worker's, as part of working a step.
+ */
+export const CODE_TOOL_NAMES: readonly string[] = ["pipeline_ci_logs", "pipeline_ci_rerun"];
+
 const HISTORY: readonly string[] = [
   "history_runs",
   "history_run_details",
@@ -141,6 +147,7 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "pipeline_feedback",
     "pipeline_propose_change",
     ...ATTACHMENT_TOOL_NAMES,
+    ...CODE_TOOL_NAMES,
     "task_get",
     "task_list",
     "task_schema",
@@ -288,7 +295,9 @@ export function resolveToolSet(input: {
               ? `added by mcp.roles, but this server serves ${name} only under decisions.agent.${AGENT_ACTION_KEYS[name]}`
               : ATTACHMENT_TOOL_NAMES.includes(name)
                 ? "added by mcp.roles, but this server keeps no attachments"
-                : "added by mcp.roles, but this server cannot serve it (a task tool needs tasks on)",
+                : CODE_TOOL_NAMES.includes(name)
+                  ? "added by mcp.roles, but this server reaches no code host"
+                  : "added by mcp.roles, but this server cannot serve it (a task tool needs tasks on)",
         });
       }
       continue;

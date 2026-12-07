@@ -427,6 +427,13 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
+The card of a run at a gate (`GET /v1/projects/<project>/runs/<id>`, `detail`) carries `head`, the commit the run's
+worktree is at, and `code` when the run has `pr` or `ci` steps that ran: `{pr? {number, url, head_sha, draft?,
+mergeable?}, ci? {head_sha, outcome, checks [{name, status, conclusion?, required, url?}], reruns}, pushed?}`, read
+from the run's journal (no call to the code host). An approval sends `head` back on `decisions/check` and
+`decisions`; the node refuses it when the run moved since, and a `merge` step merges only that commit
+(`docs/code-host.md`).
+
 A decision made from a manager's card (`docs/plans/agent_cards.md`) carries `via: "card:<id>"` on
 `decisions/check` (and may repeat it on `decisions`), where `<id>` is the id of the card's `ui.show` event: a lowercase
 uuid, anything else is `400 bad_request`, and so is a `decisions` whose `via` names another card than its check. The
