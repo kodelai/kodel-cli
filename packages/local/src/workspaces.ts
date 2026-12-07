@@ -7,10 +7,15 @@
  * never with an external diff or a text conversion, and every command is bounded in time and in output.
  */
 import { spawn } from "node:child_process";
-import { open, readdir, stat } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { lstat, open, readdir, readFile, stat } from "node:fs/promises";
+import { hostname, platform, release, userInfo } from "node:os";
+import { basename, join, relative, sep } from "node:path";
 import {
+  type ChangeCode,
+  type ChangesData,
+  type CommitDetail,
   type CommitRow,
+  type CommitView,
   type DiffFileRow,
   type ExecData,
   type ExecInput,
@@ -20,21 +25,35 @@ import {
   type FileReadInput,
   type FileSearchData,
   type FileSearchInput,
+  type FileViewData,
+  type FileViewInput,
   type GitDiffData,
   type GitDiffInput,
   type GitLogData,
   type GitShowData,
   globToRegExp,
   KodelError,
+  LOG_PAGE,
+  type LogPage,
   SECRET_PATH_GLOBS,
   secretPathReason,
+  TREE_ENTRIES_MAX,
+  type TreeData,
+  type TreeEntry,
   WORKSPACE_LIMITS,
+  type WorkspaceChange,
   type WorkspaceExec,
   type WorkspaceFiles,
+  type WorkspaceFilesPart,
   type WorkspaceGit,
+  type WorkspaceHistoryPart,
+  type WorkspaceMachine,
+  type WorkspacePlace,
   type WorkspaceRef,
+  type WorkspaceRepo,
   type WorkspaceRow,
   workspaceIdOf,
+  workspacePath,
 } from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
 import { git, SAFE_CONFIG } from "./git";
@@ -60,12 +79,54 @@ export interface LocalWorkspacesDeps {
   redact?: (text: string) => string;
   /** How long one git read may take; 30 s by default. */
   gitTimeoutMs?: number;
+  /** The name of the project's repository; the main checkout's folder name by default. */
+  repoName?: string;
+  /** This machine, as a place shows it; read from the system by default. */
+  machine?: () => Pick<WorkspaceMachine, "host" | "user" | "os">;
 }
 
 export interface LocalWorkspaces {
   files: WorkspaceFiles;
   git: WorkspaceGit;
   exec: WorkspaceExec;
+  /** Where a workspace is (RWSP): the machine, the folder, the branch and how far it went. */
+  place(ref: WorkspaceRef): Promise<WorkspacePlace>;
+  /** Its files and its history, to read, as a person's windows show them (RWSP). */
+  browse: WorkspaceFilesPart;
+  history: WorkspaceHistoryPart;
+}
+
+/** A commit a person names: hex, no option, no expression of git. */
+const SHA = /^[0-9a-f]{4,40}$/;
+/** Lines of context that make a file's diff hold the whole file. */
+const WHOLE = "-U1000000";
+/** The most a file's whole diff may take before it is cut. */
+const VIEW_BYTES = 2 * 1024 * 1024;
+
+/** A file's text as a diff with every line as context (`added`: every line added, a file git does not know). */
+export function wholeFileDiff(path: string, text: string, added = false): string {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length === 0) return "";
+  const n = lines.length;
+  const head = added ? `@@ -0,0 +1,${n} @@` : `@@ -1,${n} +1,${n} @@`;
+  const mark = added ? "+" : " ";
+  return `--- a/${path}\n+++ b/${path}\n${head}\n${lines.map((line) => mark + line).join("\n")}\n`;
+}
+
+/** This machine as the system names it; the user is left out where the system cannot tell it. */
+export function thisMachine(): Pick<WorkspaceMachine, "host" | "user" | "os"> {
+  let user: string | undefined;
+  try {
+    user = userInfo().username;
+  } catch {
+    user = undefined;
+  }
+  return {
+    host: hostname(),
+    ...(user === undefined || user === "" ? {} : { user }),
+    os: `${platform()} ${release()}`,
+  };
 }
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -714,5 +775,447 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
   };
 
-  return { files, git: gitApi, exec };
+  /** The repository of a workspace's folder: its branch, its base and how far it went from there. */
+  const repoAt = async (ref: WorkspaceRef, cwd: string): Promise<WorkspaceRepo> => {
+    const name = deps.repoName ?? basename(deps.root);
+    if (!(await isRepo(cwd))) {
+      return { name, path: "", branch: null, uncommitted: 0, problem: "not a git repository" };
+    }
+    const repo: WorkspaceRepo = { name, path: "", branch: null, uncommitted: 0 };
+    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+    if (branch !== undefined && branch !== "" && branch !== "HEAD") repo.branch = branch;
+    const head = await gitMaybe(["rev-parse", "--short", "HEAD"], cwd);
+    if (head !== undefined && head !== "") repo.head = head;
+    const status = await gitMaybe(["status", "--porcelain", "--", ".", ...EXCLUDES], cwd);
+    repo.uncommitted = (status ?? "").split("\n").filter((line) => line.trim() !== "").length;
+    const base = await baseOf(ref, cwd);
+    if (base === undefined || base === "") return repo;
+    const fork = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+    repo.base = {
+      ref: base,
+      ...(fork === undefined || fork === "" ? {} : { commit: fork.slice(0, 7) }),
+    };
+    const counts = await gitMaybe(
+      ["rev-list", "--left-right", "--count", `${base}...HEAD`, "--"],
+      cwd,
+    );
+    const [behind, ahead] = (counts ?? "").split(/\s+/).map(Number);
+    if (Number.isFinite(behind) && Number.isFinite(ahead)) {
+      repo.behind = behind as number;
+      repo.ahead = ahead as number;
+    }
+    if (fork !== undefined && fork !== "") {
+      // From the fork to the files as they are: what the work changed, committed or not (untracked files left out).
+      const stat = await gitMaybe(
+        ["diff", ...DIFF_FLAGS, "--numstat", fork, "--", ".", ...EXCLUDES],
+        cwd,
+      );
+      if (stat !== undefined) {
+        const rows = numstat(stat);
+        repo.changes = {
+          files: rows.length,
+          added: rows.reduce((sum, row) => sum + (row.added ?? 0), 0),
+          removed: rows.reduce((sum, row) => sum + (row.removed ?? 0), 0),
+        };
+      }
+    }
+    return repo;
+  };
+
+  /** Whether a folder is a linked worktree: its git folder is not the common one. */
+  const isWorktree = async (cwd: string): Promise<boolean> => {
+    const dirs = await gitMaybe(
+      ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+      cwd,
+    );
+    const [own, common] = (dirs ?? "").split("\n");
+    return own !== undefined && common !== undefined && own !== "" && own !== common;
+  };
+
+  /** What a workspace is compared with: the fork from its base, or HEAD where there is no base. */
+  const forkOf = async (ref: WorkspaceRef, cwd: string): Promise<string> => {
+    const base = await baseOf(ref, cwd);
+    if (base !== undefined && base !== "") {
+      const fork = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+      if (fork !== undefined && fork !== "") return fork;
+    }
+    return "HEAD";
+  };
+
+  const shaOf = (raw: string): string => {
+    if (!SHA.test(raw)) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `"${raw.slice(0, 80)}" is not a commit: give its hex name`,
+      );
+    }
+    return raw;
+  };
+
+  /** The files the work changed, from the fork to the files as they are; untracked ones as `?`. */
+  const changesOf = async (ref: WorkspaceRef): Promise<ChangesData> => {
+    const cwd = await repoOf(ref);
+    const against = await forkOf(ref, cwd);
+    const spec = ["--", ".", ...EXCLUDES];
+    const names = await gitBounded(
+      ["diff", ...DIFF_FLAGS, "--no-renames", "--name-status", "-z", against, ...spec],
+      cwd,
+      4 * 1024 * 1024,
+      timeoutMs,
+    );
+    if (names.code !== 0) throw gitFailed("diff", names.stderr);
+    const stats = new Map(
+      numstat(
+        (
+          await gitBounded(
+            ["diff", ...DIFF_FLAGS, "--no-renames", "--numstat", against, ...spec],
+            cwd,
+            4 * 1024 * 1024,
+            timeoutMs,
+          )
+        ).stdout,
+      ).map((row) => [row.path, row]),
+    );
+    const dirty = new Set(
+      ((await gitMaybe(["diff", "--name-only", "--no-renames", "HEAD", ...spec], cwd)) ?? "")
+        .split("\n")
+        .filter((p) => p !== ""),
+    );
+    const files: WorkspaceChange[] = [];
+    const parts = names.stdout.split("\0");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const status = parts[i] ?? "";
+      const path = parts[i + 1] ?? "";
+      if (path === "" || secretPathReason(path) !== undefined) continue;
+      const code: ChangeCode = status === "A" ? "A" : status === "D" ? "D" : "M";
+      const row = stats.get(path);
+      files.push({
+        path,
+        code,
+        ...(row?.added === undefined ? {} : { added: row.added, removed: row.removed ?? 0 }),
+        ...(row?.binary ? { binary: true } : {}),
+        uncommitted: dirty.has(path),
+      });
+    }
+    const untracked = await gitBounded(
+      ["ls-files", "-z", "--others", "--exclude-standard", "--", "."],
+      cwd,
+      4 * 1024 * 1024,
+      timeoutMs,
+    );
+    for (const path of untracked.stdout.split("\0")) {
+      if (path === "" || secretPathReason(path) !== undefined) continue;
+      files.push({ path, code: "?", uncommitted: true });
+    }
+    files.sort((a, b) => (a.path < b.path ? -1 : 1));
+    const cut = files.length > WORKSPACE_LIMITS.files.max;
+    return {
+      against: against === "HEAD" ? "HEAD" : against.slice(0, 7),
+      files: cut ? files.slice(0, WORKSPACE_LIMITS.files.max) : files,
+      truncated: cut || names.cut || untracked.cut,
+    };
+  };
+
+  const browse: WorkspaceFilesPart = {
+    async tree(ref, dir): Promise<TreeData> {
+      const { path: base } = await folderOf(ref);
+      const rel = workspacePath(dir);
+      const real = rel === "" ? base : await resolveInside(base, rel);
+      if (!(await stat(real)).isDirectory()) {
+        throw new KodelError("INVALID_ARGUMENTS", `${rel} is not a folder`);
+      }
+      const dirents = await readdir(real, { withFileTypes: true });
+      let hidden = 0;
+      const kept: TreeEntry[] = [];
+      for (const d of dirents) {
+        const path = rel === "" ? d.name : `${rel}/${d.name}`;
+        if (secretPathReason(path) !== undefined || secretPathReason(`${path}/x`) !== undefined) {
+          hidden += 1;
+          continue;
+        }
+        const kind = d.isSymbolicLink() ? "link" : d.isDirectory() ? "dir" : "file";
+        const entry: TreeEntry = { name: d.name, kind };
+        if (kind === "file") {
+          const info = await lstat(join(real, d.name)).catch(() => undefined);
+          if (info !== undefined) entry.size = info.size;
+        }
+        kept.push(entry);
+      }
+      // What git ignores is left out (`node_modules`, builds); a folder outside git shows everything.
+      let ignored = 0;
+      let entries = kept;
+      if (await isRepo(base)) {
+        // A folder with its slash: a pattern such as `build/` names folders only.
+        const pathOf = (e: TreeEntry) =>
+          `${rel === "" ? e.name : `${rel}/${e.name}`}${e.kind === "dir" ? "/" : ""}`;
+        const paths = kept.map(pathOf);
+        // One line per ignored path (`-z` needs `--stdin`); a name git would quote is shown, not hidden.
+        const out =
+          paths.length === 0
+            ? { stdout: "" }
+            : await gitBounded(["check-ignore", "--", ...paths], base, 4 * 1024 * 1024, timeoutMs);
+        const gone = new Set(out.stdout.split("\n").filter((p) => p !== ""));
+        entries = kept.filter(
+          (e) => !gone.has(pathOf(e)) && !gone.has(pathOf(e).replace(/\/$/, "")),
+        );
+        ignored = kept.length - entries.length;
+        // Each entry says whether the work changed it, a folder whether something under it changed.
+        const changes = await changesOf(ref).catch(() => undefined);
+        for (const change of changes?.files ?? []) {
+          const inside =
+            rel === ""
+              ? change.path
+              : change.path.startsWith(`${rel}/`)
+                ? change.path.slice(rel.length + 1)
+                : undefined;
+          if (inside === undefined) continue;
+          const [first, ...rest] = inside.split("/");
+          const entry = entries.find((e) => e.name === first);
+          if (entry === undefined) continue;
+          if (rest.length === 0) entry.change = change.code;
+          else entry.change ??= "M";
+        }
+      }
+      entries.sort((a, b) =>
+        (a.kind === "dir") !== (b.kind === "dir")
+          ? a.kind === "dir"
+            ? -1
+            : 1
+          : a.name < b.name
+            ? -1
+            : 1,
+      );
+      const truncated = entries.length > TREE_ENTRIES_MAX;
+      return {
+        path: rel,
+        entries: truncated ? entries.slice(0, TREE_ENTRIES_MAX) : entries,
+        truncated,
+        hidden,
+        ignored,
+      };
+    },
+
+    async view(ref, input: FileViewInput): Promise<FileViewData> {
+      const { path: base } = await folderOf(ref);
+      const rel = workspacePath(input.path);
+      if (rel === "") throw new KodelError("INVALID_ARGUMENTS", "which file?");
+      const secret = secretPathReason(rel);
+      if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
+      const repo = await isRepo(base);
+      if (input.sha !== undefined) {
+        if (!repo)
+          throw new KodelError(
+            "GIT_REQUIRED",
+            `workspace ${workspaceIdOf(ref)} is not a git repository`,
+          );
+        const sha = shaOf(input.sha);
+        const parent = await gitMaybe(["rev-parse", "--verify", "--quiet", `${sha}^1`], base);
+        const args =
+          parent === undefined || parent === ""
+            ? ["show", ...DIFF_FLAGS, WHOLE, "--format=", "--end-of-options", sha, "--", rel]
+            : ["diff", ...DIFF_FLAGS, WHOLE, "--end-of-options", parent, sha, "--", rel];
+        const out = await gitBounded(args, base, VIEW_BYTES, timeoutMs);
+        if (out.code !== 0) throw gitFailed("diff", out.stderr);
+        if (out.stdout === "") return { kind: "missing" };
+        if (/^Binary files /m.test(out.stdout)) return { kind: "binary", bytes: 0 };
+        return { kind: "text", text: out.stdout, truncated: out.cut };
+      }
+      // The file as it is in the folder, against the fork: what the work did to it, committed or not.
+      let real: string | undefined;
+      try {
+        real = await resolveInside(base, rel);
+      } catch (error) {
+        if (!(error instanceof KodelError && error.code === "FILE_NOT_FOUND")) throw error;
+      }
+      if (real !== undefined) {
+        const info = await stat(real);
+        if (!info.isFile()) throw new KodelError("INVALID_ARGUMENTS", `${rel} is not a file`);
+        if (info.size > WORKSPACE_LIMITS.fileBytes) return { kind: "too_large", bytes: info.size };
+        const sniff = await open(real, "r");
+        try {
+          const head = Buffer.alloc(Math.min(info.size, BINARY_SNIFF));
+          await sniff.read(head, 0, head.length, 0);
+          if (head.includes(0)) return { kind: "binary", bytes: info.size };
+        } finally {
+          await sniff.close();
+        }
+      }
+      if (repo) {
+        const against = await forkOf(ref, base);
+        const out = await gitBounded(
+          ["diff", ...DIFF_FLAGS, WHOLE, "--no-renames", "--end-of-options", against, "--", rel],
+          base,
+          VIEW_BYTES,
+          timeoutMs,
+        );
+        if (out.code !== 0) throw gitFailed("diff", out.stderr);
+        if (out.stdout !== "") return { kind: "text", text: out.stdout, truncated: out.cut };
+      }
+      if (real === undefined) return { kind: "missing" };
+      // Unchanged, or new to git: the whole text, all context or all added.
+      const tracked =
+        repo && (await gitMaybe(["ls-files", "--error-unmatch", "--", rel], base)) !== undefined;
+      const text = await readFile(real, "utf8");
+      return { kind: "text", text: wholeFileDiff(rel, text, repo && !tracked), truncated: false };
+    },
+  };
+
+  const LOG_FORMAT = "--format=%H%x1f%h%x1f%s%x1f%an%x1f%at%x1f%P%x1e";
+  const commitOf = (record: string, own: Set<string>): CommitView => {
+    const [sha = "", short = "", subject = "", author = "", at = "0", parents = ""] =
+      record.split("\x1f");
+    return {
+      sha,
+      short,
+      subject,
+      author,
+      time: Number(at) * 1000,
+      parents: parents.split(" ").filter((p) => p !== ""),
+      own: own.has(sha),
+    };
+  };
+  /** The commits made on the branch after its fork (at most the first thousand). */
+  const ownOf = async (ref: WorkspaceRef, cwd: string): Promise<Set<string>> => {
+    const against = await forkOf(ref, cwd);
+    if (against === "HEAD") return new Set();
+    const out = await gitMaybe(["rev-list", "--max-count=1000", `${against}..HEAD`], cwd);
+    return new Set((out ?? "").split("\n").filter((s) => s !== ""));
+  };
+
+  const history: WorkspaceHistoryPart = {
+    changes: changesOf,
+
+    async log(ref, input): Promise<LogPage> {
+      const cwd = await repoOf(ref);
+      const limit = Math.max(1, Math.min(input.limit, LOG_PAGE.max));
+      const skip = Math.max(0, Math.min(input.skip, 100_000));
+      const out = await gitBounded(
+        [
+          "log",
+          "--no-color",
+          LOG_FORMAT,
+          `--skip=${skip}`,
+          `--max-count=${limit + 1}`,
+          "HEAD",
+          "--",
+        ],
+        cwd,
+        4 * 1024 * 1024,
+        timeoutMs,
+      );
+      // A branch with no commit yet has no log: an empty page.
+      if (out.code !== 0) return { commits: [], more: false };
+      const own = await ownOf(ref, cwd);
+      const commits = out.stdout
+        .split("\x1e")
+        .map((record) => record.replace(/^\n/, ""))
+        .filter((record) => record !== "")
+        .map((record) => commitOf(record, own));
+      return { commits: commits.slice(0, limit), more: commits.length > limit };
+    },
+
+    async show(ref, raw): Promise<CommitDetail> {
+      const cwd = await repoOf(ref);
+      const sha = shaOf(raw);
+      const head = await gitBounded(
+        [
+          "show",
+          "--no-color",
+          "--no-patch",
+          `${LOG_FORMAT.slice(0, -4)}%x1f%B`,
+          "--end-of-options",
+          sha,
+          "--",
+        ],
+        cwd,
+        256 * 1024,
+        timeoutMs,
+      );
+      if (head.code !== 0)
+        throw new KodelError("INVALID_ARGUMENTS", `there is no commit ${sha} here`);
+      // Six fields, then the message, which may hold anything.
+      const fields = head.stdout.split("\x1f");
+      const view = commitOf(fields.slice(0, 6).join("\x1f"), await ownOf(ref, cwd));
+      const body = fields.slice(6).join("\x1f").trim();
+      const parent = view.parents[0];
+      const stat = await gitBounded(
+        parent === undefined
+          ? [
+              "show",
+              ...DIFF_FLAGS,
+              "--numstat",
+              "--format=",
+              "--end-of-options",
+              view.sha,
+              "--",
+              ".",
+              ...EXCLUDES,
+            ]
+          : [
+              "diff",
+              ...DIFF_FLAGS,
+              "--numstat",
+              "--end-of-options",
+              parent,
+              view.sha,
+              "--",
+              ".",
+              ...EXCLUDES,
+            ],
+        cwd,
+        4 * 1024 * 1024,
+        timeoutMs,
+      );
+      return {
+        ...view,
+        message: body,
+        files: numstat(stat.stdout).map((row) => ({
+          path: row.path,
+          ...(row.added === undefined ? {} : { added: row.added, removed: row.removed ?? 0 }),
+          ...(row.binary ? { binary: true } : {}),
+        })),
+      };
+    },
+  };
+
+  async function place(ref: WorkspaceRef): Promise<WorkspacePlace> {
+    const { path: cwd, location } = await folderOf(ref);
+    const repo = await repoAt(ref, cwd);
+    const kind =
+      repo.problem !== undefined
+        ? "folder"
+        : ref.kind === "main"
+          ? "checkout"
+          : (await isWorktree(cwd))
+            ? "worktree"
+            : "checkout";
+    // A session that works in the worktree of an open run says so: it is that run's copy, not one of its own.
+    let shared: string | undefined;
+    if (ref.kind === "session") {
+      for (const other of await deps.others()) {
+        if (other.ref.kind !== "run") continue;
+        const real = await realPath(other.path).catch(() => undefined);
+        if (real !== undefined && comparable(real) === comparable(cwd)) {
+          shared = workspaceIdOf(other.ref);
+          break;
+        }
+      }
+    } else if (ref.kind === "run" && comparable(cwd) === comparable(await realPath(deps.root))) {
+      shared = "main";
+    }
+    return {
+      id: workspaceIdOf(ref),
+      kind: ref.kind,
+      machine: { kind, ...(deps.machine ?? thisMachine)() },
+      root: cwd,
+      repos: [repo],
+      ...(shared === undefined ? {} : { shared }),
+      ...(location?.task === undefined ? {} : { task: location.task }),
+      ...(location?.state === undefined ? {} : { state: location.state }),
+      // Its files and its history, to read; editing and a terminal come later.
+      capabilities: { files: "read", git: repo.problem === undefined, terminal: false },
+    };
+  }
+
+  return { files, git: gitApi, exec, place, browse, history };
 }

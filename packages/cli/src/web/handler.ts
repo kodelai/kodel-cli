@@ -40,6 +40,7 @@ import {
   type DecidedVia,
   type ForcedWarning,
   KodelError,
+  LOG_PAGE,
   MODEL_NAME,
   redactText,
 } from "@kodel-ai/pipeline-core";
@@ -49,6 +50,7 @@ import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
 import type { GateQuestionResult } from "../gate-question";
 import { ManagerError, type ManagerService } from "../manager-service";
+import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
@@ -223,6 +225,11 @@ export interface WebApi {
    * the demo, on Windows and where the server starts nothing.
    */
   workers?: WorkerSessions;
+  /**
+   * Where a workspace works (RWSP): the machine, the folder, each repository's branch and base. `UNKNOWN_WORKSPACE`
+   * for one the project does not have; absent where the server reads none (the demo).
+   */
+  workspaces?: WebWorkspaces;
   /**
    * The project's pipelines: read, checked by the engine, saved by the person, and the agent's proposals accepted or
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
@@ -1004,6 +1011,81 @@ function projectRoutes(
     }
   };
 
+  /**
+   * A working copy, read (RWSP): where it is, a folder of it, a file whole with what the work did to it, the files the
+   * work changed, its log and a commit. Reads only, through the project's redaction; refusals by their code.
+   */
+  const workspaceRead = async (
+    key: RouteKey,
+    request: WebRequest,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const ws = api.workspaces;
+    if (!ws) return fail(404, "not_found", "Working copies are not read here.");
+    const id = params.ws ?? "";
+    const q = request.query;
+    try {
+      switch (key) {
+        case "GET /v1/projects/{id}/workspaces/{ws}":
+          return json(200, { ok: true, workspace: redactAll(await ws.place(id), redact) });
+        case "GET /v1/projects/{id}/workspaces/{ws}/tree":
+          return json(200, {
+            ok: true,
+            tree: redactAll(await ws.tree(id, q.get("path") ?? ""), redact),
+          });
+        case "GET /v1/projects/{id}/workspaces/{ws}/view": {
+          const path = q.get("path");
+          if (!path) return fail(400, "bad_request", "Which file?");
+          const sha = q.get("sha") ?? undefined;
+          const view = await ws.view(id, { path, ...(sha === undefined ? {} : { sha }) });
+          // The same rows as a gate's diff: the window shows it with the same viewer.
+          const diff: WebDiff =
+            view.kind === "text"
+              ? diffRows(path, { kind: "text", text: view.text, truncated: view.truncated }, redact)
+              : view.kind === "missing"
+                ? { kind: "missing" }
+                : {
+                    kind: "error",
+                    message:
+                      view.kind === "binary"
+                        ? "A binary file: it is not shown here."
+                        : `Too large to show here (${Math.round(view.bytes / 1024 / 1024)} MB).`,
+                  };
+          return json(200, { ok: true, diff });
+        }
+        case "GET /v1/projects/{id}/workspaces/{ws}/changes":
+          return json(200, { ok: true, changes: redactAll(await ws.changes(id), redact) });
+        case "GET /v1/projects/{id}/workspaces/{ws}/log": {
+          const skip = Number(q.get("skip") ?? "0");
+          const limit = Number(q.get("limit") ?? String(LOG_PAGE.default));
+          if (!Number.isInteger(skip) || !Number.isInteger(limit) || skip < 0 || limit < 1) {
+            return fail(400, "bad_request", "skip and limit are whole numbers.");
+          }
+          return json(200, { ok: true, log: redactAll(await ws.log(id, { skip, limit }), redact) });
+        }
+        case "GET /v1/projects/{id}/workspaces/{ws}/commits/{sha}":
+          return json(200, {
+            ok: true,
+            commit: redactAll(await ws.show(id, params.sha ?? ""), redact),
+          });
+        default:
+          return fail(404, "not_found", "Not found.");
+      }
+    } catch (error) {
+      if (error instanceof KodelError) {
+        if (error.code === "UNKNOWN_WORKSPACE")
+          return fail(404, "unknown_workspace", redact(error.message));
+        if (error.code === "FILE_NOT_FOUND") return fail(404, "not_found", redact(error.message));
+        if (error.code === "PATH_REFUSED") return fail(403, "path_refused", redact(error.message));
+        if (error.code === "GIT_REQUIRED")
+          return fail(409, "not_a_repository", redact(error.message));
+        if (error.code === "INVALID_ARGUMENTS")
+          return fail(400, "bad_request", redact(error.message));
+      }
+      throw error;
+    }
+  };
+
   return async (key, request, device, params) => {
     const runId = params.run ?? "";
     const taskKey = params.key ?? "";
@@ -1410,6 +1492,13 @@ function projectRoutes(
         );
         return json(200, { ok: true, how: done.how });
       }
+      case "GET /v1/projects/{id}/workspaces/{ws}":
+      case "GET /v1/projects/{id}/workspaces/{ws}/tree":
+      case "GET /v1/projects/{id}/workspaces/{ws}/view":
+      case "GET /v1/projects/{id}/workspaces/{ws}/changes":
+      case "GET /v1/projects/{id}/workspaces/{ws}/log":
+      case "GET /v1/projects/{id}/workspaces/{ws}/commits/{sha}":
+        return await workspaceRead(key, request, params);
       case "GET /v1/projects/{id}/workers": {
         if (!api.workers) return fail(403, "read_only", "Sessions cannot be listed here.");
         return json(200, { ok: true, workers: redactAll(await api.workers.list(), redact) });

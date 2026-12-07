@@ -371,10 +371,11 @@ export function runStateText(s: Session): string {
 /**
  * A window of the right column: a task (its card, runs, sessions and comments), a run's panel (its steps, changes,
  * time and actions), whose id is the run's, a file a run changed or kept, whose id is `fileWinId`, or a step of a
- * pipeline, whose id is `stepWinId`.
+ * pipeline, whose id is `stepWinId`, or where a run or a session works (its Workspace), whose id is `run:<id>` or
+ * `session:<wid>`.
  */
 export interface Win {
-  kind: "task" | "run" | "file" | "step";
+  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
   id: string;
   /** The project of the task or run; absent for a task link that named none (it is the open project's). */
   project?: string;

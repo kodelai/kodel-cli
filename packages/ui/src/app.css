@@ -6563,3 +6563,412 @@ a.uc-item:hover {
   font-size: 12px;
   color: var(--ws-faint);
 }
+
+/* Where a run or a session works (where.tsx, RWSP): a line under the feed's header, and the Workspace window. */
+.wh-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 16px 8px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 12.5px;
+}
+.wh-btn {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.wh-btn:hover,
+.wh-btn[aria-pressed="true"] {
+  border-color: var(--ws-line-2);
+  color: var(--ws-ink);
+}
+.wh-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 9px;
+  white-space: nowrap;
+  border-left: 1px solid var(--ws-line);
+}
+.wh-seg:first-child {
+  border-left: 0;
+}
+/* The branch gives way first when the line is narrow. */
+.wh-seg#wh-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wh-seg b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.wh-seg svg {
+  flex: none;
+  color: var(--ws-faint);
+}
+.wh-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.wh-add {
+  color: var(--ws-done);
+}
+.wh-del {
+  color: var(--ws-fail);
+}
+.wh-warn {
+  color: var(--ws-wait);
+}
+.wh-panel {
+  display: grid;
+  gap: 10px;
+}
+.wh-loc {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.wh-kv {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.wh-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.wh-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wh-copy {
+  padding: 0 7px;
+  font-size: 11px;
+}
+.wh-repo {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.wh-rtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-rtop b {
+  font-weight: 600;
+}
+.wh-rtop > .wh-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wh-count {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wh-rmeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.wh-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wh-open {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+}
+.wh-big {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  text-align: left;
+}
+.wh-big > span {
+  display: grid;
+  gap: 1px;
+  font-size: 12.5px;
+}
+.wh-big .ws-faint {
+  font-size: 11px;
+}
+
+/* The windows of a working copy, to read (workspace-windows.tsx): its files and its history. */
+.wf-filter {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.wf-filter .ws-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 4px 8px;
+}
+.wf-filter .ws-chip {
+  flex: none;
+  font-size: 12px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+.wf-tree {
+  display: grid;
+  max-height: 60vh;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+.wf-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px 3px calc(6px + var(--d, 0) * 16px);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-row:hover {
+  background: var(--ws-hover);
+}
+.wf-dir {
+  color: var(--ws-muted);
+}
+.wf-row svg {
+  flex: none;
+  color: var(--ws-faint);
+}
+.wf-note {
+  color: var(--ws-faint);
+  font-size: 11.5px;
+  cursor: default;
+}
+.wf-note:hover {
+  background: none;
+}
+.wf-tw {
+  flex: none;
+  width: 10px;
+  color: var(--ws-faint);
+  font-size: 10px;
+}
+.wf-n {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.wf-size {
+  flex: none;
+  color: var(--ws-faint);
+  font-size: 11px;
+}
+.wf-m {
+  flex: none;
+  width: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.wf-m-M,
+.wf-m-u {
+  color: var(--ws-wait);
+}
+.wf-m-A {
+  color: var(--ws-done);
+}
+.wf-m-D {
+  color: var(--ws-fail);
+}
+.wf-dm,
+.wf-unc {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ws-wait);
+}
+.wf-flat .wh-add,
+.wf-flat .wh-del,
+.wf-cf .wh-add,
+.wf-cf .wh-del {
+  flex: none;
+  font-size: 11.5px;
+}
+.wf-hhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.wf-br {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wf-unc-box {
+  display: grid;
+  margin-bottom: 6px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+}
+.wf-unc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.wf-log {
+  display: grid;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.wf-ch {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-ch:hover {
+  background: var(--ws-hover);
+}
+.wf-c.on > .wf-ch {
+  background: color-mix(in srgb, var(--ws-accent) 12%, transparent);
+}
+.wf-c:not(.own) {
+  opacity: 0.65;
+}
+.wf-cg {
+  grid-row: 1 / 3;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border: 2px solid var(--ws-faint);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.wf-c.own .wf-cg {
+  border-color: var(--ws-accent);
+}
+.wf-cs {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-ink);
+}
+.wf-cw {
+  grid-column: 2 / 4;
+  font-size: 11.5px;
+}
+.wf-cfiles {
+  display: grid;
+  gap: 2px;
+  padding: 2px 8px 8px 30px;
+}
+.wf-cf {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-cf:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.wf-msg {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wf-base {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--ws-faint);
+  font-size: 11px;
+}
+.wf-base::before,
+.wf-base::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--ws-line-2);
+}
+.wf-more {
+  justify-self: start;
+  margin-top: 6px;
+  font-size: 12px;
+}

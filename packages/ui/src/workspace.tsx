@@ -42,10 +42,18 @@ import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
+import { WorkspacePanel } from "./where";
+import {
+  WORKSPACE_WINDOW_EVENT,
+  type WorkspaceWindowDetail,
+  wfileRefOf,
+  workspaceTitle,
+} from "./where-model";
 import { WorkerScreen } from "./worker";
 import {
   closeWindow,
   dotOf,
+  fileName,
   fileRefOf,
   fileWinId,
   flipWindow,
@@ -68,6 +76,7 @@ import {
   workerHash,
   workHash,
 } from "./workspace-model";
+import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
 /** The widths of the side columns, as a person drags them; kept on this device. */
 const WIDTHS_KEY = "kodel.workspace.widths";
@@ -754,6 +763,7 @@ function Windows(props: {
             : undefined;
         const file = w.kind === "file" ? fileRefOf(w.id) : undefined;
         const step = w.kind === "step" ? stepRefOf(w.id) : undefined;
+        const wfile = w.kind === "wfile" ? wfileRefOf(w.id) : undefined;
         const bar = (title: ComponentChildren, tip: string) => (
           <div class="ws-wbar">
             <button
@@ -772,7 +782,15 @@ function Windows(props: {
                   ? "File"
                   : w.kind === "step"
                     ? "Step"
-                    : "Task"}
+                    : w.kind === "workspace"
+                      ? "Workspace"
+                      : w.kind === "files"
+                        ? "Files"
+                        : w.kind === "history"
+                          ? "History"
+                          : w.kind === "wfile"
+                            ? "File"
+                            : "Task"}
             </span>
             <span class="ws-wt" title={tip}>
               {title}
@@ -785,7 +803,7 @@ function Windows(props: {
         return (
           <section
             key={`${w.kind}:${w.project ?? ""}:${w.id}`}
-            class={`ws-win${w.folded ? " folded" : ""}${w.kind === "file" ? " file" : ""}`}
+            class={`ws-win${w.folded ? " folded" : ""}${w.kind === "file" || w.kind === "wfile" ? " file" : ""}`}
             data-window={file ? `file:${file.path}` : `${w.kind}:${w.id}`}
             data-project={w.project}
           >
@@ -793,13 +811,44 @@ function Windows(props: {
               <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
             ) : step ? (
               bar(step.slug, `${step.slug} of ${step.pipeline}`)
+            ) : w.kind === "workspace" || w.kind === "files" || w.kind === "history" ? (
+              bar(
+                workspaceTitle(w.id),
+                `${w.kind === "workspace" ? "Where" : w.kind === "files" ? "The files of" : "The history of"} ${w.id}`,
+              )
+            ) : wfile ? (
+              bar(
+                <>
+                  <span class="ws-wfile">{fileName(wfile.path)}</span>
+                  {wfile.sha ? (
+                    <span class="ws-faint wh-mono">@ {wfile.sha.slice(0, 7)}</span>
+                  ) : null}
+                </>,
+                `${wfile.path} in ${workspaceTitle(wfile.ws)}${wfile.sha ? `, as commit ${wfile.sha.slice(0, 7)} changed it` : ", as it is now"}`,
+              )
             ) : (
               bar(
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
                 w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
               )
             )}
-            {w.folded || file ? null : step ? (
+            {w.folded || file ? null : w.kind === "workspace" ? (
+              <div class="ws-wbody">
+                <WorkspacePanel project={project} ws={w.id} />
+              </div>
+            ) : w.kind === "files" ? (
+              <div class="ws-wbody">
+                <FilesPanel project={project} ws={w.id} />
+              </div>
+            ) : w.kind === "history" ? (
+              <div class="ws-wbody">
+                <HistoryPanel project={project} ws={w.id} now={data.now} />
+              </div>
+            ) : wfile ? (
+              <div class="ws-wbody ws-wfile-body">
+                <WorkspaceFileView project={project} file={wfile} />
+              </div>
+            ) : step ? (
               <div class="ws-wbody">
                 <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
               </div>
@@ -910,6 +959,18 @@ export function Workspace(props: {
     };
     window.addEventListener(FILE_WINDOW_EVENT, onFile);
     return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
+  }, []);
+
+  // Where a run or a session works opens in a window of its own (RWSP); the same workspace again comes to the top.
+  useEffect(() => {
+    const onWorkspace = (e: Event) => {
+      const d = (e as CustomEvent<WorkspaceWindowDetail>).detail;
+      if (!d) return;
+      setWins((old) => openWindow(old, { kind: d.kind, id: d.id, project: d.project }));
+      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+    };
+    window.addEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
+    return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
   // A step of a pipeline opens in a window of its own; one step window per pipeline, the chosen step in it.

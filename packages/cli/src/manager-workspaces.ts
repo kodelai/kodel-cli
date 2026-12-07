@@ -12,7 +12,17 @@ import {
   resolveBase,
   type WorkspaceLocation,
 } from "@kodel-ai/local";
-import type { ManagerCommandRecord, ManagerHost } from "@kodel-ai/pipeline-core";
+import {
+  type ChangesData,
+  type CommitDetail,
+  type FileViewData,
+  type LogPage,
+  type ManagerCommandRecord,
+  type ManagerHost,
+  parseWorkspaceId,
+  type TreeData,
+  type WorkspacePlace,
+} from "@kodel-ai/pipeline-core";
 import { pipesAdapter } from "./agent-commands";
 import { workerSessionWidOf } from "./worker-launcher";
 
@@ -54,13 +64,14 @@ export interface WorkspacePortsInput {
 
 const ENDED = ["completed", "failed", "canceled"];
 
-export function managerWorkspacePorts(
-  input: WorkspacePortsInput,
-): Pick<
-  ManagerHost,
-  "workspaceFiles" | "workspaceGit" | "workspaceExec" | "projectCommands" | "recordCommand"
-> {
-  const others = async (): Promise<WorkspaceLocation[]> => {
+/**
+ * The runs and sessions of a project that have a folder of their own: the worktree each run recorded in its state, the
+ * folder each session started by hand recorded in its record. Read at each call.
+ */
+export function workspaceLocations(
+  input: Omit<WorkspacePortsInput, "dataDir" | "now">,
+): () => Promise<WorkspaceLocation[]> {
+  return async (): Promise<WorkspaceLocation[]> => {
     const found: WorkspaceLocation[] = [];
     for (const summary of await input.host.runSummaries()) {
       const state = summary.state;
@@ -101,10 +112,45 @@ export function managerWorkspacePorts(
     }
     return found;
   };
+}
 
+/** A working copy as a person's page reads it (RWSP), by its id: `run:<id>`, `session:<wid>` or `main`. */
+export interface WebWorkspaces {
+  place(id: string): Promise<WorkspacePlace>;
+  tree(id: string, dir: string): Promise<TreeData>;
+  view(id: string, input: { path: string; sha?: string }): Promise<FileViewData>;
+  changes(id: string): Promise<ChangesData>;
+  log(id: string, input: { skip: number; limit: number }): Promise<LogPage>;
+  show(id: string, sha: string): Promise<CommitDetail>;
+}
+
+/** The working copies of the project for a person's page: where they are, their files and history, to read. */
+export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now">): WebWorkspaces {
   const adapters = localWorkspaces({
     root: input.root,
-    others,
+    others: workspaceLocations(input),
+    environment: input.environment,
+    redact: (text) => input.host.historyRedact(text),
+  });
+  return {
+    place: (id) => adapters.place(parseWorkspaceId(id)),
+    tree: (id, dir) => adapters.browse.tree(parseWorkspaceId(id), dir),
+    view: (id, view) => adapters.browse.view(parseWorkspaceId(id), view),
+    changes: (id) => adapters.history.changes(parseWorkspaceId(id)),
+    log: (id, page) => adapters.history.log(parseWorkspaceId(id), page),
+    show: (id, sha) => adapters.history.show(parseWorkspaceId(id), sha),
+  };
+}
+
+export function managerWorkspacePorts(
+  input: WorkspacePortsInput,
+): Pick<
+  ManagerHost,
+  "workspaceFiles" | "workspaceGit" | "workspaceExec" | "projectCommands" | "recordCommand"
+> {
+  const adapters = localWorkspaces({
+    root: input.root,
+    others: workspaceLocations(input),
     environment: input.environment,
     redact: (text) => input.host.historyRedact(text),
   });

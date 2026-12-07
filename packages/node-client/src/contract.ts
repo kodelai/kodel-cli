@@ -12,6 +12,25 @@ import type {
 } from "@kodel-ai/pipeline-core";
 import type { DecisionMark, WaitMark } from "@kodel-ai/pipeline-core/serve";
 
+/**
+ * Where a run or a session works (RWSP): `GET /v1/projects/{id}/workspaces/{ws}`, `{ws}` being `run:<id>`,
+ * `session:<wid>` or `main`. The engine's own shape: a backend that serves working copies answers with it.
+ */
+export type {
+  ChangeCode,
+  ChangesData,
+  CommitDetail,
+  CommitView,
+  LogPage,
+  TreeData,
+  TreeEntry,
+  WorkspaceCapabilities,
+  WorkspaceChange,
+  WorkspaceMachine,
+  WorkspacePlace,
+  WorkspaceRepo,
+} from "@kodel-ai/pipeline-core";
+
 // The runs: the list and the card of a run.
 
 /** `unreadable`: nothing can be decided about it, so it does not wait for anyone. */
