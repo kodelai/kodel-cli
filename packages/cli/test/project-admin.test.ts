@@ -1009,6 +1009,16 @@ describe("settings", () => {
     expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
   });
 
+  test("e2e_settings_a_patch_of_the_pipelines_alone_is_kept", async () => {
+    await registered();
+    // What the window sends when only the place of the pipelines changed.
+    const answer = await admin().setSettings("app", { pipelines: { store: "project" } });
+    expect(answer).toMatchObject({ ok: true, settings: { pipelines: { store: "project" } } });
+    expect(await admin().settings("app")).toMatchObject({
+      settings: { pipelines: { store: "project" } },
+    });
+  });
+
   test("task_scvh_settings_of_a_project_of_the_node_live_in_its_folder", async () => {
     await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
     await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });

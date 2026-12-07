@@ -311,7 +311,10 @@ const settingsPatchSchema = z
       .optional(),
   })
   .strict()
-  .refine((patch) => patch.tasks !== undefined || patch.agents !== undefined);
+  .refine(
+    (patch) =>
+      patch.tasks !== undefined || patch.agents !== undefined || patch.pipelines !== undefined,
+  );
 
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
 
