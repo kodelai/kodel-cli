@@ -612,3 +612,22 @@ export function workTitle(
   const task = tasks.get(project)?.find((t) => t.key === run.taskKey);
   return task?.title.trim() || run.title;
 }
+
+/**
+ * The row of the left column the open place is: a run, a manager, a task's work or a session; nothing for every other
+ * place (the board, a project's settings, the node's), so no row looks open there.
+ */
+export function leftCurrentOf(route: WsRoute): string | undefined {
+  switch (route.kind) {
+    case "run":
+    case "step":
+    case "manager":
+      return route.id;
+    case "work":
+      return route.run;
+    case "worker":
+      return `${route.project}/${route.wid}`;
+    default:
+      return undefined;
+  }
+}

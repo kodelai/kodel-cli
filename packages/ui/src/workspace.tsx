@@ -59,6 +59,7 @@ import {
   flipWindow,
   hashOf,
   leftColumnOf,
+  leftCurrentOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
@@ -497,14 +498,7 @@ function Sessions(props: {
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
-  const current =
-    route.kind === "run" || route.kind === "step" || route.kind === "manager"
-      ? route.id
-      : route.kind === "work"
-        ? route.run
-        : route.kind === "worker"
-          ? `${route.project}/${route.wid}`
-          : undefined;
+  const current = leftCurrentOf(route);
   return (
     <>
       {column.managers.length > 0 ? (

@@ -11,6 +11,7 @@ import {
   flipWindow,
   hashOf,
   leftColumnOf,
+  leftCurrentOf,
   OPEN_WINDOWS,
   openWindow,
   projectOfRun,
@@ -369,5 +370,20 @@ describe("the work of the left column", () => {
     expect(workTitle(local, tasks)).toBe("Fix the login");
     // Tasks not read yet: the run's own title.
     expect(workTitle(gh, new Map())).toBe("percent-coupons-lose-a-cent-on-multi-lin");
+  });
+});
+
+describe("the open row of the left column", () => {
+  test("e2e_left_11_no_row_is_open_on_a_projects_settings", () => {
+    expect(leftCurrentOf({ kind: "settings", project: "shop" })).toBeUndefined();
+    expect(leftCurrentOf({ kind: "readiness" })).toBeUndefined();
+    expect(leftCurrentOf({ kind: "manager", id: "m1" })).toBe("m1");
+    expect(leftCurrentOf({ kind: "worker", project: "shop", wid: "w1" })).toBe("shop/w1");
+  });
+
+  test("e2e_left_11_the_open_row_is_drawn_apart_from_the_hovered_one", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    expect(css).not.toMatch(/\.ws-sess:hover,\s*\.ws-sess\[aria-current="true"\]/);
+    expect(css).toMatch(/\.ws-sess\[aria-current="true"\] \{[^}]*box-shadow/);
   });
 });

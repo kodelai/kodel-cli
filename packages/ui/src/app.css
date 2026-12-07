@@ -1958,9 +1958,17 @@ button.ws-sproj:hover {
   padding: 0 8px;
   height: 30px;
 }
-.ws-sess:hover,
+/* The open row is marked apart from the one under the pointer: after a menu closes the pointer may rest on a row. */
+.ws-sess:hover {
+  background: var(--ws-hover);
+}
 .ws-sess[aria-current="true"] {
   background: var(--ws-hover);
+  box-shadow: inset 2px 0 0 var(--ws-ink);
+}
+.ws-sess[aria-current="true"] .ws-t {
+  color: var(--ws-ink);
+  font-weight: 600;
 }
 .ws-t {
   overflow: hidden;
