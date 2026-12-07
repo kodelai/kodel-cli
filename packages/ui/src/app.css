@@ -2237,6 +2237,21 @@ button.ws-sproj:hover {
   overflow: auto;
   border-radius: 0 0 10px 10px;
 }
+/* An attachment at an earlier version: said at the top of its window, with the way to the latest. */
+.ws-older {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--ws-ink);
+  background: var(--ws-wait-soft);
+  border-bottom: 1px solid var(--ws-line);
+}
 
 /* Below 1000 px the windows lie over the centre. */
 @media (max-width: 1000px) {

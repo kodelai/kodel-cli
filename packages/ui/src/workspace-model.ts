@@ -437,6 +437,30 @@ export function fileName(path: string): string {
   return bare.slice(bare.lastIndexOf("/") + 1);
 }
 
+/** The version of an attachment's key (`/attachment:<name>@<v>`); undefined for a project file. */
+export function attachmentVersion(path: string): number | undefined {
+  if (!path.startsWith("/attachment:")) return undefined;
+  const m = /@(\d+)$/.exec(path);
+  return m?.[1] === undefined ? undefined : Number(m[1]);
+}
+
+/**
+ * An attachment shown at a version older than the latest the run kept: the two versions and the latest's key, to
+ * say so and to open the latest. Undefined for a project file, or for the latest itself.
+ */
+export function olderVersionOf(
+  path: string,
+  artifacts: readonly { name: string; fileId?: string }[],
+): { shown: number; latest: number; latestPath: string } | undefined {
+  const shown = attachmentVersion(path);
+  if (shown === undefined) return undefined;
+  const name = path.slice("/attachment:".length).replace(/@\d+$/, "");
+  const latestPath = artifacts.find((a) => a.name === name)?.fileId;
+  const latest = latestPath === undefined ? undefined : attachmentVersion(latestPath);
+  if (latestPath === undefined || latest === undefined || latest <= shown) return undefined;
+  return { shown, latest, latestPath };
+}
+
 /** How many windows stay unfolded; an older one folds to its bar when a new one opens. */
 export const OPEN_WINDOWS = 4;
 

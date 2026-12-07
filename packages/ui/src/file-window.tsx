@@ -21,10 +21,10 @@ import {
   pathLabel,
   reviewDraftKey,
 } from "./review-model";
-import { useDetail, useRunState } from "./task-feed";
-import { diffStat } from "./task-feed-model";
+import { openFileWindow, useDetail, useRunState } from "./task-feed";
+import { artifactsOf, diffStat } from "./task-feed-model";
 import { type Commenting, useFullDiff, Viewer } from "./viewer";
-import { type FileRef, fileName, fileWinId } from "./workspace-model";
+import { type FileRef, fileName, fileWinId, olderVersionOf } from "./workspace-model";
 
 /** The bar of a window, given its title by the window's content. */
 export type WindowBar = (title: ComponentChildren, tip: string) => ComponentChildren;
@@ -75,6 +75,11 @@ export function FileWindow(props: {
     drop: (id) => setDraft((d) => dropComment(d, id)),
   };
   const place = useFilePlace(fileWinId(file));
+  // An attachment opened at an earlier version (a comment of an attempt sent back): it says so, and opens the latest.
+  const older = useMemo(
+    () => (run ? olderVersionOf(file.path, artifactsOf(run)) : undefined),
+    [run, file.path],
+  );
 
   const title = (
     <>
@@ -97,6 +102,21 @@ export function FileWindow(props: {
       {props.bar(title, pathLabel(file.path))}
       {props.folded ? null : (
         <div class="ws-wbody ws-wfile-body">
+          {older ? (
+            <div class="ws-older" data-older={older.shown}>
+              <span>
+                A previous version (v{older.shown}). The latest is v{older.latest}.
+              </span>
+              <button
+                type="button"
+                class="ws-btn"
+                data-open-latest={older.latestPath}
+                onClick={() => openFileWindow(project, { run: file.run, path: older.latestPath })}
+              >
+                Open the latest
+              </button>
+            </div>
+          ) : null}
           <Viewer
             runId={file.run}
             file={{ path: file.path, artifact: true }}

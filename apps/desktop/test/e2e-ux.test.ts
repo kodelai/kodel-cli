@@ -17,6 +17,7 @@ import {
   sentBackMark,
 } from "../../../packages/ui/src/review-model.ts";
 import { type StartAsk, StartSheet } from "../../../packages/ui/src/tasks.tsx";
+import { olderVersionOf } from "../../../packages/ui/src/workspace-model.ts";
 
 const root = body as unknown as Element;
 afterEach(() => render(null, root));
@@ -103,5 +104,20 @@ describe("e2e_ux_14 the comments of a send-back at the next attempt", () => {
     expect(
       previousOf([sent(1, "rejected"), sent(2, "waiting")], { slug: "plan-approval", attempt: 2 }),
     ).toEqual({});
+  });
+});
+
+describe("e2e_ux_15 a file window on an earlier version", () => {
+  test("e2e_ux_15_an_attachment_older_than_the_latest_says_so_and_names_the_latest", () => {
+    const kept = [{ name: "plan.md", fileId: "/attachment:plan.md@2" }, { name: "notes.md" }];
+    expect(olderVersionOf("/attachment:plan.md@1", kept)).toEqual({
+      shown: 1,
+      latest: 2,
+      latestPath: "/attachment:plan.md@2",
+    });
+    // The latest itself, a project file, an attachment with no known version: nothing to say.
+    expect(olderVersionOf("/attachment:plan.md@2", kept)).toBeUndefined();
+    expect(olderVersionOf("src/cli.ts", kept)).toBeUndefined();
+    expect(olderVersionOf("/attachment:notes.md@1", kept)).toBeUndefined();
   });
 });
