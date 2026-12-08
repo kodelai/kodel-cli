@@ -64,6 +64,11 @@ export interface ProjectRuntime {
    * its next step when it is idle, whatever the switches of serve say. Never throws.
    */
   drive?(): Promise<void>;
+  /**
+   * Takes away the project's workspaces nobody has used for a week (TASK-WS), never one a run or a session still works
+   * in; asked at most every `SWEEP_MS`. Answers the ids it removed. Never throws.
+   */
+  sweepWorkspaces?(): Promise<string[]>;
 }
 
 /** What the node reads of its registry at a look: the projects and what decides whether it starts their tasks. */
@@ -625,6 +630,14 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   };
 
   let sweptAt: number | undefined;
+  let workspacesSweptAt: number | undefined;
+  /** Whether the workspaces of the projects are swept at this look. */
+  const workspacesDue = (): boolean => {
+    const now = deps.now();
+    if (workspacesSweptAt !== undefined && now - workspacesSweptAt < SWEEP_MS) return false;
+    workspacesSweptAt = now;
+    return true;
+  };
   const sweep = () => {
     if (deps.sweepSandbox === undefined) return;
     const now = deps.now();
@@ -644,6 +657,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
 
   const lookAll = async () => {
     sweep();
+    const sweepWorkspaces = workspacesDue();
     // Reports older than a few looks no longer hold places: a project whose cycle stopped frees them.
     deps.queue?.look();
     let entries: RegistryEntry[] | undefined;
@@ -719,6 +733,14 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "active") await slot.runtime?.report?.();
           // The host drives its runs on every look, with no client attached and whether serve is on or not.
           if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
+          if (sweepWorkspaces && slot.state !== "missing") {
+            const removed = (await slot.runtime?.sweepWorkspaces?.()) ?? [];
+            if (removed.length > 0) {
+              deps.log(
+                `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
+              );
+            }
+          }
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);
           setState(slot, "error", REASONS.cycle);

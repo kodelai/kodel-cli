@@ -25,6 +25,7 @@ import {
   LocalPipelineHost,
   type LocalRun,
   listWorkspaceRecords,
+  liveUsersAmong,
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
@@ -36,7 +37,9 @@ import {
   readNodeRecord,
   readRegistry,
   readServeStatus,
+  readWorkspaceRecord,
   removeProject,
+  removeWorkspace,
   resolveBase,
   resolveStoragePlace,
   type StoragePlace,
@@ -79,6 +82,7 @@ import {
   type TaskService,
   type TaskSummary,
   type ToolResult,
+  type WorkspaceRecord,
   workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
 import { autostartOf, DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
@@ -3101,6 +3105,53 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         true,
       );
       env.out(`${lines.join("\n")}\n`);
+    });
+
+  workspaces
+    .command("rm <id>")
+    .description(
+      "Take a workspace away: its folder, and with --delete-branch its branch (a person's command)",
+    )
+    .option("--force", "even while a run or a session still works in it")
+    .option("--delete-branch", "delete the branch kodel made for it too (its commits go with it)")
+    .action(async (id: string, opts: { force?: boolean; deleteBranch?: boolean }) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const record = readWorkspaceRecord(base, id);
+      if (record === undefined || record.status === "deleted") {
+        throw new UserError(`there is no workspace ${plain(id)}: kodel workspace ls`);
+      }
+      const { root } = await project();
+      const { workspaceOccupants } = await import("./manager-workspaces");
+      const occupants = workspaceOccupants({
+        root,
+        host: await host(),
+        environment: env.environment ?? process.env,
+        launcher: env.sessionLauncher ?? {
+          exec: process.execPath,
+          args: [process.argv[1] ?? "kodel"],
+        },
+        platform: env.platform ?? process.platform,
+      });
+      const liveUsers = async (r: WorkspaceRecord) => liveUsersAmong(r, await occupants());
+      const live = await liveUsers(record);
+      const branches = record.repos.map((r) => plain(r.branch.replace(/^refs\/heads\//, "")));
+      await mustConfirm(
+        `Remove workspace ${plain(id)} (${plain(record.path)})?${
+          live.length > 0 ? ` ${live.map(workspaceUserLabel).join(", ")} still work there.` : ""
+        } ${
+          opts.deleteBranch === true
+            ? `Its branch ${branches.join(", ")} is deleted too, with commits not pushed.`
+            : `Its branch ${branches.join(", ")} stays.`
+        }`,
+      );
+      const result = await removeWorkspace(base, id, {
+        liveUsers,
+        ...(opts.force === true ? { force: true } : {}),
+        ...(opts.deleteBranch === true ? { deleteBranch: true } : {}),
+      });
+      if (!result.ok) throw new UserError(plain(result.message));
+      env.out(`removed workspace ${plain(id)}\n`);
     });
 
   web
