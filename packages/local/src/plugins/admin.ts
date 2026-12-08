@@ -173,7 +173,7 @@ export async function pluginStatuses(place: PluginPlace): Promise<PluginStatus[]
       status.summary = c.summary;
       if (c.record) status.record = c.record;
       status.state =
-        c.bundled || (c.record && c.changed.length === 0)
+        c.bundled || c.accepted || (c.record && c.changed.length === 0)
           ? "trusted"
           : !c.record
             ? "untrusted"

@@ -112,7 +112,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: bun install --frozen-lockfile
-      - run: bun test packages/local/test/sandbox-policy.test.ts packages/local/test/sandbox-attacks.test.ts packages/local/test/connector-sandbox.test.ts tests/e2e/sandbox-worker.test.ts
+      - run: bun test packages/local/test/sandbox-policy.test.ts packages/local/test/sandbox-attacks.test.ts packages/local/test/connector-sandbox.test.ts packages/local/test/plugin-dev-sandbox.test.ts tests/e2e/sandbox-worker.test.ts
       - if: runner.os == 'Linux'
         run: docker pull -q node:22-bookworm-slim && bun test packages/local/test/sandbox-docker.test.ts
         env:

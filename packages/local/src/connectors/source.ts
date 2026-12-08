@@ -249,7 +249,9 @@ export class LocalConnectorSource implements ConnectorSource {
     }
     // A plugin's tools are its manifest's: nothing of it runs to list them.
     if (entry.transport.kind === "plugin") {
-      return pluginTools((await inspectToolsPlugin(id, entry.transport)).manifest);
+      return pluginTools(
+        (await inspectToolsPlugin(id, entry.transport, this.input.store.base)).manifest,
+      );
     }
     const names = await this.input.store.secretNames(id, entry);
     const values = await this.secretValues(scope, names);

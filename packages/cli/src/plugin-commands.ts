@@ -6,8 +6,13 @@
 
 import { join, resolve } from "node:path";
 import {
+  acceptDevPlugin,
   addPluginSource,
+  createDevPlugin,
+  devPaths,
+  devPluginIds,
   hashTree,
+  listVersions,
   NodeSecrets,
   type PluginPlace,
   type PluginStatus,
@@ -16,8 +21,11 @@ import {
   pluginStatuses,
   readProjectSettings,
   removePluginSource,
+  resolveBase,
+  restoreDevPlugin,
   type SourcePolicyView,
   setTaskSourcePolicies,
+  snapshotDevPlugin,
   sourcePolicyViews,
   trustPluginSource,
   tryPluginTool,
@@ -38,6 +46,9 @@ export const PLUGIN_HUMAN_COMMANDS = [
   "plugin trust",
   "plugin untrust",
   "plugin policy",
+  "plugin accept",
+  "plugin dev new",
+  "plugin dev restore",
 ] as const;
 
 export interface PluginContext {
@@ -517,6 +528,8 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       ctx.out(`removed ${id}\n`);
     });
 
+  registerDevCommands(plugin, ctx);
+
   plugin
     .command("trust <id>")
     .description(
@@ -644,5 +657,208 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
       ctx.requireHuman();
       const removed = await (await secretsOf(opts.node)).remove(name);
       ctx.out(removed ? `${name} is removed\n` : `${name} was not set\n`);
+    });
+}
+
+const versionOf = (value: string, fail: (m: string) => never): number => {
+  const m = /^v?([1-9][0-9]{0,5})$/.exec(value);
+  return m === null ? fail(`a version is v<N>, not "${value}"`) : Number(m[1]);
+};
+
+/**
+ * Plugins developed on the node (TASK-YX58, `docs/plugins.md`, "Developing a plugin on the node"): `dev ls`, `diff`
+ * and `versions` only read and are the agent's; `dev new`, `accept` and `dev restore` are the person's.
+ */
+function registerDevCommands(plugin: Command, ctx: PluginContext): void {
+  const base = () => resolveBase(ctx.environment);
+  const guard = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (e) {
+      if (e instanceof KodelError) ctx.fail(e.message);
+      throw e;
+    }
+  };
+  const dev = plugin
+    .command("dev")
+    .description(
+      "Plugins developed on this node: a working folder an agent writes with you, and the versions you accept",
+    );
+
+  dev
+    .command("new <id>")
+    .description(
+      "Start a plugin to develop on this node: its working folder (a plugin of tools with one tool, or --from a plugin folder) and its repository",
+    )
+    .option("--from <folder>", "a plugin folder to start from: its files are copied")
+    .option("--description <text>", "one line on what it is for")
+    .action(async (id: string, opts: { from?: string; description?: string }) => {
+      ctx.requireHuman();
+      const made = await guard(() =>
+        createDevPlugin(base(), id, {
+          ...(opts.from === undefined ? {} : { from: resolve(opts.from) }),
+          ...(opts.description === undefined ? {} : { description: opts.description }),
+        }),
+      );
+      ctx.out(
+        `started ${id} in ${made.work}\nwhen it does what it should: kodel plugin diff ${id}, then kodel plugin accept ${id}\n`,
+      );
+    });
+
+  dev
+    .command("ls")
+    .description(
+      "The plugins developed on this node: their last version, and whether the folder changed since",
+    )
+    .option("--json", "print them as JSON")
+    .action(async (opts: { json?: boolean }) => {
+      const b = base();
+      const rows: { id: string; work: string; last?: number; changed: number | null }[] = [];
+      for (const id of await devPluginIds(b)) {
+        const last = (await listVersions(b, id)).at(-1);
+        let changed: number | null = null;
+        try {
+          const snap = await snapshotDevPlugin(b, id);
+          changed = snap.changes.length;
+          await snap.dispose();
+        } catch {
+          changed = null;
+        }
+        rows.push({
+          id,
+          work: devPaths(b, id).work,
+          ...(last ? { last: last.version } : {}),
+          changed,
+        });
+      }
+      if (opts.json) {
+        ctx.out(`${JSON.stringify(rows, null, 2)}\n`);
+        return;
+      }
+      if (rows.length === 0)
+        ctx.out("no plugin is developed on this node (kodel plugin dev new <id>)\n");
+      for (const r of rows) {
+        const state =
+          r.changed === null
+            ? "cannot be accepted as it is"
+            : r.changed === 0
+              ? "as accepted"
+              : `${r.changed} file${r.changed === 1 ? "" : "s"} changed`;
+        ctx.out(`${r.id}  ${r.last ? `v${r.last}` : "no version yet"}  ${state}  ${r.work}\n`);
+      }
+    });
+
+  plugin
+    .command("diff <id>")
+    .description(
+      "What accepting a plugin developed on this node would make: the next version, the files changed, what it reads and where it talks",
+    )
+    .option("--json", "print it as JSON")
+    .action(async (id: string, opts: { json?: boolean }) => {
+      const snap = await guard(() => snapshotDevPlugin(base(), id));
+      try {
+        if (opts.json) {
+          ctx.out(
+            `${JSON.stringify(
+              {
+                id,
+                next: snap.next,
+                last: snap.last?.version ?? null,
+                tree: snap.tree,
+                changes: snap.changes,
+                summary: snap.summary,
+                diff: snap.diff,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          return;
+        }
+        ctx.out(summaryText(snap.summary));
+        ctx.out(
+          snap.last === undefined
+            ? `  first version: v${snap.next}\n`
+            : `  since v${snap.last.version}: ${snap.changes.length === 0 ? "nothing changed" : `${snap.changes.length} file(s)`}\n`,
+        );
+        for (const c of snap.changes) ctx.out(`    ${c.status} ${c.path}\n`);
+        if (snap.diff !== "") ctx.out(`\n${snap.diff}`);
+      } finally {
+        await snap.dispose();
+      }
+    });
+
+  plugin
+    .command("accept <id>")
+    .description(
+      "Accept a plugin developed on this node as its next version: shows what changed, what it reads and where it talks, then commits, tags and keeps it",
+    )
+    .option("--note <text>", "one line on what changed")
+    .action(async (id: string, opts: { note?: string }) => {
+      ctx.requireHuman();
+      const b = base();
+      const snap = await guard(() => snapshotDevPlugin(b, id));
+      let shown: string;
+      try {
+        ctx.out(summaryText(snap.summary));
+        if (snap.last !== undefined && snap.changes.length === 0) {
+          ctx.fail(`nothing changed in ${id} since v${snap.last.version}`);
+        }
+        ctx.out(
+          snap.last === undefined
+            ? `  first version: v${snap.next}\n`
+            : `  since v${snap.last.version}:\n`,
+        );
+        for (const c of snap.changes) ctx.out(`    ${c.status} ${c.path}\n`);
+        shown = snap.tree;
+      } finally {
+        await snap.dispose();
+      }
+      await ctx.mustConfirm(`Accept this as v${snap.next} of ${id}, to run on this node?`);
+      const record = await guard(() =>
+        acceptDevPlugin(b, id, {
+          via: { kind: "terminal" },
+          now: ctx.now?.() ?? new Date(),
+          shown,
+          ...(opts.note === undefined ? {} : { note: opts.note }),
+        }),
+      );
+      ctx.out(
+        `accepted ${id} v${record.version} (${record.commit.slice(0, 12)}). A place uses it by naming plugin:${id}@v${record.version}\n`,
+      );
+    });
+
+  plugin
+    .command("versions <id>")
+    .description("The versions of a plugin developed on this node that a person accepted")
+    .option("--json", "print them as JSON")
+    .action(async (id: string, opts: { json?: boolean }) => {
+      const versions = await guard(() => listVersions(base(), id));
+      if (opts.json) {
+        ctx.out(`${JSON.stringify(versions, null, 2)}\n`);
+        return;
+      }
+      if (versions.length === 0) ctx.out(`${id} has no accepted version\n`);
+      for (const v of versions) {
+        ctx.out(
+          `v${v.version}  ${v.accepted_at}  ${v.commit.slice(0, 12)}  plugin:${id}@v${v.version}${v.note ? `  ${v.note}` : ""}\n`,
+        );
+      }
+    });
+
+  dev
+    .command("restore <id>")
+    .description(
+      "Put the files of an accepted version back into the working folder of a plugin developed on this node (what is there now is replaced)",
+    )
+    .requiredOption("--to <version>", "the version, v<N>")
+    .action(async (id: string, opts: { to: string }) => {
+      ctx.requireHuman();
+      const version = versionOf(opts.to, ctx.fail);
+      await ctx.mustConfirm(
+        `Replace the working folder of ${id} with the files of v${version}? What is not accepted is lost.`,
+      );
+      await guard(() => restoreDevPlugin(base(), id, version));
+      ctx.out(`the working folder of ${id} holds v${version} again\n`);
     });
 }

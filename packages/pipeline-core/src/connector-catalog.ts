@@ -12,7 +12,7 @@ import { z } from "zod";
 import { stableJson } from "./canonical";
 import { CONNECTOR_ID, RESERVED_CONNECTOR_IDS, TOOL_MASK } from "./connectors";
 import { KodelError } from "./errors";
-import { trustViaSchema } from "./plugins/trust";
+import { PLUGIN_VERSION_REF, trustViaSchema } from "./plugins/trust";
 
 export const CONNECTOR_CATALOG_VERSION = 1;
 export const CONNECTOR_APPROVAL_VERSION = 1;
@@ -72,7 +72,8 @@ export const stdioTransportSchema = z
 
 /**
  * A plugin of the node whose `tools` surface is the connector (TASK-YX58, phase 8): its folder on the node (absolute,
- * or `~/…`), and its options, checked against its manifest. Its code and its manifest are pinned by the approval.
+ * or `~/…`), or a version of a plugin developed on the node (`plugin:<id>@v<N>`), and its options, checked against its
+ * manifest. Its code and its manifest are pinned by the approval.
  */
 export const pluginTransportSchema = z
   .object({
@@ -81,8 +82,8 @@ export const pluginTransportSchema = z
       .string()
       .min(1)
       .max(4_000)
-      .refine((p) => p.startsWith("/") || p.startsWith("~/"), {
-        message: "a plugin's folder is absolute, or under ~/",
+      .refine((p) => p.startsWith("/") || p.startsWith("~/") || PLUGIN_VERSION_REF.test(p), {
+        message: "a plugin's folder is absolute, or under ~/, or a version: plugin:<id>@v<N>",
       }),
     options: z.record(z.unknown()).optional(),
   })

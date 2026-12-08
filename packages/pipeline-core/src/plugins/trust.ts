@@ -18,17 +18,35 @@ export type PluginFrom =
   | { kind: "folder"; path: string }
   /** A plugin that ships inside kodel (`builtin:github`): trusted with kodel, never with a record. */
   | { kind: "builtin"; name: string }
-  | { kind: "git"; url: string; commit: string; subdir?: string };
+  | { kind: "git"; url: string; commit: string; subdir?: string }
+  /**
+   * A version of a plugin developed on the node (`plugin:<id>@v<N>`, TASK-YX58, `docs/plugins.md`, "Developing a
+   * plugin on the node"): trusted on the whole node by the person's acceptance of that version, never per project.
+   */
+  | { kind: "version"; id: string; version: number };
+
+/** `plugin:<id>@v<N>`: a version of a plugin developed on the node. */
+export const PLUGIN_VERSION_REF = /^plugin:([a-z][a-z0-9-]{1,30})@v([1-9][0-9]{0,5})$/;
 
 /** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
 export const BUILTIN_PLUGINS = ["github"] as const;
 
 /**
- * Parse the `from` of a source entry: `builtin:<name>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
+ * Parse the `from` of a source entry: `builtin:<name>`, `plugin:<id>@v<N>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
  * or `~/…`, which the host expands). A git ref that is not a commit is refused here: the window and
  * `kodel plugin add` resolve a branch or a tag to a commit before they write the entry.
  */
 export function parseFrom(value: string): PluginFrom {
+  if (value.startsWith("plugin:")) {
+    const m = PLUGIN_VERSION_REF.exec(value);
+    if (m === null) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `a version of a plugin developed on the node is plugin:<id>@v<N>: ${value}`,
+      );
+    }
+    return { kind: "version", id: m[1] as string, version: Number(m[2]) };
+  }
   if (value.startsWith("npm:")) {
     throw new KodelError(
       "CONFIG_INVALID",
@@ -94,7 +112,9 @@ export const formatFrom = (from: PluginFrom): string =>
     ? from.path
     : from.kind === "builtin"
       ? `builtin:${from.name}`
-      : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
+      : from.kind === "version"
+        ? `plugin:${from.id}@v${from.version}`
+        : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
 
 /** How the trust was given. */
 export type TrustVia =

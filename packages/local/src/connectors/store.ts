@@ -196,7 +196,7 @@ export class ConnectorStore {
     };
     // A plugin's code is copied as the person saw it: that copy is what runs.
     if (entry.transport.kind === "plugin") {
-      await keepVerifiedCopy(this.base, await inspectToolsPlugin(id, entry.transport));
+      await keepVerifiedCopy(this.base, await inspectToolsPlugin(id, entry.transport, this.base));
     }
     await writePrivate(this.approvalFile(id), `${JSON.stringify(record, null, 2)}\n`);
     return record;
@@ -208,7 +208,7 @@ export class ConnectorStore {
    */
   async configHash(id: string, entry: CatalogEntry): Promise<string> {
     if (entry.transport.kind !== "plugin") return connectorConfigHash(entry);
-    return pluginConfigHash(entry, await inspectToolsPlugin(id, entry.transport));
+    return pluginConfigHash(entry, await inspectToolsPlugin(id, entry.transport, this.base));
   }
 
   /** Whether the approval is of the entry as it stands (for a plugin, its code as it is now); a fault is a no. */
@@ -229,7 +229,7 @@ export class ConnectorStore {
   async secretNames(id: string, entry: CatalogEntry): Promise<string[]> {
     if (entry.transport.kind !== "plugin") return secretRefsOf(entry);
     try {
-      return [...(await inspectToolsPlugin(id, entry.transport)).manifest.env].sort();
+      return [...(await inspectToolsPlugin(id, entry.transport, this.base)).manifest.env].sort();
     } catch {
       return [];
     }
