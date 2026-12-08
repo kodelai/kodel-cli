@@ -143,6 +143,49 @@ uses it, and the tracker's own `verify` (a trusted plugin is started for it). `-
 from `GET /v1/projects/{id}/plugins/doctor`: when a source has a problem, the project's board shows a banner with a link
 to its plugin settings.
 
+## Developing a plugin on the node
+
+A plugin can be developed on the node itself (TASK-YX58), with an agent, and used by the version a person accepted.
+This is the way to write your own tools, tracker or code host without a repository of their own.
+
+```bash
+kodel plugin dev new weather            # a working folder, with a plugin of tools to start from (or --from <folder>)
+kodel plugin diff weather               # what accepting it now would make: the next version, the files, what it reads
+kodel plugin accept weather --note "…"  # the person: shows the same, asks, then makes v1
+kodel plugin versions weather           # v1, v2, …: each named plugin:weather@v<N>
+kodel plugin dev restore weather --to v1   # the person: the working folder holds v1 again
+```
+
+On disk, in the state base:
+
+| | |
+|---|---|
+| `plugins/dev/<id>/` | the working folder: the files of the plugin as they are being written |
+| `plugins/repos/<id>.git/` | its repository: one commit and one tag `v<N>` per accepted version |
+| `plugins/versions/<id>/v<N>/` | the copy of version N that runs |
+| `trust/plugins/<id>/v<N>.json` | the person's acceptance of version N: its commit and the hashes of its code and manifest |
+
+- **The working folder is the one folder of the state base a sandbox opens** (`docs/sandbox.md`, "The working folder
+  of a plugin"), to the session that develops that plugin. The repository, the copies and the records are closed to it,
+  as the rest of the base is.
+- **The repository is kept apart from the working folder.** kodel runs git on it outside any sandbox, so a `.git` an
+  agent could write (a hook, a config with `core.fsmonitor` or a filter) would run with the node's rights. Every git
+  call names the repository and the working folder, reads no system or global config and runs no hook; a `.git` in
+  the working folder is a file of the folder like any other and is never part of a version.
+- **Accepting is one step.** The files of the working folder are written into the repository as a tree (ignored files
+  too: the version is the folder as it was tried), and that tree is what the person is shown: what changed since the
+  last version, the diff, what the plugin reads, where it talks. Their yes commits exactly that tree, tags it `v<N>`,
+  keeps its copy and writes the record; a folder that changed since it was shown is refused. A link in the folder is
+  refused, as in any plugin.
+- **A version is trusted on the whole node by its acceptance.** A place that uses it names it: `from:
+  plugin:<id>@v<N>` in a task source or a code host of a project's settings, `--plugin plugin:<id>@v<N>` for a connector
+  (which the person still approves and grants, `docs/connectors.md`). It needs no `kodel plugin trust` per project.
+  Before each start its copy is hashed again; one that is missing or changed is made again from its tag, and one that
+  still does not match the record does not run.
+- **Going back** is naming an older version where the plugin is used. `dev restore` puts an older version's files
+  back into the working folder, to go on from there; nothing accepted is lost.
+- Publishing a plugin to a git repository or to Kodel Server comes later.
+
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;
@@ -286,7 +329,7 @@ export default {
 | Code | When |
 | --- | --- |
 | `PLUGIN_NOT_FOUND` | the folder or the commit is not on the node; git could not fetch it |
-| `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it |
+| `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it. For a version (`plugin:<id>@v<N>`): never accepted, or its code is not what was accepted |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
 | `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |

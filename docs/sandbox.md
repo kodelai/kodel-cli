@@ -76,6 +76,7 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 | The engine's own sign-in folder in the state base (below), for its engine only | yes | yes |
 | **The person's home folder** | no | no |
 | **The state base** (`~/.kodel`): the registry, `node.sock`, the runs and their records, the tasks, `trust/`, `verified/`, `secrets/` | no | no |
+| The working folder of a plugin developed on the node, `<state base>/plugins/dev/<id>`, when it is the area (below) | yes | yes |
 | Every other unix socket (an SSH agent, `/var/run/docker.sock`), but name resolution and syslog | no | no |
 | Anything else of the machine (system folders, `/tmp` on macOS) | yes | no |
 
@@ -103,6 +104,23 @@ A workspace made from a template (`docs/workspaces.md`) has the node's sandbox n
 
 A person's folder in `read_paths` or `write_paths` may not be `/`, the home folder, the state base or a folder that holds
 it; the registry with such a folder is refused when the agent starts.
+
+## The working folder of a plugin
+
+One exception (TASK-YX58): a plugin developed on the node (`docs/plugins.md`, "Developing a plugin on the node") has
+its working folder in the state base, `<state base>/plugins/dev/<id>`, so that the node keeps one folder of the
+person's home rather than several. That folder may be an area, and it is the only folder of the state base that may:
+
+- exactly `plugins/dev/<id>` with a plugin's id, as its canonical path: not `plugins/dev` itself, not a folder inside
+  one, not a link that leads elsewhere (it is judged where it leads, and refused there);
+- the rest of the state base stays closed to it as to any area: the plugin's repository (`plugins/repos/`), its
+  accepted copies (`plugins/versions/`), the records of acceptance and trust (`trust/`), `secrets/`, the registry,
+  `node.sock`, and the working folders of the other plugins;
+- on macOS the names in `plugins/dev` are seen (the parent of an area is listable, above), not their files.
+
+Why it holds: what the session writes there is only ever a candidate. Nothing in it runs outside the sandbox until a
+person accepted it as a version, and the acceptance pins the exact tree it was shown. kodel's git never reads a
+`.git` from the folder (the repository is kept apart), so nothing written there runs with the node's rights.
 
 ## kodel's server outside the sandbox
 
@@ -167,7 +185,8 @@ positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys
 project, writes outside, links, unix sockets, a planted `.git` pointer, a moved `HEAD` (`tws_*`); the loopback stays open by design); the docker argv and a real container
 (`packages/local/test/sandbox-docker.test.ts`); the leases of an area (`packages/local/test/sandbox-leases.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
-and an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`). The real backends skip with the
+an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`); and the working folder of a plugin
+as an area, its policy and its attacks (`packages/local/test/plugin-dev-sandbox.test.ts`, TASK-YX58). The real backends skip with the
 reason where they cannot run; `KODEL_REQUIRE_SANDBOX=1` and `KODEL_REQUIRE_DOCKER=1` make a skip a failure. Every other
 test runs with `KODEL_SANDBOX=none` (`scripts/test-setup.ts`).
 

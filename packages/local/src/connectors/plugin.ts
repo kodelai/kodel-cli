@@ -19,7 +19,12 @@ import {
   connectorConfigText,
   KodelError,
 } from "@kodel-ai/pipeline-core";
-import { type PluginManifest, validateOptions } from "@kodel-ai/pipeline-core/plugins";
+import {
+  PLUGIN_VERSION_REF,
+  type PluginManifest,
+  validateOptions,
+} from "@kodel-ai/pipeline-core/plugins";
+import { preparedVersion } from "../plugins/dev";
 import { defaultPluginHost } from "../plugins/host-script";
 import { PluginProcess } from "../plugins/process";
 import { PluginStore } from "../plugins/store";
@@ -34,9 +39,23 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 export const pluginFolderOf = (t: PluginTransport, home: string = homedir()): string =>
   t.from.startsWith("~/") ? join(home, t.from.slice(2)) : t.from;
 
-/** Read the plugin of a connector as data: its manifest (which must declare `tools`), its tree. No code runs. */
-export async function inspectToolsPlugin(id: string, t: PluginTransport): Promise<InspectedPlugin> {
-  const inspected = await inspectPlugin(pluginFolderOf(t), id);
+/**
+ * Read the plugin of a connector as data: its manifest (which must declare `tools`), its tree. No code runs. A version
+ * of a plugin developed on the node (`plugin:<id>@v<N>`) is read from its copy, checked against its acceptance.
+ */
+export async function inspectToolsPlugin(
+  id: string,
+  t: PluginTransport,
+  base: string,
+): Promise<InspectedPlugin> {
+  const version = PLUGIN_VERSION_REF.exec(t.from);
+  const inspected =
+    version === null
+      ? await inspectPlugin(pluginFolderOf(t), id)
+      : await inspectPlugin(
+          (await preparedVersion(base, version[1] as string, Number(version[2]))).dir,
+          version[1] as string,
+        );
   if (inspected.manifest.tools === undefined) {
     throw new KodelError(
       "PLUGIN_INVALID",
@@ -90,7 +109,7 @@ export interface PluginConnectInput {
 export async function connectToolsPlugin(input: PluginConnectInput): Promise<McpConnection> {
   const t = input.entry.transport;
   if (t.kind !== "plugin") throw new Error("not a plugin connector");
-  const inspected = await inspectToolsPlugin(input.id, t);
+  const inspected = await inspectToolsPlugin(input.id, t, input.base);
   const checked = validateOptions(inspected.manifest.options, t.options);
   if (!checked.ok) {
     throw new KodelError(

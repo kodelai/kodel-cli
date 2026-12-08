@@ -10,7 +10,9 @@
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
  *
  * A plugin bundled with kodel (`from: builtin:<name>`, `bundled.ts`) runs from kodel's own folder and is trusted with
- * kodel: it has no trust record and no verified copy.
+ * kodel: it has no trust record and no verified copy. A version of a plugin developed on the node
+ * (`from: plugin:<id>@v<N>`, `dev.ts`) runs from its own copy and is trusted on the whole node by the person's
+ * acceptance of it: it has no trust record of a project either.
  *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
@@ -27,6 +29,7 @@ import {
   legacyCanonicalConfig,
   type PluginFrom,
   type PluginManifest,
+  type PluginVersionRecord,
   POLICY_KEYS,
   parseFrom,
   parseTrustRecord,
@@ -39,6 +42,7 @@ import {
   validateOptions,
 } from "@kodel-ai/pipeline-core/plugins";
 import { bundledPluginsDir } from "./bundled";
+import { preparedVersion, versionDir } from "./dev";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "./tree";
 
 const sha256 = (data: string): string => createHash("sha256").update(data).digest("hex");
@@ -63,6 +67,8 @@ export interface PreparedPlugin {
   /** Absent for a plugin bundled with kodel, which is trusted with kodel. */
   record?: TrustRecord;
   bundled?: true;
+  /** A version of a plugin developed on the node: trusted by the person's acceptance of it. */
+  accepted?: PluginVersionRecord;
 }
 
 export interface PluginCandidate extends InspectedPlugin {
@@ -75,6 +81,8 @@ export interface PluginCandidate extends InspectedPlugin {
   changed: ("code" | "manifest" | "config")[];
   /** Bundled with kodel (`builtin:<name>`): trusted with kodel, never by a record. */
   bundled?: true;
+  /** A version of a plugin developed on the node (`plugin:<id>@v<N>`): trusted by its acceptance. */
+  accepted?: PluginVersionRecord;
   /**
    * The record was written before the policies left the trust hash and pins the whole entry: the policies of the
    * settings file are then a person's, kept in force until the node keeps its own (`policies.ts`).
@@ -112,6 +120,7 @@ export class PluginStore {
   /** Where the code of a source is on this node. */
   sourceDir(id: string, from: PluginFrom): string {
     if (from.kind === "builtin") return join(this.bundled, from.name);
+    if (from.kind === "version") return versionDir(this.base, from.id, from.version);
     if (from.kind === "git") {
       const dir = this.gitDir(id, from.commit);
       return from.subdir ? join(dir, ...from.subdir.split("/")) : dir;
@@ -145,6 +154,18 @@ export class PluginStore {
    */
   async inspect(project: string, id: string, entry: PluginEntry): Promise<PluginCandidate> {
     const from = parseFrom(entry.from);
+    let accepted: PluginVersionRecord | undefined;
+    if (from.kind === "version") {
+      if (from.id !== id) {
+        throw new KodelError(
+          "CONFIG_INVALID",
+          `the source of plugin "${id}" names a version of another plugin: ${entry.from}`,
+          undefined,
+          { plugin: id },
+        );
+      }
+      accepted = (await preparedVersion(this.base, from.id, from.version)).record;
+    }
     const dir = this.sourceDir(id, from);
     const inspected = await inspectPlugin(dir, id);
     checkApi(inspected.manifest);
@@ -163,12 +184,21 @@ export class PluginStore {
       config: sha256(canonicalConfig(entry)),
     };
     const bundled = from.kind === "builtin";
-    const record = bundled ? undefined : await this.readTrust(project, id);
-    let changed: ("code" | "manifest" | "config")[] = bundled
-      ? []
-      : record
-        ? changedParts(record, hashes)
-        : ["code", "manifest", "config"];
+    if (accepted !== undefined && accepted.hashes.tree !== hashes.tree) {
+      throw new KodelError(
+        "PLUGIN_UNTRUSTED",
+        `the code of ${entry.from} is not what was accepted`,
+        undefined,
+        { plugin: id },
+      );
+    }
+    const record = bundled || accepted ? undefined : await this.readTrust(project, id);
+    let changed: ("code" | "manifest" | "config")[] =
+      bundled || accepted
+        ? []
+        : record
+          ? changedParts(record, hashes)
+          : ["code", "manifest", "config"];
     const legacy =
       record !== undefined &&
       changed.includes("config") &&
@@ -197,6 +227,7 @@ export class PluginStore {
       record,
       changed,
       ...(bundled ? { bundled: true as const } : {}),
+      ...(accepted ? { accepted } : {}),
       ...(legacy ? { legacy: true as const } : {}),
     };
   }
@@ -214,6 +245,14 @@ export class PluginStore {
     shown?: TrustHashes,
   ): Promise<TrustRecord> {
     const c = await this.inspect(project, id, entry);
+    if (c.accepted) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `${entry.from} is trusted on this node by its acceptance; there is nothing to trust`,
+        undefined,
+        { plugin: id },
+      );
+    }
     if (c.bundled) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
@@ -262,7 +301,7 @@ export class PluginStore {
    */
   async prepare(project: string, id: string, entry: PluginEntry): Promise<PreparedPlugin> {
     const c = await this.inspect(project, id, entry);
-    if (c.bundled) {
+    if (c.bundled || c.accepted) {
       const storageDir = this.storageDir(id);
       await mkdir(storageDir, { recursive: true, mode: 0o700 });
       return {
@@ -272,7 +311,8 @@ export class PluginStore {
         root: c.root,
         entry: join(c.root, ...c.manifest.entry.split("/")),
         storageDir,
-        bundled: true,
+        ...(c.bundled ? { bundled: true as const } : {}),
+        ...(c.accepted ? { accepted: c.accepted } : {}),
       };
     }
     if (!c.record || c.changed.length > 0) {

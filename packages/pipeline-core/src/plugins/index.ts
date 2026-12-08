@@ -10,3 +10,4 @@ export * from "./options-schema";
 export * from "./policies";
 export * from "./protocol";
 export * from "./trust";
+export * from "./versions";

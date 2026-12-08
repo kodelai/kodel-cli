@@ -23,6 +23,7 @@ import {
   KodelError,
   secretRefsOf,
 } from "@kodel-ai/pipeline-core";
+import { PLUGIN_VERSION_REF } from "@kodel-ai/pipeline-core/plugins";
 import type { Command } from "commander";
 
 /** The person's commands of `kodel connector` (`human-only.ts`); `ls`, `tools` and `doctor` are the agent's. */
@@ -204,7 +205,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     .option("--url <url>", "an HTTP MCP server (Streamable HTTP, or SSE)")
     .option(
       "--plugin <folder>",
-      "the folder of a plugin whose tools surface is the connector (your own tools)",
+      "the folder of a plugin whose tools surface is the connector (your own tools), or a version of one developed on the node: plugin:<id>@v<N>",
     )
     .option("--option <name=value>", "an option of the plugin; repeat for more", collect)
     .option(
@@ -279,7 +280,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
             plugin !== undefined
               ? {
                   kind: "plugin",
-                  from: plugin.startsWith("~/") ? plugin : resolve(plugin),
+                  from:
+                    plugin.startsWith("~/") || PLUGIN_VERSION_REF.test(plugin)
+                      ? plugin
+                      : resolve(plugin),
                   ...(Object.keys(options).length ? { options } : {}),
                 }
               : url !== undefined

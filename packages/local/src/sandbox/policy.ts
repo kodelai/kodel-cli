@@ -92,6 +92,21 @@ export function canonicalPath(path: string): string {
   return join(realpathSync(head), ...tail);
 }
 
+/** The folder of the state base that holds the working folders of the plugins developed on the node. */
+export const DEV_PLUGINS = join("plugins", "dev");
+
+const DEV_PLUGIN_ID = /^[a-z][a-z0-9-]{1,30}$/;
+
+/**
+ * The one area the state base may hold (TASK-YX58, `docs/sandbox.md`, "The working folder of a plugin"): the working
+ * folder of a plugin developed on the node, `<state base>/plugins/dev/<id>`, exactly, as its canonical path (a link
+ * that leads elsewhere is judged where it leads). Not its parent, not a folder inside it, nothing else of the base.
+ */
+export function isDevPluginArea(stateBase: string, area: string): boolean {
+  const parent = join(stateBase, DEV_PLUGINS);
+  return dirname(area) === parent && DEV_PLUGIN_ID.test(basename(area));
+}
+
 /** `child` is strictly inside `parent`. */
 export function isInside(parent: string, child: string): boolean {
   const p = parent.endsWith(sep) ? parent : parent + sep;
@@ -228,7 +243,10 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   if (area === "/" || area === homeDir || isSameOrInside(area, homeDir)) {
     throw new Error(`sandbox disk: the area ${area} would open the whole home folder`);
   }
-  if (isSameOrInside(area, stateBase) || isSameOrInside(stateBase, area)) {
+  if (
+    (isSameOrInside(area, stateBase) || isSameOrInside(stateBase, area)) &&
+    !isDevPluginArea(stateBase, area)
+  ) {
     throw new Error(`sandbox disk: the area ${area} overlaps the state base ${stateBase}`);
   }
   const person = validatePersonPaths(
