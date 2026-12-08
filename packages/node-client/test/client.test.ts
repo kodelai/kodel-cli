@@ -7,6 +7,8 @@ import {
   type Fetch,
   fetchEvents,
   MIN_RETRY_MS,
+  NODE_API_HEADER,
+  NODE_API_VERSION,
   WAIT_HEADER,
 } from "../src/index";
 
@@ -804,5 +806,32 @@ describe("onboard the projects of the node's machine", () => {
       expect(error).toBeInstanceOf(ApiError);
       expect([(error as ApiError).status, (error as ApiError).code]).toEqual([403, "local_only"]);
     }
+  });
+});
+
+describe("the node itself", () => {
+  test("node() reads /v1/node and returns what it says", async () => {
+    const node = {
+      pid: 7,
+      started: 1,
+      build: "0.1.0-beta.2+abc",
+      url: "http://127.0.0.1:4317",
+      mcp: false,
+      ask: false,
+    };
+    const { seen, fetch } = recorder(() => Response.json({ ok: true, node }));
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "bearer", token: "t" },
+      fetch,
+    });
+    expect(await client.node()).toEqual(node);
+    expect(seen[0]?.url).toBe("http://127.0.0.1:4317/v1/node");
+    expect(seen[0]?.init?.method).toBe("GET");
+  });
+
+  test("the API version is one constant, and its header is lower case", () => {
+    expect(NODE_API_VERSION).toBe("1");
+    expect(NODE_API_HEADER).toBe(NODE_API_HEADER.toLowerCase());
   });
 });

@@ -45,6 +45,7 @@ import type {
   NodeReadiness,
   NodeSecretView,
   NodeSettingsView,
+  NodeView,
   PipelineCheckView,
   PipelineEdit,
   PipelineListView,
@@ -272,6 +273,8 @@ export function createNodeClient(options: NodeClientOptions) {
       current = id;
     },
     project: () => current,
+    /** The node itself: which kodel serves it (`build`), since when, and how it was started. */
+    node: () => call<{ node: NodeView }>("GET", "/v1/node").then((r) => r.node),
     /**
      * Whether the node can work on its own: its engines installed and signed in, git's access to the repositories
      * of its projects, the folders the agents work in trusted. Open to every paired device, a remote one too.

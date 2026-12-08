@@ -37,6 +37,7 @@ import { type CliView, cliView, loadStatus, type Status, statusText } from "./ko
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
 import { BackgroundWatch } from "./node/background.ts";
+import { buildHint } from "./node/build.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { openTarget } from "./node/open.ts";
@@ -51,11 +52,8 @@ const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
 /** How often a node that is not there is asked again. */
 const RETRY_MS = 3_000;
 
-function KodelStatus() {
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
-  useEffect(() => {
-    void loadStatus().then(setStatus);
-  }, []);
+function KodelStatus(props: { status: Status }) {
+  const { status } = props;
   return (
     <p id="kodel-status" class="hint" data-state={status.kind}>
       {statusText(status)}
@@ -345,6 +343,12 @@ export function Shell() {
     );
   }, [where, fetchNode, currentId, remote, canStart, start, show]);
 
+  // Which kodel the app runs: the foot of the left column says it, and a node that runs another release is told.
+  const [kodel, setKodel] = useState<Status>({ kind: "loading" });
+  useEffect(() => {
+    void loadStatus().then(setKodel);
+  }, []);
+
   // A node that is opened is checked before its screens are shown.
   useEffect(() => {
     if (where === undefined) return;
@@ -448,6 +452,26 @@ export function Shell() {
   }, [list, currentId]);
 
   const ready = node.kind === "ready" && shownFor === currentId;
+
+  // The kodel the open node runs, read once it is ready (`node/build.ts`); a node that does not say is not told about.
+  const [nodeBuild, setNodeBuild] = useState<{ node: string; build: string } | undefined>();
+  useEffect(() => {
+    if (!ready || currentId === undefined) return;
+    let gone = false;
+    clientOf(currentId)
+      .node()
+      .then((info) => {
+        if (!gone && typeof info.build === "string")
+          setNodeBuild({ node: currentId, build: info.build });
+      })
+      .catch((e: unknown) => console.warn("node build:", e));
+    return () => {
+      gone = true;
+    };
+  }, [ready, currentId]);
+  const appRelease = kodel.kind === "ok" ? kodel.version : undefined;
+  const openBuild = nodeBuild?.node === currentId ? nodeBuild?.build : undefined;
+  const hint = useMemo(() => buildHint(appRelease, openBuild), [appRelease, openBuild]);
   const watch = useMemo<NodeWatch>(
     () => watchOf(currentId ?? LOCAL_NODE, () => void check()),
     [watchOf, check, currentId],
@@ -514,15 +538,20 @@ export function Shell() {
       ...(remote && current ? { remoteNode: current.address } : {}),
       sideFooter: (
         <>
+          {hint ? (
+            <p id="node-build-hint" class="node-build-hint" data-update={hint.update}>
+              {hint.text}
+            </p>
+          ) : null}
           <div class="ws-footer-line">
-            <KodelStatus />
+            <KodelStatus status={kodel} />
             <ThemeButton />
           </div>
           <CliCommand quiet />
         </>
       ),
     }),
-    [picker, remote, current, forget, paired],
+    [picker, remote, current, forget, paired, kodel, hint],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves. A call or the stream

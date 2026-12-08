@@ -23,16 +23,18 @@
  * remote (`docs/web.md`).
  */
 import { createHash } from "node:crypto";
-import type {
-  HandEditLook,
-  NodeReadiness,
-  ProjectSettingsPatch,
-  ReadinessGroup,
-  RunLinkView,
-  RunStopView,
-  TaskDraftView,
-  WebDiff,
-  WebDiffRow,
+import {
+  type HandEditLook,
+  NODE_API_HEADER,
+  NODE_API_VERSION,
+  type NodeReadiness,
+  type ProjectSettingsPatch,
+  type ReadinessGroup,
+  type RunLinkView,
+  type RunStopView,
+  type TaskDraftView,
+  type WebDiff,
+  type WebDiffRow,
 } from "@kodel-ai/node-client";
 import {
   CARD_VIA_PATTERN,
@@ -615,7 +617,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 /** Every answer names the version of the API it speaks. */
-export const API_VERSION = { "kodel-api": "1" };
+export const API_VERSION: Record<string, string> = { [NODE_API_HEADER]: NODE_API_VERSION };
 
 function respond(status: number, type: string, body: string, extra: Record<string, string> = {}) {
   return {
@@ -2284,7 +2286,11 @@ export function createHandler(options: HandlerOptions): Handler {
       if (/^\/v\d+(\/|$)/.test(request.path) && !/^\/v1(\/|$)/.test(request.path)) {
         return {
           ok: false,
-          response: fail(404, "unknown_api_version", "This node serves API version 1 (/v1/...)."),
+          response: fail(
+            404,
+            "unknown_api_version",
+            `This node serves API version ${NODE_API_VERSION} (/v${NODE_API_VERSION}/...).`,
+          ),
         };
       }
       if (request.path.startsWith("/v1/")) {

@@ -1288,6 +1288,19 @@ export interface MachineReadinessView {
   projects: string[];
 }
 
+/** The node itself (`GET /v1/node`): which kodel serves, since when, and how it was started. */
+export interface NodeView {
+  pid: number;
+  /** When the node started, in milliseconds since the epoch. */
+  started: number;
+  /** The kodel that serves: `<version>+<commit>` (`0.1.0-beta.2+3f4e38d`), `dev` for the commit of a source run. */
+  build: string;
+  url: string;
+  mcp: boolean;
+  ask: boolean;
+  demo?: boolean;
+}
+
 /** Whether a node can work on its own: on a server, with nobody at its terminal (`docs/daemon.md`, "On a server"). */
 export interface NodeReadiness {
   /** No item is a `problem`. */

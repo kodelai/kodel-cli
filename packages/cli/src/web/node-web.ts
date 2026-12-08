@@ -10,6 +10,7 @@ import { bindNodeSocket } from "@kodel-ai/local";
 import type {
   AutostartView,
   NodeReadiness,
+  NodeView,
   ProjectAddStatus,
   ProjectRemoveStatus,
 } from "@kodel-ai/node-client";
@@ -68,15 +69,8 @@ export interface NodeProjectView {
   counts?: { runs?: number; waiting?: number; agents?: number };
 }
 
-export interface NodeInfo {
-  pid: number;
-  started: number;
-  build: string;
-  url: string;
-  mcp: boolean;
-  ask: boolean;
-  demo?: boolean;
-}
+/** What `GET /v1/node` answers: the contract's shape, so the node and its clients cannot drift apart. */
+export type NodeInfo = NodeView;
 
 export interface NodeWebSource {
   /** The registered projects, in the registry's order. */
