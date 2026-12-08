@@ -1,0 +1,34 @@
+{
+  "id": "mytools",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "plugin.mjs",
+  "env": ["MYTOOLS_TOKEN"],
+  "options": { "type": "object", "properties": { "greeting": { "type": "string" } } },
+  "tools": [
+    {
+      "name": "add",
+      "description": "Add two numbers.",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": { "a": { "type": "number" }, "b": { "type": "number" } },
+        "required": ["a", "b"]
+      }
+    },
+    {
+      "name": "greet",
+      "description": "Greet someone with the configured greeting and the token's length.",
+      "input": {
+        "type": "object",
+        "properties": { "name": { "type": "string" } },
+        "required": ["name"]
+      }
+    },
+    {
+      "name": "fail",
+      "description": "Always fails.",
+      "input": { "type": "object", "properties": {} }
+    }
+  ]
+}

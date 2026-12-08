@@ -26,7 +26,8 @@ import {
 } from "@kodel-ai/pipeline-core";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
-import { type ConnectorStore, connectorConfigHash } from "./store";
+import { connectToolsPlugin, inspectToolsPlugin, pluginTools } from "./plugin";
+import type { ConnectorStore } from "./store";
 
 export interface LocalConnectorSourceInput {
   store: ConnectorStore;
@@ -59,12 +60,6 @@ export function servedTools(
   );
 }
 
-/** Whether the approval is of the entry as it stands. */
-export const approvalFits = (
-  entry: CatalogEntry,
-  approval: ConnectorApproval | undefined,
-): boolean => approval !== undefined && approval.config === connectorConfigHash(entry);
-
 export class LocalConnectorSource implements ConnectorSource {
   readonly kind = "local";
 
@@ -93,7 +88,7 @@ export class LocalConnectorSource implements ConnectorSource {
     const grant = grants[id];
     const granted = grant === undefined ? undefined : (grant.tools ?? "all");
     const approval = await this.input.store.readApproval(id).catch(() => undefined);
-    if (!approvalFits(entry, approval) || approval === undefined) {
+    if (!(await this.input.store.fits(id, entry, approval)) || approval === undefined) {
       return {
         id,
         state: "untrusted",
@@ -103,7 +98,7 @@ export class LocalConnectorSource implements ConnectorSource {
       };
     }
     const tools = servedTools(id, entry, approval).map((t) => t.name);
-    const names = secretRefsOf(entry);
+    const names = await this.input.store.secretNames(id, entry);
     const values = await this.secretValues(scope, names);
     const missing = names.filter((n) => values[n] === undefined);
     if (missing.length > 0) {
@@ -152,7 +147,13 @@ export class LocalConnectorSource implements ConnectorSource {
   async tools(id: string, scope: ConnectorScope, _o: CallOptions): Promise<ConnectorTool[]> {
     const entry = (await this.input.store.readCatalog()).connectors[id];
     const approval = await this.input.store.readApproval(id).catch(() => undefined);
-    if (entry === undefined || approval === undefined || !approvalFits(entry, approval)) return [];
+    if (
+      entry === undefined ||
+      approval === undefined ||
+      !(await this.input.store.fits(id, entry, approval))
+    ) {
+      return [];
+    }
     const grant = (await this.input.grants(scope))[id];
     if (grant === undefined) return [];
     const names = new Set(
@@ -186,15 +187,8 @@ export class LocalConnectorSource implements ConnectorSource {
       );
     }
     const allowed = await this.tools(id, scope, o);
-    const values = await this.secretValues(scope, secretRefsOf(entry));
-    const connection = await (this.input.connect ?? connectMcp)({
-      id,
-      entry,
-      secrets: values,
-      runDir: this.input.store.runDir(id),
-      ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
-      ...(this.input.env === undefined ? {} : { env: this.input.env }),
-    });
+    const values = await this.secretValues(scope, await this.input.store.secretNames(id, entry));
+    const connection = await this.connection(id, entry, scope, values);
     let served: Set<string>;
     try {
       const live = await connection.listTools(o.signal);
@@ -218,6 +212,32 @@ export class LocalConnectorSource implements ConnectorSource {
     );
   }
 
+  /** A connection to the connector: a plugin's process, or an MCP server reached over HTTP or started over stdio. */
+  private async connection(
+    id: string,
+    entry: CatalogEntry,
+    scope: ConnectorScope,
+    values: Record<string, string>,
+  ): Promise<McpConnection> {
+    if (entry.transport.kind === "plugin") {
+      return connectToolsPlugin({
+        id,
+        entry,
+        base: this.input.store.base,
+        secrets: async (names) => this.secretValues(scope, names),
+        ...(this.input.env === undefined ? {} : { env: this.input.env }),
+      });
+    }
+    return (this.input.connect ?? connectMcp)({
+      id,
+      entry,
+      secrets: values,
+      runDir: this.input.store.runDir(id),
+      ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
+      ...(this.input.env === undefined ? {} : { env: this.input.env }),
+    });
+  }
+
   /** For the person's `approve` and `doctor`: connect with the scope's secrets (granted or not) and list the tools as they are. */
   async probe(id: string, scope: ConnectorScope, o: CallOptions): Promise<ConnectorTool[]> {
     const entry = (await this.input.store.readCatalog()).connectors[id];
@@ -227,7 +247,11 @@ export class LocalConnectorSource implements ConnectorSource {
         `no connector "${id}" in the catalog (kodel connector ls)`,
       );
     }
-    const names = secretRefsOf(entry);
+    // A plugin's tools are its manifest's: nothing of it runs to list them.
+    if (entry.transport.kind === "plugin") {
+      return pluginTools((await inspectToolsPlugin(id, entry.transport)).manifest);
+    }
+    const names = await this.input.store.secretNames(id, entry);
     const values = await this.secretValues(scope, names);
     const missing = names.filter((n) => values[n] === undefined);
     if (missing.length > 0) {
@@ -236,14 +260,7 @@ export class LocalConnectorSource implements ConnectorSource {
         `connector "${id}" needs secrets that are not set: ${missing.join(", ")} (kodel secret set ${missing[0]})`,
       );
     }
-    const connection = await (this.input.connect ?? connectMcp)({
-      id,
-      entry,
-      secrets: values,
-      runDir: this.input.store.runDir(id),
-      ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
-      ...(this.input.env === undefined ? {} : { env: this.input.env }),
-    });
+    const connection = await this.connection(id, entry, scope, values);
     try {
       return await connection.listTools(o.signal);
     } finally {

@@ -97,6 +97,56 @@ connectors:
   starts it without one; `mode: none` runs it as the node's user. Its program must be readable from the sandbox: a
   program on `PATH`, or a script in its folder.
 
+## Your own tools: a plugin
+
+A connector may be a **plugin** of yours (`docs/plugins.md`) whose `tools` surface is its tools: a folder with a
+manifest that declares each tool and its input, and the code that handles them. Nothing is installed and no MCP
+server is written:
+
+```json
+{
+  "id": "mytools",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "plugin.mjs",
+  "env": ["MYTOOLS_TOKEN"],
+  "tools": [
+    {
+      "name": "add",
+      "description": "Add two numbers.",
+      "read_only": true,
+      "input": {
+        "type": "object",
+        "properties": { "a": { "type": "number" }, "b": { "type": "number" } },
+        "required": ["a", "b"]
+      }
+    }
+  ]
+}
+```
+
+```js
+// plugin.mjs
+export default {
+  setup(host) {
+    host.tools.handle("add", async ({ a, b }) => ({ sum: a + b }));
+  },
+};
+```
+
+- `tools`: at most 32, each with a `name` (lowercase letters, digits and `_`), a `description`, its `input` (an object
+  schema of the subset of `options`), and optionally `read_only` and `timeout_s` (60 by default, at most 600).
+- A handler gets the agent's arguments and returns JSON (given to the agent as text) or MCP's `{ content: [...] }`; an
+  error it throws is the tool's error, its message shown to the agent. A declared tool with no handler, or a handler
+  of a tool not declared, stops the plugin.
+- `kodel connector add <id> --plugin <folder> [--option name=value]…`: the connector's id is the plugin's. Its tools
+  are listed from the manifest, without running anything; `approve` pins **the code and the manifest** with the
+  rest, and copies the code to `<state base>/verified/`: that copy is what runs. A changed file makes the connector
+  not approved until the person approves it again.
+- It runs in a plugin process under Node's `--permission`: it reads its verified copy and writes its own folder
+  `<state base>/plugins/storage/<id>/`, with only the variables its manifest's `env` names, from the project's or the
+  node's secrets by those names. The network is open to it, as to a plugin.
+
 ## The person's approval
 
 A connector in the catalog serves nothing until the person approves it: `kodel connector approve <id>` shows how it is

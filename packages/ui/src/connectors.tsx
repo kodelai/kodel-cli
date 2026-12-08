@@ -177,7 +177,9 @@ function ConnectorCard(props: {
         <div class="ws-cn-name">
           <b>{c.entry.title ?? c.id}</b>
           {c.entry.title ? <span class="ws-cn-id">{c.id}</span> : null}
-          <span class="ws-cn-kind">{stdio ? "Local" : "HTTP"}</span>
+          <span class="ws-cn-kind">
+            {c.entry.transport.kind === "plugin" ? "Own tools" : stdio ? "Local" : "HTTP"}
+          </span>
         </div>
         <Badge {...badge} />
         <div class="ws-cn-acts">

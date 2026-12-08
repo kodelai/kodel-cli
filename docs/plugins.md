@@ -1,7 +1,8 @@
 # Plugins
 
-A plugin extends Kodel from outside the repository of Kodel: today a **task tracker** your company runs, served as a
-task source beside the local tracker. The design, with what comes later (MCP tools for the agent, notifications,
+A plugin extends Kodel from outside the repository of Kodel: a **task tracker** your company runs, served as a task
+source beside the local tracker, a code host, or **tools** an agent may call, served as a connector
+(`docs/connectors.md`, "Your own tools: a plugin"). The design, with what comes later (notifications,
 the UI), is [`docs/plans/plugin_design.md`](plans/plugin_design.md); this page is what works now (TASK-PC62).
 
 One mechanism for every kind of extension: a plugin is a folder with a static manifest, `kodel-plugin.json`, and an
@@ -287,7 +288,7 @@ export default {
 | `PLUGIN_NOT_FOUND` | the folder or the commit is not on the node; git could not fetch it |
 | `PLUGIN_UNTRUSTED` | not trusted, or changed since (`details.changed`: code, manifest, config); the person trusts it |
 | `PLUGIN_API_UNSUPPORTED` | the plugin speaks a protocol this Kodel does not |
-| `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `tools`, `events`) |
+| `PLUGIN_INVALID` | a bad manifest, an import that leaves the folder, a link, `node_modules`, a surface this Kodel does not build yet (`ui`, `events`) |
 | `PLUGIN_FAILED` | the process could not start, died, or passed its deadline |
 | `CODE_AUTH_FAILED` | the code host refused the sign-in, or the node is not signed in |
 | `CODE_RATE_LIMITED` | the code host's rate limit is used up (`details.retry_after_s`) |

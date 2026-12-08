@@ -3,10 +3,10 @@
  * of each, and this project's grants. `ls`, `tools` and `doctor` only read, and `doctor` starts only what the person
  * approved; everything that changes what may run or what an agent may call is the person's (`requireHuman`).
  */
+
+import { resolve } from "node:path";
 import {
-  approvalFits,
   type ConnectorPlace,
-  connectorConfigHash,
   connectorPlace,
   connectorStatuses,
   grantConnector,
@@ -71,6 +71,12 @@ function transportLines(entry: CatalogEntry): string[] {
     return [
       `  url        ${t.url}`,
       ...Object.entries(t.headers ?? {}).map(([k, v]) => `  header     ${k}: ${v}`),
+    ];
+  }
+  if (t.kind === "plugin") {
+    return [
+      `  plugin     ${t.from}`,
+      ...Object.entries(t.options ?? {}).map(([k, v]) => `  option     ${k}=${JSON.stringify(v)}`),
     ];
   }
   return [
@@ -162,7 +168,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       for (const cid of ids) {
         const entry = catalog.connectors[cid] as CatalogEntry;
         const approval = await p.store.readApproval(cid).catch(() => undefined);
-        if (!approvalFits(entry, approval) || approval === undefined) {
+        if (!(await p.store.fits(cid, entry, approval)) || approval === undefined) {
           bad = true;
           ctx.out(
             `${cid}  not approved as it stands: the person approves it: kodel connector approve ${cid}\n`,
@@ -197,6 +203,11 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
     )
     .option("--url <url>", "an HTTP MCP server (Streamable HTTP, or SSE)")
     .option(
+      "--plugin <folder>",
+      "the folder of a plugin whose tools surface is the connector (your own tools)",
+    )
+    .option("--option <name=value>", "an option of the plugin; repeat for more", collect)
+    .option(
       "--header <name: value>",
       "a header of an HTTP server; a secret as ${secret:NAME}; repeat for more",
       collect,
@@ -221,9 +232,30 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       ) => {
         ctx.requireHuman();
         const url = typeof opts.url === "string" ? opts.url : undefined;
-        if ((url === undefined) === (command.length === 0)) {
-          ctx.fail("give either --url <url> or the command of a local server after --");
+        const plugin = typeof opts.plugin === "string" ? opts.plugin : undefined;
+        if (
+          [url !== undefined, command.length > 0, plugin !== undefined].filter(Boolean).length !== 1
+        ) {
+          ctx.fail(
+            "give one of --url <url>, --plugin <folder> or the command of a local server after --",
+          );
         }
+        const options = Object.fromEntries(
+          ((opts.option as string[] | undefined) ?? []).map((pair) => {
+            const at = pair.indexOf("=");
+            if (at < 1) ctx.fail(`--option takes name=value, not "${pair}"`);
+            const raw = pair.slice(at + 1);
+            let value: unknown = raw;
+            try {
+              value = /^(\[|\{|true$|false$|-?\d)/.test(raw) ? JSON.parse(raw) : raw;
+            } catch {
+              value = raw;
+            }
+            return [pair.slice(0, at), value];
+          }),
+        );
+        if (plugin === undefined && Object.keys(options).length > 0)
+          ctx.fail("--option is for a plugin");
         const pairs = (list: string[] | undefined, sep: string, flag: string) =>
           Object.fromEntries(
             (list ?? []).map((pair) => {
@@ -244,14 +276,20 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
         const entry: CatalogEntry = {
           ...(typeof opts.title === "string" ? { title: opts.title } : {}),
           transport:
-            url !== undefined
-              ? { kind: "http", url, ...(Object.keys(headers).length ? { headers } : {}) }
-              : {
-                  kind: "stdio",
-                  command,
-                  ...(Object.keys(env).length ? { env } : {}),
-                  ...(typeof opts.cwd === "string" ? { cwd: opts.cwd } : {}),
-                },
+            plugin !== undefined
+              ? {
+                  kind: "plugin",
+                  from: plugin.startsWith("~/") ? plugin : resolve(plugin),
+                  ...(Object.keys(options).length ? { options } : {}),
+                }
+              : url !== undefined
+                ? { kind: "http", url, ...(Object.keys(headers).length ? { headers } : {}) }
+                : {
+                    kind: "stdio",
+                    command,
+                    ...(Object.keys(env).length ? { env } : {}),
+                    ...(typeof opts.cwd === "string" ? { cwd: opts.cwd } : {}),
+                  },
           ...(seconds === undefined ? {} : { timeout_s: seconds }),
           ...(Array.isArray(opts.allow) && opts.allow.length > 0
             ? { tools: { allow: opts.allow } }
@@ -293,7 +331,7 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       ctx.requireHuman();
       const p = await place();
       const entry = await entryOf(p, id);
-      const config = connectorConfigHash(entry);
+      const config = await guard(() => p.store.configHash(id, entry));
       const before = await p.store.readApproval(id).catch(() => undefined);
       ctx.out(`${id}${entry.title ? `  ${entry.title}` : ""}  ${entry.transport.kind}\n`);
       for (const line of transportLines(entry)) ctx.out(`${line}\n`);

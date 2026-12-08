@@ -150,7 +150,7 @@ describe("yx58 kodel connector", () => {
       interactive: true,
     });
     expect(both.code).not.toBe(0);
-    expect(both.err).toContain("either --url");
+    expect(both.err).toContain("give one of --url");
     const header = await cli(
       ["connector", "add", "x1", "--header", "nocolon", "--url", "https://h/mcp"],
       {

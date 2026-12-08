@@ -1099,7 +1099,8 @@ export interface AddPluginInput {
 /** A connector's transport as the catalog keeps it: secrets by name (`${secret:NAME}`), never a value (TASK-YX58). */
 export type ConnectorTransportView =
   | { kind: "http"; url: string; headers?: Record<string, string> }
-  | { kind: "stdio"; command: string[]; env?: Record<string, string>; cwd?: string };
+  | { kind: "stdio"; command: string[]; env?: Record<string, string>; cwd?: string }
+  | { kind: "plugin"; from: string; options?: Record<string, unknown> };
 
 /** An entry of the node's catalog of connectors, as written and as sent to put one. */
 export interface ConnectorEntryView {

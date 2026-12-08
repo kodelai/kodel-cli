@@ -26,10 +26,12 @@ import {
   KodelError,
   parseConnectorApproval,
   parseConnectorCatalog,
+  secretRefsOf,
 } from "@kodel-ai/pipeline-core";
 import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import { parse, stringify } from "yaml";
 import { ProjectSecrets } from "../project-secrets";
+import { inspectToolsPlugin, keepVerifiedCopy, pluginConfigHash } from "./plugin";
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -171,7 +173,7 @@ export class ConnectorStore {
         `no connector "${id}" in the catalog (kodel connector ls)`,
       );
     }
-    const config = connectorConfigHash(entry);
+    const config = await this.configHash(id, entry);
     if (config !== shown.config) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
@@ -192,8 +194,45 @@ export class ConnectorStore {
       approved_at: now.toISOString(),
       via,
     };
+    // A plugin's code is copied as the person saw it: that copy is what runs.
+    if (entry.transport.kind === "plugin") {
+      await keepVerifiedCopy(this.base, await inspectToolsPlugin(id, entry.transport));
+    }
     await writePrivate(this.approvalFile(id), `${JSON.stringify(record, null, 2)}\n`);
     return record;
+  }
+
+  /**
+   * The hash an approval pins of an entry: how it is reached and, for a plugin, its code and its manifest. A plugin
+   * that cannot be read is refused (`PLUGIN_NOT_FOUND`, `PLUGIN_INVALID`).
+   */
+  async configHash(id: string, entry: CatalogEntry): Promise<string> {
+    if (entry.transport.kind !== "plugin") return connectorConfigHash(entry);
+    return pluginConfigHash(entry, await inspectToolsPlugin(id, entry.transport));
+  }
+
+  /** Whether the approval is of the entry as it stands (for a plugin, its code as it is now); a fault is a no. */
+  async fits(
+    id: string,
+    entry: CatalogEntry,
+    approval: ConnectorApproval | undefined,
+  ): Promise<boolean> {
+    if (approval === undefined) return false;
+    try {
+      return approval.config === (await this.configHash(id, entry));
+    } catch {
+      return false;
+    }
+  }
+
+  /** The secrets an entry reads, by name: its `${secret:…}`, or the variables its plugin's manifest declares. */
+  async secretNames(id: string, entry: CatalogEntry): Promise<string[]> {
+    if (entry.transport.kind !== "plugin") return secretRefsOf(entry);
+    try {
+      return [...(await inspectToolsPlugin(id, entry.transport)).manifest.env].sort();
+    } catch {
+      return [];
+    }
   }
 
   /** Withdraw the approval: the connector stays in the catalog and serves nothing. */

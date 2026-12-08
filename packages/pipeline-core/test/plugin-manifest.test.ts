@@ -70,7 +70,7 @@ describe("plugin manifest", () => {
   });
 
   test("pc62_unbuilt_surface_refused_naming_it", () => {
-    for (const surface of ["ui", "tools", "events"]) {
+    for (const surface of ["ui", "events"]) {
       const issues = issuesOf(() => parseManifest(JSON.stringify({ ...tracker, [surface]: {} })));
       expect(issues.some((i) => i.includes(`"${surface}" is not supported`))).toBe(true);
     }
