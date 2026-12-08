@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs
 import { join } from "node:path";
 import { type DockerDeps, dockerClientEnv } from "./docker";
 import { LABEL_OWNER, ownerLabel } from "./docker-policy";
+import { liveLeases } from "./leases";
 import { AREA_MARKER, isInside, PRIVATE_HOMES } from "./policy";
 
 /** A home with no marker yet may be one being made right now: left alone while this young. */
@@ -64,11 +65,13 @@ export function sweepDockerEnvFiles(stateBase: string, now: number = Date.now())
 }
 
 /** What the container's PID 1 and its sleep loop look like in `docker top`: nothing of an agent. */
-const IDLE = /^((\/sbin\/docker-init|\/dev\/init|docker-init) -- sh -c trap |sh -c trap |sleep 3600$)/;
+const IDLE =
+  /^((\/sbin\/docker-init|\/dev\/init|docker-init) -- sh -c trap |sh -c trap |sleep 3600$)/;
 
 /**
- * Removes the containers of this node that run nothing but their sleep loop (a holder that died never removed its
- * area's container), and those that stopped; returns how many. Without docker on the machine: none.
+ * Removes the containers of this node that no live session holds and that run nothing but their sleep loop (a holder
+ * that died never removed its area's container), and those that stopped; returns how many. Without docker on the
+ * machine: none.
  */
 export function sweepDockerContainers(stateBase: string, deps: DockerDeps = {}): number {
   const docker = deps.docker ?? "docker";
@@ -100,6 +103,8 @@ export function sweepDockerContainers(stateBase: string, deps: DockerDeps = {}):
     const state = run(["inspect", "-f", "{{.State.Running}}", name]);
     const running = state.code === 0 && state.stdout.trim() === "true";
     if (running) {
+      // A session holds it: its engine may only be asleep between turns.
+      if (liveLeases(stateBase, name, deps.lease).length > 0) continue;
       // A running container is removed only when `top` answers and shows nothing but its sleep loop: an answer that
       // cannot be read keeps it.
       const top = run(["top", name, "-eo", "pid,args"]);

@@ -1256,9 +1256,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   // ── the end
   const cleanups: (() => void)[] = [];
   let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
-  let sandboxOfSession: ProcessSandbox | undefined;
+  // The session's hold of its area's container (TASK-M4CA), released at the end.
+  let heldArea: { release(): Promise<void> } | undefined;
   const forwards: { close(): void }[] = [];
-  let areaOfSession = input.cwd;
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
   /**
@@ -1433,8 +1433,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
     }
     const area = input.sandbox?.area ?? input.cwd;
-    sandboxOfSession = sandbox;
-    areaOfSession = area;
+    if (sandbox?.hold !== undefined) {
+      try {
+        heldArea = await sandbox.hold(area);
+      } catch (error) {
+        leave({ reason: "holder_error", text: "the sandbox's area could not be held" });
+        return failBoot("holder_error", (error as Error).message);
+      }
+    }
     if (sdk.mcp !== undefined) {
       if (parts.mcpBridge === undefined) {
         leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
@@ -1742,9 +1748,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     leave({ reason: "holder_error", text: "the holder ended" });
     await bridge?.close().catch(() => {});
     for (const forwarded of forwards) forwarded.close();
-    // A container lives as long as the session that started it (TASK-M4CA); its files are the mounted folders. A
-    // private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
-    if (sandboxOfSession?.mode === "docker")
-      await sandboxOfSession.release(areaOfSession).catch(() => {});
+    // A container lives as long as the last session that holds its area (TASK-M4CA); its files are the mounted
+    // folders. A private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
+    await heldArea?.release().catch(() => {});
   }
 }

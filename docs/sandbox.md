@@ -35,8 +35,9 @@ machine and name it in the registry:
 docker build -t kodel/agent:1 images/agent
 ```
 
-The container of an area lives as long as the session that started it: the holder removes it when the session ends
-(its files are the mounted folders and stay).
+The container of an area lives as long as the last session that works in it (a run's agent and a session started in
+its worktree share one): each session's holder takes a lease of the area (`<state base>/sandbox/leases/`), and the
+container is removed with the last live lease. Its files are the mounted folders and stay.
 
 ## Leftovers
 
@@ -44,8 +45,8 @@ A holder or a node that dies leaves things behind. The node sweeps them every te
 and says in its log what it removed:
 
 - a private home whose area is gone (a home with no marker yet is left alone for an hour: it may be being made);
-- a container of this node that runs nothing but its sleep loop, or that stopped (a running one whose processes
-  cannot be read is kept);
+- a container of this node that no live session holds and that runs nothing but its sleep loop, or that stopped (a
+  running one whose processes cannot be read is kept; a lease of a holder that is gone does not count);
 - an env file of `docker exec` older than a minute (it holds the engine's tokens).
 
 ## The modes
@@ -153,7 +154,7 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
 project, writes outside, links, unix sockets, a planted `.git` pointer; the loopback stays open by design); the docker argv and a real container
-(`packages/local/test/sandbox-docker.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
+(`packages/local/test/sandbox-docker.test.ts`); the leases of an area (`packages/local/test/sandbox-leases.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
 and an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`). The real backends skip with the
 reason where they cannot run; `KODEL_REQUIRE_SANDBOX=1` and `KODEL_REQUIRE_DOCKER=1` make a skip a failure. Every other
