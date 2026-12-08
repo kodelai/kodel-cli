@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -23,6 +24,7 @@ import {
   type LocalRun,
   type Workdir,
 } from "../src";
+import { worktreesDirOf } from "../src/worktree-dir";
 
 // The test ids are a placeholder until the decision log gives this change one (see the plan).
 
@@ -158,7 +160,11 @@ describe("a worktree for each run", () => {
     const host = new LocalPipelineHost({ root, heartbeatMs: 0 });
     const first = await start(host, "where", "default dir");
     await first.run.settle();
-    expect(first.workdir?.path).toBe(join(root, ".kodel", "worktrees", first.run.runId));
+    // No `worktree.dir`: the node's folder of workspaces, outside the checkout (TASK-WS).
+    expect(first.workdir?.path).toBe(
+      realpathSync(join(await worktreesDirOf({ root, config: { mode: "auto" } }), first.run.runId)),
+    );
+    expect(first.workdir?.path.startsWith(root)).toBe(false);
 
     await writeFile(join(root, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
     const second = await start(host, "where", "off by the file");

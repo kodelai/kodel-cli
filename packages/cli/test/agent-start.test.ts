@@ -22,6 +22,7 @@ import {
   LocalPipelineHost,
   sessionEnv,
   type UnattendedEngines,
+  worktreesDirOf,
 } from "@kodel-ai/local";
 import {
   type AttachStream,
@@ -523,7 +524,8 @@ describe("t47 kodel agent start --pipeline", () => {
         taskLink: false,
         noTask: true,
         pipelines: 1,
-        worktreesDir: join(dir, ".kodel/worktrees"),
+        // The node's folder of workspaces for this project (TASK-WS).
+        worktreesDir: await worktreesDirOf({ root: dir, config: { mode: "auto" } }),
       },
     ]);
     // The command itself starts no session: the worker is the launcher's.

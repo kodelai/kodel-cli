@@ -371,7 +371,8 @@ describe("a pipeline file edited under a run in its own worktree", () => {
     await writeFile(own, PIPELINE("node -e 2")); // the run's own copy
     const found = await run.pendingChange();
     expect(found?.info.changes).toEqual([{ slug: "write", changes: ["checks"] }]);
-    expect(dirname(own)).toContain(".kodel/worktrees");
+    // The run's worktree is in the node's folder of workspaces, outside the checkout (TASK-WS).
+    expect(dirname(own)).toContain("kodel-workspaces");
   });
 
   test("accepting_a_proposal_writes_the_worktree_copy_not_the_root", async () => {

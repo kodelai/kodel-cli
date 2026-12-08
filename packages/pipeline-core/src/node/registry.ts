@@ -178,6 +178,8 @@ const executorSchema = z
     max_agents: z.number().int().min(1).max(MAX_AGENTS_LIMIT).optional(),
     /** The sandbox of what the executor starts (TASK-M4CA, `docs/sandbox.md`). */
     sandbox: sandboxSchema.optional(),
+    /** Where the node makes the workspaces of its projects (TASK-WS, `docs/workspaces.md`). */
+    workspaces_dir: sandboxPathSchema.optional(),
   })
   .strict();
 
@@ -187,6 +189,8 @@ export interface ExecutorSettings {
   max_agents?: number;
   /** The sandbox, as written; absent: the default (`sandboxOf`). */
   sandbox?: SandboxSettings;
+  /** Where the workspaces of the projects are made (`~/…` or absolute); absent: `~/kodel-workspaces`. */
+  workspaces_dir?: string;
 }
 
 /** Where a clone goes by default when the registry says nothing: `~` is the node's home folder. */
@@ -404,6 +408,7 @@ export function parseRegistry(raw: unknown): Registry {
 
 const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
   ...(raw.max_agents === undefined ? {} : { max_agents: raw.max_agents }),
+  ...(raw.workspaces_dir === undefined ? {} : { workspaces_dir: raw.workspaces_dir }),
   ...(raw.sandbox === undefined
     ? {}
     : {
@@ -434,6 +439,7 @@ const executorOf = (raw: z.infer<typeof executorSchema>): ExecutorSettings => ({
 /** The block as the node writes it back: the lists only when they hold something. */
 const executorText = (executor: ExecutorSettings): Record<string, unknown> => ({
   ...(executor.max_agents === undefined ? {} : { max_agents: executor.max_agents }),
+  ...(executor.workspaces_dir === undefined ? {} : { workspaces_dir: executor.workspaces_dir }),
   ...(executor.sandbox === undefined
     ? {}
     : {

@@ -72,6 +72,7 @@ import type { RunSummary } from "../pipeline-host";
 import { projectHome, readAgentLimits, settingsStamp } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
+import { worktreesDirOf } from "../worktree-dir";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
 import { createRunGatherer, ENDED } from "./gather";
 
@@ -711,7 +712,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           dialog: config.decisions.dialog,
           taskLink: true,
           pipelines: listed.pipelines.length,
-          worktreesDir: resolve(deps.root, config.worktree.dir),
+          worktreesDir: await worktreesDirOf({ root: deps.root, config: config.worktree }),
           unattended: true,
           ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
           rules,

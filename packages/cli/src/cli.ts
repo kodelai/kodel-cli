@@ -49,6 +49,7 @@ import {
   sessionPlace,
   setAutostartPause,
   type UnattendedEngines,
+  worktreesDirOf,
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
@@ -843,7 +844,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           agentDecides: Object.entries(config.decisions.agent)
             .filter(([, on]) => on === true)
             .map(([key]) => key),
-          worktreesDir: resolve(root, config.worktree.dir),
+          worktreesDir: await worktreesDirOf({
+            root,
+            config: config.worktree,
+            env: env.environment ?? process.env,
+          }),
         };
       },
       engines: env.agent?.engines ?? (() => enginesAgainstHead({ root, storeRoot: dataDir })),
@@ -1423,7 +1428,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           serve: manualServe,
           dialog: async () => (await loadConfig(resolved.dataDir)).decisions.dialog,
           worktreesDir: async () =>
-            resolve(resolved.root, (await loadConfig(resolved.dataDir)).worktree.dir),
+            worktreesDirOf({
+              root: resolved.root,
+              config: (await loadConfig(resolved.dataDir)).worktree,
+              env: env.environment ?? process.env,
+            }),
           root: resolved.root,
           version: pkg.version,
         },
@@ -1512,7 +1521,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ...(opened === undefined ? {} : { tasks: opened.service }),
           serve: scope.manualServe,
           dialog: async () => (await loadConfig(dataDir)).decisions.dialog,
-          worktreesDir: async () => resolve(root, (await loadConfig(dataDir)).worktree.dir),
+          worktreesDir: async () =>
+            worktreesDirOf({
+              root,
+              config: (await loadConfig(dataDir)).worktree,
+              env: env.environment ?? process.env,
+            }),
           root,
           version: pkg.version,
         },
@@ -2355,7 +2369,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       const launcher = await openWorkerLauncher();
       const config = await loadConfig(dataDir).catch(() => undefined);
       const dialog = config?.decisions.dialog ?? false;
-      const worktreesDir = config === undefined ? undefined : resolve(root, config.worktree.dir);
+      const worktreesDir =
+        config === undefined
+          ? undefined
+          : await worktreesDirOf({
+              root,
+              config: config.worktree,
+              env: env.environment ?? process.env,
+            });
       const place = servePlace({ base: resolveBase(env.environment ?? process.env), root });
       await runTui(process.stdin, process.stdout, () => loadSessions(h, Date.now()), "project", {
         mouse: opts.mouse === true,
@@ -2447,7 +2468,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const scope = scopeOfEntry(entry);
         const { root, dataDir } = await scope.project();
         const config = await loadConfig(dataDir);
-        const worktreesDir = resolve(root, config.worktree.dir);
+        const worktreesDir = await worktreesDirOf({
+          root,
+          config: config.worktree,
+          env: env.environment ?? process.env,
+        });
         return {
           root,
           worktreesDir,

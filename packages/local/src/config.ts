@@ -48,8 +48,11 @@ export const DEFAULT_WORKTREE_DIR = ".kodel/worktrees";
 export interface WorktreeConfig {
   /** `auto`: each run gets its own git worktree. `off`: runs work in the repository root. */
   mode: "auto" | "off";
-  /** Where the worktrees are made: relative to the repository root, or absolute. */
-  dir: string;
+  /**
+   * Where the worktrees are made: relative to the repository root, or absolute. Absent: in the node's folder of
+   * workspaces, outside the checkout (`worktreesDirOf`).
+   */
+  dir?: string;
 }
 
 export interface PipelineConfig {
@@ -189,7 +192,7 @@ export const DEFAULT_SERVE: ServeConfig = {
   no_rule: NO_START_RULE,
 };
 
-export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto", dir: DEFAULT_WORKTREE_DIR };
+export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto" };
 export const DEFAULT_PIPELINE: PipelineConfig = { uncommitted: "ask" };
 export const DEFAULT_AGENT_HINTS: AgentHintsConfig = { wait: true, suggest_task: true };
 export const DEFAULT_DECISIONS: DecisionsConfig = {
@@ -697,7 +700,7 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     version: version.version,
     worktree: {
       mode: parsed.data.worktree?.mode ?? DEFAULT_WORKTREE.mode,
-      dir: parsed.data.worktree?.dir ?? DEFAULT_WORKTREE.dir,
+      ...(parsed.data.worktree?.dir === undefined ? {} : { dir: parsed.data.worktree.dir }),
     },
     pipeline: { uncommitted: parsed.data.pipeline?.uncommitted ?? DEFAULT_PIPELINE.uncommitted },
     agent_hints: {
