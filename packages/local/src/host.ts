@@ -4132,13 +4132,26 @@ export class LocalRun {
       ...(head === undefined ? {} : { head }),
       // What the person was shown of the attachments: a version written since refuses the decision,
       // so nothing is approved unseen between the caller's look and the write.
-      guard: async () =>
-        seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments
-          ? new KodelError(
+      guard: async () => {
+        if (seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments) {
+          return new KodelError(
+            "INVALID_ARGUMENTS",
+            "an attachment was written while you were reading; look again",
+          );
+        }
+        // An approval is of the commit the person saw (TASK-WS): one that moved between the look and this write (a
+        // run or a session sharing the workspace committed) is refused here, under the run's lock, not approved unseen.
+        if (decision === "approved" && head !== undefined) {
+          const now = await this.head().catch(() => undefined);
+          if (now !== undefined && now !== head) {
+            return new KodelError(
               "INVALID_ARGUMENTS",
-              "an attachment was written while you were reading; look again",
-            )
-          : undefined,
+              `the run's commit moved since you looked (you saw ${head.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`,
+            );
+          }
+        }
+        return undefined;
+      },
     });
   }
 
