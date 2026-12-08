@@ -366,23 +366,46 @@ async function projectGroup(
   return group(items);
 }
 
-/** One check of the whole node. */
-export async function checkReadiness(options: ReadinessOptions): Promise<NodeReadiness> {
+/** The machine's part of a check: its groups, the engines found there, and the projects to check after it. */
+export interface MachineReadiness {
+  checked_at: number;
+  groups: ReadinessGroup[];
+  engines: string[];
+  projects: ReadinessProject[];
+}
+
+/** The machine and the engines: what every project's group reads too (which engines are there). */
+export async function checkMachine(options: ReadinessOptions): Promise<MachineReadiness> {
   const git = options.git ?? gitRunner(options.environment);
-  const [machine, projects] = await Promise.all([
+  const [groups, projects] = await Promise.all([
     machineGroups(options, git),
     options.projects().catch(() => [] as ReadinessProject[]),
   ]);
   const engines =
-    machine
+    groups
       .find((g) => g.title === "Engines")
       ?.items.filter(
         (i) => i.id.startsWith("engine:") && i.id !== "engine:any" && i.state !== "off",
       )
       .map((i) => i.id.slice("engine:".length)) ?? [];
+  return { checked_at: (options.now ?? Date.now)(), groups, engines, projects };
+}
+
+/** One project's group, with the engines the machine's part found. */
+export function checkProject(
+  project: ReadinessProject,
+  engines: readonly string[],
+  options: ReadinessOptions,
+): Promise<ReadinessGroup> {
+  return projectGroup(project, options.git ?? gitRunner(options.environment), engines, options);
+}
+
+/** One check of the whole node. */
+export async function checkReadiness(options: ReadinessOptions): Promise<NodeReadiness> {
+  const machine = await checkMachine(options);
   const groups = [
-    ...machine,
-    ...(await Promise.all(projects.map((p) => projectGroup(p, git, engines, options)))),
+    ...machine.groups,
+    ...(await Promise.all(machine.projects.map((p) => checkProject(p, machine.engines, options)))),
   ];
   return {
     ready: groups.every((g) => g.items.every((i) => i.state !== "problem")),
@@ -391,23 +414,65 @@ export async function checkReadiness(options: ReadinessOptions): Promise<NodeRea
   };
 }
 
-/** The check as the node serves it: one at a time, and an answer kept a few seconds for the next asker. */
-export function createReadiness(options: ReadinessOptions): { check(): Promise<NodeReadiness> } {
+/** The node's readiness as it serves it, whole or a group at a time (`GET /v1/node/readiness?part=machine|project`). */
+export interface Readiness {
+  check(): Promise<NodeReadiness>;
+  /** The machine's groups and the ids of the projects to ask for next. */
+  machine(): Promise<{ checked_at: number; groups: ReadinessGroup[]; projects: string[] }>;
+  /** One registered project's group; `undefined` for a project the node does not serve. */
+  project(id: string): Promise<ReadinessGroup | undefined>;
+}
+
+/**
+ * The check as the node serves it: each part one at a time, and an answer kept a few seconds for the next asker. The
+ * window asks for the machine, then for every project side by side, and shows each group as it comes in.
+ */
+export function createReadiness(options: ReadinessOptions): Readiness {
   const now = options.now ?? Date.now;
-  let running: Promise<NodeReadiness> | undefined;
-  let kept: NodeReadiness | undefined;
-  return {
-    check() {
-      if (kept !== undefined && now() - kept.checked_at < KEEP_MS) return Promise.resolve(kept);
-      running ??= checkReadiness(options)
+  const kept = <T>(run: () => Promise<T>, at: (value: T) => number) => {
+    let running: Promise<T> | undefined;
+    let last: T | undefined;
+    return (): Promise<T> => {
+      if (last !== undefined && now() - at(last) < KEEP_MS) return Promise.resolve(last);
+      running ??= run()
         .then((answer) => {
-          kept = answer;
+          last = answer;
           return answer;
         })
         .finally(() => {
           running = undefined;
         });
       return running;
+    };
+  };
+  const whole = kept(
+    () => checkReadiness(options),
+    (r) => r.checked_at,
+  );
+  const machine = kept(
+    () => checkMachine(options),
+    (r) => r.checked_at,
+  );
+  const projects = new Map<string, () => Promise<{ at: number; group: ReadinessGroup }>>();
+  return {
+    check: whole,
+    async machine() {
+      const m = await machine();
+      return { checked_at: m.checked_at, groups: m.groups, projects: m.projects.map((p) => p.id) };
+    },
+    async project(id) {
+      const m = await machine();
+      const found = m.projects.find((p) => p.id === id);
+      if (found === undefined) return undefined;
+      let one = projects.get(id);
+      if (one === undefined) {
+        one = kept(
+          async () => ({ at: now(), group: await checkProject(found, m.engines, options) }),
+          (r) => r.at,
+        );
+        projects.set(id, one);
+      }
+      return (await one()).group;
     },
   };
 }

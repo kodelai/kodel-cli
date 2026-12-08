@@ -33,6 +33,7 @@ import type {
   HandEditLook,
   InboxView,
   LogPage,
+  MachineReadinessView,
   ManagerEngine,
   ManagerRef,
   ManagerView,
@@ -59,6 +60,7 @@ import type {
   ProjectSettingsView,
   ProjectView,
   PublishedTask,
+  ReadinessGroup,
   RestartResultView,
   RunLinkView,
   RunStopView,
@@ -276,6 +278,30 @@ export function createNodeClient(options: NodeClientOptions) {
         undefined,
         READINESS_WAIT_MS,
       ).then((r) => r.readiness),
+    /** The machine's part of the readiness, and the ids of the projects to ask for next (`?part=machine`). */
+    readinessMachine: () =>
+      call<{ machine?: MachineReadinessView; readiness?: NodeReadiness }>(
+        "GET",
+        "/v1/node/readiness?part=machine",
+        undefined,
+        READINESS_WAIT_MS,
+      ).then(
+        (r): MachineReadinessView =>
+          // A node that serves the check only whole answers all of it here: no project is left to ask for.
+          r.machine ?? {
+            checked_at: r.readiness?.checked_at ?? 0,
+            groups: r.readiness?.groups ?? [],
+            projects: [],
+          },
+      ),
+    /** One project's group of the readiness (`?project=<id>`). */
+    readinessProject: (project: string) =>
+      call<{ group: ReadinessGroup }>(
+        "GET",
+        `/v1/node/readiness?project=${encodeURIComponent(project)}`,
+        undefined,
+        READINESS_WAIT_MS,
+      ).then((r) => r.group),
     /** The node's registered projects, with what each is doing. */
     projects: () =>
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),

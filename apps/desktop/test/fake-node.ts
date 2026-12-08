@@ -592,6 +592,56 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
     if (req.method === "GET" && path === "/v1/node") {
       return json(200, { ok: true, node: { name: "fake", version: "0.0.0-fake" } });
     }
+    if (req.method === "GET" && path === "/v1/node/readiness" && url.searchParams.has("project")) {
+      // As the node: a project's group comes in on its own, the later ones later.
+      const id = url.searchParams.get("project") ?? "";
+      const at = state.projects.findIndex((p) => p.id === id);
+      if (at < 0) return fail(404, "project_not_found", "This node does not serve that project.");
+      await new Promise((r) => setTimeout(r, 400 + at * 1500));
+      return json(200, {
+        ok: true,
+        group: {
+          title: id,
+          project: id,
+          items: [
+            {
+              id: `repo:${id}`,
+              label: "git reaches the repository",
+              state: "ok",
+              value: `/work/${id}`,
+            },
+            { id: `start:${id}`, label: "The node can start an agent", state: "ok" },
+          ],
+        },
+      });
+    }
+    if (
+      req.method === "GET" &&
+      path === "/v1/node/readiness" &&
+      url.searchParams.get("part") === "machine"
+    ) {
+      return json(200, {
+        ok: true,
+        machine: {
+          checked_at: 0,
+          projects: state.projects.map((p) => p.id),
+          groups: [
+            {
+              title: "Engines",
+              items: [
+                { id: "engine:claude", label: "claude", state: "ok", value: "2.1.0" },
+                {
+                  id: "signed_in:claude",
+                  label: "claude signed in",
+                  state: "problem",
+                  fix: "on the node, as the user it runs as: `claude auth login`",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
     if (req.method === "GET" && path === "/v1/node/readiness") {
       return json(200, {
         ok: true,

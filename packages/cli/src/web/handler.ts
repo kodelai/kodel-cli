@@ -27,6 +27,7 @@ import type {
   HandEditLook,
   NodeReadiness,
   ProjectSettingsPatch,
+  ReadinessGroup,
   RunLinkView,
   RunStopView,
   TaskDraftView,
@@ -286,7 +287,11 @@ export interface HandlerOptions {
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
-  readiness?: { check(): Promise<NodeReadiness> };
+  readiness?: {
+    check(): Promise<NodeReadiness>;
+    machine?(): Promise<{ checked_at: number; groups: ReadinessGroup[]; projects: string[] }>;
+    project?(id: string): Promise<ReadinessGroup | undefined>;
+  };
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -601,6 +606,29 @@ const json = (status: number, value: unknown, extra: Record<string, string> = {}
 
 const fail = (status: number, code: string, message: string) =>
   json(status, { ok: false, code, message });
+
+/**
+ * The node's readiness: whole, or a part at a time so that the window shows each group as it comes in
+ * (`?part=machine`: the machine and the engines, with the ids of the projects; `?project=<id>`: one project's group).
+ */
+async function readinessAnswer(
+  readiness: HandlerOptions["readiness"],
+  query: URLSearchParams,
+): Promise<WebResponse> {
+  if (readiness === undefined)
+    return fail(404, "not_found", "This node does not check its readiness.");
+  const project = query.get("project");
+  if (query.get("part") === "machine" && readiness.machine) {
+    return json(200, { ok: true, machine: await readiness.machine() });
+  }
+  if (project !== null && readiness.project) {
+    const group = await readiness.project(project);
+    return group === undefined
+      ? fail(404, "project_not_found", "This node does not serve that project.")
+      : json(200, { ok: true, group });
+  }
+  return json(200, { ok: true, readiness: await readiness.check() });
+}
 
 /** The value of `Authorization: Bearer <value>`, or nothing. */
 export function bearerOf(header: string | undefined): string | undefined {
@@ -2644,9 +2672,7 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/node":
           return json(200, { ok: true, node: source.node() });
         case "GET /v1/node/readiness":
-          return options.readiness === undefined
-            ? fail(404, "not_found", "This node does not check its readiness.")
-            : json(200, { ok: true, readiness: await options.readiness.check() });
+          return await readinessAnswer(options.readiness, request.query);
         case "GET /v1/projects":
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":

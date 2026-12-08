@@ -2,9 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
 import {
   checkingText,
+  type GroupSlot,
   gaveUpText,
+  groupCheckingText,
+  groupGaveUpText,
   READINESS_GIVE_UP_MS,
   readinessSummary,
+  slotsOf,
+  slotsSummary,
 } from "@kodel-ai/ui/readiness-model";
 import {
   CENTER_ROOM,
@@ -401,5 +406,40 @@ describe("the node's readiness while it is checked", () => {
     expect(READINESS_GIVE_UP_MS).toBeLessThan(60_000);
     expect(gaveUpText(45_000)).toContain("in 45 s");
     expect(gaveUpText()).toContain("kodel daemon check");
+  });
+});
+
+describe("the node's readiness group by group", () => {
+  test("e2e_left_10_groups_show_as_they_come_in_each_with_its_own_wait_and_end", () => {
+    const engines = {
+      title: "Engines",
+      items: [{ id: "engine:claude", label: "claude", state: "ok" as const }],
+    };
+    const app = {
+      title: "app",
+      project: "app",
+      items: [{ id: "repo:app", label: "git", state: "problem" as const }],
+    };
+    const checking: GroupSlot = { key: "app", title: "app", state: "checking", from: 0 };
+    expect(slotsSummary(slotsOf([engines], [checking]))).toEqual({
+      ready: false,
+      text: "Checking · 1 of 2 in",
+    });
+    expect(
+      slotsSummary(slotsOf([engines], [{ key: "app", title: "app", state: "done", group: app }])),
+    ).toEqual({
+      ready: false,
+      text: "1 problem to fix",
+    });
+    const failed: GroupSlot = {
+      key: "app",
+      title: "app",
+      state: "failed",
+      message: groupGaveUpText("Project app"),
+    };
+    expect(slotsSummary(slotsOf([engines], [failed]))?.text).toBe("1 not answered");
+    expect(groupGaveUpText("Project app")).toContain("did not answer in 45 s");
+    expect(groupCheckingText(1_000)).toBe("Checking…");
+    expect(groupCheckingText(20_000)).toBe("Checking… 20 s: git or an engine is slow to answer");
   });
 });

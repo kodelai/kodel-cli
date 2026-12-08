@@ -339,6 +339,45 @@ describe("the readiness of a node", () => {
     expect(runs).toBe(2);
   });
 
+  test("e2e_left_10_the_check_is_served_a_group_at_a_time_and_a_slow_project_holds_back_no_other", async () => {
+    let release: () => void = () => undefined;
+    const slow: ReadinessProject = {
+      id: "slow",
+      open: () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              root: "/srv/slow",
+              worktreesDir: "/srv/slow/.kodel/worktrees",
+              preflight: async () => ({ ok: true }),
+            });
+        }),
+    };
+    let probes = 0;
+    const readiness = createReadiness(
+      options({
+        projects: async () => [project("app"), slow],
+        probe: async () => {
+          probes++;
+          return [CLAUDE];
+        },
+      }),
+    );
+    const machine = await readiness.machine();
+    expect(machine.projects).toEqual(["app", "slow"]);
+    expect(machine.groups.map((g) => g.project)).toEqual(machine.groups.map(() => undefined));
+    // The slow project's group is still checked while the other one answers.
+    const late = readiness.project("slow");
+    const app = await readiness.project("app");
+    expect(app?.project).toBe("app");
+    expect(app?.items.some((i) => i.id === "start:app")).toBe(true);
+    release();
+    expect((await late)?.project).toBe("slow");
+    expect(await readiness.project("nowhere")).toBeUndefined();
+    // The engines are probed once for the machine and every project.
+    expect(probes).toBe(1);
+  });
+
   test("server_node_shown_address_drops_a_user_and_password_but_keeps_an_ssh_login", () => {
     expect(shownAddress("https://u:p@host/a.git")).toBe("https://host/a.git");
     expect(shownAddress("https://token@host/a.git\n")).toBe("https://host/a.git");

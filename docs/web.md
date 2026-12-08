@@ -450,7 +450,11 @@ repositories once the node has opened it, each `{name, clone_url?, default_branc
 `/v1/node/readiness` says whether the node can work on its own (`docs/daemon.md`, "On a server"): `{ready, checked_at,
 groups}`, each group `{title, project?, items}`, each item `{id, label, state, value?, fix?}` with `state` one of `ok`,
 `problem`, `unknown`, `off`. It only reads, so every paired device may ask, a remote one too; it runs the engines'
-own sign-in probes and git, at most one check at a time, and an answer is kept ten seconds.
+own sign-in probes and git, at most one check at a time, and an answer is kept ten seconds. It is also served a part at a
+time, so that the window shows each group as it comes in and a slow project holds back no other: `?part=machine`
+answers `{machine: {checked_at, groups, projects}}` (the machine and the engines, and the ids of the projects), and
+`?project=<id>` answers `{group}` for one project (404 `project_not_found` for a project the node does not serve).
+The window gives each part 45 seconds and then says which one the node did not answer, with what to do there.
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an

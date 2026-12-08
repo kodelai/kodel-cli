@@ -1206,6 +1206,13 @@ export interface ReadinessGroup {
   items: ReadinessItem[];
 }
 
+/** The machine's part of the readiness: its groups, and the projects whose groups are asked for one by one. */
+export interface MachineReadinessView {
+  checked_at: number;
+  groups: ReadinessGroup[];
+  projects: string[];
+}
+
 /** Whether a node can work on its own: on a server, with nobody at its terminal (`docs/daemon.md`, "On a server"). */
 export interface NodeReadiness {
   /** No item is a `problem`. */
