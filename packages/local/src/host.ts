@@ -64,7 +64,6 @@ import {
   engineOutcome,
   evaluateAttachment,
   foldSessionName,
-  GATE_COMMENTS_HEADING,
   type GateAttachments,
   type HistoryConfig,
   hasEngineSteps,
@@ -117,7 +116,6 @@ import {
   renderDeep,
   requestedModelOf,
   resolveMode,
-  rowsToCsv,
   runSlug,
   type ServedSurface,
   type SessionAdapter,
@@ -574,19 +572,6 @@ async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promi
 /** What the record says when other branches of a fork wrote to the same tree. */
 export const SHARED_TREE_NOTE =
   "other branches of the fork were active meanwhile: the files are one tree, so this may include their writes";
-
-/**
- * The refusal of an approval that does not say what becomes of the comments recorded at the gate.
- * Every client asks the person instead of choosing for them.
- */
-function commentsUndecided(node: string, count: number): KodelError {
-  return new KodelError(
-    "GATE_COMMENTS_UNDECIDED",
-    `${count} comment(s) were recorded at "${node}": say whether the approval carries them on to the next step or drops them`,
-    undefined,
-    { count },
-  );
-}
 
 /** The real path of a folder, or the same text when it cannot be told. */
 const realpathOrSame = (path: string): string => {
@@ -2314,6 +2299,20 @@ export class LocalRun {
       commit: (decision) => this.commit(decision),
       keepOutput: (step, output) =>
         this.host.keepOutput(this.runId, step.node, step.attempt, step.part, output),
+      readReport: (node, attempt) => store.readReport(this.runId, node, attempt),
+      writeServed: async (ref, record) => {
+        try {
+          await store.writeServed(this.runId, ref, fitServed(record));
+        } catch (error) {
+          // Short and without the folder, like `output_error`: the journal is read by people and tools.
+          throw new Error(
+            scrubHome(
+              describeError(error).replaceAll(this.host.options.root, "."),
+              this.host.options.storage,
+            ),
+          );
+        }
+      },
     };
   }
 
@@ -3531,67 +3530,31 @@ export class LocalRun {
     const wait = input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand };
     const token = input.token ?? randomBytes(16).toString("hex");
     const hash = hashSource(token);
-    // Which step is free is decided by the machine under the lock, with the claim itself.
-    const decision = await this.apply({
-      type: "step_claimed",
+    const claim = await this.loop.claim({
       ...(input.node === undefined ? {} : { node: input.node }),
-      token: hash,
+      tokenHash: hash,
       ttlMs: hints.agents.claim_ttl_s * 1000,
       maxParallel: hints.agents.max_parallel,
     });
     // The caller is a worker: when there is nothing to take (the step was handed in by another
     // worker, the run finished or stopped) it is told so and to report back, never the coordinator's
     // advice to call pipeline_next_step.
-    const none = async (): Promise<TakeOutcome> => ({
-      status: "none",
-      next: await this.nextStep({ serve, worker: true, ...wait }),
-    });
-    if (!decision.ok) {
-      await this.recordRefusal("take_step", input.node, undefined, decision.error);
-      if (decision.error.code === "NODE_NOT_RUNNING") return none();
-      throw decision.error;
+    if (claim.status === "refused") throw claim.error;
+    if (claim.status === "none") {
+      return { status: "none", next: await this.nextStep({ serve, worker: true, ...wait }) };
     }
-    const after = decision.state;
-    const now = this.host.clock();
-    // What was claimed, and whether it was a renewal, is the machine's word under the lock: a state
-    // read around it may be another take's.
-    let claimed = decision.noop ? undefined : decision.claimed;
-    if (claimed === undefined) {
-      const node = input.node;
-      if (node === undefined) return none();
-      const visit = after.active.find((v) => v.node === node && v.phase === "agent");
-      if (!visit) return none();
-      const live = liveClaim(after.nodes[node], now);
-      if (live === undefined) {
-        // Held back by the cap, not by a holder: the machine left the step as it was.
-        const held = after.active.filter(
-          (v) => v.phase === "agent" && liveClaim(after.nodes[v.node], now) !== undefined,
-        ).length;
-        return {
-          status: "queued",
-          node_slug: node,
-          attempt: visit.attempt,
-          held,
-          max_parallel: hints.agents.max_parallel,
-        };
-      }
-      // The caller's own live claim is never "taken" from itself: it is a renewal.
-      if (live.tokenHash !== hash) {
-        return { status: "taken", node_slug: node, attempt: visit.attempt, taken_by: live.by };
-      }
-      claimed = { node, renewed: true };
-    }
+    if (claim.status !== "held") return claim;
     // Only the step taken is recorded as served to this caller, not the siblings the answer lists.
     const answer = await this.nextStep(
-      { nodeSlug: claimed.node, serve, worker: true, ...wait },
-      claimed.node,
+      { nodeSlug: claim.node, serve, worker: true, ...wait },
+      claim.node,
     );
     if (!("node" in answer)) {
       // The step was taken and is gone already (a sibling died and ended the run, say): say what is.
       return { status: "none", next: answer };
     }
     return {
-      status: claimed.renewed ? "renewed" : "claimed",
+      status: claim.renewed ? "renewed" : "claimed",
       step: servedPart(answer.node, answer.node.pipeline_change),
       claim_token: token,
     };
@@ -3609,10 +3572,9 @@ export class LocalRun {
     state: RunState,
   ): Promise<void> {
     try {
-      const served = state.served;
-      if (served === undefined) return;
+      if (state.served === undefined) return;
       // The answer as it will be stored; the hash, the key and the file all come from this one value.
-      const answer = this.host.store.redactAnswer(node);
+      const answer = this.host.store.redactAnswer(node) as unknown as Record<string, unknown>;
       const promptHash = promptHashOf(answer);
       const recordsExecutor = state.history?.executor.enabled === true;
       // The session counts only when the environment gives it: the hook index only knows which session
@@ -3620,48 +3582,16 @@ export class LocalRun {
       const env = this.host.options.environment ?? process.env;
       const client = recordsExecutor ? clientOf(caller)?.value : undefined;
       const session = recordsExecutor ? cleanExecutorText(env[SESSION_ENV]) : undefined;
-      const key = servedKeyOf(promptHash, client, session);
-      if (served[`${node.slug}:${node.attempt}`]?.includes(key)) return;
-      const executor = recordsExecutor
-        ? await observeExecutor(caller, await this.executorContext(state))
-        : undefined;
-      const decision = await this.apply({
-        type: "step_served",
+      await this.loop.serve(state, {
         node: node.slug,
         attempt: node.attempt,
-        key,
+        answer,
         promptHash,
-        ...(executor === undefined ? {} : { executor }),
+        key: servedKeyOf(promptHash, client, session),
+        ...(recordsExecutor
+          ? { executor: async () => observeExecutor(caller, await this.executorContext(state)) }
+          : {}),
       });
-      if (!decision.ok || decision.noop) return;
-      const record = decision.journal.find((r) => r.event === "step_served");
-      if (typeof record?.ref !== "string" || typeof record.n !== "number") return;
-      try {
-        await this.host.store.writeServed(
-          this.runId,
-          record.ref,
-          fitServed({
-            v: 1,
-            node: node.slug,
-            attempt: node.attempt,
-            n: record.n,
-            prompt_hash: promptHash,
-            answer: answer as unknown as Record<string, unknown>,
-          }),
-        );
-      } catch (error) {
-        // Short and without the folder, like `output_error`: the journal is read by people and tools.
-        await this.apply({
-          type: "served_write_failed",
-          node: node.slug,
-          attempt: node.attempt,
-          n: record.n,
-          message: scrubHome(
-            describeError(error).replaceAll(this.host.options.root, "."),
-            this.host.options.storage,
-          ),
-        });
-      }
     } catch {
       // The answer is what the agent needs; a record that could not be made is not worth failing it.
     }
@@ -4102,27 +4032,13 @@ export class LocalRun {
    * it), when the lock cannot be had, and for a run that has finished (its seal must stay true); and
    * a failure to write it down never replaces the refusal itself.
    */
-  private async recordRefusal(
+  private recordRefusal(
     about: string,
     node: string | undefined,
     attempt: number | undefined,
     error: { code: string; message: string },
   ): Promise<void> {
-    if (error.code === "STATE_MODIFIED_EXTERNALLY" || error.code === "STATE_LOCKED") return;
-    try {
-      const state = await this.state();
-      if (state.status !== "running" && state.status !== "paused") return;
-      await this.apply({
-        type: "call_refused",
-        about,
-        ...(node === undefined ? {} : { node }),
-        ...(attempt === undefined ? {} : { attempt }),
-        code: error.code,
-        message: error.message,
-      });
-    } catch {
-      // nothing more to do about it
-    }
+    return this.loop.recordRefusal(about, node, attempt, error);
   }
 
   /** What an attempt reported as results (a review's findings, a person's comments); read-only. */
@@ -4134,20 +4050,8 @@ export class LocalRun {
    * The comments recorded at a human step while the person talked to the agent, as CSV, or
    * nothing when the step takes none or none were made.
    */
-  async gateResults(node: string): Promise<{ csv: string; count: number } | undefined> {
-    const { engine, store } = this.host;
-    const spec = await this.currentSpec();
-    const nodeSpec = spec.nodes.find((n) => n.slug === node);
-    const columns = (
-      (engine.registry ?? defaultRegistry())
-        .node(nodeSpec?.kind ?? "")
-        ?.resultsSpec?.(nodeSpec?.params ?? {}) as { columns?: Record<string, unknown> } | undefined
-    )?.columns;
-    const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
-    if (!columns || !visit) return undefined;
-    const report = await store.readReport(this.runId, node, visit.attempt);
-    if (!report || report.rows.length === 0) return undefined;
-    return { csv: rowsToCsv(Object.keys(columns), report.rows), count: report.rows.length };
+  gateResults(node: string): Promise<{ csv: string; count: number } | undefined> {
+    return this.loop.gateComments(node);
   }
 
   /**
@@ -4175,55 +4079,24 @@ export class LocalRun {
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
   ): Promise<Decision> {
-    const recorded = await this.gateResults(node);
-    const approved = decision === "approved";
-    if (approved && recorded !== undefined && comments === undefined) {
-      return { ok: false, error: commentsUndecided(node, recorded.count) };
-    }
-    const sendBack = decision === "rejected" ? recorded : undefined;
-    const parts = [
-      reason,
-      sendBack ? `${GATE_COMMENTS_HEADING}\n${sendBack.csv}` : undefined,
-    ].filter((part): part is string => part !== undefined && part !== "");
-    const full = parts.length > 0 ? parts.join("\n\n") : undefined;
-    const choice = approved && recorded !== undefined ? comments : undefined;
-    // What was decided on is what is carried or dropped: a comment recorded meanwhile refuses it.
-    const guard = async (): Promise<KodelError | undefined> => {
-      if (seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments) {
-        return new KodelError(
-          "INVALID_ARGUMENTS",
-          "an attachment was written while you were reading; look again",
-        );
-      }
-      if (!approved) return undefined;
-      const now = await this.gateResults(node);
-      if (now?.csv === recorded?.csv) return undefined;
-      return recorded === undefined && now !== undefined
-        ? commentsUndecided(node, now.count)
-        : new KodelError(
-            "INVALID_ARGUMENTS",
-            "the comments recorded at this step changed while you were deciding; look again",
-          );
-    };
-    return this.apply(
-      {
-        type: "human_decided",
-        node,
-        decision,
-        ...(full === undefined ? {} : { reason: full }),
-        ...(byAgent === undefined ? {} : { byAgent }),
-        ...(source === undefined ? {} : { source }),
-        ...(head === undefined ? {} : { head }),
-        ...(choice === undefined || recorded === undefined
-          ? {}
-          : {
-              comments: choice,
-              commentCount: recorded.count,
-              ...(choice === "carry" ? { carried: recorded.csv } : {}),
-            }),
-      },
-      { guard },
-    );
+    return this.loop.decideGate({
+      node,
+      decision,
+      ...(reason === undefined ? {} : { reason }),
+      ...(byAgent === undefined ? {} : { byAgent }),
+      ...(source === undefined ? {} : { source }),
+      ...(comments === undefined ? {} : { comments }),
+      ...(head === undefined ? {} : { head }),
+      // What the person was shown of the attachments: a version written since refuses the decision,
+      // so nothing is approved unseen between the caller's look and the write.
+      guard: async () =>
+        seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments
+          ? new KodelError(
+              "INVALID_ARGUMENTS",
+              "an attachment was written while you were reading; look again",
+            )
+          : undefined,
+    });
   }
 
   /**

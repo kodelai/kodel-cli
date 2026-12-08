@@ -19,19 +19,24 @@ import type {
   WorkContext,
 } from "./backend";
 import { type CheckVerdict, evaluateCommand, evaluateDiff } from "./checks";
+import { GATE_COMMENTS_HEADING } from "./engine-launch";
 import { KodelError } from "./errors";
+import type { ExecutorRecord } from "./executor";
 import type { PipelineSpec } from "./pipeline";
 import { type RedactRule, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
-import { evaluateResult, validateReport } from "./result";
+import { evaluateResult, rowsToCsv, validateReport } from "./result";
 import {
+  type AgentDecision,
   claimedStepsOpen,
+  type DecidedVia,
   type Decision,
   decide,
   type Effect,
   type EngineOptions,
   inOwnBranch,
   isSessionVisit,
+  liveClaim,
   type RunEvent,
   type RunFacts,
   type RunState,
@@ -191,6 +196,28 @@ export function judgeCheck(
 
 const redactedOutput = <T extends Pick<CommandOutput, "tail">>(output: T, rules: RedactRule[]): T =>
   ({ ...output, tail: redactText(output.tail, rules) }) as T;
+
+/** What a worker's take of a step came to, as the machine decided it under the run's lock. */
+export type ClaimResult =
+  /** The step is the caller's: newly (`renewed: false`) or again, its hold made fresh. */
+  | { status: "held"; node: string; renewed: boolean }
+  /** Another worker holds the step; `taken_by` is the mark of that hold, not a name. */
+  | { status: "taken"; node_slug: string; attempt: number; taken_by: string }
+  /** Nobody holds the step, but `maxParallel` steps are held already: it waits its turn. */
+  | { status: "queued"; node_slug: string; attempt: number; held: number; max_parallel: number }
+  /** No open agent step is free (or open at all, or the run is not going). */
+  | { status: "none" }
+  | { status: "refused"; error: KodelError };
+
+/** An approval of a step with comments must say what becomes of them; this one did not. */
+export function commentsUndecided(node: string, count: number): KodelError {
+  return new KodelError(
+    "GATE_COMMENTS_UNDECIDED",
+    `${count} comment(s) were recorded at "${node}": say whether the approval carries them on to the next step or drops them`,
+    undefined,
+    { count },
+  );
+}
 
 /** A follow-up the run refused (it had moved on), as the loop tells a host that keeps them. */
 export interface RefusedFollowUp {
@@ -741,5 +768,240 @@ export class RunLoop {
       ...(deadOwners.length > 0 ? { deadOwners } : {}),
       ...(nodes === undefined ? {} : { nodes }),
     });
+  }
+
+  // ── answers ─────────────────────────────────────────────────────────────
+
+  /**
+   * Journal that a call of the agent was refused, so that what was tried can be looked at later. Left
+   * out when the state is not as the engine left it (writing would fail again, or paper over it),
+   * when the lock cannot be had, and for a run that has finished; a failure to write it down never
+   * replaces the refusal itself.
+   */
+  async recordRefusal(
+    about: string,
+    node: string | undefined,
+    attempt: number | undefined,
+    error: { code: string; message: string },
+  ): Promise<void> {
+    if (error.code === "STATE_MODIFIED_EXTERNALLY" || error.code === "STATE_LOCKED") return;
+    try {
+      const state = await this.o.store.read();
+      if (state?.status !== "running" && state?.status !== "paused") return;
+      await this.apply({
+        type: "call_refused",
+        about,
+        ...(node === undefined ? {} : { node }),
+        ...(attempt === undefined ? {} : { attempt }),
+        code: error.code,
+        message: error.message,
+      });
+    } catch {
+      // nothing more to do about it
+    }
+  }
+
+  /**
+   * A worker takes a step: the one named, or the next free one. Which step is free is the machine's
+   * word under the run's lock, with the claim itself, so two workers taking at once get one claim
+   * between them. Only the token's hash reaches the core; the token is the host's to make and keep.
+   */
+  async claim(input: {
+    node?: string;
+    tokenHash: string;
+    ttlMs: number;
+    maxParallel: number;
+  }): Promise<ClaimResult> {
+    const decision = await this.apply({
+      type: "step_claimed",
+      ...(input.node === undefined ? {} : { node: input.node }),
+      token: input.tokenHash,
+      ttlMs: input.ttlMs,
+      maxParallel: input.maxParallel,
+    });
+    if (!decision.ok) {
+      await this.recordRefusal("take_step", input.node, undefined, decision.error);
+      if (decision.error.code === "NODE_NOT_RUNNING") return { status: "none" };
+      return { status: "refused", error: decision.error };
+    }
+    const after = decision.state;
+    const now = this.o.clock.now();
+    // What was claimed, and whether it was a renewal, is the machine's word under the lock: a state
+    // read around it may be another take's.
+    const claimed = decision.noop ? undefined : decision.claimed;
+    if (claimed !== undefined) return { status: "held", ...claimed };
+    const node = input.node;
+    if (node === undefined) return { status: "none" };
+    const visit = after.active.find((v) => v.node === node && v.phase === "agent");
+    if (!visit) return { status: "none" };
+    const live = liveClaim(after.nodes[node], now);
+    if (live === undefined) {
+      // Held back by the cap, not by a holder: the machine left the step as it was.
+      const held = after.active.filter(
+        (v) => v.phase === "agent" && liveClaim(after.nodes[v.node], now) !== undefined,
+      ).length;
+      return {
+        status: "queued",
+        node_slug: node,
+        attempt: visit.attempt,
+        held,
+        max_parallel: input.maxParallel,
+      };
+    }
+    // The caller's own live claim is never "taken" from itself: it is a renewal.
+    if (live.tokenHash !== input.tokenHash) {
+      return { status: "taken", node_slug: node, attempt: visit.attempt, taken_by: live.by };
+    }
+    return { status: "held", node, renewed: true };
+  }
+
+  /**
+   * Keep what the agent was shown at a step, once per answer and client (`key`), unless the run keeps
+   * no prompts (`state.served` absent). It never changes what the agent is told: whatever goes wrong
+   * here, the answer still goes out. The machine numbers the record under the run's lock; the store
+   * writes it after the event was accepted, so no record is without an event.
+   */
+  async serve(
+    state: RunState,
+    input: {
+      node: string;
+      attempt: number;
+      /** The answer as it is kept: redacted already, and hashed to `promptHash`. */
+      answer: Record<string, unknown>;
+      promptHash: string;
+      key: string;
+      /** Who is being served, looked at only when the record is new. */
+      executor?: () => Promise<ExecutorRecord | undefined>;
+    },
+  ): Promise<void> {
+    try {
+      const served = state.served;
+      if (served === undefined) return;
+      if (served[`${input.node}:${input.attempt}`]?.includes(input.key)) return;
+      const executor = await input.executor?.();
+      const decision = await this.apply({
+        type: "step_served",
+        node: input.node,
+        attempt: input.attempt,
+        key: input.key,
+        promptHash: input.promptHash,
+        ...(executor === undefined ? {} : { executor }),
+      });
+      if (!decision.ok || decision.noop) return;
+      const record = decision.journal.find((r) => r.event === "step_served");
+      if (typeof record?.ref !== "string" || typeof record.n !== "number") return;
+      const write = this.o.store.writeServed;
+      if (write === undefined) return;
+      try {
+        await write.call(this.o.store, record.ref, {
+          v: 1,
+          node: input.node,
+          attempt: input.attempt,
+          n: record.n,
+          prompt_hash: input.promptHash,
+          answer: input.answer,
+        });
+      } catch (error) {
+        await this.apply({
+          type: "served_write_failed",
+          node: input.node,
+          attempt: input.attempt,
+          n: record.n,
+          message: describeError(error),
+        });
+      }
+    } catch {
+      // The answer is what the agent needs; a record that could not be made is not worth failing it.
+    }
+  }
+
+  /**
+   * The comments recorded at a human step while the person talked to the agent, as CSV, or nothing
+   * when the step takes none or none were made.
+   */
+  async gateComments(node: string): Promise<{ csv: string; count: number } | undefined> {
+    const readReport = this.o.store.readReport;
+    if (readReport === undefined) return undefined;
+    const state = await this.o.store.read();
+    if (!state) throw new Error(`run ${this.runId} has no state`);
+    const spec = await this.o.pipeline(state, { type: "tick" });
+    const nodeSpec = spec.nodes.find((n) => n.slug === node);
+    const columns = (
+      (this.o.registry ?? defaultRegistry())
+        .node(nodeSpec?.kind ?? "")
+        ?.resultsSpec?.(nodeSpec?.params ?? {}) as { columns?: Record<string, unknown> } | undefined
+    )?.columns;
+    const visit = state.active.find((v) => v.node === node && v.phase === "human");
+    if (!columns || !visit) return undefined;
+    const report = await readReport.call(this.o.store, node, visit.attempt);
+    if (!report || report.rows.length === 0) return undefined;
+    return { csv: rowsToCsv(Object.keys(columns), report.rows), count: report.rows.length };
+  }
+
+  /**
+   * A person (or an agent the project lets decide) decides a gate. A rejection without a reason of its
+   * own carries the comments recorded at the step, so the step it returns to sees them; with both, the
+   * person's reason comes first. An approval of a step with comments says what becomes of them
+   * (`comments`): `carry` hands them to every step the approval leads into, `drop` leaves them behind;
+   * without it the approval is refused (`GATE_COMMENTS_UNDECIDED`), so no caller drops or carries them
+   * unasked. What was decided on is what is carried or dropped: a comment recorded meanwhile refuses
+   * it, and so does the host's own `guard` (what else the person was shown).
+   */
+  async decideGate(input: {
+    node: string;
+    decision: "approved" | "rejected";
+    reason?: string;
+    byAgent?: AgentDecision;
+    source?: DecidedVia;
+    comments?: "carry" | "drop";
+    /** The commit the person was shown; an approval keeps it for a `merge` that names the gate. */
+    head?: string;
+    guard?: () => Promise<KodelError | undefined>;
+  }): Promise<Decision> {
+    const { node } = input;
+    const recorded = await this.gateComments(node);
+    const approved = input.decision === "approved";
+    if (approved && recorded !== undefined && input.comments === undefined) {
+      return { ok: false, error: commentsUndecided(node, recorded.count) };
+    }
+    const sendBack = input.decision === "rejected" ? recorded : undefined;
+    const parts = [
+      input.reason,
+      sendBack ? `${GATE_COMMENTS_HEADING}\n${sendBack.csv}` : undefined,
+    ].filter((part): part is string => part !== undefined && part !== "");
+    const full = parts.length > 0 ? parts.join("\n\n") : undefined;
+    const choice = approved && recorded !== undefined ? input.comments : undefined;
+    const guard = async (): Promise<KodelError | undefined> => {
+      const refused = await input.guard?.();
+      if (refused !== undefined) return refused;
+      if (!approved) return undefined;
+      const now = await this.gateComments(node);
+      if (now?.csv === recorded?.csv) return undefined;
+      return recorded === undefined && now !== undefined
+        ? commentsUndecided(node, now.count)
+        : new KodelError(
+            "INVALID_ARGUMENTS",
+            "the comments recorded at this step changed while you were deciding; look again",
+          );
+    };
+    return this.apply(
+      {
+        type: "human_decided",
+        node,
+        decision: input.decision,
+        ...(full === undefined ? {} : { reason: full }),
+        ...(input.byAgent === undefined ? {} : { byAgent: input.byAgent }),
+        ...(input.source === undefined ? {} : { source: input.source }),
+        ...(input.head === undefined ? {} : { head: input.head }),
+        ...(choice === undefined || recorded === undefined
+          ? {}
+          : {
+              comments: choice,
+              commentCount: recorded.count,
+              ...(choice === "carry" ? { carried: recorded.csv } : {}),
+            }),
+      },
+      { guard },
+    );
   }
 }
