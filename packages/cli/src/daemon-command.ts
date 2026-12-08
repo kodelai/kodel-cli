@@ -19,6 +19,7 @@ import {
   readRegistry,
   type SocketConnect,
   servePlace,
+  sweepSandbox,
   syncRoots,
 } from "@kodel-ai/local";
 import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
@@ -218,6 +219,8 @@ export async function runNode(input: RunNodeInput): Promise<number> {
         };
       },
       ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
+      // What the agents' sandbox left behind when a holder or the node died (TASK-M4CA).
+      ...(input.platform === "win32" ? {} : { sweepSandbox: () => sweepSandbox(input.base) }),
       exists: (path) =>
         stat(path).then(
           (info) => info.isDirectory(),

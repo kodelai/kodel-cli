@@ -38,6 +38,16 @@ docker build -t kodel/agent:1 images/agent
 The container of an area lives as long as the session that started it: the holder removes it when the session ends
 (its files are the mounted folders and stay).
 
+## Leftovers
+
+A holder or a node that dies leaves things behind. The node sweeps them every ten minutes, whatever the mode is now,
+and says in its log what it removed:
+
+- a private home whose area is gone (a home with no marker yet is left alone for an hour: it may be being made);
+- a container of this node that runs nothing but its sleep loop, or that stopped (a running one whose processes
+  cannot be read is kept);
+- an env file of `docker exec` older than a minute (it holds the engine's tokens).
+
 ## The modes
 
 | | `none` | `disk` | `docker` |

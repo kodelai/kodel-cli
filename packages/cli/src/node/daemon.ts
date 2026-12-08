@@ -110,6 +110,9 @@ export interface NodeProjectView {
   serving_since?: number;
 }
 
+/** How often the node removes what the agents' sandbox left behind (TASK-M4CA). */
+export const SWEEP_MS = 10 * 60_000;
+
 export interface NodeDaemonDeps {
   platform: NodeJS.Platform;
   now: () => number;
@@ -128,6 +131,11 @@ export interface NodeDaemonDeps {
   /** Takes the project's serve record; throws `ServeRecordRefused` while another process holds it. */
   acquireServe(entry: RegistryEntry): Promise<ServeRecordHandle>;
   record: NodeRecordHandle;
+  /**
+   * Removes what the agents' sandbox left behind (TASK-M4CA, `sweepSandbox`): asked at most every `SWEEP_MS`, its
+   * counts are logged when it removed something.
+   */
+  sweepSandbox?: () => { homes: number; containers: number; envFiles: number };
   /** A fingerprint of the kodel build on disk; a change stops the node with 75. */
   buildStamp?: () => Promise<string | undefined>;
   /** The host's queue of the node's executor: its load goes into the node record, a project taken away frees its places. */
@@ -616,7 +624,26 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     }
   };
 
+  let sweptAt: number | undefined;
+  const sweep = () => {
+    if (deps.sweepSandbox === undefined) return;
+    const now = deps.now();
+    if (sweptAt !== undefined && now - sweptAt < SWEEP_MS) return;
+    sweptAt = now;
+    try {
+      const swept = deps.sweepSandbox();
+      if (swept.homes + swept.containers + swept.envFiles > 0) {
+        deps.log(
+          `the sandbox's leftovers removed: ${swept.homes} private home(s), ${swept.containers} container(s), ${swept.envFiles} env file(s)`,
+        );
+      }
+    } catch (error) {
+      deps.log(`the sandbox's leftovers could not be removed (${messageOf(error)})`);
+    }
+  };
+
   const lookAll = async () => {
+    sweep();
     // Reports older than a few looks no longer hold places: a project whose cycle stopped frees them.
     deps.queue?.look();
     let entries: RegistryEntry[] | undefined;
