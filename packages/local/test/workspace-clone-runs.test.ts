@@ -1,0 +1,161 @@
+// TASK-WS: a project of several repositories: its runs and sessions work in a workspace of clones of all of them.
+import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parsePipeline } from "@kodel-ai/pipeline-core";
+import { LocalHost } from "../src/host";
+import { writeRoots } from "../src/node-roots";
+import { addProjectRepository, removeProjectRepository } from "../src/project-repositories";
+import { readWorkspaceRecord } from "../src/workspace-records";
+import { GitWorktreeProvider } from "../src/worktree";
+
+const SPEC = parsePipeline(
+  [
+    "name: ask",
+    "nodes:",
+    "  - slug: approve",
+    "    kind: human",
+    "    prompt: Looks fine?",
+    "  - slug: again",
+    "    kind: human",
+    "    prompt: Again?",
+    "edges:",
+    "  - { from: approve, to: again, when: rejected }",
+    "  - { from: approve, to: again }",
+    "  - { from: again, to: approve, when: rejected }",
+    "",
+  ].join("\n"),
+);
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+
+function repo(dir: string, file: string): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  writeFileSync(join(dir, file), `${file}\n`);
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "one");
+}
+
+async function world(several = true) {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "tws-cruns-")));
+  const state = join(top, "state");
+  mkdirSync(join(state, "projects", "shop-1"), { recursive: true });
+  const root = join(top, "code", "shop");
+  repo(root, "app.ts");
+  const lib = join(top, "code", "lib");
+  repo(lib, "lib.ts");
+  // A project of the node: its settings, and so its catalog of repositories, are in its folder under the state base.
+  await writeRoots(state, [{ id: "shop-1", path: root }]);
+  const env = { ...process.env, KODEL_STATE_DIR: state };
+  if (several) {
+    await addProjectRepository(
+      root,
+      { name: "lib", clone_url: `file://${lib}`, default_branch: "main" },
+      env,
+    );
+  }
+  const host = new LocalHost(SPEC, {
+    root,
+    storeRoot: join(state, "projects", "shop-1"),
+    heartbeatMs: 0,
+    environment: env,
+  });
+  const start = (task: string, over: Record<string, unknown> = {}) =>
+    host.start(task, { worktree: { mode: "auto" }, taskKey: "KDL-1", restart: true, ...over });
+  return { top, state, root, lib, env, host, start };
+}
+
+describe("TASK-WS runs of a project of several repositories", () => {
+  test("tws_a_run_of_a_project_of_several_works_in_clones_of_all_of_them", async () => {
+    const w = await world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    const record = readWorkspaceRecord(w.state, workdir?.workspace as string);
+    expect(record).toMatchObject({ isolation: "clone", status: "ready" });
+    expect(record?.repos.map((r) => r.clone_path)).toEqual(["shop", "lib"]);
+    expect(readFileSync(join(path, "shop", "app.ts"), "utf8")).toBe("app.ts\n");
+    expect(readFileSync(join(path, "lib", "lib.ts"), "utf8")).toBe("lib.ts\n");
+    expect(git(join(path, "lib"), "symbolic-ref", "--short", "HEAD")).toBe(`kodel/${run.runId}`);
+    // The agent is told where the repositories are and to commit in each.
+    expect(workdir?.note).toContain("shop/, lib/");
+    // The run works from the workspace's folder, and its changes name the repository.
+    expect((await run.location())?.path).toBe(path);
+    writeFileSync(join(path, "lib", "lib.ts"), "lib.ts\nmore\n");
+    const changes = await run.changesSinceStart();
+    expect(changes.kind).toBe("changes");
+    expect(changes.kind === "changes" ? Object.keys(changes.files) : []).toEqual(["lib/lib.ts"]);
+    // The checkout of the project is untouched.
+    expect(git(w.root, "status", "--porcelain")).not.toContain("lib");
+  });
+
+  test("tws_a_later_run_of_the_task_and_a_session_share_the_workspace_of_clones", async () => {
+    const w = await world();
+    const first = await w.start("one");
+    await first.run.cancel({ reason: "over" });
+    const second = await w.start("two");
+    expect(second.workdir?.created).toBe(false);
+    expect(second.workdir?.path).toBe(first.workdir?.path);
+    // A session started in the run's folder shares it.
+    const provider = new GitWorktreeProvider(
+      w.root,
+      { mode: "auto" },
+      { stateBase: w.state, env: w.env },
+    );
+    const session = await provider.prepareSession({
+      wid: "w0000000c",
+      sharedWith: second.workdir?.path as string,
+    });
+    expect(session?.shared).toBe(true);
+    expect(session?.path).toBe(second.workdir?.path);
+  });
+
+  test("tws_a_project_of_one_repository_keeps_its_worktrees", async () => {
+    const w = await world(false);
+    const { workdir } = await w.start("one");
+    const record = readWorkspaceRecord(w.state, workdir?.workspace as string);
+    expect(record?.isolation).toBe("worktree");
+    expect(existsSync(join(workdir?.path as string, ".git"))).toBe(true);
+  });
+
+  test("tws_the_catalog_takes_a_repository_in_and_out_but_not_the_checkout", async () => {
+    const w = await world();
+    await expect(
+      addProjectRepository(
+        w.root,
+        { name: "lib", clone_url: "file:///x", default_branch: "main" },
+        w.env,
+      ),
+    ).rejects.toThrow(/already/);
+    await expect(
+      addProjectRepository(
+        w.root,
+        { name: "../x", clone_url: "file:///x", default_branch: "main" },
+        w.env,
+      ),
+    ).rejects.toThrow(/not a repository name/);
+    await expect(
+      addProjectRepository(
+        w.root,
+        { name: "x", clone_url: "https://user:token@example.com/x.git", default_branch: "main" },
+        w.env,
+      ),
+    ).rejects.toThrow();
+    await expect(removeProjectRepository(w.root, "shop", w.env)).rejects.toThrow(/stays/);
+    const after = await removeProjectRepository(w.root, "lib", w.env);
+    expect(after.repositories.map((r) => r.name)).toEqual(["shop"]);
+  });
+});

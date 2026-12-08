@@ -93,6 +93,7 @@ import {
   type PipelineChange,
   type PipelineSpec,
   type ProcessSandbox,
+  type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
   type RecordStamp,
@@ -183,7 +184,8 @@ import {
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
-import { ensureProjectIdentity, newUuid } from "./project-identity";
+import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
+import { clonesOf, type ProjectClones } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { commandSandbox } from "./sandbox";
@@ -1047,6 +1049,7 @@ export class LocalHost {
         (options.worktree
           ? new GitWorktreeProvider(this.options.root, options.worktree, {
               stateBase: this.nodeStateBase(),
+              ...(await this.projectClones()),
               env: {
                 KODEL_SANDBOX: process.env.KODEL_SANDBOX,
                 ...(this.options.environment ?? process.env),
@@ -1180,6 +1183,24 @@ export class LocalHost {
     return this.rel;
   }
 
+  /**
+   * The repositories a workspace of this project is made of when it has several (TASK-WS): a run and a session then work
+   * in clones of all of them. Nothing for a project of one, or one whose settings name no identity yet.
+   */
+  private async projectClones(): Promise<{ clones?: ProjectClones }> {
+    let identity: ProjectIdentity | undefined;
+    try {
+      identity = await readProjectIdentity(
+        this.options.root,
+        this.options.environment ?? process.env,
+      );
+    } catch {
+      return {};
+    }
+    const clones = clonesOf(identity, await realPath(this.options.root));
+    return clones === undefined ? {} : { clones };
+  }
+
   /** Whether a run that has not ended works in a workspace (TASK-WS): it is then not the task's to reuse. */
   private async workspaceBusy(record: WorkspaceRecord): Promise<boolean> {
     for (const user of record.users) {
@@ -1211,7 +1232,10 @@ export class LocalHost {
 
   /** Throws `WORKDIR_MISSING` or `WORKDIR_INVALID` unless `workdir` is still the run's own directory. */
   verifyWorkdir(workdir: string): Promise<void> {
-    return (this.options.workdirs ?? new GitWorktreeProvider(this.options.root)).verify(workdir);
+    return (
+      this.options.workdirs ??
+      new GitWorktreeProvider(this.options.root, undefined, { stateBase: this.nodeStateBase() })
+    ).verify(workdir);
   }
 
   /** The hash a run started with this pipeline is pinned to. */
@@ -1422,6 +1446,9 @@ export class LocalRun {
 
   /** The place of the project inside a worktree of the repository. */
   async inProject(worktree: string): Promise<string> {
+    // A workspace of several repositories is worked from its folder: the project is all of them (TASK-WS).
+    const found = workspaceOfFolder(this.host.nodeStateBase(), worktree);
+    if (found?.isolation === "clone" && found.path === worktree) return worktree;
     return join(worktree, await this.host.projectRel());
   }
 

@@ -65,7 +65,7 @@ const LOCK_WAIT_MS = 3_000;
 const LOCK_STALE_MS = 15_000;
 
 /** One maker of the identity at a time: two first readers at once must not make two uuids. */
-async function withSettingsLock<T>(home: ProjectHome, work: () => Promise<T>): Promise<T> {
+export async function withSettingsLock<T>(home: ProjectHome, work: () => Promise<T>): Promise<T> {
   await mkdir(home.folder, { recursive: true, mode: 0o700 });
   const lock = `${home.file}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
