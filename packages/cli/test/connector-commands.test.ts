@@ -41,6 +41,8 @@ async function cli(
       KODEL_STATE_DIR: state,
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
+      // The fixture lives in the repository, which a sandboxed connector cannot read (connector-sandbox.test.ts).
+      KODEL_SANDBOX: "none",
     },
     confirm: async (question: string) => {
       questions.push(question);

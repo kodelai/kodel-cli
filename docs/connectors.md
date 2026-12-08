@@ -88,10 +88,14 @@ connectors:
   in the project's secrets, then the node's (`kodel secret set NAME --node`, `<state base>/secrets/node.json`, never
   given to agents); never in the node's environment. It is put in when the connector is reached, by kodel, outside
   the agent; an agent never sees it, and every value is redacted from what the node writes.
-- A stdio connector starts in `<state base>/connectors/run/<id>/` unless `cwd` says otherwise, with the variables its
-  entry names, `PATH`, `HOME`, `LANG` and `TMPDIR` (and `LOGNAME`, `SHELL`, `TERM`, `USER`, which the MCP SDK adds).
-  It runs as the node's user, outside an agent's sandbox: approving one is trusting its code. (**Later**: started
-  under the node's sandbox, with its own folder and the network.)
+- A stdio connector starts **in the node's sandbox** (`docs/sandbox.md`), the mode the person set in `executor.sandbox`
+  of the registry (`disk` by default): its folder (`cwd`, else `kodel-connectors-<node>/<id>` in the system's temporary
+  folder, outside the state base) is its area, which it may write; it gets a private home; the state base (the
+  catalog, the approvals, every secret) and the person's home are closed to it, as to an agent. It gets the
+  variables its entry names, `PATH`, `LANG` and the sandbox's `HOME` and `TMPDIR` (and `LOGNAME`, `SHELL`, `TERM`, `USER`,
+  which the MCP SDK adds). A sandbox that does not work on the machine refuses the connector with the reason, never
+  starts it without one; `mode: none` runs it as the node's user. Its program must be readable from the sandbox: a
+  program on `PATH`, or a script in its folder.
 
 ## The person's approval
 
@@ -225,8 +229,7 @@ sees neither the connector's address nor its credential.
 - **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
   connector a step requires (not `optional`) is not available; a run that goes on is not stopped.
 - Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel;
-  `pipeline_next_step` naming a step's connectors (**later**); a stdio connector started
-  under the node's sandbox (**later**: it runs as the node's user).
+  `pipeline_next_step` naming a step's connectors (**later**).
 
 ## The record of a call
 

@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type CatalogEntry,
@@ -77,8 +78,13 @@ export class ConnectorStore {
   approvalFile(id: string): string {
     return join(this.base, "trust", "connectors", `${id}.json`);
   }
+  /**
+   * The folder a stdio connector starts in (its area under the sandbox): outside the state base, which a sandboxed
+   * process never reaches, one a node (by its state base) and a connector.
+   */
   runDir(id: string): string {
-    return join(this.base, "connectors", "run", id);
+    const node = createHash("sha256").update(this.base).digest("hex").slice(0, 12);
+    return join(tmpdir(), `kodel-connectors-${node}`, id);
   }
 
   /** The catalog; empty when there is no file. Throws `CONFIG_INVALID` naming the file. */
