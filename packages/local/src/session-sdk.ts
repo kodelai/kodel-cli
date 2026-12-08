@@ -140,6 +140,11 @@ export interface EngineStart {
   mcp?: { url: string; token: string };
   /** Wraps the start in the session's sandbox (TASK-M4CA); `spawnEngine` applies it. */
   wrap?: EngineWrap;
+  /**
+   * The port on the host's loopback that leads to a port of the engine's own loopback (a container's): the adapter of
+   * an engine that serves its protocol on a port connects there. Absent: the same port.
+   */
+  reach?: (port: number) => Promise<number>;
 }
 
 /** What the sandbox makes of one start of the engine's program. */
@@ -1252,6 +1257,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const cleanups: (() => void)[] = [];
   let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
   let sandboxOfSession: ProcessSandbox | undefined;
+  const forwards: { close(): void }[] = [];
   let areaOfSession = input.cwd;
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
@@ -1452,6 +1458,15 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       sandbox === undefined
         ? undefined
         : (request) => sandbox.wrap({ ...request, area, engine: sdk.engine });
+    const reachOf = sandbox?.reach?.bind(sandbox);
+    const reach =
+      reachOf === undefined
+        ? undefined
+        : async (port: number) => {
+            const forwarded = await reachOf(area, port);
+            forwards.push(forwarded);
+            return forwarded.port;
+          };
 
     // ── the engine
     let exitInfo: { code: number | null; signal: string | null } = { code: null, signal: null };
@@ -1527,6 +1542,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           dir: input.dir,
           ...(bridge === undefined ? {} : { mcp: { url: bridge.url, token: bridge.token } }),
           ...(wrap === undefined ? {} : { wrap }),
+          ...(reach === undefined ? {} : { reach }),
         },
         listener,
       );
@@ -1725,8 +1741,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     for (const cleanup of cleanups) cleanup();
     leave({ reason: "holder_error", text: "the holder ended" });
     await bridge?.close().catch(() => {});
+    for (const forwarded of forwards) forwarded.close();
     // A container lives as long as the session that started it (TASK-M4CA); its files are the mounted folders. A
     // private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
-    if (sandboxOfSession?.mode === "docker") await sandboxOfSession.release(areaOfSession).catch(() => {});
+    if (sandboxOfSession?.mode === "docker")
+      await sandboxOfSession.release(areaOfSession).catch(() => {});
   }
 }

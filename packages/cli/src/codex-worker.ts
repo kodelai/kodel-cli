@@ -1064,7 +1064,10 @@ export class CodexSdkAdapter implements EngineAdapter {
         };
       });
       (async () => {
-        const ws = await openEngineSocket(`ws://127.0.0.1:${await port}`, token, listenMs);
+        // Inside a container its port is the container's: the sandbox gives the host's port that leads there.
+        const inside = await port;
+        const at = request.reach === undefined ? inside : await request.reach(inside);
+        const ws = await openEngineSocket(`ws://127.0.0.1:${at}`, token, listenMs);
         const client = new CodexRpc(
           ws,
           {

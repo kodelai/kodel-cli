@@ -46,7 +46,7 @@ The container of an area lives as long as the session that started it: the holde
 | File system | the node's rights | isolated (below) | isolated, root read-only |
 | Network | open | open | open |
 | Processes and resources | not isolated | not isolated | `--pids-limit`, `--memory`, `--cpus`, no capability |
-| Engines | all | claude, codex, opencode | claude (codex and opencode serve their protocol on a loopback port inside the container, which the holder cannot reach yet) |
+| Engines | all | claude, codex, opencode | claude, codex, opencode (the image's; codex's and opencode's own port inside the container is reached through a relay of the image's node) |
 
 **Fail closed.** A mode whose backend does not work on the machine (macOS inside another sandbox, Linux without
 bubblewrap or without user namespaces, Docker that does not answer, an image that is not there) is never replaced by

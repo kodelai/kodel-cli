@@ -144,6 +144,46 @@ describe("TASK-M4CA docker sandbox: a real container", () => {
   );
 
   real(
+    "m4ca_docker_reaches_a_port_of_the_containers_loopback",
+    async () => {
+      mkdirSync(area, { recursive: true });
+      sandbox ??= createDockerSandbox({ stateBase: state, settings, homeDir: home });
+      // A server only the container's own loopback hears (as codex's app-server and opencode's server listen).
+      const wrapped = sandbox.wrap({
+        argv: [
+          "node",
+          "-e",
+          'require("node:http").createServer((q,s)=>s.end("inside "+q.url)).listen(47321,"127.0.0.1")',
+        ],
+        cwd: area,
+        env: {},
+        area,
+      });
+      const server = spawn(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        stdio: "ignore",
+      });
+      try {
+        await new Promise((done) => setTimeout(done, 2_500));
+        const reached = await sandbox.reach?.(area, 47321);
+        if (reached === undefined) throw new Error("docker must reach a port inside");
+        try {
+          for (const path of ["/one", "/two"]) {
+            const text = await (await fetch(`http://127.0.0.1:${reached.port}${path}`)).text();
+            expect(text).toBe(`inside ${path}`);
+          }
+        } finally {
+          reached.close();
+        }
+      } finally {
+        server.kill("SIGTERM");
+      }
+    },
+    240_000,
+  );
+
+  real(
     "m4ca_docker_stop_of_the_shim_stops_the_command_inside",
     async () => {
       mkdirSync(area, { recursive: true });
