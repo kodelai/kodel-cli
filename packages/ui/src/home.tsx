@@ -41,6 +41,7 @@ import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
+import { useWide } from "./wide";
 import {
   type ProjectFilter,
   runWindowHash,
@@ -831,6 +832,9 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
       // Kept for this page only.
     }
   };
+  // A phone reads the board as a list, the same order the terminal UI keeps.
+  const wide = useWide();
+  const shown: BoardView = wide ? view : "list";
   const [engines, engine, setEngine] = useManagerEngines(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
@@ -856,20 +860,22 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
             + New task
           </button>
         ) : null}
-        <fieldset class="ws-chips" aria-label="View of the board">
-          {(["kanban", "list"] as const).map((v) => (
-            <button
-              key={v}
-              type="button"
-              class="ws-chip"
-              id={`ws-view-${v}`}
-              aria-pressed={view === v}
-              onClick={() => setView(v)}
-            >
-              {v === "kanban" ? "Kanban" : "List"}
-            </button>
-          ))}
-        </fieldset>
+        {wide ? (
+          <fieldset class="ws-chips" aria-label="View of the board">
+            {(["kanban", "list"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                class="ws-chip"
+                id={`ws-view-${v}`}
+                aria-pressed={view === v}
+                onClick={() => setView(v)}
+              >
+                {v === "kanban" ? "Kanban" : "List"}
+              </button>
+            ))}
+          </fieldset>
+        ) : null}
       </header>
       <div class="ws-homebody">
         <PluginBanners projects={projects} />
@@ -877,7 +883,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
           data={data}
           filter={filter}
           tasks={tasks}
-          view={view}
+          view={shown}
           {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
         />
       </div>

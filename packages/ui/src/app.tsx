@@ -3,35 +3,13 @@
 
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { AddProject } from "./add-project";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { Icon, type IconName } from "./icons";
-import { RunsTab } from "./list";
 import { type NodeData, useNodeData } from "./node-data";
-import { NodeSwitch } from "./node-switch";
 import { pairCodeOf } from "./pair-link";
-import { groupRuns, isWaiting } from "./projects";
 import { PLAIN_TEXT } from "./prompt";
-import { nameOf, RunScreen, StepScreen } from "./run";
-import { TaskScreen, TasksTab } from "./tasks";
-import { Modal, Toast } from "./ui";
-import { useWide, Workspace } from "./workspace";
-
-type TabName = "runs" | "pipelines" | "tasks" | "stats";
-type Route =
-  | { kind: "tab"; tab: TabName }
-  | { kind: "run"; id: string }
-  | { kind: "step"; id: string; index: number | "journal" }
-  | { kind: "task"; key: string }
-  | { kind: "pair"; code: string };
-
-const TABS: { tab: TabName; label: string; icon: IconName }[] = [
-  { tab: "runs", label: "Runs", icon: "inbox" },
-  { tab: "pipelines", label: "Pipelines", icon: "route" },
-  { tab: "tasks", label: "Tasks", icon: "tasks" },
-  { tab: "stats", label: "Stats", icon: "chart" },
-];
+import { useWide } from "./wide";
+import { Workspace } from "./workspace";
 
 /**
  * The pairing code of the page's address, followed as it changes: a `#pair=` link opened in a tab that is already
@@ -45,56 +23,6 @@ function usePairCode(): string | undefined {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   return code;
-}
-
-function routeOf(hash: string): Route {
-  const pair = pairCodeOf(hash);
-  if (pair) return { kind: "pair", code: pair };
-  const step = /^#\/run\/([^/]+)\/(?:step\/(\d+)|(journal))$/.exec(hash);
-  if (step?.[1]) {
-    return {
-      kind: "step",
-      id: decodeURIComponent(step[1]),
-      index: step[3] ? "journal" : Number(step[2]),
-    };
-  }
-  const task = /^#\/task\/([^/?]+)(?:\?project=[^&]*)?$/.exec(hash);
-  if (task?.[1]) return { kind: "task", key: decodeURIComponent(task[1]) };
-  const run = /^#\/run\/([^/]+)$/.exec(hash);
-  if (run?.[1]) return { kind: "run", id: decodeURIComponent(run[1]) };
-  const tab = TABS.find((t) => hash === `#/${t.tab}`);
-  return { kind: "tab", tab: tab?.tab ?? "runs" };
-}
-
-function TabBar(props: { current: TabName; waiting: number }) {
-  return (
-    <nav class="tabbar">
-      {TABS.map((t) => (
-        <a key={t.tab} href={`#/${t.tab}`} class={t.tab === props.current ? "on" : ""}>
-          <span class="tab-icon">
-            <Icon name={t.icon} />
-            {t.tab === "runs" && props.waiting > 0 ? (
-              <span class="badge">{props.waiting}</span>
-            ) : null}
-          </span>
-          {t.label}
-        </a>
-      ))}
-    </nav>
-  );
-}
-
-function Soon(props: { title: string }) {
-  return (
-    <div class="screen">
-      <header class="bar">
-        <div class="bar-title">
-          <h1>{props.title}</h1>
-        </div>
-      </header>
-      <p class="empty">Coming next.</p>
-    </div>
-  );
 }
 
 function guessName(): string {
@@ -160,18 +88,6 @@ function PairScreen(props: { code?: string; onPaired: () => void }) {
     </div>
   );
 }
-
-/** A screen by the place it is at: where the list was scrolled is kept per screen. */
-const routeKey = (r: Route) =>
-  r.kind === "tab"
-    ? r.tab
-    : r.kind === "run"
-      ? `run:${r.id}`
-      : r.kind === "step"
-        ? `step:${r.id}:${r.index}`
-        : r.kind === "task"
-          ? `task:${r.key}`
-          : "pair";
 
 /** The rights of a device on a node with no project: none, as nothing is there to act on. */
 const NO_PROJECT_ME: Me = {
@@ -256,7 +172,8 @@ function Screens(props: {
   if (pairCode !== undefined && !me) {
     return <PairScreen key={pairCode} code={pairCode} onPaired={whoami} />;
   }
-  if (me === undefined && noProject && wide) {
+  // A phone gets the workspace too, folded to one column (docs/ui.md, "Phone").
+  if (me === undefined && noProject) {
     return <Workspace node={node} data={{ ...data, me: NO_PROJECT_ME }} empty />;
   }
   if (me === undefined) {
@@ -271,132 +188,8 @@ function Screens(props: {
       );
       return wide && framed ? <Workspace node={node} pending={place} /> : place;
     }
-    if (noProject) {
-      return (
-        <div class="ws-solo ws-ap-place" id="no-project" data-tauri-drag-region>
-          <NodeSwitch live={data.live} />
-          <AddProject />
-          <p class="ws-faint ws-solo-foot">
-            Or run <code>kodel project add</code> in a project on the node's computer.
-          </p>
-        </div>
-      );
-    }
     return wide && framed ? <Workspace node={node} pending={LOADING} /> : LOADING;
   }
   if (me === null) return <PairScreen onPaired={whoami} />;
-  if (wide) return <Workspace node={node} data={{ ...data, me }} />;
-  return <Narrow key={node ?? ""} data={{ ...data, me }} />;
-}
-
-/** The tabs of a narrow screen. */
-function Narrow(props: { data: NodeData & { me: Me } }) {
-  const { me, projects, project, runs, inbox, live, now, toast, choose, notify } = props.data;
-  const [route, setRoute] = useState<Route>(routeOf(location.hash));
-  const scrolls = useRef(new Map<string, number>());
-  const shown = useRef(routeKey(route));
-  const [more, setMore] = useState(false);
-
-  useEffect(() => {
-    history.scrollRestoration = "manual";
-    const onHash = () => {
-      // Where the screen being left was scrolled, so that coming back finds the same place.
-      scrolls.current.set(shown.current, window.scrollY);
-      setRoute(routeOf(location.hash));
-    };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-
-  useLayoutEffect(() => {
-    const key = routeKey(route);
-    shown.current = key;
-    window.scrollTo(0, scrolls.current.get(key) ?? 0);
-  }, [route]);
-
-  const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
-  const waiting = inbox.filter(isWaiting).length;
-  const tab: TabName = route.kind === "tab" ? route.tab : route.kind === "task" ? "tasks" : "runs";
-  document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
-
-  return (
-    <div class="app">
-      {route.kind === "task" ? (
-        <TaskScreen
-          taskKey={route.key}
-          sessions={sessions}
-          me={me}
-          now={now}
-          notify={notify}
-          nameOf={nameOf}
-        />
-      ) : route.kind === "step" ? (
-        <StepScreen
-          id={route.id}
-          index={route.index}
-          title={nameOf(sessions?.find((s) => s.id === route.id))}
-        />
-      ) : route.kind === "run" ? (
-        <RunScreen
-          id={route.id}
-          session={sessions?.find((s) => s.id === route.id)}
-          me={me}
-          now={now}
-          notify={notify}
-        />
-      ) : (
-        <>
-          {tab === "runs" ? (
-            <RunsTab
-              groups={groupRuns(projects, runs)}
-              current={me.project}
-              inbox={inbox}
-              now={now}
-              live={live}
-              onProject={choose}
-              onMore={() => setMore(true)}
-            />
-          ) : tab === "tasks" ? (
-            <TasksTab me={me} onMore={() => setMore(true)} notify={notify} />
-          ) : (
-            <Soon title={TABS.find((t) => t.tab === tab)?.label ?? ""} />
-          )}
-          <TabBar current={tab} waiting={waiting} />
-        </>
-      )}
-      {more ? (
-        <Modal
-          title={me.project}
-          onClose={() => setMore(false)}
-          actions={
-            <button type="button" class="btn" onClick={() => setMore(false)}>
-              Close
-            </button>
-          }
-        >
-          <div class="sheet-row">
-            <span>Connection</span>
-            <span class="muted">{live ? "live" : "offline"}</span>
-          </div>
-          <div class="sheet-row">
-            <span>This device</span>
-            <span class="muted">{me.device.name}</span>
-          </div>
-          {me.source === "demo" ? (
-            <div class="sheet-row">
-              <span>Data</span>
-              <span class="muted">sample runs</span>
-            </div>
-          ) : null}
-          <div class="sheet-row">
-            <span>Unpair</span>
-            <span class="muted">
-              <code>kodel web revoke {me.device.id}</code> on the computer
-            </span>
-          </div>
-        </Modal>
-      ) : null}
-      {toast ? <Toast text={toast.text} ok={toast.ok} /> : null}
-    </div>
-  );
+  return <Workspace node={node} data={{ ...data, me }} />;
 }

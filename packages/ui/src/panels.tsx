@@ -39,6 +39,8 @@ export type PanelHead = (title: ComponentChildren, tip: string) => ComponentChil
 export function Panels(props: {
   layout: Layout;
   room: number;
+  /** A phone: one panel at a time over the whole screen, the others in the switcher; nothing to drag. */
+  phone?: boolean;
   onLayout: (l: Layout) => void;
   words: (ref: WinRef) => RefWords;
   /** What a panel shows; `head` draws the line above it, with the ‹ back when the tab went `deep`er. */
@@ -173,7 +175,7 @@ export function Panels(props: {
         <div
           class="ws-pbar"
           title="Drag to move the panel"
-          onPointerDown={(e) => startMove(e as PointerEvent, p)}
+          onPointerDown={(e) => (props.phone ? undefined : startMove(e as PointerEvent, p))}
         >
           <span class="ws-pgrip" aria-hidden="true">
             ⠿
@@ -185,11 +187,7 @@ export function Panels(props: {
               if (root === undefined) return null;
               const rw = props.words(root);
               return (
-                <div
-                  key={i}
-                  class={`ws-ptab${i === p.on ? " on" : ""}`}
-                  title={rw.tip}
-                >
+                <div key={i} class={`ws-ptab${i === p.on ? " on" : ""}`} title={rw.tip}>
                   <button
                     type="button"
                     role="tab"
@@ -234,7 +232,7 @@ export function Panels(props: {
       class="ws-right ws-panels"
       id="ws-windows"
       aria-label="Windows"
-      style={{ width: `${used}px` }}
+      style={props.phone ? undefined : { width: `${used}px` }}
     >
       {layout.cols.map((c, ci) => {
         const grip = (
@@ -253,12 +251,12 @@ export function Panels(props: {
             }}
           />
         );
-        if (c.panels.length > STACK_MAX) {
+        if (c.panels.length > (props.phone ? 1 : STACK_MAX)) {
           const shown = shownIn(c);
           return (
             <div
               class="ws-pcol switch"
-              style={{ width: `${c.w}px` }}
+              style={props.phone ? undefined : { width: `${c.w}px` }}
               data-col={ci}
               key={c.panels[0]?.id}
             >
@@ -286,7 +284,12 @@ export function Panels(props: {
           );
         }
         return (
-          <div class="ws-pcol" style={{ width: `${c.w}px` }} data-col={ci} key={c.panels[0]?.id}>
+          <div
+            class="ws-pcol"
+            style={props.phone ? undefined : { width: `${c.w}px` }}
+            data-col={ci}
+            key={c.panels[0]?.id}
+          >
             {grip}
             {c.panels.map((p, i) => [
               i > 0 ? (

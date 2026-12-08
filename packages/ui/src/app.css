@@ -8743,3 +8743,145 @@ a.ws-btn {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* A phone, below 760 px (docs/ui.md, "Phone"): one screen at a time. The bar on top opens the left column as a menu
+   over the whole screen; a panel covers the centre; nothing is dragged or resized. */
+.ws.phone,
+.ws.phone.no-right {
+  height: 100dvh;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.ws-phonebar {
+  position: relative;
+  z-index: 32;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(52px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 12px 0 6px;
+  border-bottom: 1px solid var(--ws-line);
+  background: var(--ws-bg);
+}
+.ws-menubtn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ws-ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-menubadge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--ws-wait);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+.ws-phonetitle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  line-height: 1.25;
+}
+.ws-phonetitle b {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-phonetitle .ws-faint {
+  font-size: 12px;
+}
+.ws.phone .ws-left {
+  position: fixed;
+  inset: 0;
+  z-index: 31;
+  padding: calc(60px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
+  border-right: 0;
+  overflow-y: auto;
+}
+.ws.phone:not(.menu) .ws-left {
+  display: none;
+}
+.ws.phone .ws-right {
+  position: fixed;
+  top: calc(52px + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  z-index: 30;
+  border-left: 0;
+  box-shadow: none;
+}
+.ws.phone .ws-pcol {
+  flex: 1;
+  width: 100%;
+}
+.ws.phone .ws-colgrip,
+.ws.phone .ws-pgrip {
+  display: none;
+}
+.ws.phone .ws-pbar {
+  cursor: default;
+}
+.ws.phone .ws-wbody {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+}
+/* The board of a phone is a list of rows of two lines (the list's own narrow layout), with no buttons: what the
+   person is asked shows in the pill, and the task opens where the decision is made. */
+.ws.phone .ws-lrow .ws-cacts {
+  display: none;
+}
+.ws.phone .ws-lrow .ws-ct {
+  font-size: 15px;
+}
+/* The bar on top says what the board shows and adds a task: the board's own head is not repeated. */
+.ws.phone .ws-home > .ws-head {
+  display: none;
+}
+.ws.phone .ws-plugin-banner > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.ws.phone .ws-plugin-banner > a {
+  display: none;
+}
+.ws.phone .ws-comp,
+.ws.phone .ws-comp > *,
+.ws.phone .ws-cbox > * {
+  min-width: 0;
+}
+.ws.phone .ws-hint {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-phonenew {
+  margin-left: auto;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--ws-ink);
+  font-size: 22px;
+  text-decoration: none;
+}

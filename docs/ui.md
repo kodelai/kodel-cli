@@ -45,6 +45,17 @@ What opens beside the centre (a task, a run, a file, a step, a workspace) opens 
 - A tab is named by what it opened with. The head names what it shows now.
 - Below 1000 px the panels lie over the centre.
 
+## Phone
+
+Below 760 px the workspace shows one screen at a time, after the Claude app; there are no tabs at the bottom.
+
+- **The home is the board as a list, with the manager's input under it.** A row is two lines, the title and what it
+  waits for, with no buttons: a decision is made where the task is read (its panel, the run's feed), not on the row.
+- **☰ opens the left column as a menu over the whole screen:** the projects, the places, the sessions, the node. The
+  bar on top names what the board shows and adds a task.
+- **A panel covers the screen,** one at a time; the others are in its switcher. ‹ goes back, × closes it. Nothing is
+  dragged or resized. Opening a run's feed from a panel closes the panels: the feed takes the screen.
+
 ## Forms
 
 - Every field has a visible label in plain words. A placeholder is only an example of a value, never the label.

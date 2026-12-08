@@ -67,7 +67,9 @@ import {
   wfileRefOf,
   workspaceTitle,
 } from "./where-model";
+import { useWide, WIDE_QUERY } from "./wide";
 import { WorkerScreen } from "./worker";
+
 import {
   dotOf,
   fileName,
@@ -210,22 +212,6 @@ function GroupHead(props: {
       {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
     </button>
   );
-}
-
-/** The width from which a screen gets the workspace instead of the tabs. */
-export const WIDE_QUERY = "(min-width: 760px)";
-
-/** Whether the screen is wide enough for the workspace, kept current as the window is resized. */
-export function useWide(): boolean {
-  const query = typeof matchMedia === "function" ? matchMedia(WIDE_QUERY) : undefined;
-  const [wide, setWide] = useState(query?.matches ?? false);
-  useEffect(() => {
-    if (query === undefined) return;
-    const changed = () => setWide(query.matches);
-    query.addEventListener("change", changed);
-    return () => query.removeEventListener("change", changed);
-  }, []);
-  return wide;
 }
 
 function ProjectSwitch(props: {
@@ -933,6 +919,55 @@ function ProjectTaskPanel(props: {
 }
 
 /**
+ * The top of a phone's screen: the menu (the left column, over the whole screen), what the board shows, and the
+ * node. The menu says how many things wait for the person while it is closed.
+ */
+function PhoneBar(props: {
+  data: NodeData | undefined;
+  filter: ProjectFilter;
+  menu: boolean;
+  onMenu: () => void;
+  waiting: number;
+}) {
+  const { data } = props;
+  return (
+    <header class="ws-phonebar" id="ws-phonebar">
+      <button
+        type="button"
+        class="ws-menubtn"
+        id="ws-menu"
+        aria-expanded={props.menu}
+        aria-label={props.menu ? "Close the menu" : "Open the menu"}
+        onClick={props.onMenu}
+      >
+        {props.menu ? "×" : "☰"}
+        {!props.menu && props.waiting > 0 ? (
+          <span class="ws-menubadge">{props.waiting}</span>
+        ) : null}
+      </button>
+      <a class="ws-phonetitle" href="#/">
+        <b>{props.menu ? "Kodel" : props.filter.all ? "All projects" : props.filter.project}</b>
+        <span class="ws-faint">
+          <span class={`ws-dot ${data?.live ? "d-done" : "d-fail"}`} />{" "}
+          {data === undefined ? "connecting" : data.live ? "live" : "offline"}
+        </span>
+      </a>
+      {data?.me?.canCreateTask && !props.menu ? (
+        <a
+          class="ws-phonenew"
+          id="ws-phone-new"
+          href="#/task-new"
+          aria-label="New task"
+          title="New task"
+        >
+          +
+        </a>
+      ) : null}
+    </header>
+  );
+}
+
+/**
  * `empty`: the node has no project yet. The left column stays (the nodes, the way to another one), and the middle
  * adds a project whatever the address says.
  *
@@ -959,11 +994,21 @@ export function Workspace(props: {
   const [widths, setWidth] = usePanelWidths();
   const widthsRef = useRef(widths);
   widthsRef.current = widths;
-  // The width the centre leaves the panels; below 1000 px they lie over the centre.
+  // A phone shows one thing at a time: the left column is a menu over the screen, a panel covers the centre.
+  const phone = !useWide();
+  const [menu, setMenu] = useState(false);
+  useEffect(() => {
+    const close = () => setMenu(false);
+    window.addEventListener("hashchange", close);
+    return () => window.removeEventListener("hashchange", close);
+  }, []);
+  // The width the centre leaves the panels; below 1000 px they lie over the centre, on a phone over all of it.
   const roomNow = () =>
-    window.innerWidth <= 1000
-      ? Math.max(PANEL_MIN, Math.floor(window.innerWidth * 0.92))
-      : window.innerWidth - widthsRef.current.left - CENTER_MIN;
+    !matchMedia(WIDE_QUERY).matches
+      ? window.innerWidth
+      : window.innerWidth <= 1000
+        ? Math.max(PANEL_MIN, Math.floor(window.innerWidth * 0.92))
+        : window.innerWidth - widthsRef.current.left - CENTER_MIN;
   const [layout, setLayout] = useState<Layout>(() => {
     const first = windowOf(start);
     return first === undefined ? EMPTY : openFromMain(EMPTY, first, {}, roomNow());
@@ -1124,7 +1169,9 @@ export function Workspace(props: {
   // A task's panel opens the feed of one of its runs in the centre, and the run in the panel (deeper, or with ⌘ in a
   // panel of its own).
   const openRun = (project: string, run: string) => {
-    openRef({ kind: "run", id: run, project });
+    // A phone has room for the feed alone: the panels give way to it.
+    if (matchMedia(WIDE_QUERY).matches) openRef({ kind: "run", id: run, project });
+    else setLayout(EMPTY);
     location.hash = workHash(project, run);
   };
 
@@ -1143,13 +1190,22 @@ export function Workspace(props: {
   const right = data !== undefined && layout.cols.length > 0;
   return (
     <div
-      class={`ws${right ? "" : " no-right"}`}
+      class={`ws${right ? "" : " no-right"}${phone ? " phone" : ""}${menu ? " menu" : ""}`}
       data-route={route.kind}
       data-pending={data === undefined ? "" : undefined}
       style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${usedWidth(layout)}px` }}
     >
+      {phone ? (
+        <PhoneBar
+          data={data}
+          filter={filter}
+          menu={menu}
+          onMenu={() => setMenu(!menu)}
+          waiting={waiting}
+        />
+      ) : null}
       <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
-      <Resizer onWidth={setWidth} />
+      {phone ? null : <Resizer onWidth={setWidth} />}
       <main class="ws-center" aria-label="Place">
         {brokenOpen ? (
           <div class="ws-view ws-ap-place">
@@ -1172,6 +1228,7 @@ export function Workspace(props: {
           key={nodeKey}
           layout={layout}
           room={room}
+          phone={phone}
           onLayout={setLayout}
           words={(ref) => refWords(data, ref)}
           body={(at, head, deep) => (
