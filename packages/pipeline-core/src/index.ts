@@ -71,5 +71,6 @@ export * from "./usage-report";
 export * from "./version";
 export * from "./workspace-adapter";
 export * from "./workspace-record";
+export * from "./workspace-template";
 export * from "./workspace-view";
 export * from "./workspaces";

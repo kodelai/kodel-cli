@@ -192,6 +192,7 @@ import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
+import { chooseWorkspaceTemplate } from "./workspace-templates";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
 
 export interface CommandContext {
@@ -863,15 +864,15 @@ export class LocalHost {
     // engine) run in the node's sandbox (TASK-M4CA); a person's own server runs them as before.
     const environment = options.environment ?? process.env;
     // Made at the first command: a state base that cannot be resolved refuses the command, not the server.
-    let made: (() => ProcessSandbox) | undefined;
+    let made: ((area?: string) => ProcessSandbox) | undefined;
     const sandboxed =
       environment.KODEL_ENGINE === "1"
-        ? () => {
+        ? (area: string) => {
             made ??= commandSandbox({
               stateBase: resolveBase(environment),
               env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
             });
-            return made();
+            return made(area);
           }
         : undefined;
     this.runner =
@@ -881,7 +882,7 @@ export class LocalHost {
           command,
           sandboxed === undefined
             ? opts
-            : { ...opts, sandbox: () => ({ sandbox: sandboxed(), area: opts.cwd }) },
+            : { ...opts, sandbox: () => ({ sandbox: sandboxed(opts.cwd), area: opts.cwd }) },
         ));
     this.heartbeatMs =
       options.heartbeatMs ?? Math.max(1_000, (options.engine?.staleMs ?? 30_000) / 3);
@@ -968,6 +969,8 @@ export class LocalHost {
       pipelineCopy?: { path: string; text: string };
       /** The key of the task the run is for, already resolved by the tracker. */
       taskKey?: string;
+      /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
+      taskFacts?: { labels?: string[]; type?: string };
       /** Who the transport says is calling. */
       caller?: Caller;
       /** What the agent was given when it connected, for the `engine` record. */
@@ -1038,14 +1041,28 @@ export class LocalHost {
         (options.worktree
           ? new GitWorktreeProvider(this.options.root, options.worktree, {
               stateBase: this.nodeStateBase(),
+              env: {
+                KODEL_SANDBOX: process.env.KODEL_SANDBOX,
+                ...(this.options.environment ?? process.env),
+              },
+              redact: (text) => redactText(text, this.rules),
             })
           : undefined);
       let workdir: Workdir | undefined;
       try {
+        // The template of a new workspace: chosen by the task and the pipeline; a project of the node only.
+        const template =
+          provider === undefined || this.options.storeRoot === undefined
+            ? undefined
+            : chooseWorkspaceTemplate(this.nodeStateBase(), this.options.storeRoot, {
+                ...options.taskFacts,
+                pipeline: this.spec.name,
+              });
         workdir = await provider?.prepare({
           runId,
           ...(options.cwd === undefined ? {} : { callerCwd: options.cwd }),
           ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
+          ...(template === undefined ? {} : { template }),
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);

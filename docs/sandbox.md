@@ -97,6 +97,10 @@ another branch still commits only to its own. A project in a subfolder of its re
 the worktree and gets the git of the worktree it lies in (read from the folder, a subfolder has no `.git`, and a commit
 from it failed). The folder's own checks above stay for the main checkout and for folders made before records.
 
+A workspace made from a template (`docs/workspaces.md`) has the node's sandbox narrowed by the template's layer
+(`executor.sandbox.templates.<slug>`): never a weaker mode, more resources or a folder outside
+`executor.sandbox.workspace_paths`.
+
 A person's folder in `read_paths` or `write_paths` may not be `/`, the home folder, the state base or a folder that holds
 it; the registry with such a folder is refused when the agent starts.
 

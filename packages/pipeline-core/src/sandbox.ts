@@ -13,6 +13,8 @@
  * - `docker`: one container per working copy, with limits on memory, processes and CPU.
  */
 
+import type { TemplateSandboxLayer } from "./workspace-template";
+
 export const SANDBOX_MODES = ["none", "disk", "docker"] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
 
@@ -92,6 +94,13 @@ export interface SandboxSettings {
   /** Folders opened read-write (a shared cache); never the home folder or the state base. */
   write_paths: string[];
   docker?: DockerSandboxSettings;
+  /**
+   * Folders inside which a workspace template's sandbox may open folders of its own (TASK-WS,
+   * `executor.sandbox.workspace_paths`): the person's caches, never the home folder or the state base.
+   */
+  workspace_paths?: string[];
+  /** The node's part of each workspace template, by slug (`executor.sandbox.templates`): it only narrows this one. */
+  templates?: Record<string, TemplateSandboxLayer>;
 }
 
 export interface DockerSandboxSettings {

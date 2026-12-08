@@ -21,6 +21,7 @@ import {
   type UnattendedEngines,
   type WorkerMechanism,
   type WorkerSettings,
+  workspaceSandboxSettings,
 } from "@kodel-ai/local";
 import type {
   SandboxSettings,
@@ -666,7 +667,12 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     });
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
-    const sandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    const sandbox =
+      nodeSandbox === undefined
+        ? undefined
+        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox);
     const boxed = sandbox !== undefined && sandbox.mode !== "none";
     if (boxed && !sdk) {
       throw new Error(

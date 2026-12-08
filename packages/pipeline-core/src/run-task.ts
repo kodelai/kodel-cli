@@ -40,6 +40,9 @@ export interface PreparedTask {
   /** The task was `done` and the person allowed starting again. */
   restarting: boolean;
   warning?: string;
+  /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
+  labels?: string[];
+  type?: string;
 }
 
 /** What the host needs from the tie; `createRunTaskLink` builds it on a `TaskService`. */
@@ -123,7 +126,12 @@ export function createRunTaskLink(service: TaskService, mode: TaskOnRunMode): Ru
           { task: task.key, status: task.status, runs: task.runs },
         );
       }
-      return { key: task.key, restarting: task.state === "done" };
+      return {
+        key: task.key,
+        restarting: task.state === "done",
+        ...(task.labels === undefined ? {} : { labels: [...task.labels] }),
+        ...(task.type === undefined ? {} : { type: task.type }),
+      };
     },
     async begin(key, runId, restarting) {
       try {
