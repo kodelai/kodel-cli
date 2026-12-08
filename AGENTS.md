@@ -46,10 +46,10 @@ This repository adds these rules:
   the project's settings) and their versions are the person's, like the rest of those settings: never write them.
 - Do not run `gate`, `ack`, `seal`, `resume`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`,
   `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`,
-  `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm`,
+  `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust|policy`, `secret set|rm`,
   `connector add|rm|approve|unapprove|grant|revoke` or `agent stop|rm|exec|forget-name|attach|start|prune|login`: they
   refuse to run without a terminal; the web UI's pairing and token commands, `project add`, `project pause`,
-  `project resume`, `plugin add|update`, `connector add|grant|revoke` and `secret set|rm` ask for no confirmation, and of the
+  `project resume`, `plugin add|update|policy`, `connector add|grant|revoke` and `secret set|rm` ask for no confirmation, and of the
   others all but three ask for a confirmation before they change anything (`agent
   exec`, which starts a command as an agent, and `agent attach`, which connects a person's terminal to an agent that
   runs in one of its own, ask for none; `agent start`, which starts the coding agent in a terminal of its own, asks
@@ -57,7 +57,8 @@ This repository adds these rules:
   `--dry-run`, or with no finished agent to remove; `agent login`, which signs an engine in for the sandbox of the
   agents, runs the engine's own sign-in and asks nothing else), so trying them only fails.
   `agent ls`, `agent logs` and `agent doctor` (whether a background agent can start here) only read and are yours,
-  and so are `plugin ls` and `plugin doctor` (`docs/plugins.md`): they run only plugins the person trusted, and
+  and so are `plugin ls`, `plugin doctor` and `plugin policy` with no option (`docs/plugins.md`): they run only plugins
+  the person trusted, and
   `connector ls`, `connector tools` and `connector doctor` (`docs/connectors.md`): they start only connectors the person
   approved.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
@@ -79,8 +80,9 @@ This repository adds these rules:
   its own (`autostart`, on by default) and when its queue is paused (`docs/daemon.md`, "Autostart and the pause").
   Never pause or resume a queue yourself (`kodel project pause|resume`, the Start/Stop of the board, `POST
   /v1/node/autostart` or `POST /v1/projects/{id}/autostart`): that is the person's. A
-  task you create or change with the `task_*` tools is not started by it until the person runs
-  `kodel task approve <key>`: tell them so. That approval limits only what the daemon starts on its own: a person
+  task you create or change with the `task_*` tools is not started by it until the person approves it
+  (`kodel task approve <key>`, or Approve on the task's card in the window, a call of a paired device you never
+  make): tell them so. That approval limits only what the daemon starts on its own: a person
   starts a task by hand (`s` in the TUI, Start in the web UI) without it, and so can a manager whose config has
   `decisions.agent.start_task` (`manager_start_task`, never past `force` unless the person said so).
 - The node also listens on a unix socket, `node.sock` in the `run` folder of its state base (`docs/daemon.md`,
@@ -228,12 +230,13 @@ Bun workspace (TypeScript, ESM). Runtime target: Node >= 22.19; Bun is the devel
 
 - `packages/pipeline-core` (`@kodel-ai/pipeline-core`): pure engine (pipeline spec, result checks, run state machine, routing, redaction, error codes, format versions), the `PipelineService` and the adapter interfaces. It also holds the task adapter contract (`tasks.ts`) and the `TaskService`; the `task_*` tools (`mcp/task-tools.ts`) exist only when the config turns tasks on. No file system, process, network or clock access. The subpath `@kodel-ai/pipeline-core/mcp` holds the MCP tool definitions bound to the service (it depends on the MCP SDK; the main entry does not import it). Transport-free: the CLI adds stdio, the server adds HTTP and auth.
 - `packages/local` (`@kodel-ai/local`): local adapters (file state store, process executor, git snapshots, system clock, the `local` task adapter that keeps one YAML file per task in `.kodel/tasks/`), and the bind of the node's unix socket (`node-socket.ts`).
-- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust`, `secret set|rm`, `connector add|rm|approve|unapprove|grant|revoke`, `agent stop|rm|exec|forget-name|attach|start|prune|login`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
+- `packages/cli` (`kodel`): the CLI, built to a single JS file (`dist/kodel.js`), including human-only commands (`gate`, `resume`, `ack`, `seal`, `migrate`, `run stop`, `run cancel`, `run link`, `pipeline changes apply|discard|restore`, `pipeline proposals apply|discard`, `task approve|publish`, `web pair|revoke`, `web token add|revoke`, `daemon stop`, `project add|rm|pause|resume`, `plugin add|update|rm|trust|untrust|policy`, `secret set|rm`, `connector add|rm|approve|unapprove|grant|revoke`, `agent stop|rm|exec|forget-name|attach|start|prune|login`). It also holds the client of `agent attach` and the loader of the one native module (`@lydell/node-pty`, an optional dependency, loaded only by the holder of a terminal session). And it holds the engine adapters of `worker: sdk` agents (`claude-sdk.ts`, `codex-worker.ts`, `opencode-worker.ts`; `adapters/README.md`).
 - `packages/node-client` (`@kodel-ai/node-client`): the client of a node's API (an address and a way in: the page's cookie or a device token; HTTP and server-sent events) and the contract of its answers (`contract.ts`), which the CLI's server and screens import. No dependency on the CLI; only types of `pipeline-core`.
 - `packages/run-feed` (`@kodel-ai/run-feed`): a run of a pipeline as a person follows it (the rail of steps, the gate that waits, the feed of the agent's session) and the shape a source serves for one run (`contract.ts`). Pure types and functions, no dependency, no rendering and no I/O, shared with Kodel Server's web.
 - `packages/ui` (`@kodel-ai/ui`): the screens of the web UI (Preact), shared with the desktop app to come. A screen takes its node client and platform from a context; `web.tsx` is the entry of the page a node serves. The CLI bundles it into `dist/kodel.js` (`docs/web.md`).
 - `packages/testkit` (`@kodel-ai/testkit`, private): scripted and adversarial fake agents, fixture helpers.
 - `apps/desktop` (`@kodel-ai/desktop`, private): the desktop app, a Tauri 2 shell in Rust (`src-tauri/`) around the `kodel` CLI, with a TypeScript frontend. Rust owns only the window and the system services; the logic stays in `kodel` (`docs/desktop.md`).
+- `plugins/`: the plugins bundled with kodel (`github`: GitHub issues as tasks and the code host), plain erasable TypeScript with no imports at run time; the build copies them to `dist/plugins/` (`docs/plugins.md`).
 - `adapters/`: per-agent pieces (MCP config writers, deny rules, driver prompts). `skills/`: agent-facing skills.
 - `tests/e2e`, `tests/agents`: end-to-end and real-agent scenarios. `tests/pty`: terminal sessions against the built artifact on a real PTY; they skip, with a printed reason, where none can be opened (`KODEL_REQUIRE_PTY=1` makes a skip a failure). `fixtures/formats/`: golden fixtures per format version.
 

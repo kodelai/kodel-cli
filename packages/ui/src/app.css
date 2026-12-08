@@ -594,6 +594,24 @@ h5 {
   padding-left: 10px;
   color: var(--muted);
 }
+.md-table {
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.md th,
+.md td {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  background: var(--band);
+}
 .md hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -1940,9 +1958,17 @@ button.ws-sproj:hover {
   padding: 0 8px;
   height: 30px;
 }
-.ws-sess:hover,
+/* The open row is marked apart from the one under the pointer: after a menu closes the pointer may rest on a row. */
+.ws-sess:hover {
+  background: var(--ws-hover);
+}
 .ws-sess[aria-current="true"] {
   background: var(--ws-hover);
+  box-shadow: inset 2px 0 0 var(--ws-ink);
+}
+.ws-sess[aria-current="true"] .ws-t {
+  color: var(--ws-ink);
+  font-weight: 600;
 }
 .ws-t {
   overflow: hidden;
@@ -2314,19 +2340,53 @@ body:has(.ws) {
   overscroll-behavior: contain;
   padding: 16px 20px;
 }
+/* A plugin source that does not work: one line per project above the board, with a link to its settings. */
+.ws-plugin-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.ws-plugin-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+  font-size: 12px;
+}
+.ws-plugin-banner > span {
+  flex: 1;
+  min-width: 0;
+}
+.ws-plugin-banner > a {
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+}
 .ws-board {
   display: grid;
-  /* A column is no wider than a card should be: a long title wraps instead of widening the board. */
-  grid-template-columns: repeat(5, minmax(150px, 260px));
+  max-width: 100%;
+  /* A column is no wider than a card should be: a long title wraps instead of widening the board. The columns narrow
+     with the room left beside the run's window, and the board scrolls inside its area only below their least width. */
+  grid-template-columns: repeat(5, minmax(112px, 260px));
   gap: 10px;
   align-items: start;
-  min-width: max-content;
+  min-width: min-content;
 }
 .ws-col {
   display: grid;
   gap: 8px;
   align-content: start;
-  min-width: 150px;
+  min-width: 0;
+}
+/* Nothing of a column paints over the next one: a collapsed column's strip never covers a neighbour's text. */
+.ws-col > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .ws-col h4 {
   margin: 0;
@@ -2339,18 +2399,19 @@ body:has(.ws) {
 }
 .ws-qhead {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   min-height: 24px;
   padding: 0 2px;
   font-size: 12px;
 }
+/* Why the queue holds is read in full: it wraps rather than being cut mid-word. */
 .ws-qhead > span {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .ws-qwhy {
   color: var(--ws-muted);
@@ -2367,9 +2428,9 @@ body:has(.ws) {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
 }
 .ws-qmore:hover {
   text-decoration: underline;
@@ -2391,9 +2452,8 @@ body:has(.ws) {
 .ws-qlist li > span {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .ws-qbtn {
   flex: none;
@@ -2616,6 +2676,13 @@ body:has(.ws) {
 }
 .ws-pill.p-task-done {
   color: var(--ws-done);
+}
+.ws-tp-approve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
 }
 .ws-tp-wait {
   margin: 0;
@@ -2925,6 +2992,7 @@ body:has(.ws) {
 }
 .ws-cacts {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
   padding: 0 10px 9px;
@@ -3504,6 +3572,38 @@ body:has(.ws) {
   gap: 6px 12px;
   min-height: 30px;
 }
+/* A secret's row: what is known of it on one line, the change of it on the next, each kept together. */
+.ws-srow-val.ws-srow-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.ws-srow-facts,
+.ws-srow-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+.ws-srow-facts label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ws-srow-facts label input {
+  margin: 0;
+}
+.ws-srow-edit {
+  gap: 8px;
+}
+.ws-srow-edit .ws-ap-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 220px;
+}
 .ws-set-note {
   font-size: 12px;
 }
@@ -3873,6 +3973,11 @@ body:has(.ws) {
   font-size: 12.5px;
   background: var(--ws-sunk);
 }
+/* A link in the agent's words reads as one: the workspace draws its own links without a line. */
+.tf-msg .md a:not(.md-id) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .tf-msg .md pre {
   font-size: 12px;
   background: var(--ws-sunk);
@@ -3920,8 +4025,36 @@ body:has(.ws) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tf-tool .tf-args {
+  flex: 1 1 auto;
+  white-space: normal;
+}
+.tf-tool .tf-args > summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-tool .tf-args[open] {
+  flex: 1;
+}
+.tf-tool .tf-args > pre {
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--ws-ink);
+}
 .tf-tool .x {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ws-faint);
 }
 .tf-tool.faint {
@@ -4547,6 +4680,61 @@ button.tf-art:hover {
   text-transform: uppercase;
   color: var(--ws-muted);
 }
+.tf-code {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-code-pr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tf-code-tag {
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.tf-code-tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.tf-code-moved {
+  margin: 0;
+  color: var(--wait);
+}
+.tf-code-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.tf-code-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-code-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--faint);
+}
+.tf-code-check.failed .tf-code-dot {
+  background: var(--bad);
+}
+.tf-code-check.running .tf-code-dot {
+  background: var(--run);
+}
+.tf-code-check.passed .tf-code-dot {
+  background: var(--ok);
+}
 .tf-gcomments {
   display: grid;
   gap: 4px;
@@ -4719,6 +4907,7 @@ button.tf-art:hover {
 /* A run's card on the board: its status opens the run's panel, Open its feed. */
 .ws-cfoot {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 6px;

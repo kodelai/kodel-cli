@@ -61,6 +61,10 @@ export const ERROR_CODES = [
   "NOT_AT_GATE",
   "CONNECTOR_UNAVAILABLE",
   "CONNECTOR_NOT_IN_STEP",
+  "CODE_AUTH_FAILED",
+  "CODE_RATE_LIMITED",
+  "CODE_NOT_FOUND",
+  "CODE_ADAPTER_FAILED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

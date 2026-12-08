@@ -101,6 +101,8 @@ export interface FakeTask {
   blockedBy?: string[];
   body?: string;
   comments?: { text: string; at: string; by?: string }[];
+  /** As the source says when the task last changed: an approval names the version it was shown. */
+  updatedAt?: string;
 }
 
 /** A manager session of the fake node: its view and the events of its feed. */
@@ -305,7 +307,12 @@ export function fakeTasks(): Map<string, FakeTask[]> {
       [
         { ...task("T-1", "Add a --json flag", "progress"), runCount: 1 },
         { ...task("T-2", "Write the release notes", "todo"), body: "List what changed since 0.1." },
-        { ...task("T-3", "Try the new parser", "todo"), waitsForApproval: true },
+        {
+          ...task("T-3", "Try the new parser", "todo"),
+          waitsForApproval: true,
+          body: "An agent made this task: try the parser of `src/parse.ts` on the fixtures.",
+          updatedAt: "2026-12-07T10:00:00.000Z",
+        },
         task("T-4", "Old cleanup", "done"),
       ],
     ],
@@ -323,6 +330,7 @@ function me(project: string) {
     canAsk: false,
     canCommentTask: false,
     canCreateTask: project === "etude",
+    canApproveTask: project === "etude",
     canCancel: false,
     canStartTask: false,
     canStopAgent: false,
@@ -583,6 +591,56 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
 
     if (req.method === "GET" && path === "/v1/node") {
       return json(200, { ok: true, node: { name: "fake", version: "0.0.0-fake" } });
+    }
+    if (req.method === "GET" && path === "/v1/node/readiness" && url.searchParams.has("project")) {
+      // As the node: a project's group comes in on its own, the later ones later.
+      const id = url.searchParams.get("project") ?? "";
+      const at = state.projects.findIndex((p) => p.id === id);
+      if (at < 0) return fail(404, "project_not_found", "This node does not serve that project.");
+      await new Promise((r) => setTimeout(r, 400 + at * 1500));
+      return json(200, {
+        ok: true,
+        group: {
+          title: id,
+          project: id,
+          items: [
+            {
+              id: `repo:${id}`,
+              label: "git reaches the repository",
+              state: "ok",
+              value: `/work/${id}`,
+            },
+            { id: `start:${id}`, label: "The node can start an agent", state: "ok" },
+          ],
+        },
+      });
+    }
+    if (
+      req.method === "GET" &&
+      path === "/v1/node/readiness" &&
+      url.searchParams.get("part") === "machine"
+    ) {
+      return json(200, {
+        ok: true,
+        machine: {
+          checked_at: 0,
+          projects: state.projects.map((p) => p.id),
+          groups: [
+            {
+              title: "Engines",
+              items: [
+                { id: "engine:claude", label: "claude", state: "ok", value: "2.1.0" },
+                {
+                  id: "signed_in:claude",
+                  label: "claude signed in",
+                  state: "problem",
+                  fix: "on the node, as the user it runs as: `claude auth login`",
+                },
+              ],
+            },
+          ],
+        },
+      });
     }
     if (req.method === "GET" && path === "/v1/node/readiness") {
       return json(200, {
@@ -1138,6 +1196,31 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
             card: { ...t, runs, comments: t.comments ?? [], subtasks: [] },
           },
         });
+      }
+      const one = /^tasks\/([^/]+)(?:\/(approve))?$/.exec(project[2]);
+      if (one?.[1]) {
+        const found = state.tasks.get(id)?.find((t) => t.key === decodeURIComponent(one[1] ?? ""));
+        if (!found) return fail(404, "task_not_found", "No such task.");
+        if (one[2] === undefined && req.method === "GET") {
+          const { runCount: _runs, comments, ...rest } = found;
+          return json(200, {
+            ok: true,
+            task: {
+              status: "ready",
+              card: { ...rest, runs: [], comments: comments ?? [], subtasks: [] },
+            },
+          });
+        }
+        if (one[2] === "approve" && req.method === "POST") {
+          // As the node: the version shown is approved, a task changed since is refused.
+          const body = (await readBody(req)) as { seen?: string } | undefined;
+          if (body?.seen !== found.updatedAt) {
+            return fail(409, "refused", `${found.key} changed while you were reading; look again`);
+          }
+          delete found.waitsForApproval;
+          found.updatedAt = new Date().toISOString();
+          return json(200, { ok: true });
+        }
       }
       if (project[2] === "tasks") {
         const tasks = state.tasks.get(id);

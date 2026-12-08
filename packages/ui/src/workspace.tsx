@@ -9,9 +9,10 @@ import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
+import { useProjectMe } from "./card-gate";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
-import { Home } from "./home";
+import { Home, useTasks } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
@@ -59,12 +60,14 @@ import {
   flipWindow,
   hashOf,
   leftColumnOf,
+  leftCurrentOf,
   openWindow,
   type ProjectFilter,
   projectOfRun,
   roomForWindow,
   runStateText,
   settingsHash,
+  slugTaskProjects,
   stepRefOf,
   targetOf,
   toggleWindow,
@@ -75,6 +78,7 @@ import {
   windowState,
   workerHash,
   workHash,
+  workTitle,
 } from "./workspace-model";
 import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
@@ -490,17 +494,12 @@ function Sessions(props: {
     () => leftColumnOf(data.managers, data.workers, filter, data.runs),
     [data.managers, data.workers, filter, data.runs],
   );
+  // A tracker's task run is headed by a slug of its branch: its task's title is read for it.
+  const [taskRows] = useTasks(data, slugTaskProjects(column.work));
   // A caption a project, only where the sessions of more than one could be listed.
   const captions = filter.all && column.sessions.length > 1;
   const sessionCount = column.sessions.reduce((n, g) => n + g.workers.length, 0);
-  const current =
-    route.kind === "run" || route.kind === "step" || route.kind === "manager"
-      ? route.id
-      : route.kind === "work"
-        ? route.run
-        : route.kind === "worker"
-          ? `${route.project}/${route.wid}`
-          : undefined;
+  const current = leftCurrentOf(route);
   return (
     <>
       {column.managers.length > 0 ? (
@@ -534,8 +533,10 @@ function Sessions(props: {
           onToggle={() => toggle("work")}
         />
       ) : null}
-      {(isFolded("work") ? [] : column.work).map(({ project, run }) => {
+      {(isFolded("work") ? [] : column.work).map((entry) => {
+        const { project, run } = entry;
         const state = runStateText(run);
+        const title = workTitle(entry, taskRows);
         return (
           <a
             key={`r:${project}:${run.id}`}
@@ -545,10 +546,10 @@ function Sessions(props: {
             data-project={project}
             data-task={run.taskKey}
             aria-current={run.id === current}
-            title={[run.taskKey, run.title, state, project].filter(Boolean).join(" · ")}
+            title={[run.taskKey, title, state, project].filter(Boolean).join(" · ")}
           >
             <span class={`ws-dot d-${dotOf(run)}`} />
-            <span class="ws-t">{run.title}</span>
+            <span class="ws-t">{title}</span>
             {run.taskKey ? <span class="ws-a ws-mono">{run.taskKey}</span> : null}
           </a>
         );
@@ -874,13 +875,11 @@ function Windows(props: {
               </div>
             ) : (
               <div class="ws-wbody">
-                <TaskPanel
+                <ProjectTaskPanel
                   taskKey={w.id}
-                  project={w.project}
-                  sessions={data.runs.get(project)?.sessions}
+                  project={project}
+                  data={data}
                   onOpenRun={(run) => props.onOpenRun(project, run)}
-                  now={data.now}
-                  notify={data.notify}
                 />
               </div>
             )}
@@ -888,6 +887,28 @@ function Windows(props: {
         );
       })}
     </aside>
+  );
+}
+
+/** A task's window, with what this device may do in the task's project (whether it may approve it). */
+function ProjectTaskPanel(props: {
+  taskKey: string;
+  project: string;
+  data: NodeData;
+  onOpenRun: (run: string) => void;
+}) {
+  const { data, project } = props;
+  const me = useProjectMe(project, data);
+  return (
+    <TaskPanel
+      taskKey={props.taskKey}
+      project={project}
+      sessions={data.runs.get(project)?.sessions}
+      onOpenRun={props.onOpenRun}
+      now={data.now}
+      notify={data.notify}
+      canApprove={me?.canApproveTask === true}
+    />
   );
 }
 

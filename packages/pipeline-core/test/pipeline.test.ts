@@ -154,7 +154,7 @@ describe("node kinds", () => {
 
   test("an unknown kind lists the registered ones", () => {
     const text = doc("name: x", "nodes:", "  - slug: a", "    kind: robot", "    prompt: p");
-    expectIssue(text, "registered: agent, command, human", 4);
+    expectIssue(text, "registered: agent, ci, command, human, merge, pr", 4);
   });
 
   test("a missing kind is reported", () => {

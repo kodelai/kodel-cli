@@ -24,6 +24,8 @@ export interface SettingsDraft {
   maxParallel: string;
   /** Where the pipelines are kept (`pipelines.store`). */
   pipelines: PipelineStore;
+  /** At a change of the place: the node copies the pipelines of the place left into the new one, when it has none. */
+  bringPipelines: boolean;
 }
 
 /** The prefix of the `local` adapter's keys: what its own check takes (`local-adapter.ts`). */
@@ -44,6 +46,7 @@ export function draftOf(settings: ProjectSettings): SettingsDraft {
     maxParallel: String(settings.agents?.max_parallel ?? 8),
     // A node of an older build keeps them in the project.
     pipelines: settings.pipelines?.store ?? "project",
+    bringPipelines: true,
   };
 }
 
@@ -121,6 +124,24 @@ export function patchOf(saved: ProjectSettings, draft: SettingsDraft): ProjectSe
     ...(Object.keys(tasks).length === 0 ? {} : { tasks }),
     ...(Object.keys(agents).length === 0 ? {} : { agents }),
     // A place the node found is written once the person chooses one, even the same.
-    ...(draft.pipelines !== was.pipelines ? { pipelines: { store: draft.pipelines } } : {}),
+    ...(draft.pipelines !== was.pipelines
+      ? { pipelines: { store: draft.pipelines, ...(draft.bringPipelines ? { bring: true } : {}) } }
+      : {}),
   };
+}
+
+/**
+ * The pipelines a change of their place would leave behind, and whether the node can bring them over: only into a place
+ * that has none (`bring`), else they stay where they are and are not used from there. Nothing when the place is kept.
+ */
+export function pipelinesLeft(
+  view: { pipelines?: { in_project: string[]; on_machine: string[] } },
+  from: PipelineStore | undefined,
+  to: PipelineStore,
+): { names: string[]; canBring: boolean } | undefined {
+  if (view.pipelines === undefined || from === undefined || from === to) return undefined;
+  const left = from === "home" ? view.pipelines.on_machine : view.pipelines.in_project;
+  const there = to === "home" ? view.pipelines.on_machine : view.pipelines.in_project;
+  if (left.length === 0) return undefined;
+  return { names: left, canBring: there.length === 0 };
 }

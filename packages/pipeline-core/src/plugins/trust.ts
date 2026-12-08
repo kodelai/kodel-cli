@@ -9,16 +9,22 @@ import { stableJson } from "../canonical";
 import { KodelError } from "../errors";
 import type { PluginManifest } from "./manifest";
 import { manifestSurfaces } from "./manifest";
+import { POLICY_KEYS } from "./policies";
 
 export const TRUST_RECORD_VERSION = 1;
 
 /** Where a plugin's code comes from, as the person named it. */
 export type PluginFrom =
   | { kind: "folder"; path: string }
+  /** A plugin that ships inside kodel (`builtin:github`): trusted with kodel, never with a record. */
+  | { kind: "builtin"; name: string }
   | { kind: "git"; url: string; commit: string; subdir?: string };
 
+/** The plugins that ship inside kodel, by the name `builtin:<name>` gives. */
+export const BUILTIN_PLUGINS = ["github"] as const;
+
 /**
- * Parse the `from` of a source entry: `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
+ * Parse the `from` of a source entry: `builtin:<name>`, `git:<url>[//<subdir>]#<commit>`, or a folder path (absolute,
  * or `~/…`, which the host expands). A git ref that is not a commit is refused here: the window and
  * `kodel plugin add` resolve a branch or a tag to a commit before they write the entry.
  */
@@ -28,6 +34,16 @@ export function parseFrom(value: string): PluginFrom {
       "CONFIG_INVALID",
       `npm sources are not supported by this kodel yet: ${value}`,
     );
+  }
+  if (value.startsWith("builtin:")) {
+    const name = value.slice("builtin:".length);
+    if (!(BUILTIN_PLUGINS as readonly string[]).includes(name)) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `kodel bundles no plugin "${name}" (${BUILTIN_PLUGINS.map((n) => `builtin:${n}`).join(", ")})`,
+      );
+    }
+    return { kind: "builtin", name };
   }
   if (value.startsWith("git:")) {
     const bad = () =>
@@ -76,7 +92,9 @@ export function parseFrom(value: string): PluginFrom {
 export const formatFrom = (from: PluginFrom): string =>
   from.kind === "folder"
     ? from.path
-    : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
+    : from.kind === "builtin"
+      ? `builtin:${from.name}`
+      : `git:${from.url}${from.subdir ? `//${from.subdir}` : ""}#${from.commit}`;
 
 /** How the trust was given. */
 export type TrustVia =
@@ -132,8 +150,24 @@ export function parseTrustRecord(text: string): TrustRecord {
   return parsed.data;
 }
 
-/** The text whose hash pins a plugin's config: for a tracker, the whole source entry. */
-export const canonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
+/**
+ * The text whose hash pins a plugin's config: for a tracker, the source entry without its policies (`create`,
+ * `transition`, `autostart`). The policies are kept by the node and changed only by a person, so a change of one
+ * never turns the plugin off (T-48 as revised on 2026-12-07, `policies.ts`).
+ */
+export const canonicalConfig = (entry: Record<string, unknown>): string => {
+  const pinned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(entry)) {
+    if (!(POLICY_KEYS as readonly string[]).includes(k)) pinned[k] = v;
+  }
+  return stableJson(pinned);
+};
+
+/**
+ * The text a trust record written before the policies left the hash pinned: the whole entry. A record that matches it
+ * is still a person's yes to this entry, the policies of the settings file included, so they stay in force.
+ */
+export const legacyCanonicalConfig = (entry: Record<string, unknown>): string => stableJson(entry);
 
 export interface TrustHashes {
   tree: string;
@@ -160,6 +194,8 @@ export interface TrustSummary {
   surfaces: string[];
   /** What the tracker can do, as a person reads it. */
   capabilities?: string[];
+  /** The hosts of the remotes its code host serves (`github.com`). */
+  code_hosts?: string[];
   reads: string[];
   /** The node's sign-ins it gets at run time, live (`github`: the node's GitHub token, every repository it reaches). */
   credentials: string[];
@@ -211,11 +247,20 @@ export function trustSummary(input: {
       c.priority ? "priority" : "",
       c.types ? "types" : "",
       c.links ? "links" : "",
+      c.labels ? "labels" : "",
     ].filter((s) => s !== "");
     summary.receives.push(
       "task titles, bodies and comments the agent writes",
       "statuses and fields the agent sets",
       "run ids",
+    );
+  }
+  if (m.code) {
+    summary.code_hosts = [...m.code.hosts];
+    summary.receives.push(
+      "the remote urls of the project's repositories",
+      "the branches, titles and bodies of the pull requests of its runs",
+      "the commits a person approved for a merge",
     );
   }
   return summary;

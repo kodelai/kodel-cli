@@ -5,11 +5,21 @@
  * agents work in trusted, and whether it can start an agent in each project. One compact row a thing, with what to
  * do about it on the node's machine. It only reads, so a remote node answers it too.
  */
-import type { NodeReadiness, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
+import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { NodeSettingsSections } from "./node-settings";
-import { readinessSummary } from "./readiness-model";
+import {
+  checkingText,
+  GaveUp,
+  type GroupSlot,
+  gaveUpText,
+  groupCheckingText,
+  groupGaveUpText,
+  READINESS_GIVE_UP_MS,
+  slotsOf,
+  slotsSummary,
+} from "./readiness-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -30,38 +40,88 @@ const SAID: Record<ReadinessState, string> = {
 export function ReadinessScreen() {
   const api = useClient();
   const platform = usePlatform();
-  const [view, setView] = useState<NodeReadiness | undefined>(undefined);
+  // The machine's groups once in; then each project's group as it comes in, side by side.
+  const [machine, setMachine] = useState<ReadinessGroup[] | undefined>(undefined);
+  const [projects, setProjects] = useState<GroupSlot[]>([]);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(true);
   const [round, setRound] = useState(0);
+
+  const [started, setStarted] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     let live = true;
     setBusy(true);
     setError(undefined);
-    api.readiness().then(
-      (r) => {
+    setMachine(undefined);
+    setProjects([]);
+    const from = Date.now();
+    setStarted(from);
+    setNow(from);
+    // The time each group has waited is shown, and each wait has an end: a fetch in a browser has none of its own.
+    const tick = setInterval(() => live && setNow(Date.now()), 1000);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const limited = <T,>(asked: Promise<T>): Promise<T> =>
+      Promise.race([
+        asked,
+        new Promise<T>((_, reject) => {
+          timers.push(setTimeout(() => reject(new GaveUp()), READINESS_GIVE_UP_MS));
+        }),
+      ]);
+    const end = () => {
+      clearInterval(tick);
+      for (const t of timers) clearTimeout(t);
+      if (live) setBusy(false);
+    };
+    const put = (slot: GroupSlot) =>
+      live && setProjects((old) => old.map((s) => (s.key === slot.key ? slot : s)));
+    limited(api.readinessMachine())
+      .then(async (m) => {
         if (!live) return;
-        setView(r);
-        setBusy(false);
-      },
-      (e) => {
+        setMachine(m.groups);
+        const at = Date.now();
+        setProjects(
+          m.projects.map((id): GroupSlot => ({ key: id, title: id, state: "checking", from: at })),
+        );
+        await Promise.allSettled(
+          m.projects.map((id) =>
+            limited(api.readinessProject(id)).then(
+              (group) => put({ key: id, title: id, state: "done", group }),
+              (e: unknown) =>
+                put({
+                  key: id,
+                  title: id,
+                  state: "failed",
+                  message:
+                    e instanceof GaveUp
+                      ? groupGaveUpText(`Project ${id}`)
+                      : `Project ${id}: ${messageOf(e)}`,
+                }),
+            ),
+          ),
+        );
+      })
+      .catch((e: unknown) => {
         if (!live) return;
         const code = (e as { code?: string }).code;
         setError(
-          code === "not_found"
-            ? "This node does not check its readiness: update kodel on its machine."
-            : messageOf(e),
+          e instanceof GaveUp
+            ? gaveUpText()
+            : code === "not_found"
+              ? "This node does not check its readiness: update kodel on its machine."
+              : messageOf(e),
         );
-        setBusy(false);
-      },
-    );
+      })
+      .finally(end);
     return () => {
       live = false;
+      end();
     };
   }, [round]);
 
-  const summary = view === undefined ? undefined : readinessSummary(view);
+  const slots = machine === undefined ? [] : slotsOf(machine, projects);
+  const summary = slotsSummary(slots);
   const name = platform.nodeName ?? "This node";
   const where = platform.remoteNode === undefined ? "this computer" : platform.remoteNode;
   return (
@@ -75,7 +135,7 @@ export function ReadinessScreen() {
           <div class="ws-set-acts">
             {summary !== undefined ? (
               <span
-                class={summary.ready ? "ws-rd-ok" : "ws-bad"}
+                class={summary.ready ? "ws-rd-ok" : busy ? "ws-faint" : "ws-bad"}
                 id="ws-rd-verdict"
                 data-ready={summary.ready}
               >
@@ -101,21 +161,32 @@ export function ReadinessScreen() {
           <p class="ws-bad" id="ws-rd-error">
             {error}
           </p>
-        ) : view === undefined ? (
-          <p class="ws-faint">Checking the engines, git and the projects on the node…</p>
+        ) : machine === undefined ? (
+          <p class="ws-faint" id="ws-rd-checking">
+            {checkingText(now - started)}
+          </p>
         ) : (
-          view.groups.map((group) => (
+          slots.map((slot) => (
             <section
-              key={group.project ?? group.title}
+              key={slot.key}
               class="ws-set-sec"
-              data-group={group.project ?? group.title}
+              data-group={
+                slot.state === "done" ? (slot.group.project ?? slot.group.title) : slot.key
+              }
+              data-state={slot.state}
             >
               <h2 class="ws-set-h">
-                {group.project === undefined ? group.title : `Project ${group.title}`}
+                {slot.state === "done" && slot.group.project === undefined
+                  ? slot.title
+                  : `Project ${slot.title}`}
               </h2>
-              {group.items.map((it) => (
-                <Item key={it.id} item={it} />
-              ))}
+              {slot.state === "done" ? (
+                slot.group.items.map((it) => <Item key={it.id} item={it} />)
+              ) : slot.state === "checking" ? (
+                <p class="ws-faint">{groupCheckingText(now - slot.from)}</p>
+              ) : (
+                <p class="ws-bad">{slot.message}</p>
+              )}
             </section>
           ))
         )}

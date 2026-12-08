@@ -28,6 +28,8 @@ export interface RegisterOptions {
   taskLink?: boolean;
   /** The host keeps attachments (T-45): the three attachment tools are registered too. */
   attachments?: boolean;
+  /** The host's runs reach a code host: the agent's CI tools are registered too. */
+  code?: boolean;
   afterTool?: AfterTool;
   /** Tools the host adds to the usual ones (the decisions the config lets the agent make). */
   extraTools?: ToolDescriptor[];
@@ -52,6 +54,7 @@ export function registerPipelineTools(
       ...toolsFor({
         ...(options.taskLink === undefined ? {} : { taskLink: options.taskLink }),
         ...(options.attachments === undefined ? {} : { attachments: options.attachments }),
+        ...(options.code === undefined ? {} : { code: options.code }),
         ...(options.role === undefined ? {} : { role: options.role }),
         ...(options.only === undefined ? {} : { served: options.only }),
       }),

@@ -312,7 +312,12 @@ function world(
   const bin = SANDBOX === undefined ? join(stateDir, "bin") : join(shortDir("kd-sdk-bin-"), "bin");
   mkdirSync(bin, { recursive: true });
   if (SANDBOX !== undefined) {
-    const from = engineSignInFile(join(homedir(), ".kodel"), engine);
+    // The person's sign-in for the sandbox: in their state base (`KODEL_AGENT_SIGNIN_BASE`, a node's
+    // `KODEL_STATE_DIR`), else `~/.kodel`.
+    const from = engineSignInFile(
+      process.env.KODEL_AGENT_SIGNIN_BASE ?? join(homedir(), ".kodel"),
+      engine,
+    );
     const to = engineSignInFile(stateDir, engine);
     if (from !== undefined && to !== undefined && existsSync(from)) {
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });

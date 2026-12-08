@@ -135,80 +135,84 @@ function SecretRow(props: {
       <div class="ws-srow-name">
         <code>{s.name}</code>
       </div>
-      <div class="ws-srow-val">
-        <span class={s.set ? "ws-faint" : "ws-bad"}>
-          {!s.set
-            ? "not set"
-            : s.link === "github"
-              ? `the node's GitHub sign-in, linked by ${s.set_by} on ${when}`
-              : `set by ${s.set_by} on ${when}`}
-        </span>
-        {state !== "none" ? (
-          <span class={state === "ok" ? "ws-faint" : "ws-bad"} data-expiry-text={state}>
-            {expiryText(s, props.now)}
+      <div class="ws-srow-val ws-srow-stack">
+        <div class="ws-srow-facts">
+          <span class={s.set ? "ws-faint" : "ws-bad"}>
+            {!s.set
+              ? "not set"
+              : s.link === "github"
+                ? `the node's GitHub sign-in, linked by ${s.set_by} on ${when}`
+                : `set by ${s.set_by} on ${when}`}
           </span>
-        ) : null}
-        <span class="ws-faint">used by {usedByText(s.used_by)}</span>
-        {s.set ? (
-          <label class="ws-faint">
-            <input
-              type="checkbox"
-              checked={s.agents}
-              disabled={props.busy}
-              onChange={(e) => props.onAgents((e.target as HTMLInputElement).checked)}
-            />{" "}
-            the agents get it
-          </label>
-        ) : null}
-        <input
-          {...PLAIN_TEXT}
-          type="password"
-          class="ws-ap-input ws-set-short"
-          autoComplete="new-password"
-          aria-label={`New value of ${s.name}`}
-          placeholder={s.set ? "new value" : "the value"}
-          value={value}
-          disabled={props.busy}
-          onInput={(e) => setValue((e.target as HTMLInputElement).value)}
-        />
-        <input
-          {...PLAIN_TEXT}
-          type="text"
-          class="ws-ap-input ws-set-short ws-mono"
-          aria-label={`Expiry of ${s.name}`}
-          placeholder="expires YYYY-MM-DD"
-          value={expires}
-          disabled={props.busy}
-          onInput={(e) => setExpires((e.target as HTMLInputElement).value)}
-        />
-        <button
-          type="button"
-          class="ws-btn"
-          disabled={
-            props.busy ||
-            (value.trim() === "" && expiryFromInput(expires) === undefined) ||
-            (!s.set && value.trim() === "")
-          }
-          onClick={() => {
-            props.onSet(value.trim() === "" ? undefined : value.trim(), expiryFromInput(expires));
-            setValue("");
-            setExpires("");
-          }}
-        >
-          {s.set ? "Replace" : "Set"}
-        </button>
-        {s.set ? (
+          {state !== "none" ? (
+            <span class={state === "ok" ? "ws-faint" : "ws-bad"} data-expiry-text={state}>
+              {expiryText(s, props.now)}
+            </span>
+          ) : null}
+          <span class="ws-faint">used by {usedByText(s.used_by)}</span>
+          {s.set ? (
+            <label class="ws-faint">
+              <input
+                type="checkbox"
+                checked={s.agents}
+                disabled={props.busy}
+                onChange={(e) => props.onAgents((e.target as HTMLInputElement).checked)}
+              />{" "}
+              the agents get it
+            </label>
+          ) : null}
+        </div>
+        <div class="ws-srow-edit">
+          <input
+            {...PLAIN_TEXT}
+            type="password"
+            class="ws-ap-input ws-set-short"
+            autoComplete="new-password"
+            aria-label={`New value of ${s.name}`}
+            placeholder={s.set ? "new value" : "the value"}
+            value={value}
+            disabled={props.busy}
+            onInput={(e) => setValue((e.target as HTMLInputElement).value)}
+          />
+          <input
+            {...PLAIN_TEXT}
+            type="text"
+            class="ws-ap-input ws-set-short ws-mono"
+            aria-label={`Expiry of ${s.name}`}
+            placeholder="expires YYYY-MM-DD"
+            value={expires}
+            disabled={props.busy}
+            onInput={(e) => setExpires((e.target as HTMLInputElement).value)}
+          />
           <button
             type="button"
             class="ws-btn"
-            disabled={props.busy}
+            disabled={
+              props.busy ||
+              (value.trim() === "" && expiryFromInput(expires) === undefined) ||
+              (!s.set && value.trim() === "")
+            }
             onClick={() => {
-              if (globalThis.confirm?.(`Remove the secret ${s.name}?`) ?? true) props.onRemove();
+              props.onSet(value.trim() === "" ? undefined : value.trim(), expiryFromInput(expires));
+              setValue("");
+              setExpires("");
             }}
           >
-            Remove
+            {s.set ? "Replace" : "Set"}
           </button>
-        ) : null}
+          {s.set ? (
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={props.busy}
+              onClick={() => {
+                if (globalThis.confirm?.(`Remove the secret ${s.name}?`) ?? true) props.onRemove();
+              }}
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
       </div>
     </div>
   );

@@ -26,6 +26,18 @@ const TASK_METHODS = [
   "verify",
   "approve",
 ];
+const CODE_METHODS = [
+  "resolveRepo",
+  "defaultBranch",
+  "findPr",
+  "openPr",
+  "getPr",
+  "checks",
+  "failedLogs",
+  "rerunFailed",
+  "ready",
+  "merge",
+];
 const MAX_LINE = 4 * 1024 * 1024;
 
 // stdout is the protocol. Everything the plugin prints goes to stderr, which Kodel keeps as its log;
@@ -63,6 +75,7 @@ if (!entry) {
 }
 
 const tasks = new Map<string, Handler>();
+const code = new Map<string, Handler>();
 let declaredEnv: string[] = [];
 let declaredCredentials: string[] = [];
 // Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
@@ -96,7 +109,11 @@ const failure = (id: number, rpcCode: number, e: unknown): void => {
 
 async function initialize(id: number, params: Record<string, unknown>): Promise<void> {
   const options = (params.options ?? {}) as Record<string, unknown>;
-  const surfaces = Array.isArray(params.surfaces) ? (params.surfaces as string[]) : [];
+  // What the manifest declares, and what this process serves of it (one process per surface).
+  const declared = Array.isArray(params.surfaces) ? (params.surfaces as string[]) : [];
+  const surfaces = Array.isArray(params.serve)
+    ? (params.serve as string[]).filter((s) => declared.includes(s))
+    : declared;
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
   declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
   const mod = (await import(pathToFileURL(entry as string).href)) as { default?: unknown };
@@ -106,8 +123,42 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       code: "PLUGIN_INVALID",
     });
   }
+  const project = (params.project ?? {}) as { repos?: unknown };
+  const repos = (Array.isArray(project.repos) ? project.repos : [])
+    .filter(
+      (r): r is { remote: string; url: string } =>
+        typeof (r as { remote?: unknown })?.remote === "string" &&
+        typeof (r as { url?: unknown })?.url === "string",
+    )
+    .map((r) => Object.freeze({ remote: r.remote, url: r.url }));
+  // A surface the manifest declares but this process was not started for is accepted and left unused.
+  const provider =
+    (surface: string, methods: string[], into: Map<string, Handler>, what: string) =>
+    (impl: Record<string, unknown>) => {
+      if (!declared.includes(surface)) {
+        throw Object.assign(new Error(`the manifest does not declare the ${surface} surface`), {
+          code: "PLUGIN_INVALID",
+        });
+      }
+      // A plain object or an instance of a class: its methods may live on the prototype, and its other
+      // properties (a client, the options) are its own business. An own function that is not a method of the
+      // surface is a mistake worth saying (a typo of a method's name).
+      for (const [name, value] of Object.entries(impl)) {
+        if (typeof value === "function" && !methods.includes(name)) {
+          throw Object.assign(new Error(`${surface}.${name} is not a method of ${what}`), {
+            code: "PLUGIN_INVALID",
+          });
+        }
+      }
+      if (!surfaces.includes(surface)) return;
+      for (const name of methods) {
+        const fn = impl[name];
+        if (typeof fn === "function") into.set(name, (fn as Handler).bind(impl));
+      }
+    };
   const host = {
     options: Object.freeze({ ...options }),
+    project: Object.freeze({ repos: Object.freeze(repos) }),
     ...(typeof params.prefix === "string" ? { prefix: params.prefix } : {}),
     env: (name: string): string | undefined =>
       declaredEnv.includes(name) ? process.env[name] : undefined,
@@ -126,29 +177,8 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     }),
     log: (...args: unknown[]) => toErr(...args),
     storageDir,
-    tasks: {
-      provide(impl: Record<string, unknown>) {
-        if (!surfaces.includes("tasks")) {
-          throw Object.assign(new Error("the manifest does not declare the tasks surface"), {
-            code: "PLUGIN_INVALID",
-          });
-        }
-        // A plain object or an instance of a class: its methods may live on the prototype, and its other
-        // properties (a client, the options) are its own business. An own function that is not a tracker
-        // method is a mistake worth saying (a typo of a method's name).
-        for (const [name, value] of Object.entries(impl)) {
-          if (typeof value === "function" && !TASK_METHODS.includes(name)) {
-            throw Object.assign(new Error(`tasks.${name} is not a method of a tracker`), {
-              code: "PLUGIN_INVALID",
-            });
-          }
-        }
-        for (const name of TASK_METHODS) {
-          const fn = impl[name];
-          if (typeof fn === "function") tasks.set(name, (fn as Handler).bind(impl));
-        }
-      },
-    },
+    tasks: { provide: provider("tasks", TASK_METHODS, tasks, "a tracker") },
+    code: { provide: provider("code", CODE_METHODS, code, "a code host") },
   };
   await plugin.setup(host);
   if (surfaces.includes("tasks")) {
@@ -161,14 +191,28 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       });
     }
   }
+  if (surfaces.includes("code")) {
+    const missing = CODE_METHODS.filter((m) => !code.has(m));
+    if (missing.length > 0) {
+      throw Object.assign(new Error(`the code host does not provide ${missing.join(", ")}`), {
+        code: "PLUGIN_INVALID",
+      });
+    }
+  }
   initialized = true;
-  send({ id, result: { api: API, provides: { tasks: [...tasks.keys()] } } });
+  const provides: Record<string, string[]> = {};
+  if (surfaces.includes("tasks")) provides.tasks = [...tasks.keys()];
+  if (surfaces.includes("code")) provides.code = [...code.keys()];
+  send({ id, result: { api: API, provides } });
 }
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
-  const name = method.startsWith("tasks.") ? method.slice("tasks.".length) : "";
-  const fn = tasks.get(name);
+  const fn = method.startsWith("tasks.")
+    ? tasks.get(method.slice("tasks.".length))
+    : method.startsWith("code.")
+      ? code.get(method.slice("code.".length))
+      : undefined;
   if (!fn) return failure(id, -32601, new Error(`${method} is not provided by this plugin`));
   const args = Array.isArray((params as { args?: unknown })?.args)
     ? (params as { args: Json[] }).args

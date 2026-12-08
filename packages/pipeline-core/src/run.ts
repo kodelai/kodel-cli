@@ -38,12 +38,15 @@ import { type AcceptEffect, diffPipelines, standingOf } from "./pipeline-diff";
 import { assertEpoch, derivedRecordId, FIRST_EPOCH, type RecordStamp } from "./project";
 import {
   beginsAsSession,
+  COMMIT_HEAD,
   checkFeaturesOf,
   defaultRegistry,
+  type HostOp,
   labelsOf,
   RESTART_FAILED,
   type Registry,
   requestedModelOf,
+  routeLabel,
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
 import { runSlug } from "./slug";
@@ -147,7 +150,10 @@ export function unheldCheckFeature(
   const lacking = checkFeaturesOf(registry, spec.nodes).find(
     (feature) => !caps.pipelineFeatures.includes(feature),
   );
-  return lacking === undefined ? undefined : `a pipeline with a check of kind "${lacking}"`;
+  if (lacking === undefined) return undefined;
+  return lacking === "code"
+    ? "a pipeline with a step on the code host (pr, ci or merge)"
+    : `a pipeline with a check of kind "${lacking}"`;
 }
 
 /** Whether an active visit is the work of an engine step: by its phase and its node, never by a record. */
@@ -272,6 +278,11 @@ export interface NodeRun {
    * it goes on with the new attempt, and no second worker is handed the step meanwhile.
    */
   claim?: StepClaim;
+  /**
+   * For a gate: the commit the person saw when they last approved it (`human_decided.head`), absent when
+   * that approval named none. A `merge` that names the gate merges only this commit.
+   */
+  approvedHead?: string;
 }
 
 /** The comments of one approved gate, carried to a step that follows it. */
@@ -741,6 +752,13 @@ export type RunEvent =
       output_error?: string;
       /** The pipeline version the work ran under; a result of another version is dropped. */
       specHash?: string;
+      /**
+       * For work on the code host (`run_host`): the label the host answered with. A failure label of the node
+       * ends the attempt with it; a success label runs the node's checks and then ends it with that label.
+       */
+      outcome?: string;
+      /** What the code host reported (a pull request, the checks), for the journal; never a secret. */
+      result?: Record<string, unknown>;
     }
   | {
       type: "check_finished";
@@ -835,6 +853,8 @@ export type RunEvent =
       comments?: "carry" | "drop";
       commentCount?: number;
       carried?: string;
+      /** The commit the person was shown (40 hex digits); an approval keeps it on the gate (`approvedHead`). */
+      head?: string;
     }
   | { type: "heartbeat"; node: string; attempt: number; owner?: string }
   /** The agent noticed a problem in a step description. Journaled; it never changes the run. */
@@ -1118,6 +1138,7 @@ export type Effect =
       spec?: string;
     }
   | { type: "await_human"; node: string; attempt: number; prompt: string; instructions?: string }
+  | RunHostEffect
   /**
    * Start (only the decision that wrote the open record issues it) or join the session of an engine
    * step. The host starts only under the run's lock, after reading the record again.
@@ -1131,6 +1152,24 @@ export type Effect =
       request: EngineLaunchRequest;
       spec?: string;
     };
+
+/**
+ * Do an operation on the code host of the run's repository (`pr`, `ci`, `merge`) and answer with
+ * `work_finished`, its `outcome` one of the node's labels. For `merge`, `params.approved_head` is the
+ * commit the gate named by the node last approved (absent when none was named).
+ */
+export interface RunHostEffect {
+  type: "run_host";
+  node: string;
+  attempt: number;
+  op: HostOp;
+  params: Record<string, unknown>;
+  /** Seconds the operation may take (the node's `timeout`). */
+  timeout?: number;
+  restart: boolean;
+  /** The pipeline version the work is issued under: the host labels the result with it. */
+  spec?: string;
+}
 
 export interface JournalRecord {
   v: RecordVersion;
@@ -1470,7 +1509,10 @@ class Machine {
       node: slug,
       attempt: run.attempt,
       visitId: run.visitId,
-      phase: begin.needs === "engine" || begin.needs === "session" ? "engine" : begin.needs,
+      phase:
+        begin.needs === "engine" || begin.needs === "session" || begin.needs === "host"
+          ? "engine"
+          : begin.needs,
       ...(fork === undefined ? {} : { fork }),
       checkIndex: 0,
       restarts: 0,
@@ -1504,7 +1546,7 @@ class Machine {
         attempt: run.attempt,
         prompt: begin.prompt,
       });
-    } else if (begin.needs === "engine") {
+    } else if (begin.needs === "engine" || begin.needs === "host") {
       visit.heartbeatAt = this.now;
       this.effects.push(this.commandEffect(node, visit, false));
     } else if (begin.needs === "session") {
@@ -1650,8 +1692,65 @@ class Machine {
     });
   }
 
+  /**
+   * What finished work ends with. A command has no outcome of its own (`passed` or `on_fail`). Work on
+   * the code host names one of the node's labels; a label the node does not have, or one that disagrees
+   * with `passed`, fails the attempt (fail closed), and so does a pass on a node whose usual success label
+   * is not `passed` that names none.
+   */
+  private workOutcome(
+    node: NodeSpec,
+    event: Extract<RunEvent, { type: "work_finished" }>,
+  ): { passed: boolean; label?: string; reason?: string } {
+    const labels = labelsOf(this.registry, node) ?? this.handler(node).labels(node);
+    if (event.outcome === undefined) {
+      if (event.passed && labels.success[0] !== "passed") {
+        return {
+          passed: false,
+          reason: `the host answered without an outcome; "${node.slug}" ends with one of: ${labels.success.join(", ")}`,
+        };
+      }
+      return { passed: event.passed };
+    }
+    const success = labels.success.includes(event.outcome);
+    const failure = labels.failure.includes(event.outcome);
+    if (!success && !failure) {
+      return {
+        passed: false,
+        reason: `the host answered "${event.outcome}", which is not an outcome of "${node.slug}"`,
+      };
+    }
+    if (success !== event.passed) {
+      return {
+        passed: false,
+        reason: `the host answered "${event.outcome}" but said the work ${event.passed ? "passed" : "failed"}`,
+      };
+    }
+    return { passed: success, label: event.outcome };
+  }
+
   private commandEffect(node: NodeSpec, visit: Visit, restart: boolean): Effect {
     const begin = this.handler(node).begin(node.params, this.render);
+    if (begin.needs === "host") {
+      const params = { ...begin.params };
+      if (begin.approvalOf !== undefined) {
+        // The gate's latest approval, read when the work is issued: an approval given after it is not
+        // what this attempt merges.
+        const head = this.s.nodes[begin.approvalOf]?.approvedHead;
+        if (head !== undefined) params.approved_head = head;
+      }
+      const effect: RunHostEffect = {
+        type: "run_host",
+        node: node.slug,
+        attempt: visit.attempt,
+        op: begin.op,
+        params,
+        restart,
+        spec: this.issuedUnder(visit),
+      };
+      if (node.timeout !== undefined) effect.timeout = node.timeout;
+      return effect;
+    }
     if (begin.needs !== "engine")
       throw fail("PIPELINE_INVALID", `node "${node.slug}" has no engine work`);
     const effect: Effect = {
@@ -1747,16 +1846,20 @@ class Machine {
     return [...new Set(edges.map((e) => e.to))];
   }
 
-  private route(node: NodeSpec, label: string, failure: boolean) {
+  private route(node: NodeSpec, finished: string, failure: boolean) {
     const run = this.run(node.slug);
     const fork = run.fork;
     const own = failure ? run.lastFailure : undefined;
     // Only a declared outcome that passed its checks runs the failed branches again; a failure label
     // of that name (a pipeline written before it was refused) is routed like any other failure.
-    if (node.join !== undefined && label === RESTART_FAILED && !failure) {
+    if (node.join !== undefined && finished === RESTART_FAILED && !failure) {
       this.restartFailed(node);
       return;
     }
+    // A label with no edge of its own may go where another goes (`ci`: `no_ci` where `all_passed` goes).
+    const label = routeLabel(this.registry, node, finished, (l) =>
+      this.spec.edges.some((e) => e.from === node.slug && e.when === l),
+    );
     const matching = this.spec.edges.filter((e) => e.from === node.slug && e.when === label);
     // A snapshot written before forks took the first of two equal edges: that is the route, not a fork.
     const edges = this.spec.firstDuplicateEdgeWins ? matching.slice(0, 1) : matching;
@@ -2432,18 +2535,33 @@ class Machine {
           delete this.s.engineSession;
         }
         const reason = session ? neutralizeReason(event.reason) : event.reason;
+        const outcome = this.workOutcome(node, event);
         this.log("command_finished", {
           node: event.node,
           attempt: event.attempt,
-          passed: event.passed,
+          passed: outcome.passed,
           ...(event.exit === undefined ? {} : { exit: event.exit }),
           ...(event.duration_ms === undefined ? {} : { duration_ms: event.duration_ms }),
           ...(event.output === undefined ? {} : { output: event.output }),
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
-          ...(event.passed ? {} : { reason }),
+          ...(outcome.label === undefined ? {} : { outcome: outcome.label }),
+          ...(event.result === undefined ? {} : { result: event.result }),
+          ...(outcome.passed ? {} : { reason: outcome.reason ?? reason }),
         });
-        if (event.passed) this.afterWork(visit);
-        else this.finish(visit, node.on_fail, { source: "command", reason });
+        if (outcome.passed) {
+          // Like an agent's declared outcome: the checks still decide, and a pass ends with this label.
+          if (outcome.label !== undefined) {
+            visit.declared = outcome.label;
+            if (this.caps.keepsDeclaredAfterFailedCheck)
+              this.run(event.node).declared = outcome.label;
+          }
+          this.afterWork(visit);
+        } else {
+          this.finish(visit, outcome.label ?? node.on_fail, {
+            source: "command",
+            reason: outcome.reason ?? reason,
+          });
+        }
         return;
       }
       case "work_unknown": {
@@ -2532,6 +2650,12 @@ class Machine {
       case "human_decided": {
         const visit = this.visitFor(event.node, undefined, ["human"]);
         const approved = event.decision === "approved";
+        if (event.head !== undefined && !COMMIT_HEAD.test(event.head)) {
+          throw fail(
+            "INVALID_ARGUMENTS",
+            "the head of a gate decision is a commit: 40 lowercase hexadecimal digits",
+          );
+        }
         const carried =
           approved && event.comments === "carry" && event.carried !== undefined
             ? event.carried
@@ -2552,7 +2676,14 @@ class Machine {
             : {}),
           ...decidedBy(event.byAgent, this.caps.executorRole),
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
+          ...(event.head === undefined ? {} : { head: event.head }),
         });
+        // The latest approval is the one a merge stands on; one that named no commit leaves it none.
+        if (approved) {
+          const gate = this.run(event.node);
+          if (event.head === undefined) delete gate.approvedHead;
+          else gate.approvedHead = event.head;
+        }
         // Put on the steps before they are entered: the approval enters them right below.
         if (carried !== undefined) {
           for (const slug of to) {

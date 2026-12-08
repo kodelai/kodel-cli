@@ -3,8 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import type { AgentContext } from "../src/agent-commands";
-import { runAgentLogin } from "../src/agent-login";
+import { askPastedToken, runAgentLogin } from "../src/agent-login";
 
 const context = () => {
   const base = mkdtempSync(join(tmpdir(), "m4ca-login-"));
@@ -57,6 +58,18 @@ describe("TASK-M4CA kodel agent login", () => {
         { readToken: async () => full.slice(0, 79) },
       ),
     ).rejects.toThrow(/looks cut/);
+  });
+
+  test("m4ca_login_reads_the_lines_of_a_paste_until_an_empty_one", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const read = askPastedToken("Token: ", input, output);
+    input.write("sk-ant-oat01-first\n");
+    // The second line comes much later than the first (pasted on its own): still the same token.
+    await new Promise((done) => setTimeout(done, 700));
+    input.write(" second\n");
+    input.write("\n");
+    expect(await read).toBe("sk-ant-oat01-first second");
   });
 
   test("m4ca_login_claude_refuses_what_is_no_token", async () => {

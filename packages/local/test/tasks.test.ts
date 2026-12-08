@@ -480,6 +480,7 @@ describe("the list", () => {
       provenance: true,
       links: true,
       moves: true,
+      labels: true,
     });
   });
 

@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
-import { readinessSummary } from "@kodel-ai/ui/readiness-model";
+import {
+  checkingText,
+  type GroupSlot,
+  gaveUpText,
+  groupCheckingText,
+  groupGaveUpText,
+  READINESS_GIVE_UP_MS,
+  readinessSummary,
+  slotsOf,
+  slotsSummary,
+} from "@kodel-ai/ui/readiness-model";
 import {
   CENTER_ROOM,
   closeWindow,
@@ -11,10 +21,12 @@ import {
   flipWindow,
   hashOf,
   leftColumnOf,
+  leftCurrentOf,
   OPEN_WINDOWS,
   openWindow,
   projectOfRun,
   roomForWindow,
+  slugTaskProjects,
   systemCommentOf,
   targetOf,
   taskHash,
@@ -23,6 +35,7 @@ import {
   type Win,
   type WsRoute,
   windowState,
+  workTitle,
 } from "@kodel-ai/ui/workspace-model";
 
 const run = (id: string, since: number, status: Session["status"] = "running"): Session => ({
@@ -345,5 +358,88 @@ describe("the readiness screen", () => {
       text: "1 problem to fix",
     });
     expect(readinessSummary(view(["problem", "problem"])).text).toBe("2 problems to fix");
+  });
+});
+
+describe("the work of the left column", () => {
+  test("e2e_left_4_a_tracker_task_run_is_listed_by_its_tasks_title", () => {
+    const gh = {
+      project: "shop",
+      run: { ...run("r1", 1), title: "percent-coupons-lose-a-cent-on-multi-lin", taskKey: "GH-2" },
+    };
+    const local = {
+      project: "shop",
+      run: { ...run("r2", 2), title: "Fix the login", taskKey: "TASK-1" },
+    };
+    expect(slugTaskProjects([gh, local])).toEqual(["shop"]);
+    expect(slugTaskProjects([local])).toEqual([]);
+    const tasks = new Map([
+      ["shop", [{ key: "GH-2", title: "Percent coupons lose a cent on multi-line orders" }]],
+    ]);
+    expect(workTitle(gh, tasks)).toBe("Percent coupons lose a cent on multi-line orders");
+    expect(workTitle(local, tasks)).toBe("Fix the login");
+    // Tasks not read yet: the run's own title.
+    expect(workTitle(gh, new Map())).toBe("percent-coupons-lose-a-cent-on-multi-lin");
+  });
+});
+
+describe("the open row of the left column", () => {
+  test("e2e_left_11_no_row_is_open_on_a_projects_settings", () => {
+    expect(leftCurrentOf({ kind: "settings", project: "shop" })).toBeUndefined();
+    expect(leftCurrentOf({ kind: "readiness" })).toBeUndefined();
+    expect(leftCurrentOf({ kind: "manager", id: "m1" })).toBe("m1");
+    expect(leftCurrentOf({ kind: "worker", project: "shop", wid: "w1" })).toBe("shop/w1");
+  });
+
+  test("e2e_left_11_the_open_row_is_drawn_apart_from_the_hovered_one", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    expect(css).not.toMatch(/\.ws-sess:hover,\s*\.ws-sess\[aria-current="true"\]/);
+    expect(css).toMatch(/\.ws-sess\[aria-current="true"\] \{[^}]*box-shadow/);
+  });
+});
+
+describe("the node's readiness while it is checked", () => {
+  test("e2e_left_10_the_wait_is_counted_and_has_an_end_with_a_reason", () => {
+    expect(checkingText(500)).toBe("Checking the engines, git and the projects on the node…");
+    expect(checkingText(7_400)).toContain("7 s.");
+    expect(checkingText(20_000)).toContain("slow to answer");
+    expect(READINESS_GIVE_UP_MS).toBeLessThan(60_000);
+    expect(gaveUpText(45_000)).toContain("in 45 s");
+    expect(gaveUpText()).toContain("kodel daemon check");
+  });
+});
+
+describe("the node's readiness group by group", () => {
+  test("e2e_left_10_groups_show_as_they_come_in_each_with_its_own_wait_and_end", () => {
+    const engines = {
+      title: "Engines",
+      items: [{ id: "engine:claude", label: "claude", state: "ok" as const }],
+    };
+    const app = {
+      title: "app",
+      project: "app",
+      items: [{ id: "repo:app", label: "git", state: "problem" as const }],
+    };
+    const checking: GroupSlot = { key: "app", title: "app", state: "checking", from: 0 };
+    expect(slotsSummary(slotsOf([engines], [checking]))).toEqual({
+      ready: false,
+      text: "Checking · 1 of 2 in",
+    });
+    expect(
+      slotsSummary(slotsOf([engines], [{ key: "app", title: "app", state: "done", group: app }])),
+    ).toEqual({
+      ready: false,
+      text: "1 problem to fix",
+    });
+    const failed: GroupSlot = {
+      key: "app",
+      title: "app",
+      state: "failed",
+      message: groupGaveUpText("Project app"),
+    };
+    expect(slotsSummary(slotsOf([engines], [failed]))?.text).toBe("1 not answered");
+    expect(groupGaveUpText("Project app")).toContain("did not answer in 45 s");
+    expect(groupCheckingText(1_000)).toBe("Checking…");
+    expect(groupCheckingText(20_000)).toBe("Checking… 20 s: git or an engine is slow to answer");
   });
 });

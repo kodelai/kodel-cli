@@ -24,6 +24,7 @@ import { basename, join, posix, win32 } from "node:path";
 import {
   type AddedProject,
   addProject,
+  bringPipelines,
   CONFIG_FILE,
   canonicalRoot,
   createTaskRegistry,
@@ -35,6 +36,7 @@ import {
   projectHome,
   readProjectSettings,
   readRegistry,
+  readSourcePolicies,
   realPath,
   removeProject,
   resolveBase,
@@ -306,7 +308,7 @@ const settingsPatchSchema = z
       .refine((agents) => Object.keys(agents).length > 0)
       .optional(),
     pipelines: z
-      .object({ store: z.enum(PIPELINE_STORES) })
+      .object({ store: z.enum(PIPELINE_STORES), bring: z.boolean().optional() })
       .strict()
       .optional(),
   })
@@ -1192,7 +1194,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          "only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) and pipelines.store (home or project) can be set here",
+          "only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) and pipelines.store (home or project, with bring to copy the pipelines over) can be set here",
         );
       }
       const found = await homeOf(id);
@@ -1209,7 +1211,15 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           ...(current.project === undefined ? {} : { project: current.project }),
           tasks: {
             store: change.store ?? current.tasks.store,
-            sources: change.sources ?? current.tasks.sources,
+            // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
+            // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
+            sources:
+              change.sources?.map((given) => {
+                const was = current.tasks.sources.find((s) => s.kind === given.kind);
+                return was === undefined
+                  ? given
+                  : { ...given, create: was.create, transition: was.transition };
+              }) ?? current.tasks.sources,
             default_create: change.default_create ?? current.tasks.default_create,
           },
           agents: {
@@ -1240,7 +1250,16 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
             throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
           }
         }
+        const before = await pipelinePlace(home.root, { home });
         const written = await writeProjectSettings(home, next);
+        // At the person's word, the pipelines of the place left are copied into the new one when it has none.
+        const to = parsed.data.pipelines?.store;
+        if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
+          await bringPipelines(
+            before.store === "home" ? before.homeDir : before.projectDir,
+            to === "home" ? before.homeDir : before.projectDir,
+          );
+        }
         return { ok: true, ...(await viewOfSettings(home, written)) };
       } catch (error) {
         return settingsRefusal(error);
@@ -1455,9 +1474,25 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
         .map((n) => n.replace(/\.ya?ml$/, ""))
         .sort();
+    // Who may create and move tasks is the node's record (`plugins/policies.ts`), the settings only its first value.
+    const kept = await readSourcePolicies(
+      options.base,
+      paths.relative(options.base, home.folder).split(paths.sep).join("/"),
+    ).catch(() => undefined);
+    const tasks = {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((source) => {
+        const node = kept?.sources[source.kind];
+        return {
+          ...source,
+          create: node?.create ?? source.create,
+          transition: node?.transition ?? source.transition,
+        };
+      }),
+    };
     return {
       settings: {
-        tasks: settings.tasks,
+        tasks,
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
       },

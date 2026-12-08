@@ -4,7 +4,8 @@ A pipeline is one YAML file, `.kodel/pipelines/<name>.yaml`: a list of `nodes` (
 between them. The engine runs the first node, decides itself whether it is done, and follows an edge.
 
 - A node has a `kind` that says who works: `agent` (you), `command` (the engine runs a shell command),
-  `human` (a person decides: `approved` or `rejected`).
+  `human` (a person decides: `approved` or `rejected`), or `pr`, `ci` and `merge` (the engine works on
+  the pull request; see (docs:code-host)).
 - A node ends with a label: `passed` (an agent or command node that did its work and passed its checks),
   `approved` or `rejected` (a human node), `failed` or the `on_fail` of a check (something did not hold).
   An agent node may list `outcomes`, other labels it can finish with.

@@ -375,6 +375,23 @@ one started as an agent through a manager (with `forced` and the agent's words, 
 started by a person at the TUI and finished. The session record has its own note: `startedBy` and the `via` of a stop
 (`docs/session-formats.md`).
 
+## Steps on the code host
+
+The node kinds `pr`, `ci` and `merge` work on the pull request of the run's branch through the code host of the
+project (`run_host`, done by the host's `runHostOp`). Three things are stored:
+
+- `command_finished` of such a step has `outcome` (the label the host answered: `passed`, `conflicts`,
+  `all_passed`, `required_passed`, `no_ci`, `required_failed`, `changed_after_approval`, `failed`) and `result` (what
+  the host found, redacted). A command step writes neither.
+- `gate_decided` has `head`, the commit the person was shown (40 hex digits), when the screen sent one.
+- The state of a gate has `approvedHead`, the head of its latest approval (an approval without a head removes it);
+  a `merge` merges only that commit.
+
+Format 3 is amended in place (rule 5): a run without these kinds never writes the fields, and the codec keeps what
+it does not know. The pipeline feature `code` says a format can hold a pipeline with these kinds; a format without it
+refuses such a pipeline before anything is written. A host with no code host fails such a step with a reason that
+says so; the run stays readable. A golden fixture follows with the first runs on a real code host.
+
 ## When the formats change again
 
 Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and

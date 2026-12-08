@@ -27,6 +27,7 @@ import type {
   HandEditLook,
   NodeReadiness,
   ProjectSettingsPatch,
+  ReadinessGroup,
   RunLinkView,
   RunStopView,
   TaskDraftView,
@@ -84,7 +85,7 @@ import type { NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
-import type { AddPluginBody, NodePlugins } from "./plugins";
+import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
@@ -168,6 +169,8 @@ export interface WebApi {
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
   publishTask?(key: string, to: string): Promise<PublishedTask>;
+  /** A person's approval of a task (`kodel task approve`); `seen` is the `updated_at` the task was shown with. */
+  approveTask?(key: string, seen: string): Promise<void>;
   /**
    * A run whose state was changed outside kodel: what it says now, and the person's acceptance of it, as `kodel ack`.
    * Absent where nothing can be written. `look` answers `ended` for a finished run (its files are accepted with
@@ -288,7 +291,11 @@ export interface HandlerOptions {
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
-  readiness?: { check(): Promise<NodeReadiness> };
+  readiness?: {
+    check(): Promise<NodeReadiness>;
+    machine?(): Promise<{ checked_at: number; groups: ReadinessGroup[]; projects: string[] }>;
+    project?(id: string): Promise<ReadinessGroup | undefined>;
+  };
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -325,6 +332,7 @@ const askBody = z.object({
 const taskCommentBody = z.object({ text: z.string().trim().min(1).max(10_000) });
 
 const publishTaskBody = z.object({ to: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/) });
+const approveTaskBody = z.object({ seen: z.string().min(1).max(40) }).strict();
 
 const newTaskBody = z.object({
   title: z.string().trim().min(1).max(300),
@@ -426,15 +434,22 @@ const deleteCommentBody = z.object({
 /** A decision made from a manager's card (`card:<ui.show event id>`): the node tells that manager what was done. */
 const viaSchema = z.string().regex(CARD_VIA_PATTERN).optional();
 
+/** The commit the person was shown at a gate (the head of its pull request); an approval records it. */
+const headSchema = z
+  .string()
+  .regex(/^[0-9a-f]{40}$/)
+  .optional();
+
 const checkBody = z.object({
   ref: refSchema,
   decision: z.enum(["approve", "reject", "resume"]),
   reason: z.string().trim().max(10_000).optional(),
   comments: z.enum(["carry", "drop"]).optional(),
   via: viaSchema,
+  head: headSchema,
 });
 
-const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema });
+const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
 
 /** The acceptance of a state changed outside kodel: the `flow` of its look, and what the person changed. */
 const ackBody = z.object({
@@ -565,6 +580,16 @@ const nodeSecretBody = z
     expires_at: z.number().int().positive().nullable().optional(),
   })
   .strict();
+const SOURCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+/** A person's change of the policies of a task source; the autostart is checked by the node (`task-autostart.ts`). */
+const policyBody = z
+  .object({
+    create: policy.optional(),
+    transition: policy.optional(),
+    autostart: z.unknown().optional(),
+  })
+  .strict()
+  .refine((b) => Object.values(b).some((v) => v !== undefined));
 /** Only the keys the window may change, and at least one; the admin checks the values. */
 const settingsBody = z
   .object({
@@ -608,6 +633,29 @@ const json = (status: number, value: unknown, extra: Record<string, string> = {}
 
 const fail = (status: number, code: string, message: string) =>
   json(status, { ok: false, code, message });
+
+/**
+ * The node's readiness: whole, or a part at a time so that the window shows each group as it comes in
+ * (`?part=machine`: the machine and the engines, with the ids of the projects; `?project=<id>`: one project's group).
+ */
+async function readinessAnswer(
+  readiness: HandlerOptions["readiness"],
+  query: URLSearchParams,
+): Promise<WebResponse> {
+  if (readiness === undefined)
+    return fail(404, "not_found", "This node does not check its readiness.");
+  const project = query.get("project");
+  if (query.get("part") === "machine" && readiness.machine) {
+    return json(200, { ok: true, machine: await readiness.machine() });
+  }
+  if (project !== null && readiness.project) {
+    const group = await readiness.project(project);
+    return group === undefined
+      ? fail(404, "project_not_found", "This node does not serve that project.")
+      : json(200, { ok: true, group });
+  }
+  return json(200, { ok: true, readiness: await readiness.check() });
+}
 
 /** The value of `Authorization: Bearer <value>`, or nothing. */
 export function bearerOf(header: string | undefined): string | undefined {
@@ -1158,6 +1206,7 @@ function projectRoutes(
           canCommentTask: api.addTaskComment !== undefined,
           canCreateTask: api.createTask !== undefined,
           canPublishTask: api.publishTask !== undefined,
+          canApproveTask: api.approveTask !== undefined,
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
@@ -1201,6 +1250,7 @@ function projectRoutes(
       case "GET /v1/projects/{id}/tasks/{key}":
       case "POST /v1/projects/{id}/tasks/{key}/comments":
       case "POST /v1/projects/{id}/tasks/{key}/publish":
+      case "POST /v1/projects/{id}/tasks/{key}/approve":
       case "POST /v1/projects/{id}/tasks/{key}/start": {
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
@@ -1209,6 +1259,20 @@ function projectRoutes(
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
+        }
+        if (key === "POST /v1/projects/{id}/tasks/{key}/approve") {
+          if (!api.approveTask) return fail(403, "read_only", "Tasks cannot be approved here.");
+          const body = parse(approveTaskBody, request.body);
+          if (!body) return fail(400, "bad_request", "Approve which version of the task?");
+          try {
+            await api.approveTask(taskKey, body.seen);
+            audit(`${whoOf(device)} approved task ${taskKey}`);
+            return json(200, { ok: true });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            audit(`${whoOf(device)} tried to approve task ${taskKey}: refused`);
+            return fail(409, "refused", redact(message));
+          }
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/publish") {
           if (!api.publishTask) return fail(403, "read_only", "Tasks cannot be published here.");
@@ -1315,6 +1379,7 @@ function projectRoutes(
           decision: body.decision,
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
+          ...(body.head === undefined ? {} : { head: body.head }),
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
@@ -1343,7 +1408,21 @@ function projectRoutes(
           return fail(400, "bad_request", "The decision was checked from another card.");
         }
         const via = body.via ?? checked.via;
-        const outcome = await api.decide(runId, checked.request);
+        if (
+          body.head !== undefined &&
+          checked.request.head !== undefined &&
+          body.head !== checked.request.head
+        ) {
+          return fail(
+            400,
+            "bad_request",
+            "The decision was checked for another commit; look again.",
+          );
+        }
+        const outcome = await api.decide(
+          runId,
+          body.head === undefined ? checked.request : { ...checked.request, head: body.head },
+        );
         const { decision, ref } = checked.request;
         audit(
           `${whoOf(device, true)}: ${decision} ${runId} ${ref.node}${ref.attempt === undefined ? "" : `#${ref.attempt}`}${via === undefined ? "" : " from a card"}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
@@ -2549,6 +2628,25 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       case "POST /v1/projects/{id}/plugins/{plugin}/untrust":
         return answer(await plugins.untrust(id, plugin), `untrusted plugin ${plugin}`);
+      case "GET /v1/projects/{id}/plugins/doctor":
+        return answer(await plugins.doctor(id));
+      case "POST /v1/projects/{id}/sources/{source}/policies": {
+        const source = params.source ?? "";
+        if (!SOURCE_NAME_PATTERN.test(source))
+          return fail(404, "not_found", "No such task source.");
+        const body = parseStrict(policyBody, request.body);
+        if (!body) return bad();
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        const r = await plugins.policies(id, source, body as PolicyBody, by);
+        return answer(
+          r,
+          r.ok
+            ? `changed the policies of the task source ${source}: ${Object.keys(body)
+                .filter((k) => (body as Record<string, unknown>)[k] !== undefined)
+                .join(", ")}`
+            : undefined,
+        );
+      }
       default:
         return fail(404, "not_found", "No such thing.");
     }
@@ -2721,9 +2819,7 @@ export function createHandler(options: HandlerOptions): Handler {
         case "GET /v1/node":
           return json(200, { ok: true, node: source.node() });
         case "GET /v1/node/readiness":
-          return options.readiness === undefined
-            ? fail(404, "not_found", "This node does not check its readiness.")
-            : json(200, { ok: true, readiness: await options.readiness.check() });
+          return await readinessAnswer(options.readiness, request.query);
         case "GET /v1/projects":
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":

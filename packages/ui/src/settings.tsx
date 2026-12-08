@@ -19,6 +19,7 @@ import {
   draftProblem,
   LOCAL_SOURCE,
   patchOf,
+  pipelinesLeft,
   policyText,
   type SettingsDraft,
   sameDraft,
@@ -124,6 +125,10 @@ export function ProjectSettingsScreen(props: { project: string }) {
   };
 
   const problem = draft === undefined ? undefined : draftProblem(draft);
+  const left =
+    view === undefined || draft === undefined
+      ? undefined
+      : pipelinesLeft(view, view.settings.pipelines?.store, draft.pipelines);
   const changed =
     view !== undefined && draft !== undefined && !sameDraft(draftOf(view.settings), draft);
   const storeMoved =
@@ -197,20 +202,30 @@ export function ProjectSettingsScreen(props: { project: string }) {
                     : ""}
                 </span>
               ) : null}
-              {view.pipelines &&
-              draft.pipelines !== view.settings.pipelines?.store &&
-              (draft.pipelines === "home"
-                ? view.pipelines.in_project.length > 0
-                : view.pipelines.on_machine.length > 0) ? (
+              {left === undefined ? null : left.canBring ? (
+                <label class="ws-set-files" id="ws-set-pipelines-bring">
+                  <input
+                    type="checkbox"
+                    checked={draft.bringPipelines}
+                    onChange={(e) =>
+                      change({ bringPipelines: (e.target as HTMLInputElement).checked })
+                    }
+                  />
+                  <span>
+                    Bring {left.names.join(", ")} over: the node copies{" "}
+                    {left.names.length === 1 ? "it" : "them"} to the new place when you save
+                    {draft.pipelines === "project"
+                      ? ", in the working copy, left for you to commit"
+                      : ""}
+                    . The files where they are now stay.
+                  </span>
+                </label>
+              ) : (
                 <span class="ws-faint ws-set-note" id="ws-set-pipelines-moved">
-                  {(draft.pipelines === "home"
-                    ? view.pipelines.in_project
-                    : view.pipelines.on_machine
-                  ).join(", ")}{" "}
-                  stay where they are and are not used from there: copy them to the new place if you
-                  want them.
+                  {left.names.join(", ")} stay where they are and are not used from there: the new
+                  place has pipelines of its own.
                 </span>
-              ) : null}
+              )}
             </Row>
           </section>
           <section class="ws-set-sec">

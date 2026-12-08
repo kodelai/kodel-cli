@@ -181,8 +181,9 @@ const EVERY = [...KNOWN_TOOL_NAMES, ...NEVER];
 const sorted = (names: readonly string[]) => [...names].sort();
 const withoutTasks = (names: readonly string[]) => names.filter((n) => !n.startsWith("task_"));
 /** A server outside a project has a host that keeps no attachments. */
+/** A host outside a project keeps no attachments and reaches no code host. */
 const withoutAttachments = (names: readonly string[]) =>
-  names.filter((n) => !n.startsWith("pipeline_attachment_"));
+  names.filter((n) => !n.startsWith("pipeline_attachment_") && !n.startsWith("pipeline_ci_"));
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
 const withoutKeyed = (names: readonly string[]) =>
   names.filter((n) => !AGENT_ACTION_TOOLS.includes(n));
@@ -263,6 +264,7 @@ describe("5m9d a server serves exactly its set", () => {
         "pipeline_plan",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
+        "pipeline_ci_logs",
         "history_runs",
         "history_run_details",
         "history_agent_log",
@@ -292,7 +294,7 @@ describe("5m9d a server serves exactly its set", () => {
       const manager = await connect(dir, ["--role", "manager", "--read-only"]);
       await expectOnly(
         manager,
-        expected.filter((name) => name !== "pipeline_plan"),
+        expected.filter((name) => name !== "pipeline_plan" && name !== "pipeline_ci_logs"),
       );
       await manager.close();
     }
@@ -793,6 +795,8 @@ describe("5m9d a server that only reads", () => {
             "manager_gate_changes",
             "pipeline_attachment_list",
             "pipeline_attachment_read",
+            // Asks the code host of a run, which this project has none of.
+            "pipeline_ci_logs",
           ]).toContain(name);
       }
       const inbox = await server.call("manager_inbox");

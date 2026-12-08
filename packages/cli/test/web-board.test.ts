@@ -6,16 +6,19 @@ import {
   waitsForPerson,
 } from "@kodel-ai/node-client";
 import {
+  BOARD_COLUMN,
   boardOf,
   type Card,
   cardError,
   cardNote,
+  cardNoteHint,
   cardTitle,
   cardTone,
   DONE_SHOWN,
   pauseLine,
   queueHead,
   taskOfCard,
+  whenText,
 } from "@kodel-ai/ui/board-model";
 
 /** The node starts what it holds. */
@@ -104,7 +107,7 @@ describe("board the columns of the home", () => {
     expect(ids(board.backlog)).toEqual(["TASK-CNCC"]);
     const cncc = board.backlog[0];
     expect(cncc === undefined ? "" : cardNote(cncc)).toBe(
-      "waits for task approve · last run canceled",
+      "waits for your approval · last run canceled",
     );
   });
 
@@ -177,8 +180,24 @@ describe("board the columns of the home", () => {
     if (!gate || !approval || !queued) throw new Error("missing cards");
     expect(taskOfCard(gate)).toBe("T-1");
     expect(cardNote(gate)).toBe("waiting for you · review");
-    expect(cardNote(approval)).toBe("waits for task approve");
+    expect(cardNote(approval)).toBe("waits for your approval");
     expect(cardNote(queued)).toBe("queued");
+  });
+
+  test("e2e_left_8_a_task_that_waits_for_approval_says_it_in_the_windows_words_and_how", () => {
+    const board = boardOf([
+      {
+        id: "p",
+        sessions: [],
+        tasks: [task("T-2", "todo", { waitsForApproval: true }), task("T-3", "todo")],
+      },
+    ]);
+    const [approval, other] = board.backlog;
+    if (!approval || !other) throw new Error("missing cards");
+    expect(cardNote(approval)).not.toContain("task approve");
+    expect(cardNoteHint(approval)).toContain("kodel task approve T-2");
+    expect(cardNoteHint(approval)).toContain("Start runs it now");
+    expect(cardNoteHint(other)).toBeUndefined();
   });
 
   test("run_feed_a_waiting_run_says_it_waits_for_you_at_its_step_not_the_need_twice", () => {
@@ -403,5 +422,62 @@ describe("zdxq the queue says why it does not start", () => {
         { id: "b", why: "no pipeline loads", paused: false },
       ],
     });
+  });
+});
+
+describe("the queue's reasons", () => {
+  test("e2e_left_6_reason_lines_wrap_instead_of_being_cut", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    for (const sel of [".ws-qhead > span", ".ws-qmore", ".ws-qlist li > span"]) {
+      const at = css.indexOf(`${sel} {`);
+      const rule = css.slice(at, css.indexOf("}", at));
+      expect(at).toBeGreaterThan(-1);
+      expect(rule).not.toContain("nowrap");
+      expect(rule).not.toContain("ellipsis");
+    }
+  });
+});
+
+describe("runs of one task", () => {
+  test("e2e_left_9_cards_of_runs_of_one_task_say_when_each_ran", () => {
+    const t1 = new Date(2026, 11, 6, 9, 5).getTime();
+    const t2 = new Date(2026, 11, 7, 21, 4).getTime();
+    const board = boardOf([
+      {
+        id: "p",
+        sessions: [
+          run("a", "canceled", t1, "GH-2"),
+          run("b", "canceled", t2, "GH-2"),
+          run("c", "done", t2, "T-9"),
+        ],
+        tasks: [task("GH-2", "done"), task("T-9", "done")],
+      },
+    ]);
+    const notes = board.done.map((c) => cardNote(c));
+    expect(notes).toHaveLength(3);
+    const [b, , a] = board.done.map((c) => cardNote(c));
+    expect(a).toMatch(/^canceled · Dec 6, 09:05$/);
+    expect(b).toMatch(/^canceled · (Dec 7, )?21:04$/);
+    // A run alone on the board for its task says no time.
+    expect(notes).toContain("done");
+    expect(whenText(t2, t2 + 60_000)).toBe("21:04");
+  });
+});
+
+describe("the board beside the run's window", () => {
+  const rule = (css: string, sel: string) => {
+    const at = css.indexOf(`${sel} {`);
+    return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  };
+
+  test("e2e_left_5_columns_narrow_with_the_room_and_nothing_paints_over_a_neighbour", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    expect(BOARD_COLUMN).toBe("minmax(112px, 260px)");
+    expect(rule(css, ".ws-board")).not.toContain("max-content");
+    expect(rule(css, ".ws-board")).toContain("minmax(112px, 260px)");
+    expect(rule(css, ".ws-col")).toContain("min-width: 0");
+    expect(rule(css, ".ws-col > *")).toContain("max-width: 100%");
+    expect(rule(css, ".ws-cacts")).toContain("flex-wrap: wrap");
+    expect(rule(css, ".ws-cfoot")).toContain("flex-wrap: wrap");
   });
 });

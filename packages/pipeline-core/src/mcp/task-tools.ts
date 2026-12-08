@@ -169,6 +169,8 @@ const fieldValue = z.union([
 const fieldsArg = (what: string) => z.record(fieldValue).describe(what);
 
 const linkKeys = (what: string) => z.array(keyArg).min(1).max(TASK_LIMITS.links).describe(what);
+const labelsArg = (what: string) =>
+  z.array(z.string().min(1).max(TASK_LIMITS.label)).max(TASK_LIMITS.labels).describe(what);
 
 const WRITE_FIELDS =
   "Tracker-specific fields as name → value (task_schema lists them; at most 20). Values of select and user fields are the strings task_schema lists. If you do not know a required value, ask the person.";
@@ -286,6 +288,7 @@ export function buildTaskTools(
           ? { parent: keyArg.optional().describe("Make this a subtask of that task.") }
           : {}),
         ...(caps.fields ? { fields: fieldsArg(WRITE_FIELDS).optional() } : {}),
+        ...(caps.labels ? { labels: labelsArg("Labels of the task.").optional() } : {}),
         ...(links
           ? {
               depends_on: linkKeys(
@@ -322,6 +325,16 @@ export function buildTaskTools(
         status: nameArg("An exact status from task_schema.").optional(),
         ...sourceArg("Only the tasks of this source; by default every source, one after another."),
         ...(caps.priority ? { priority: nameArg("A priority from task_schema.").optional() } : {}),
+        ...(caps.labels
+          ? {
+              label: z
+                .string()
+                .min(1)
+                .max(TASK_LIMITS.label)
+                .optional()
+                .describe("Only the tasks that carry this label."),
+            }
+          : {}),
         ...(caps.subtasks
           ? {
               parent: keyArg.optional().describe("Only the subtasks of this task."),
@@ -413,6 +426,13 @@ export function buildTaskTools(
           ? { parent: keyArg.optional().describe("Move the task under another task.") }
           : {}),
         ...(caps.fields ? { fields: fieldsArg(WRITE_FIELDS).optional() } : {}),
+        ...(caps.labels
+          ? {
+              labels: labelsArg(
+                "The whole list of labels; [] takes them all away. A change of them waits for the person's approval like an edit.",
+              ).optional(),
+            }
+          : {}),
         ...(links
           ? {
               depends_on: linkKeys(

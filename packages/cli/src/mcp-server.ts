@@ -102,6 +102,8 @@ export function serverToolSet(input: {
   agentDecisions?: AgentDecisionFlags;
   /** The host keeps attachments: only then can their tools be served. */
   attachments?: boolean;
+  /** The host's runs reach a code host: only then can the agent's CI tools be served. */
+  code?: boolean;
 }): ResolvedToolSet {
   const taskLink = input.tasks !== undefined && input.runLink !== undefined;
   return resolveToolSet({
@@ -109,7 +111,11 @@ export function serverToolSet(input: {
     ...(input.overrides === undefined ? {} : { overrides: input.overrides }),
     readOnly: input.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments: input.attachments === true }),
+      ...toolsFor({
+        taskLink,
+        attachments: input.attachments === true,
+        code: input.code === true,
+      }),
       ...(input.agentDecisions?.gate === true
         ? [{ name: "pipeline_decide_gate", readOnly: false }]
         : []),
@@ -203,6 +209,8 @@ export function createServer(
   const agentDecisions = humans === undefined ? {} : (options.agentDecisions ?? {});
   // The attachment tools, and the rule about them, only on a host whose runs keep attachments.
   const attachments = host.attachments === true;
+  // The agent's CI tools only on a host whose runs reach a code host.
+  const code = host.code === true;
   const taskLink = tasks !== undefined && runLink !== undefined;
   const state = newDialogState();
   // A manager works no step: its decisions answer with the run as it is, and nothing is served to it.
@@ -222,6 +230,7 @@ export function createServer(
       ...toolsFor({
         taskLink,
         attachments,
+        code,
         ...(role === undefined ? {} : { role }),
         ...(only === undefined ? {} : { served: only }),
       }),
@@ -289,6 +298,7 @@ export function createServer(
     ...(role === undefined ? {} : { role }),
     only: served,
     attachments,
+    code,
     ...(humans && dialog
       ? {
           afterTool: createElicitor(server.server, humans, service, {

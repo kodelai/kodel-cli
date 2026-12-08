@@ -12,7 +12,9 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { TASKS_CHANGED_EVENT } from "./approve";
 import {
+  BOARD_COLUMN,
   type BoardProject,
   boardOf,
   type Card,
@@ -20,6 +22,7 @@ import {
   type Column,
   cardError,
   cardNote,
+  cardNoteHint,
   cardTitle,
   cardTone,
   pauseLine,
@@ -30,8 +33,10 @@ import {
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
+import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
+import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
@@ -39,6 +44,7 @@ import { clock } from "./ui";
 import {
   type ProjectFilter,
   runWindowHash,
+  settingsHash,
   taskHash,
   workerHash,
   workHash,
@@ -48,7 +54,7 @@ import {
 const TASKS_SETTLE_MS = 1_500;
 
 /** The tasks of every project the filter lets through, read again when the runs change. `undefined`: tasks off. */
-function useTasks(
+export function useTasks(
   data: NodeData,
   projects: string[],
 ): [ReadonlyMap<string, TaskRow[] | undefined>, () => void] {
@@ -81,6 +87,15 @@ function useTasks(
       clearTimeout(t);
     };
   }, [key, data.runs, asked]);
+  // A task changed here (an approval): read at once.
+  useEffect(() => {
+    const again = () => {
+      read.current = false;
+      setAsked((n) => n + 1);
+    };
+    window.addEventListener(TASKS_CHANGED_EVENT, again);
+    return () => window.removeEventListener(TASKS_CHANGED_EVENT, again);
+  }, []);
   return [
     tasks,
     () => {
@@ -120,6 +135,17 @@ function CardView(props: {
   const start =
     card.kind === "task" && card.column !== "done" ? (
       <span class="ws-cacts">
+        {card.task.waitsForApproval ? (
+          // The approval is made on the task's own card, beside the board, where the task is read in full.
+          <a
+            class="ws-btn"
+            href={href}
+            data-approve-open={card.task.key}
+            title="Read the task beside the board and approve it there"
+          >
+            Approve…
+          </a>
+        ) : null}
         <SessionButton
           taskKey={card.task.key}
           project={card.project}
@@ -161,10 +187,14 @@ function CardView(props: {
         <span class={`ws-dot d-${cardTone(card)}`} />
         <a class="ws-cmain" href={href}>
           {task ? <span class="ws-mono ws-faint">{task}</span> : null}
-          <span class="ws-ct">{title}</span>
+          <span class="ws-ct">
+            <TitleText text={title} />
+          </span>
           <span class="ws-faint">{card.project}</span>
         </a>
-        <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+        <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+          {cardNote(card)}
+        </span>
         {start ?? (open ? <span class="ws-cacts">{open}</span> : <span />)}
       </div>
     );
@@ -180,10 +210,14 @@ function CardView(props: {
           {task ? <span class="ws-mono">{task}</span> : null}
           <span class="ws-faint">{card.project}</span>
         </span>
-        <span class="ws-ct">{title}</span>
+        <span class="ws-ct">
+          <TitleText text={title} />
+        </span>
         {card.kind === "task" ? (
           <span class="ws-foot">
-            <span class={`ws-pill p-${cardTone(card)}${err}`}>{cardNote(card)}</span>
+            <span class={`ws-pill p-${cardTone(card)}${err}`} title={cardNoteHint(card)}>
+              {cardNote(card)}
+            </span>
           </span>
         ) : null}
       </a>
@@ -297,9 +331,7 @@ function Board(props: {
       data-view="kanban"
       // An empty column shrinks to a strip: the columns with cards get the room.
       style={{
-        gridTemplateColumns: COLUMNS.map((c) =>
-          narrow(c.id) ? "36px" : "minmax(150px, 260px)",
-        ).join(" "),
+        gridTemplateColumns: COLUMNS.map((c) => (narrow(c.id) ? "36px" : BOARD_COLUMN)).join(" "),
       }}
     >
       {COLUMNS.map((c) => (
@@ -725,6 +757,65 @@ function useManagerEngines(
   return [engines, engine, pick];
 }
 
+/** How often the board asks the node's doctor again: it starts each trusted plugin to ask its tracker. */
+const PLUGIN_DOCTOR_MS = 5 * 60_000;
+
+/**
+ * A line above the board for each project with a plugin source that is broken, not trusted, short of a secret or of
+ * the node's GitHub sign-in, or whose tracker says it is not set up (`kodel plugin doctor`); it links to the
+ * project's plugin settings. A node of an older build has no doctor: nothing is shown.
+ */
+function PluginBanners(props: { projects: readonly string[] }) {
+  const api = useClient();
+  const [banners, setBanners] = useState<ReadonlyMap<string, PluginBanner>>(new Map());
+  const key = props.projects.join("\n");
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      const next = new Map<string, PluginBanner>();
+      for (const id of props.projects) {
+        const banner = await api
+          .pluginDoctor(id)
+          .then(pluginBanner)
+          .catch(() => undefined);
+        if (banner !== undefined) next.set(id, banner);
+      }
+      if (live) setBanners(next);
+    };
+    void read();
+    const timer = setInterval(read, PLUGIN_DOCTOR_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [key]);
+  if (banners.size === 0) return null;
+  return (
+    <div class="ws-plugin-banners" id="ws-plugin-banners">
+      {[...banners].map(([project, b]) => (
+        <p class="ws-plugin-banner" key={project} data-project={project} data-plugin={b.plugin}>
+          <span>
+            {props.projects.length > 1 ? `${project}: ` : ""}
+            {b.text}
+          </span>
+          <a
+            href={settingsHash(project)}
+            onClick={() =>
+              // The settings draw their sections once read: the plugins are brought into view then.
+              setTimeout(
+                () => globalThis.document?.getElementById("ws-set-plugins")?.scrollIntoView(),
+                400,
+              )
+            }
+          >
+            Plugin settings
+          </a>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 export function Home(props: { data: NodeData; filter: ProjectFilter }) {
   const { data, filter } = props;
   const projects = data.projects
@@ -792,6 +883,7 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         </fieldset>
       </header>
       <div class="ws-homebody">
+        <PluginBanners projects={projects} />
         <Board
           data={data}
           filter={filter}

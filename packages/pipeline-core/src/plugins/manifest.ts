@@ -16,11 +16,11 @@ export const MANIFEST_FILE = "kodel-plugin.json";
 export const PLUGIN_API_SUPPORTED = [1, 1] as const;
 
 /** Every surface a manifest may name, in the order the trust summary lists them. */
-export const PLUGIN_SURFACES = ["tasks", "tools", "events", "ui"] as const;
+export const PLUGIN_SURFACES = ["tasks", "code", "tools", "events", "ui"] as const;
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
 /** The surfaces this Kodel builds. The others are refused by name, never half-loaded. */
-export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks"];
+export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks", "code"];
 
 /**
  * The node's own sign-ins a plugin may ask for (`host.credentials.get`): read live at every call, so a person who
@@ -33,6 +33,9 @@ export const PLUGIN_ID = /^[a-z][a-z0-9-]{1,30}$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 const HOST =
   /^(\*\.)?[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*(:\d{1,5})?$/;
+
+/** A host name of a code host, as a remote url names it: no wildcard, no port. */
+const CODE_HOST = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$/;
 
 export const MANIFEST_LIMITS = {
   bytes: 64 * 1024,
@@ -57,6 +60,8 @@ export interface PluginManifest {
   credentials: PluginCredential[];
   options?: ObjectSchema;
   tasks?: { capabilities: TaskAdapterCapabilities };
+  /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
+  code?: { hosts: string[] };
 }
 
 const KNOWN_KEYS = new Set([
@@ -105,6 +110,7 @@ function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabil
     "types",
     "provenance",
     "links",
+    "labels",
   ]);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) issues.push(`tasks.capabilities.${key} is not a capability`);
@@ -136,6 +142,7 @@ function checkCapabilities(value: unknown, issues: string[]): TaskAdapterCapabil
   };
   if (value.provenance !== undefined) caps.provenance = flag("provenance", false);
   if (value.links !== undefined) caps.links = flag("links", false);
+  if (value.labels !== undefined) caps.labels = flag("labels", false);
   return caps;
 }
 
@@ -254,6 +261,25 @@ export function parseManifest(text: string): PluginManifest {
       if (capabilities) tasks = { capabilities };
     }
   }
+  let code: PluginManifest["code"];
+  if (raw.code !== undefined) {
+    if (!isRecord(raw.code)) issues.push("code must be an object");
+    else {
+      for (const key of Object.keys(raw.code)) {
+        if (key !== "hosts") issues.push(`code.${key} is not a key of the code surface`);
+      }
+      const hosts = stringList(
+        "code.hosts",
+        raw.code.hosts,
+        MANIFEST_LIMITS.network,
+        CODE_HOST,
+        "a host name",
+        issues,
+      );
+      if (hosts.length === 0) issues.push("code.hosts must name the host names it serves");
+      else code = { hosts };
+    }
+  }
   if (issues.length > 0) throw invalid(id, issues);
   const manifest: PluginManifest = {
     id: id as string,
@@ -267,6 +293,7 @@ export function parseManifest(text: string): PluginManifest {
   if (typeof raw.description === "string") manifest.description = raw.description;
   if (options) manifest.options = options;
   if (tasks) manifest.tasks = tasks;
+  if (code) manifest.code = code;
   return manifest;
 }
 

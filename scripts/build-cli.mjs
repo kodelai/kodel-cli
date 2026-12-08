@@ -1,6 +1,14 @@
 // Builds the CLI bundles and stamps the commit into them, so a run can say which build served it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,4 +112,15 @@ for (const [entry, out, extra] of [
   );
   if (built.status !== 0) process.exit(built.status ?? 1);
   chmodSync(join(cli, out), 0o755);
+}
+
+// The plugins bundled with kodel (`from: builtin:<name>`) run from beside `kodel.js`, as they are in the repository:
+// a plugin is its folder, and its tree is what the node reads and runs.
+{
+  const from = join(cli, "..", "..", "plugins");
+  const to = join(cli, "dist", "plugins");
+  rmSync(to, { recursive: true, force: true });
+  for (const name of readdirSync(from)) {
+    cpSync(join(from, name), join(to, name), { recursive: true });
+  }
 }

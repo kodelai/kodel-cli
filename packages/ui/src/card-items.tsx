@@ -4,6 +4,7 @@
  * it, followed live from the node. Each can also open in a list's row, without the header the row already has, and
  * then with no snapshot of its own: what the row does not say is read from the node.
  */
+
 import type { TaskCardData } from "@kodel-ai/node-client";
 import type { CardSnapshot } from "@kodel-ai/pipeline-core/cards";
 import { useEffect, useId, useState } from "preact/hooks";
@@ -18,6 +19,7 @@ import {
 } from "./card-gate";
 import { type DecidedHere, durationText, runNowOf } from "./cards-model";
 import { useClient } from "./context";
+import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { StartButton } from "./start";
 import { pipelineHash, taskHash, workHash } from "./workspace-model";
@@ -294,7 +296,9 @@ export function TaskBody(props: {
             {keyRef}
           </div>
           <div class="uc-gtitle">
-            <span>{title}</span>
+            <span>
+              <TitleText text={title} />
+            </span>
           </div>
         </>
       )}

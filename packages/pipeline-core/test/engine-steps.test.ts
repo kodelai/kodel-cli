@@ -590,7 +590,7 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(11);
+    expect(CONTRACT_VERSION).toBe(12);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
@@ -661,6 +661,11 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "NOT_AT_GATE",
       "CONNECTOR_UNAVAILABLE",
       "CONNECTOR_NOT_IN_STEP",
+      // The code host surface of plugins (the bundled GitHub plugin).
+      "CODE_AUTH_FAILED",
+      "CODE_RATE_LIMITED",
+      "CODE_NOT_FOUND",
+      "CODE_ADAPTER_FAILED",
     ]);
   });
 });

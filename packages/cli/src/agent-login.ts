@@ -48,28 +48,28 @@ const readAll = async (): Promise<string> => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
-/** How long the lines of one paste may keep coming after the first. */
-const PASTE_MS = 500;
-
 /**
- * What the person pastes: `claude setup-token` wraps its long token over two lines, so every line that arrives
- * within a moment of the first is part of it.
+ * What the person pastes: `claude setup-token` wraps its long token over two lines, and a paste of both, or of one
+ * line after the other, is one token. The lines are read until an empty one, then joined.
  */
-const ask = async (question: string): Promise<string> => {
-  const lines = createInterface({ input: process.stdin, output: process.stdout });
-  process.stdout.write(question);
+export const askPastedToken = async (
+  question: string,
+  input: NodeJS.ReadableStream = process.stdin,
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<string> => {
+  const lines = createInterface({ input, output, terminal: false });
+  output.write(question);
   try {
     return await new Promise<string>((resolve) => {
       const got: string[] = [];
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const done = () => resolve(got.join(""));
       lines.on("line", (line) => {
-        if (line.trim() === "" && got.length === 0) return;
-        got.push(line);
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(done, PASTE_MS);
+        if (line.trim() !== "") {
+          got.push(line);
+          return;
+        }
+        if (got.length > 0) resolve(got.join(""));
       });
-      lines.on("close", done);
+      lines.on("close", () => resolve(got.join("")));
     });
   } finally {
     lines.close();
@@ -98,10 +98,12 @@ export async function runAgentLogin(
     if (opts.tokenStdin === true) {
       token = await (deps.readToken ?? (async () => readAll()))(undefined);
     } else {
-      ctx.out(`Running \`${login.argv.join(" ")}\`: sign in, then paste the token it prints.\n`);
+      ctx.out(
+        `Running \`${login.argv.join(" ")}\`: sign in, then paste the token it prints (all its lines) and press Enter on an empty line.\n`,
+      );
       const code = run(login.argv, ctx.environment);
       if (code !== 0) ctx.fail(`${plain(login.argv.join(" "))} exited with ${code}`);
-      token = await (deps.readToken ?? ask)("Token: ");
+      token = await (deps.readToken ?? askPastedToken)("Token: ");
     }
     // A wrapped paste: the line break and the indent of the second line are not part of the token.
     token = token.replace(/\s+/g, "");

@@ -53,6 +53,11 @@ export interface GateDecideInput {
   onDecided: (done: GateDone | undefined) => void;
   /** `card:<ui.show event id>` when a manager's card decides: the node tells that manager. The gate pin has none. */
   via?: string;
+  /**
+   * The commit the person was shown (`GateDetail.head`): an approval names it, so a `merge` merges only what they saw,
+   * and the node refuses it when the run moved on since.
+   */
+  head?: string;
 }
 
 export interface GateDecideFlow {
@@ -91,7 +96,8 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
     setConfirm(undefined);
   };
   const finish = async (decision: GateDecision, flow: number, comments?: CommentsChoice) => {
-    const outcome = await api.decide(runId, flow, project, input.via);
+    const head = decision === "approve" ? input.head : undefined;
+    const outcome = await api.decide(runId, flow, project, input.via, head);
     notify(outcome.message, outcome.ok);
     if (outcome.ok) {
       writeGateDraft(draftKey, undefined);
@@ -140,6 +146,7 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
         comments,
         project,
         input.via,
+        decision === "approve" ? input.head : undefined,
       );
       if (!result.ok) {
         if (result.code === "GATE_COMMENTS_UNDECIDED") {

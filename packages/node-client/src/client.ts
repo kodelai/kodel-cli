@@ -35,6 +35,7 @@ import type {
   HandEditLook,
   InboxView,
   LogPage,
+  MachineReadinessView,
   ManagerEngine,
   ManagerRef,
   ManagerView,
@@ -50,6 +51,7 @@ import type {
   PipelineProposalView,
   PipelineSaveAnswer,
   PipelineView,
+  PluginDoctorView,
   PluginSummaryView,
   PluginsView,
   PluginView,
@@ -63,10 +65,13 @@ import type {
   ProjectSettingsView,
   ProjectView,
   PublishedTask,
+  ReadinessGroup,
   RestartResultView,
   RunLinkView,
   RunStopView,
   Session,
+  SourcePoliciesInput,
+  SourcePolicyView,
   StartResultView,
   StartWorkerAnswer,
   StartWorkerBody,
@@ -278,6 +283,30 @@ export function createNodeClient(options: NodeClientOptions) {
         undefined,
         READINESS_WAIT_MS,
       ).then((r) => r.readiness),
+    /** The machine's part of the readiness, and the ids of the projects to ask for next (`?part=machine`). */
+    readinessMachine: () =>
+      call<{ machine?: MachineReadinessView; readiness?: NodeReadiness }>(
+        "GET",
+        "/v1/node/readiness?part=machine",
+        undefined,
+        READINESS_WAIT_MS,
+      ).then(
+        (r): MachineReadinessView =>
+          // A node that serves the check only whole answers all of it here: no project is left to ask for.
+          r.machine ?? {
+            checked_at: r.readiness?.checked_at ?? 0,
+            groups: r.readiness?.groups ?? [],
+            projects: [],
+          },
+      ),
+    /** One project's group of the readiness (`?project=<id>`). */
+    readinessProject: (project: string) =>
+      call<{ group: ReadinessGroup }>(
+        "GET",
+        `/v1/node/readiness?project=${encodeURIComponent(project)}`,
+        undefined,
+        READINESS_WAIT_MS,
+      ).then((r) => r.group),
     /** The node's registered projects, with what each is doing. */
     projects: () =>
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),
@@ -575,6 +604,22 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/projects/${encodeURIComponent(id)}/connectors/${encodeURIComponent(connector)}/grant`,
       ).then((r) => r.connectors),
+    /**
+     * What `kodel plugin doctor` says of the project's plugin sources: trust, options, secrets, the node's sign-in and
+     * each tracker's own check. A trusted source is started to be asked.
+     */
+    pluginDoctor: (id: string) =>
+      call<{ doctor: PluginDoctorView }>(
+        "GET",
+        `/v1/projects/${encodeURIComponent(id)}/plugins/doctor`,
+      ).then((r) => r.doctor),
+    /** A person's change of the policies of a task source (the local one too); it never resets a plugin's trust. */
+    setSourcePolicies: (id: string, source: string, input: SourcePoliciesInput) =>
+      call<{ source: SourcePolicyView }>(
+        "POST",
+        `/v1/projects/${encodeURIComponent(id)}/sources/${encodeURIComponent(source)}/policies`,
+        input,
+      ).then((r) => r.source),
     /** What waits for the person across every project. */
     inbox: () => call<{ entries: InboxView[] }>("GET", "/v1/inbox").then((r) => r.entries),
     /** The node's event stream: `runs` of every project, and `node` when the projects change. */
@@ -622,6 +667,8 @@ export function createNodeClient(options: NodeClientOptions) {
       project?: string,
       /** `card:<ui.show event id>`: the decision is made from a manager's card, and the node tells that manager. */
       via?: string,
+      /** The commit the person was shown at the gate (40 hex digits); an approval records it for a merge. */
+      head?: string,
     ) =>
       call<{ flow: number; result: CheckResult }>("POST", `${run(id, project)}/decisions/check`, {
         ref,
@@ -629,6 +676,7 @@ export function createNodeClient(options: NodeClientOptions) {
         ...(reason === undefined ? {} : { reason }),
         ...(comments === undefined ? {} : { comments }),
         ...(via === undefined ? {} : { via }),
+        ...(head === undefined ? {} : { head }),
       }),
     /** The tasks of the open project, or of `project` (a board of every project reads each without opening it). */
     tasks: (project?: string) =>
@@ -640,6 +688,9 @@ export function createNodeClient(options: NodeClientOptions) {
     commentTask: (key: string, text: string, project?: string) =>
       call<{ ok: true }>("POST", `${task(key, project)}/comments`, { text }),
     /** Publishes a task of the open project, or of `project`, to another task source (`kodel task publish`). */
+    /** A person's approval of a task as shown (`kodel task approve`); `seen` is the `updatedAt` of the card shown. */
+    approveTask: (key: string, seen: string, project?: string) =>
+      call<{ ok: true }>("POST", `${task(key, project)}/approve`, { seen }).then(() => undefined),
     publishTask: (key: string, to: string, project?: string) =>
       call<{ published: PublishedTask }>("POST", `${task(key, project)}/publish`, { to }).then(
         (r) => r.published,
@@ -843,10 +894,11 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
-    decide: (id: string, flow: number, project?: string, via?: string) =>
+    decide: (id: string, flow: number, project?: string, via?: string, head?: string) =>
       call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, {
         flow,
         ...(via === undefined ? {} : { via }),
+        ...(head === undefined ? {} : { head }),
       }).then((r) => r.outcome),
   };
 }

@@ -427,6 +427,13 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
 | `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
 
+The card of a run at a gate (`GET /v1/projects/<project>/runs/<id>`, `detail`) carries `head`, the commit the run's
+worktree is at, and `code` when the run has `pr` or `ci` steps that ran: `{pr? {number, url, head_sha, draft?,
+mergeable?}, ci? {head_sha, outcome, checks [{name, status, conclusion?, required, url?}], reruns}, pushed?}`, read
+from the run's journal (no call to the code host). An approval sends `head` back on `decisions/check` and
+`decisions`; the node refuses it when the run moved since, and a `merge` step merges only that commit
+(`docs/code-host.md`).
+
 A decision made from a manager's card (`docs/plans/agent_cards.md`) carries `via: "card:<id>"` on
 `decisions/check` (and may repeat it on `decisions`), where `<id>` is the id of the card's `ui.show` event: a lowercase
 uuid, anything else is `400 bad_request`, and so is a `decisions` whose `via` names another card than its check. The
@@ -443,7 +450,11 @@ repositories once the node has opened it, each `{name, clone_url?, default_branc
 `/v1/node/readiness` says whether the node can work on its own (`docs/daemon.md`, "On a server"): `{ready, checked_at,
 groups}`, each group `{title, project?, items}`, each item `{id, label, state, value?, fix?}` with `state` one of `ok`,
 `problem`, `unknown`, `off`. It only reads, so every paired device may ask, a remote one too; it runs the engines'
-own sign-in probes and git, at most one check at a time, and an answer is kept ten seconds.
+own sign-in probes and git, at most one check at a time, and an answer is kept ten seconds. It is also served a part at a
+time, so that the window shows each group as it comes in and a slow project holds back no other: `?part=machine`
+answers `{machine: {checked_at, groups, projects}}` (the machine and the engines, and the ids of the projects), and
+`?project=<id>` answers `{group}` for one project (404 `project_not_found` for a project the node does not serve).
+The window gives each part 45 seconds and then says which one the node did not answer, with what to do there.
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
@@ -717,7 +728,7 @@ The page is the same code the desktop app will use, in two packages of this repo
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
   right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
   not start by itself; a ready task no `serve.start` rule takes says `no rule starts it`, an agent's task `waits for
-  task approve`), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
+  your approval`, with Approve… that opens it to be read and approved), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
   not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
   not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
   board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,

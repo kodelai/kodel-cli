@@ -302,6 +302,41 @@ export interface AttachmentView {
   fresh?: boolean;
 }
 
+/** A check of a commit on the code host, as the `ci` step of a run last read it. */
+export interface CodeCheckView {
+  name: string;
+  status: "queued" | "in_progress" | "completed";
+  /** `success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required` or `stale`. */
+  conclusion?: string;
+  /** Required by the branch's protection or rulesets (every check, when the host would not say). */
+  required: boolean;
+  url?: string;
+}
+
+/** The pull request and the checks of a run, as its `pr` and `ci` steps last found them (the journal; no network). */
+export interface GateCode {
+  pr?: {
+    number: number;
+    url: string;
+    /** The commit the pull request was at when the `pr` step looked. */
+    head_sha: string;
+    draft?: boolean;
+    /** False: it does not merge into its base. Null: the host had not computed it yet. */
+    mergeable?: boolean | null;
+  };
+  ci?: {
+    /** The commit the checks are of. */
+    head_sha: string;
+    /** The `ci` step's label: `all_passed`, `required_passed`, `no_ci`, `required_failed` or `failed`. */
+    outcome: string;
+    checks: CodeCheckView[];
+    /** How many times the step ran the failed jobs again. */
+    reruns: number;
+  };
+  /** The commit the latest of those steps pushed: what the pull request is at, as far as the run knows. */
+  pushed?: string;
+}
+
 /** Everything the card of a run waiting at a human step shows beyond the list row. */
 export interface GateDetail {
   /** A run waiting at a human step, or one that is going on: the second has no question to answer. */
@@ -329,6 +364,13 @@ export interface GateDetail {
   agentLog?: LogEntry[];
   /** The journal of the run, oldest first. */
   journal: string[];
+  /**
+   * The commit the run's worktree is at, for a gate: what an approval sends back (`head`), so a `merge` merges only
+   * the commit the person saw. Absent without a repository or a commit.
+   */
+  head?: string;
+  /** The pull request and checks of the run, when it has `pr` or `ci` steps that ran. */
+  code?: GateCode;
 }
 
 /** A worker of a run that `kodel serve` saw gone, as its `worker_note` says (TASK-G8KM, T-44). */
@@ -412,6 +454,8 @@ export interface TaskCardData extends TaskLinkData {
   body?: string;
   comments: TaskComment[];
   subtasks: { key: string; title: string }[];
+  /** When the task last changed in its source, as it says it: sent back with an approval of what was shown. */
+  updatedAt?: string;
   /** The key this task was published to in another source; it is closed here and goes on there. */
   movedTo?: string;
   /**
@@ -648,6 +692,8 @@ export interface Me {
   canCreateTask: boolean;
   /** Publish a task to another task source (`kodel task publish`): off in the demo and where nothing is written. */
   canPublishTask?: boolean;
+  /** Approve a task an agent made or changed (`kodel task approve`): off in the demo and where nothing is written. */
+  canApproveTask?: boolean;
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;
@@ -956,6 +1002,63 @@ export interface PluginView {
   options_schema?: PluginOptionsSchema;
   /** The options the settings hold now. */
   options?: Record<string, unknown>;
+  /** What the source does now (kept by the node, outside the trust); absent from an older node. */
+  policies?: SourcePoliciesView;
+  /** Whether its tracker keeps labels, which an `autostart` condition by labels needs; absent when unread. */
+  labels?: boolean;
+}
+
+/**
+ * Which tasks of a source the node starts on its own: none, every one, or those with the labels (any or all of
+ * them) and, when given, the status.
+ */
+export type SourceAutostart =
+  | "off"
+  | "all"
+  | { labels: string[]; match: "any" | "all"; status?: string };
+
+/** The policies of a task source as they are now: kept by the node, or still read from the settings. */
+export interface SourcePoliciesView {
+  create: TaskSourcePolicy;
+  transition: TaskSourcePolicy;
+  autostart: SourceAutostart;
+  /** `settings`: read from the project's settings, as before the node kept them; `node`: a person set them there. */
+  from: "node" | "settings";
+}
+
+/** One task source of a project with its policies (`GET /v1/projects/{id}/plugins`, `sources`). */
+export interface SourcePolicyView {
+  name: string;
+  kind: string;
+  policies: SourcePoliciesView;
+}
+
+/** A person's change of a task source's policies (`POST /v1/projects/{id}/sources/{source}/policies`). */
+export interface SourcePoliciesInput {
+  create?: TaskSourcePolicy;
+  transition?: TaskSourcePolicy;
+  autostart?: SourceAutostart;
+}
+
+/** What `kodel plugin doctor` says of one plugin source (`GET /v1/projects/{id}/plugins/doctor`). */
+export interface PluginDoctorEntryView {
+  id: string;
+  source: string;
+  state: PluginView["state"];
+  ok: boolean;
+  /** Its tracker answered `verify` with nothing wrong; absent when it was not asked. */
+  verified?: boolean;
+  problems: {
+    kind: "broken" | "untrusted" | "secrets" | "sign_in" | "verify";
+    message: string;
+    /** The person's command that fixes it, where there is one. */
+    command?: string;
+  }[];
+}
+
+export interface PluginDoctorView {
+  ok: boolean;
+  plugins: PluginDoctorEntryView[];
 }
 
 /** The options of a plugin as its manifest declares them: an object of strings, numbers, booleans, enums and lists. */
@@ -978,6 +1081,8 @@ export interface PluginOptionsSchema {
 
 export interface PluginsView {
   plugins: PluginView[];
+  /** Every task source with its policies, the local one included; absent from an older node. */
+  sources?: SourcePolicyView[];
 }
 
 /** Add a tracker plugin as a task source: a git repository at a ref, or a folder on the node. */
@@ -1117,7 +1222,10 @@ export interface ProjectSettingsPatch {
   };
   /** Each from 1 to 64; `max: null` takes the project's cap away. */
   agents?: { max?: number | null; max_runs?: number; max_parallel?: number };
-  pipelines?: { store: PipelineStore };
+  /**
+   * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
+   */
+  pipelines?: { store: PipelineStore; bring?: boolean };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */
@@ -1171,6 +1279,13 @@ export interface ReadinessGroup {
   /** The project the group is about; absent for the machine and the engines. */
   project?: string;
   items: ReadinessItem[];
+}
+
+/** The machine's part of the readiness: its groups, and the projects whose groups are asked for one by one. */
+export interface MachineReadinessView {
+  checked_at: number;
+  groups: ReadinessGroup[];
+  projects: string[];
 }
 
 /** Whether a node can work on its own: on a server, with nobody at its terminal (`docs/daemon.md`, "On a server"). */

@@ -208,7 +208,8 @@ A resume of a project also lifts the node's own pause there after three dead wor
 Why a queue does not start what it holds is in `/v1/projects` (`autostart.why`, `docs/web.md`) and at the head of the
 Queue column of the board: a pause with who and when, `autostart is off in the node's settings`, `no pipeline loads:
 <file>: <reason>`, several pipelines and no rule, an environment that cannot start an agent, `limit reached: n of m
-agents at work`. A task an agent wrote waits for `kodel task approve` in the Backlog.
+agents at work`. A task an agent wrote waits in the Backlog for the person's approval (`kodel task approve`, or Approve on its card in
+the window).
 
 Every time the node starts acting in a project on its own again (a project registered, a pause lifted, the setting
 turned on) it says so: a line in its log and in the audit (`<state base>/web/audit.log`), an event to the page, and

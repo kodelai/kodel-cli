@@ -497,3 +497,24 @@ Read pipeline_docs first, start from the yaml of pipeline_resolve, and propose t
 export function askToDesign(words: string): string {
   return `/kodel-design ${words.trim()}`.trim();
 }
+
+/**
+ * Where the pipelines are kept and what a save does there, as the list says it (`docs/pipelines.md`). In the repository
+ * the node writes the file in the working copy and commits nothing: the person commits it like any other change.
+ */
+export function placeText(store: "home" | "project"): string {
+  return store === "home"
+    ? "Kept on this machine, by the node: not in the repository, so a save needs no commit."
+    : "Kept in the repository: a save or an accepted proposal writes the file in the working copy and commits nothing; commit it like any other change.";
+}
+
+/**
+ * How many steps of the new pipeline (`total`) a change leaves as they are: every step but the ones it adds or changes.
+ * A removed step is not among the new pipeline's steps, so it is not taken from them.
+ */
+export function unchangedSteps(
+  changes: readonly { changes: readonly string[] }[],
+  total: number,
+): number {
+  return Math.max(0, total - changes.filter((c) => !c.changes.includes("removed")).length);
+}

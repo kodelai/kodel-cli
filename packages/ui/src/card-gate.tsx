@@ -20,6 +20,7 @@ import {
   waitedText,
 } from "./cards-model";
 import { useClient } from "./context";
+import { GateCodeBlock } from "./gate-code";
 import type { GateDecision } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, type GateDecideFlow, useGateDecide } from "./gate-decide";
 import { useGateDraft } from "./gate-draft";
@@ -168,8 +169,10 @@ export function useCardGate(input: {
     session?.decisions?.find((d) => d.kind === "gate" && d.node === slug) ??
     ({ kind: "gate", node: slug, attempt, prompt: "", command: "" } as const);
   const via = useContext(CardVia);
+  const head = detail?.kind === "gate" && detail.node === slug ? detail.head : undefined;
   const flow = useGateDecide({
     ...(via === undefined ? {} : { via }),
+    ...(head === undefined ? {} : { head }),
     project,
     runId,
     slug,
@@ -382,6 +385,9 @@ export function GateBody(props: {
             files={gate.files?.files}
             comments={gate.comments.length}
           />
+          {gate.detail?.code ? (
+            <GateCodeBlock code={gate.detail.code} head={gate.detail.head} />
+          ) : null}
         </div>
       ) : null}
       <div class="uc-acts">

@@ -14,6 +14,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
+  autostartAdmits,
   type Caller,
   ChoiceNeeded,
   type JournalRecord,
@@ -24,6 +25,7 @@ import {
   readinessWords,
   redactText,
   SessionError,
+  type SourceAutostart,
   type Started,
   type Task,
   type TaskProblem,
@@ -37,6 +39,7 @@ import { emptyRegistry, maxAgentsOf, type ProjectAgentLimits } from "@kodel-ai/p
 import {
   type AdmissionPoint,
   admitStart,
+  autostartOf,
   DEAD_IN_A_ROW,
   decisionOf,
   giveUpComment,
@@ -205,6 +208,8 @@ export interface ServeTasksPort {
   comment(key: string, text: string): Promise<void>;
   /** The tracker's priorities, most urgent first. */
   priorities(): Promise<string[]>;
+  /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
+  autostart?(): Record<string, SourceAutostart>;
 }
 
 const failed = (answer: ToolFailure): KodelError => new KodelError(answer.code, answer.message);
@@ -217,6 +222,9 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
     },
     capabilitiesOf(source) {
       return service.capabilitiesOf(source);
+    },
+    autostart() {
+      return Object.fromEntries(service.sourceInfo().map((s) => [s.name, s.autostart]));
     },
     async list(filter) {
       const answer = await service.list(filter);
@@ -479,6 +487,7 @@ function taskViewOf(task: TaskSummary): ServeTaskView {
     state: task.state,
     ...(task.priority === undefined ? {} : { priority: task.priority }),
     ...(task.parent === undefined ? {} : { parent: task.parent }),
+    ...(task.labels?.length ? { labels: task.labels } : {}),
     ...(task.comment === undefined ? {} : { comment: task.comment }),
     ...(task.needs_approval === true ? { needs_approval: true } : {}),
     started_runs: Math.max(0, runs - (task.created_in_run === undefined ? 0 : 1)),
@@ -497,6 +506,7 @@ function fullTaskViewOf(task: Task): ServeTaskView {
     state: task.state,
     ...(task.priority === undefined ? {} : { priority: task.priority }),
     ...(task.parent === undefined ? {} : { parent: task.parent }),
+    ...(task.labels?.length ? { labels: task.labels } : {}),
     ...(last === undefined ? {} : { comment: last }),
     ...(needsApproval(task) ? { needs_approval: true } : {}),
     started_runs: task.runs.filter((r) => r !== task.created_in_run).length,
@@ -853,6 +863,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       ...(tasks === undefined ? {} : { tasks }),
       environment: env,
       ...(deps.admission === undefined ? {} : { admission: deps.admission }),
+      ...(deps.tasks?.autostart === undefined ? {} : { autostart: deps.tasks.autostart() }),
     };
   };
 
@@ -1121,6 +1132,15 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           return;
         }
         const view = fullTaskViewOf(task);
+        // Its labels or status may have changed since the plan: its source's autostart is asked again.
+        if (!autostartAdmits(autostartOf(tasks.autostart?.(), view), view)) {
+          takeBack();
+          sayOnChange(
+            `start:${key}`,
+            `not started: ${key}: the autostart of its task source does not take it now`,
+          );
+          return;
+        }
         // The task may have changed since the plan: the rule that matches it now decides, and only for the
         // pipeline the plan chose.
         const rule = ruleFor(view, config.serve.start, deps.admission);

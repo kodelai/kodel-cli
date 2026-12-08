@@ -93,6 +93,10 @@ export const SCOPE = [
   { method: "GET", path: `${P}/connectors`, auth: "device" },
   { method: "POST", path: `${P}/connectors/{connector}/grant`, auth: "device" },
   { method: "DELETE", path: `${P}/connectors/{connector}/grant`, auth: "device" },
+  // What `kodel plugin doctor` says, for the board's banner; and the policies of a task source, which the node keeps
+  // outside a plugin's trust and only a person changes.
+  { method: "GET", path: `${P}/plugins/doctor`, auth: "device" },
+  { method: "POST", path: `${P}/sources/{source}/policies`, auth: "device" },
   // The secrets of a project (TASK-PSBC): written by the person, used by name, never sent back.
   { method: "GET", path: `${P}/secrets`, auth: "device" },
   { method: "POST", path: `${P}/secrets`, auth: "device" },
@@ -160,6 +164,8 @@ export const SCOPE = [
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/comments`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/publish`, auth: "device" },
+  // A person's approval of a task an agent made or changed, as `kodel task approve` does.
+  { method: "POST", path: `${P}/tasks/{key}/approve`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/start`, auth: "device" },
   { method: "POST", path: `${P}/mcp`, auth: "token" },
   { method: "GET", path: `${P}/mcp`, auth: "token" },
@@ -211,6 +217,8 @@ export const PLUGIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `POST ${P}/plugins/{plugin}/options`,
   `POST ${P}/plugins/{plugin}/trust`,
   `POST ${P}/plugins/{plugin}/untrust`,
+  `GET ${P}/plugins/doctor`,
+  `POST ${P}/sources/{source}/policies`,
   `GET ${P}/secrets`,
   `POST ${P}/secrets`,
   `DELETE ${P}/secrets/{name}`,

@@ -96,7 +96,10 @@ interface Setup {
   tasks?: TaskAdapterCapabilities;
   taskLink?: "auto" | "ask";
   overrides?: RoleOverrides;
-  /** The host keeps attachments, as the local one does; `false` for a host that keeps none. */
+  /**
+   * The host keeps attachments and reaches a code host, as the local one does; `false` for a host that does
+   * neither.
+   */
   attachments?: boolean;
 }
 
@@ -118,7 +121,7 @@ function surface(setup: Setup) {
     ...(setup.overrides === undefined ? {} : { overrides: setup.overrides }),
     readOnly: setup.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments }),
+      ...toolsFor({ taskLink, attachments, code: attachments }),
       ...decisionTools(flags, decider, { lookWith }),
       ...HISTORY_TOOLS,
       ...managerTools,
@@ -133,6 +136,7 @@ function surface(setup: Setup) {
         ...toolsFor({
           taskLink,
           attachments,
+          code: attachments,
           ...(setup.role === undefined ? {} : { role: setup.role }),
           served: only,
         }),
@@ -178,6 +182,8 @@ describe("5m9d the role tables", () => {
         "pipeline_attachment_write",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
+        "pipeline_ci_logs",
+        "pipeline_ci_rerun",
         "task_get",
         "task_list",
         "task_schema",
@@ -358,7 +364,7 @@ describe("5m9d the role tables", () => {
 
 describe("5m9d the marks", () => {
   const everyTool = (): ToolSpec[] => [
-    ...toolsFor({ taskLink: true, attachments: true }),
+    ...toolsFor({ taskLink: true, attachments: true, code: true }),
     ...decisionTools({ ...BOTH, cancelRun: true }, decider, { lookWith: "manager_inbox" }),
     ...HISTORY_TOOLS,
     ...MANAGER_TOOLS,
@@ -385,9 +391,11 @@ describe("5m9d the marks", () => {
     );
     expect(sorted([...PIPELINE_TOOL_NAMES, ...HISTORY_TOOL_NAMES])).toEqual(
       sorted(
-        [...toolsFor({ attachments: true }), ...decisionTools(BOTH, decider), ...HISTORY_TOOLS].map(
-          (t) => t.name,
-        ),
+        [
+          ...toolsFor({ attachments: true, code: true }),
+          ...decisionTools(BOTH, decider),
+          ...HISTORY_TOOLS,
+        ].map((t) => t.name),
       ),
     );
     for (const name of RUN_CORE) expect(ROLE_TOOLS.worker).toContain(name);
@@ -416,6 +424,7 @@ describe("5m9d the marks", () => {
         "pipeline_accept_change",
         "manager_cancel_run",
         "pipeline_attachment_write",
+        "pipeline_ci_rerun",
         "manager_start_task",
         "manager_stop_agent",
         "manager_session_start",
@@ -452,7 +461,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(11);
+    expect(CONTRACT_VERSION).toBe(12);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

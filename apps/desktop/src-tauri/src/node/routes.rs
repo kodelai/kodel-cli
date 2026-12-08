@@ -83,6 +83,10 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/connectors"),
     json("POST", "/v1/projects/{id}/connectors/{connector}/grant"),
     json("DELETE", "/v1/projects/{id}/connectors/{connector}/grant"),
+    // What `kodel plugin doctor` says (the board's banner), and the policies of a task source, which the node keeps
+    // outside a plugin's trust and only a person changes.
+    json("GET", "/v1/projects/{id}/plugins/doctor"),
+    json("POST", "/v1/projects/{id}/sources/{source}/policies"),
     // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
     json("GET", "/v1/projects/{id}/secrets"),
     json("POST", "/v1/projects/{id}/secrets"),
@@ -151,6 +155,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/tasks/{key}/start"),
     // Publishing a local task to another source, from its card (TS3).
     json("POST", "/v1/projects/{id}/tasks/{key}/publish"),
+    // The person's approval of a task an agent made or changed, as `kodel task approve` gives it.
+    json("POST", "/v1/projects/{id}/tasks/{key}/approve"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
     json("GET", "/v1/managers"),

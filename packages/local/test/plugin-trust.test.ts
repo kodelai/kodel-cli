@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError } from "@kodel-ai/pipeline-core";
+import { legacyCanonicalConfig } from "@kodel-ai/pipeline-core/plugins";
 import { fetchGitSource, PluginStore, pluginEntriesOf } from "../src/plugins";
 import { ProjectSecrets } from "../src/project-secrets";
 import { trackerSource, writePlugin } from "./helpers/plugins";
@@ -105,13 +107,44 @@ describe("trust", () => {
     expect(e.details?.changed).toEqual(["config"]);
   });
 
-  test("pc62_changed_source_policy_not_started", async () => {
+  test("pc62_changed_source_entry_not_started", async () => {
     const { store, entry } = setup();
     await store.trust(PROJECT, "acme", entry, { kind: "terminal" }, NOW);
-    for (const change of [{ create: "agent" }, { transition: "agent" }, { prefix: "X" }]) {
-      const e = await failure(store.prepare(PROJECT, "acme", { ...entry, ...change }));
-      expect(e.details?.changed).toEqual(["config"]);
+    const e = await failure(store.prepare(PROJECT, "acme", { ...entry, prefix: "X" }));
+    expect(e.details?.changed).toEqual(["config"]);
+  });
+
+  // T-48 as revised on 2026-12-07: the policies are the node's, outside the trust hash.
+  test("ghpol_policy_change_keeps_trust", async () => {
+    const { store, entry } = setup();
+    await store.trust(PROJECT, "acme", entry, { kind: "terminal" }, NOW);
+    for (const change of [
+      { create: "agent" },
+      { transition: "agent" },
+      { autostart: { labels: ["kodel"], match: "any" } },
+    ]) {
+      const c = await store.inspect(PROJECT, "acme", { ...entry, ...change });
+      expect(c.changed).toEqual([]);
+      expect(c.summary.source).not.toHaveProperty("create");
+      await store.prepare(PROJECT, "acme", { ...entry, ...change });
     }
+  });
+
+  test("ghpol_trust_record_written_before_the_change_still_holds_and_pins_the_policies", async () => {
+    const { store, entry } = setup();
+    // A record of the published build hashed the whole entry, its policies included.
+    const rec = await store.trust(PROJECT, "acme", entry, { kind: "terminal" }, NOW);
+    const legacy = createHash("sha256").update(legacyCanonicalConfig(entry)).digest("hex");
+    writeFileSync(
+      store.trustFile(PROJECT, "acme"),
+      JSON.stringify({ ...rec, hashes: { ...rec.hashes, config: legacy } }),
+    );
+    const now = await store.inspect(PROJECT, "acme", entry);
+    expect(now.changed).toEqual([]);
+    expect(now.legacy).toBe(true);
+    // The settings' policies were trusted with it: a change of them in the file is a change of what was trusted.
+    const e = await failure(store.prepare(PROJECT, "acme", { ...entry, create: "agent" }));
+    expect(e.details?.changed).toEqual(["config"]);
   });
 
   test("pc62_trust_call_refused_when_hashes_changed_since_shown", async () => {

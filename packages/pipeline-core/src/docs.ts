@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import checks from "../agent-docs/checks.md" with { type: "text" };
+import codeHost from "../agent-docs/code-host.md" with { type: "text" };
 import examples from "../agent-docs/examples.md" with { type: "text" };
 import design from "../agent-docs/pipeline-design.md" with { type: "text" };
 import quality from "../agent-docs/pipeline-quality.md" with { type: "text" };
@@ -83,16 +84,40 @@ const checkCommon: z.ZodRawShape = {
 
 const section = (title: string, shape: z.ZodRawShape) => `### ${title}\n\n${fieldTable(shape)}`;
 
-const specReference = (registry: Registry) =>
-  [
+/** The kinds that work on the code host: their fields are in a topic of their own, to keep this one small. */
+const onCodeHost = (registry: Registry, kind: string) => registry.node(kind)?.feature === "code";
+
+const specReference = (registry: Registry) => {
+  const code = registry.nodeKinds().filter((kind) => onCodeHost(registry, kind));
+  return [
     section("Pipeline", topSchema.shape),
     section("Every node", { ...commonNodeShape, ...nodeChecks }),
-    ...registry.nodeKinds().map((kind) => {
-      const handler = registry.node(kind);
-      return section(`Node kind \`${kind}\``, handler?.shape ?? {});
-    }),
+    ...registry
+      .nodeKinds()
+      .filter((kind) => !onCodeHost(registry, kind))
+      .map((kind) => section(`Node kind \`${kind}\``, registry.node(kind)?.shape ?? {})),
+    ...(code.length === 0
+      ? []
+      : [
+          `### Node kinds on the code host\n\n${code
+            .map(
+              (kind) =>
+                `\`${kind}\` (${Object.keys(registry.node(kind)?.shape ?? {})
+                  .map((field) => `\`${field}\``)
+                  .join(", ")})`,
+            )
+            .join(", ")}: see (docs:code-host).`,
+        ]),
     section("Edges", edgeSchema.shape),
   ].join("\n\n");
+};
+
+const codeHostReference = (registry: Registry) =>
+  registry
+    .nodeKinds()
+    .filter((kind) => onCodeHost(registry, kind))
+    .map((kind) => section(`Node kind \`${kind}\``, registry.node(kind)?.shape ?? {}))
+    .join("\n\n");
 
 const checkReference = (registry: Registry) =>
   [
@@ -121,6 +146,12 @@ export function docTopics(registry: Registry): DocTopic[] {
       topic: "checks",
       summary: "The checks that decide a step: which to use, and their parameters",
       text: fill(checks, checkReference(registry)),
+    },
+    {
+      topic: "code-host",
+      summary:
+        "The steps on the code host: a pull request, its checks and its merge (pr, ci, merge)",
+      text: fill(codeHost, codeHostReference(registry)),
     },
     {
       topic: "examples",

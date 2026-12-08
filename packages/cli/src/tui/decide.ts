@@ -36,6 +36,8 @@ export interface DecisionRequest {
   comments?: CommentsChoice;
   /** Set by the node's local socket (`web/handler.ts`), never by a screen: the journal marks the decision. */
   source?: DecidedVia;
+  /** The commit the person was shown at the gate (40 hex digits); an approval records it. */
+  head?: string;
 }
 
 /** A run as the loop needs it: the checks and the writes, and the wait for the work they start. */
@@ -112,6 +114,7 @@ export function createDecisionTools(
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         ...(request.ref.attempt === undefined ? {} : { expectAttempt: request.ref.attempt }),
         ...(request.comments === undefined ? {} : { comments: request.comments }),
+        ...(request.head === undefined ? {} : { head: request.head }),
       });
       remember(request.flow, { kind: "gate", run, prepared });
       const [first = "", ...rest] = prepared.questions;
@@ -156,10 +159,17 @@ export function createDecisionTools(
       try {
         const done =
           entry.kind === "gate"
-            ? await commitGateDecision(entry.run, entry.prepared, request.reason, {
-                recheck: true,
-                ...(request.source === undefined ? {} : { source: request.source }),
-              })
+            ? await commitGateDecision(
+                entry.run,
+                request.head === undefined
+                  ? entry.prepared
+                  : { ...entry.prepared, head: request.head },
+                request.reason,
+                {
+                  recheck: true,
+                  ...(request.source === undefined ? {} : { source: request.source }),
+                },
+              )
             : await commitResume(entry.run, entry.prepared, {
                 recheck: true,
                 ...(request.source === undefined ? {} : { source: request.source }),

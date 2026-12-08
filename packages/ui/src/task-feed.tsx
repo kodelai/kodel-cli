@@ -10,6 +10,7 @@ import type {
   AgentView,
   DecisionRef,
   EventStream,
+  GateCode,
   GateDetail,
   HandEditLook,
   Me,
@@ -42,6 +43,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { GateCodeBlock } from "./gate-code";
 import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
@@ -69,6 +71,7 @@ import {
   agentStoppedWords,
   artifactsOf,
   cardIdOf,
+  cardLog,
   cardMeta,
   clockOf,
   costText,
@@ -84,15 +87,18 @@ import {
   type RailItem,
   type RunChanges,
   railOf,
+  refusalCode,
   runChangesOf,
   type StepCard,
   spanText,
   statusMark,
   stoppedAgentStep,
+  stopReasonOf,
   tail,
   timeOf,
   tokensText,
   toolLabel,
+  toolSummary,
   withoutDecisionHints,
 } from "./task-feed-model";
 import { WhereLine } from "./where";
@@ -430,6 +436,7 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
         e.lines_added !== undefined || e.lines_removed !== undefined
           ? `+${e.lines_added ?? 0}${e.lines_removed ? ` −${e.lines_removed}` : ""}`
           : "";
+      const said = e.file_path ? { text: e.file_path } : toolSummary(e.tool_name, e.preview ?? "");
       return (
         <div class={`tf-tool${e.status === "error" ? " bad" : ""}`} data-entry={e.id}>
           <span class="t" title={e.tool_name}>
@@ -438,7 +445,14 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
           {props.tech && e.tool_name.toLowerCase() !== toolLabel(e.tool_name).toLowerCase() ? (
             <span class="tf-tech">{e.tool_name}</span>
           ) : null}
-          <span class="o">{e.file_path ?? e.preview ?? ""}</span>
+          {said.raw === undefined ? (
+            <span class="o">{said.text}</span>
+          ) : (
+            <details class="o tf-args">
+              <summary>{said.text || "arguments"}</summary>
+              <pre>{said.raw}</pre>
+            </details>
+          )}
           {e.pending ? (
             <Typing />
           ) : e.status === "error" ? (
@@ -446,7 +460,9 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
           ) : lines ? (
             <span class="x">{lines}</span>
           ) : out && !e.file_path ? (
-            <span class="x">{lastLine(out)}</span>
+            <span class="x" title={lastLine(out)}>
+              {refusalCode(out) ? `refused: ${refusalCode(out)}` : lastLine(out)}
+            </span>
           ) : null}
         </div>
       );
@@ -626,6 +642,10 @@ export interface GateLook {
   artifacts: { name: string; fileId: string }[];
   /** The attempt of this gate the person sent back last, with what they said then. */
   previous?: { attempt: number; comments: GateComment[]; overall?: string };
+  /** The commit the run is at: what an approval names. */
+  head?: string;
+  /** The pull request and checks of the run, from its `pr` and `ci` steps. */
+  code?: GateCode;
 }
 
 /**
@@ -748,6 +768,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
           <AgentWords text={note.text} />
         </div>
       ))}
+      {look?.code ? <GateCodeBlock code={look.code} head={look.head} /> : null}
       {look ? <PreviousComments project={props.project} runId={props.runId} look={look} /> : null}
       {look ? <GateComments project={props.project} runId={props.runId} look={look} /> : null}
       <div class="tf-rh">
@@ -1085,8 +1106,11 @@ function GatePin(props: {
   canDecide: boolean;
   notify: Notify;
   onDecided: () => void;
+  /** The commit the person is shown: the approval names it. */
+  head?: string | undefined;
 }) {
   const flow = useGateDecide({
+    ...(props.head === undefined ? {} : { head: props.head }),
     project: props.project,
     runId: props.runId,
     slug: props.gate.slug,
@@ -1136,8 +1160,8 @@ function GatePin(props: {
 }
 
 /** The pin of a run whose agent ended its turn without handing in its step: the person writes to it below. */
-function IdlePin(props: { step: RunStep }) {
-  const { step } = props;
+function IdlePin(props: { step: RunStep; reason: string | undefined }) {
+  const { step, reason } = props;
   return (
     <div class="tf-pin" id="tf-pin-idle">
       <div class="tf-pin-top">
@@ -1149,6 +1173,11 @@ function IdlePin(props: { step: RunStep }) {
         {showAttempt(step) ? `, attempt ${step.attempt}` : ""}, and nothing wakes it. Tell it what
         to do next below.
       </div>
+      {reason ? (
+        <div class="tf-pin-why" id="tf-pin-idle-reason">
+          Its last error: <code>{reason}</code>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1805,6 +1834,10 @@ export function TaskFeedScreen(props: {
         : undefined,
       artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
       ...previousOf(run.steps, gateStep),
+      ...(detail?.kind === "gate" && detail.node === gateStep.slug && detail.head !== undefined
+        ? { head: detail.head }
+        : {}),
+      ...(detail?.code === undefined ? {} : { code: detail.code }),
     };
   }, [run, view, gateCard, detail, windows, changes, gateComments, known]);
   const attemptFiles = useMemo(
@@ -2079,6 +2112,7 @@ export function TaskFeedScreen(props: {
               canDecide={me.canDecide}
               notify={data.notify}
               onDecided={reload}
+              head={look?.head}
             />
           ) : stopped && agent ? (
             <AgentPin
@@ -2100,7 +2134,10 @@ export function TaskFeedScreen(props: {
               ) : null}
             </AgentPin>
           ) : idle ? (
-            <IdlePin step={idle} />
+            <IdlePin
+              step={idle}
+              reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
+            />
           ) : null}
           <div class={`ws-cbox tf-cbox${atGate ? " gate" : ""}`}>
             <textarea

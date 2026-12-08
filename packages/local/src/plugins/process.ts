@@ -13,8 +13,10 @@ import {
   type InitializeResult,
   MAX_HOST_CALLS,
   PLUGIN_API_SUPPORTED,
+  PLUGIN_CODE_CODES,
   PLUGIN_TASK_CODES,
   PROTOCOL_LIMITS,
+  type ProjectRepo,
   parsePluginLine,
   type RpcError,
   type RpcPluginRequest,
@@ -93,7 +95,12 @@ export interface PluginProcessOptions {
   /** The values of the variables the manifest declares (from the secret store or the node's environment). */
   env: Record<string, string>;
   options: Record<string, unknown>;
+  /** The surfaces the manifest declares. */
   surfaces: string[];
+  /** The surfaces this process serves, of those; all of them when absent. */
+  serve?: string[];
+  /** The git remotes of the project's checkout, given to the plugin as `host.project.repos`. */
+  repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
   prefix?: string;
   /** The node's sign-ins the manifest declares; the plugin may ask for these and no other. */
@@ -200,6 +207,8 @@ export class PluginProcess {
         api: PLUGIN_API_SUPPORTED[1],
         options: o.options,
         surfaces: o.surfaces,
+        ...(o.serve === undefined ? {} : { serve: o.serve }),
+        project: { repos: o.repos ?? [] },
         env: Object.keys(o.env),
         credentials: [...(o.credentials ?? [])],
         ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
@@ -361,13 +370,16 @@ export class PluginProcess {
         { plugin, issues: [e.message] },
       );
     }
-    if (code !== undefined && (PLUGIN_TASK_CODES as readonly string[]).includes(code)) {
+    // A code host answers with the code host's codes, a tracker with the task codes; never one of the other's.
+    const surfaceCodes = method.startsWith("code.") ? PLUGIN_CODE_CODES : PLUGIN_TASK_CODES;
+    if (code !== undefined && (surfaceCodes as readonly string[]).includes(code)) {
       return new KodelError(code as KodelError["code"], e.message, undefined, {
         ...(e.data?.details ?? {}),
         plugin,
       });
     }
-    return new KodelError("TASK_ADAPTER_FAILED", `plugin "${plugin}": ${e.message}`, undefined, {
+    const fallback = method.startsWith("code.") ? "CODE_ADAPTER_FAILED" : "TASK_ADAPTER_FAILED";
+    return new KodelError(fallback, `plugin "${plugin}": ${e.message}`, undefined, {
       plugin,
       ...(code !== undefined ? { plugin_code: code } : {}),
     });

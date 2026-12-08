@@ -57,6 +57,7 @@ const ARGS: Record<string, string[]> = {
   "secret rm": ["secret", "rm", "TOKEN"],
   "plugin trust": ["plugin", "trust", "none"],
   "plugin untrust": ["plugin", "untrust", "none"],
+  "plugin policy": ["plugin", "policy", "none", "--autostart", "off"],
   "connector add": ["connector", "add", "none", "--url", "https://example.com/mcp"],
   "connector rm": ["connector", "rm", "none"],
   "connector approve": ["connector", "approve", "none"],

@@ -66,7 +66,28 @@ export type Begin =
       instructions?: string;
       /** The columns of the comments recorded while the person talks to the agent, when the node takes them. */
       results?: Record<string, unknown>;
+    }
+  /**
+   * The work is an operation on the code host of the run's repository (a pull request, its checks, its
+   * merge), done by the host, not by an agent or a shell command. `params` are already rendered.
+   */
+  | {
+      needs: "host";
+      op: HostOp;
+      params: Record<string, unknown>;
+      /**
+       * A gate whose latest approved head the engine puts into `params.approved_head` when it issues the
+       * work (the commit the person approved), so that the host can refuse to act on anything else.
+       */
+      approvalOf?: string;
     };
+
+/** The operations on a code host that a node can ask for (`Begin` `needs: "host"`). */
+export type HostOp = "pr" | "ci" | "merge";
+export const HOST_OPS: readonly HostOp[] = ["pr", "ci", "merge"];
+
+/** A commit as a gate decision records it: 40 lowercase hexadecimal digits. */
+export const COMMIT_HEAD = /^[0-9a-f]{40}$/;
 
 /** Who reads the instruction of a step: see `NodeHandler.instruction`. */
 export type InstructionMode = "single" | "coordinator" | "worker";
@@ -108,6 +129,33 @@ export interface NodeHandler {
    * kept copy can hold yet.
    */
   validateNode?(node: NodeInfo): string[];
+  /**
+   * The label whose edges a label with no edge of its own follows (`ci`: `no_ci` goes where `all_passed`
+   * goes), or undefined when it has none. Used by the router and by the validation of edges alike.
+   */
+  fallbackLabel?(node: NodeInfo, label: string): string | undefined;
+  /** Other nodes this one names in its fields, and the kind each must be; checked against the pipeline. */
+  refersTo?(params: Record<string, unknown>): { field: string; slug: string; kind: string }[];
+  /**
+   * The pipeline feature a run's stored format must list (`pipelineFeatures`) to hold a pipeline with a
+   * node of this kind.
+   */
+  feature?: PipelineFeature;
+}
+
+/**
+ * The label a node finishing with `label` is routed by: the label itself when it has an edge, else the
+ * kind's fallback when that one has one; `label` when neither has.
+ */
+export function routeLabel(
+  registry: Registry,
+  node: NodeInfo,
+  label: string,
+  hasEdge: (label: string) => boolean,
+): string {
+  if (hasEdge(label)) return label;
+  const fallback = registry.node(node.kind)?.fallbackLabel?.(node, label);
+  return fallback !== undefined && fallback !== label && hasEdge(fallback) ? fallback : label;
 }
 
 /** Whether a node's work runs as a session the engine starts (`Begin` `needs: "session"`). */
@@ -346,6 +394,117 @@ const commandNode: NodeHandler = {
   }),
 };
 
+/** The failure of a node of the code host whose cause has no label of its own. */
+const HOST_FAILED = "failed";
+
+const hostLabels = (success: string[], failure: string[]) => (node: NodeInfo) => ({
+  success,
+  failure: [...failure, ...node.checks.map((c) => c.on_fail)],
+});
+
+const prNode: NodeHandler = {
+  kind: "pr",
+  feature: "code",
+  shape: {
+    draft: z.boolean().optional().describe("Open the pull request as a draft; true if absent."),
+    title: nonEmpty
+      .optional()
+      .describe(
+        "The title of a new pull request; {{task}} and the other placeholders are filled in.",
+      ),
+    body: nonEmpty
+      .optional()
+      .describe("The description of a new pull request; placeholders are filled in."),
+    base: nonEmpty
+      .optional()
+      .describe(
+        "The branch the pull request goes into; the repository's default branch if absent.",
+      ),
+  },
+  allowsChecks: true,
+  requiresRoutes: true,
+  automaticFailures: true,
+  labels: hostLabels(["passed"], ["conflicts", HOST_FAILED]),
+  begin: (params, render) => ({
+    needs: "host",
+    op: "pr",
+    params: {
+      draft: params.draft !== false,
+      ...(typeof params.title === "string" ? { title: render(params.title) } : {}),
+      ...(typeof params.body === "string" ? { body: render(params.body) } : {}),
+      ...(typeof params.base === "string" ? { base: params.base } : {}),
+    },
+  }),
+};
+
+const ciNode: NodeHandler = {
+  kind: "ci",
+  feature: "code",
+  shape: {
+    retry: z
+      .number()
+      .int()
+      .min(0)
+      .max(5)
+      .optional()
+      .describe(
+        "How many times the failed jobs are run again for one head commit before the step answers red; 0 (go to the fix at once) if absent.",
+      ),
+  },
+  allowsChecks: true,
+  requiresRoutes: true,
+  automaticFailures: true,
+  labels: hostLabels(["all_passed", "required_passed", "no_ci"], ["required_failed", HOST_FAILED]),
+  begin: (params) => ({
+    needs: "host",
+    op: "ci",
+    params: { retry: typeof params.retry === "number" ? params.retry : 0 },
+  }),
+  // A pipeline that tells green from "required green" or "no checks at all" says so with an edge;
+  // one that does not sends them where all_passed goes, and a red required check where a failure goes.
+  fallbackLabel: (node, label) =>
+    label === "required_passed" || label === "no_ci"
+      ? "all_passed"
+      : label === "required_failed"
+        ? node.on_fail
+        : undefined,
+};
+
+const mergeNode: NodeHandler = {
+  kind: "merge",
+  feature: "code",
+  shape: {
+    approval: nonEmpty.describe(
+      "The slug of the human step whose approval the merge stands on: only the commit approved there is merged.",
+    ),
+    method: z
+      .enum(["merge", "squash", "rebase"])
+      .optional()
+      .describe("How the pull request is merged; squash if absent."),
+    ready: z
+      .boolean()
+      .optional()
+      .describe("Mark a draft pull request ready for review before merging; true if absent."),
+  },
+  allowsChecks: true,
+  requiresRoutes: true,
+  automaticFailures: true,
+  labels: hostLabels(["passed"], ["changed_after_approval", "conflicts", HOST_FAILED]),
+  begin: (params) => ({
+    needs: "host",
+    op: "merge",
+    params: {
+      method: typeof params.method === "string" ? params.method : "squash",
+      ready: params.ready !== false,
+    },
+    approvalOf: String(params.approval),
+  }),
+  refersTo: (params) =>
+    typeof params.approval === "string"
+      ? [{ field: "approval", slug: params.approval, kind: "human" }]
+      : [],
+};
+
 export const COLUMN_SCALARS = [
   "text",
   "longtext",
@@ -555,13 +714,15 @@ export function withAttachmentKinds(registry: Registry): Registry {
   return registry.registerCheck(attachmentCheck);
 }
 
-/** The pipeline features the checks of a set of nodes need of a run's stored format. */
+/** The pipeline features the kinds and checks of a set of nodes need of a run's stored format. */
 export function checkFeaturesOf(
   registry: Registry,
-  nodes: readonly { checks: readonly CheckInfo[] }[],
+  nodes: readonly { kind?: string; checks: readonly CheckInfo[] }[],
 ): PipelineFeature[] {
   const found = new Set<PipelineFeature>();
   for (const node of nodes) {
+    const own = node.kind === undefined ? undefined : registry.node(node.kind)?.feature;
+    if (own !== undefined) found.add(own);
     for (const check of node.checks) {
       const feature = registry.check(check.kind)?.feature;
       if (feature !== undefined) found.add(feature);
@@ -576,6 +737,9 @@ export function defaultRegistry(): Registry {
     .registerNode(agentNode)
     .registerNode(commandNode)
     .registerNode(humanNode)
+    .registerNode(prNode)
+    .registerNode(ciNode)
+    .registerNode(mergeNode)
     .registerCheck(diffCheck)
     .registerCheck(commandCheck)
     .registerCheck(resultCheck);

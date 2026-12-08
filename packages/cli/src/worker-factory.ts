@@ -54,7 +54,7 @@ export async function workerServedTools(dataDir: string): Promise<string[]> {
     available: [
       // Attachments included, as the local host keeps them: a worker that could not call their tools
       // could never satisfy an `attachment` check.
-      ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true }),
+      ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true, code: true }),
       ...HISTORY_TOOLS,
       ...MANAGER_TOOLS,
       ...(opened === undefined
