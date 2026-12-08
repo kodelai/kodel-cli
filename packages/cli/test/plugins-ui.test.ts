@@ -2,10 +2,13 @@
 import { describe, expect, test } from "bun:test";
 import type { PluginOptionsSchema, PluginView, ProjectSettings } from "@kodel-ai/node-client";
 import {
+  agentMay,
+  agentPolicy,
   optionLabel,
   optionsFromInputs,
   optionText,
   problemText,
+  readOnly,
   sourceBadge,
   sourceOrigin,
   sourceTitle,
@@ -137,5 +140,15 @@ describe("ui_rules task source cards", () => {
       ),
     ).toMatch(/^GitHub no longer accepts the node's sign-in/);
     expect(problemText("the space is not found")).toBe("the space is not found");
+  });
+
+  test("ui_rules_a_right_is_what_the_agent_may_and_read_only_locks_both", () => {
+    expect(agentMay("agent")).toBe(true);
+    expect(agentMay("person")).toBe(false);
+    expect(agentMay("off")).toBe(false);
+    expect(agentPolicy(true)).toBe("agent");
+    expect(agentPolicy(false)).toBe("person");
+    expect(readOnly("off", "off")).toBe(true);
+    expect(readOnly("off", "person")).toBe(false);
   });
 });

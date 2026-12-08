@@ -40,7 +40,11 @@ new kind of problem. The visual reference (which product's look we follow) is st
 
 ## Words
 
-- The person's words, not the engine's: "Creates tasks", "Starts by itself", not "create policy", "autostart".
+- The person's words, not the engine's: "Agent creates tasks", not "create policy: agent". A word the person uses
+  themself (Autostart) is theirs, even when the engine uses it too.
+- Ask only what the person decides. A value kodel can pick (a source's key prefix) is picked and shown, not asked.
+- A right is a switch of what the agent may do, never a choice that can forbid the person their own work; the rare
+  lock (a tracker kodel only reads) sits under "More settings".
 - One line of description per section; the details behind a "?" or a link to the docs.
 - A command of the terminal is never the only way: the window has a button for what it tells the person to do. A
   command may be shown as an alternative, in a fold.

@@ -1089,7 +1089,8 @@ export interface PluginsView {
 export interface AddPluginInput {
   git?: { url: string; ref?: string; path?: string };
   folder?: string;
-  prefix: string;
+  /** The part of its keys before the dash; without it the node picks one (GH for GitHub). */
+  prefix?: string;
   name?: string;
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;

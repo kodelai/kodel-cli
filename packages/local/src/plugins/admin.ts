@@ -193,8 +193,8 @@ export interface AddPlugin {
   /** A git url, with `ref` (a branch, a tag or a commit); or an absolute folder on this node. */
   git?: { url: string; ref: string; subdir?: string };
   folder?: string;
-  /** The key prefix of the tracker's tasks. */
-  prefix: string;
+  /** The key prefix of the tracker's tasks; without it, the source's own, else one made from the plugin id. */
+  prefix?: string;
   name?: string;
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
@@ -245,7 +245,13 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
       : previous && previous.name !== id
         ? { name: previous.name }
         : {}),
-    prefix: input.prefix,
+    prefix:
+      input.prefix ??
+      previous?.prefix ??
+      defaultPrefix(
+        id,
+        others.map((s) => s.prefix ?? (s.kind === "local" ? "TASK" : "")),
+      ),
     options: input.options ?? previous?.options ?? {},
     from: formatFrom(from),
   };
@@ -290,6 +296,23 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   if (!status)
     throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
   return status;
+}
+
+/**
+ * The prefix of a plugin's keys when the person gave none: GH for the bundled GitHub plugin, else the letters and
+ * digits of its id in capitals, cut to six, with a number added when another source of the project has it.
+ */
+export function defaultPrefix(id: string, taken: readonly string[]): string {
+  const letters = id.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const stem =
+    id === "github"
+      ? "GH"
+      : /^[A-Z]/.test(letters)
+        ? letters.slice(0, 6)
+        : `P${letters.slice(0, 5)}`;
+  const used = new Set(taken);
+  if (!used.has(stem)) return stem;
+  for (let n = 2; ; n++) if (!used.has(`${stem}${n}`)) return `${stem}${n}`;
 }
 
 /** Set the options of a plugin source; refused when they do not fit the manifest's schema. */

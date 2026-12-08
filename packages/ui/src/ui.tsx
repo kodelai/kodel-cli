@@ -145,3 +145,28 @@ export function Fold(props: {
     </section>
   );
 }
+
+/** An on/off switch: a checkbox drawn as a sliding knob, for a setting that is either allowed or not. */
+export function Switch(props: {
+  checked: boolean;
+  label: string;
+  id?: string;
+  disabled?: boolean;
+  title?: string;
+  onChange(value: boolean): void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      role="switch"
+      class="ws-switch"
+      id={props.id}
+      aria-label={props.label}
+      aria-checked={props.checked}
+      checked={props.checked}
+      disabled={props.disabled}
+      title={props.title}
+      onChange={(e) => props.onChange((e.target as HTMLInputElement).checked)}
+    />
+  );
+}

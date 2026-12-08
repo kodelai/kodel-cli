@@ -23,12 +23,15 @@ import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Picker } from "./picker";
 import {
+  agentMay,
+  agentPolicy,
   autostartOf,
   BUILTIN_GITHUB,
   optionLabel,
   optionsFromInputs,
   optionText,
   problemText,
+  readOnly,
   sourceBadge,
   sourceOrigin,
   sourceTitle,
@@ -36,15 +39,20 @@ import {
 } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
+import { Switch } from "./ui";
 import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-const POLICIES: { value: TaskSourcePolicy; label: string }[] = [
-  { value: "off", label: "Nobody" },
-  { value: "person", label: "Only you" },
-  { value: "agent", label: "You and the agent" },
-];
+const AGENT_CREATES = "Agent creates tasks";
+const AGENT_CREATES_HELP = "The agent may add tasks to this tracker. You always may.";
+const AGENT_MOVES = "Agent moves their status";
+const AGENT_MOVES_HELP =
+  "The agent, and the runs of its tasks, may mark them in progress and done. You always may.";
+const AUTOSTART = "Autostart";
+const AUTOSTART_HELP =
+  "Which of its tasks the node starts without you. The others wait in the backlog until you start them.";
+const READ_ONLY_WHY = "Kodel only reads this tracker: turn that off under More settings";
 
 const STARTS: { value: "off" | "all" | "labels"; label: string; note: string }[] = [
   { value: "off", label: "No task", note: "You start each task" },
@@ -345,6 +353,7 @@ function SourceCard(props: {
           ? "Saving…"
           : undefined;
   const builtin = p?.from === BUILTIN_GITHUB;
+  const locked = readOnly(create, transition);
   const badge = sourceBadge(p, props.doctor);
   const problems = (props.doctor?.problems ?? []).filter((x) => x.kind !== "untrusted");
 
@@ -451,31 +460,28 @@ function SourceCard(props: {
           );
         }}
       >
-        <Field label="Creates tasks" help="Who may add a task to it.">
-          <Picker
-            class="ws-src-pick"
-            label="Creates tasks"
-            value={create}
-            options={POLICIES}
-            onChange={(v) => setCreate(v as TaskSourcePolicy)}
+        <Field label={AGENT_CREATES} help={AGENT_CREATES_HELP}>
+          <Switch
+            label={AGENT_CREATES}
+            checked={agentMay(create)}
+            disabled={locked}
+            title={locked ? READ_ONLY_WHY : undefined}
+            onChange={(on) => setCreate(agentPolicy(on))}
           />
         </Field>
-        <Field label="Moves their status" help="Who may mark its tasks in progress, done.">
-          <Picker
-            class="ws-src-pick"
-            label="Moves their status"
-            value={transition}
-            options={POLICIES}
-            onChange={(v) => setTransition(v as TaskSourcePolicy)}
+        <Field label={AGENT_MOVES} help={AGENT_MOVES_HELP}>
+          <Switch
+            label={AGENT_MOVES}
+            checked={agentMay(transition)}
+            disabled={locked}
+            title={locked ? READ_ONLY_WHY : undefined}
+            onChange={(on) => setTransition(agentPolicy(on))}
           />
         </Field>
-        <Field
-          label="Starts by itself"
-          help="Which of its tasks the node starts without you. The others wait in the backlog."
-        >
+        <Field label={AUTOSTART} help={AUTOSTART_HELP}>
           <Picker
             class="ws-src-pick"
-            label="Starts by itself"
+            label={AUTOSTART}
             value={choice}
             options={STARTS.map((s) =>
               s.value === "labels" && !props.labels
@@ -541,7 +547,7 @@ function SourceCard(props: {
           </Field>
         ) : null}
 
-        {schema && Object.keys(schema.properties).length > 0 ? (
+        {p || (schema && Object.keys(schema.properties).length > 0) ? (
           <div class="ws-src-more">
             <button
               type="button"
@@ -552,7 +558,22 @@ function SourceCard(props: {
               <span class={`ws-src-caret ${more ? "open" : ""}`} aria-hidden="true" />
               More settings
             </button>
-            {more ? (
+            {more && p ? (
+              <Field
+                label="Read only"
+                help="Kodel never writes to this tracker: neither you nor the agent create tasks or move their status from kodel. The tracker's own page still can."
+              >
+                <Switch
+                  label="Read only"
+                  checked={locked}
+                  onChange={(on) => {
+                    setCreate(on ? "off" : "person");
+                    setTransition(on ? "off" : "person");
+                  }}
+                />
+              </Field>
+            ) : null}
+            {more && schema && Object.keys(schema.properties).length > 0 ? (
               <OptionFields
                 schema={schema}
                 texts={texts}
@@ -731,15 +752,13 @@ function AddSource(props: {
   const [ref, setRef] = useState("");
   const [path, setPath] = useState("");
   const [folder, setFolder] = useState("");
-  const [prefix, setPrefix] = useState("");
   const [create, setCreate] = useState<TaskSourcePolicy>("agent");
   const [transition, setTransition] = useState<TaskSourcePolicy>("agent");
   const [starts, setStarts] = useState<Starts>("off");
   const [labels, setLabels] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
 
-  const steps =
-    kind === "github" ? ["What", "Keys and rights"] : ["What", "Where", "Keys and rights"];
+  const steps = kind === "github" ? ["What", "Rights"] : ["What", "Where", "Rights"];
   const shown = kind === "github" && step === 3 ? 2 : step;
   const whereWhy =
     kind === "git" && url.trim() === ""
@@ -749,21 +768,11 @@ function AddSource(props: {
         : undefined;
   const autostart: SourceAutostart | undefined =
     starts === "labels" ? autostartOf("labels", labels, "any", "") : starts;
-  const addWhy =
-    prefix === ""
-      ? "Give the prefix of its keys"
-      : !/^[A-Z][A-Z0-9_]{0,31}$/.test(prefix)
-        ? "The prefix is capital letters, digits or _, starting with a letter"
-        : autostart === undefined
-          ? "Name at least one label"
-          : undefined;
+  const addWhy = autostart === undefined ? "Name at least one label" : undefined;
 
   const pick = (k: Kind) => {
     setKind(k);
-    if (k === "github") {
-      if (prefix === "") setPrefix("GH");
-      setStep(3);
-    } else setStep(2);
+    setStep(k === "github" ? 3 : 2);
   };
 
   return (
@@ -858,41 +867,26 @@ function AddSource(props: {
 
       {step === 3 ? (
         <div class="ws-src-form">
-          <Field label="Prefix of its keys" help={`Its tasks get keys like ${prefix || "ABC"}-12.`}>
-            <input
-              class="ws-ap-input ws-src-input"
-              id="ws-plugin-prefix"
-              aria-label="Prefix of its keys"
-              value={prefix}
-              {...PLAIN_TEXT}
-              onInput={(e) => setPrefix((e.target as HTMLInputElement).value.trim().toUpperCase())}
+          <Field label={AGENT_CREATES} help={AGENT_CREATES_HELP}>
+            <Switch
+              label={AGENT_CREATES}
+              id="ws-plugin-create"
+              checked={agentMay(create)}
+              onChange={(on) => setCreate(agentPolicy(on))}
             />
           </Field>
-          <Field label="Creates tasks" help="Who may add a task to it.">
-            <Picker
-              class="ws-src-pick"
-              label="Creates tasks"
-              value={create}
-              options={POLICIES}
-              onChange={(v) => setCreate(v as TaskSourcePolicy)}
+          <Field label={AGENT_MOVES} help={AGENT_MOVES_HELP}>
+            <Switch
+              label={AGENT_MOVES}
+              id="ws-plugin-transition"
+              checked={agentMay(transition)}
+              onChange={(on) => setTransition(agentPolicy(on))}
             />
           </Field>
-          <Field label="Moves their status" help="Who may mark its tasks in progress, done.">
+          <Field label={AUTOSTART} help={AUTOSTART_HELP}>
             <Picker
               class="ws-src-pick"
-              label="Moves their status"
-              value={transition}
-              options={POLICIES}
-              onChange={(v) => setTransition(v as TaskSourcePolicy)}
-            />
-          </Field>
-          <Field
-            label="Starts by itself"
-            help="Which of its tasks the node starts without you. The others wait in the backlog."
-          >
-            <Picker
-              class="ws-src-pick"
-              label="Starts by itself"
+              label={AUTOSTART}
               value={starts}
               options={STARTS}
               onChange={(v) => setStarts(v as Starts)}
@@ -954,7 +948,7 @@ function AddSource(props: {
                           },
                         }
                       : { folder: folder.trim() };
-                setError(await props.onAdd({ ...source, prefix, create, transition }, autostart));
+                setError(await props.onAdd({ ...source, create, transition }, autostart));
               }}
             >
               {props.busy ? (kind === "git" ? "Fetching…" : "Adding…") : "Add"}

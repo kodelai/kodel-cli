@@ -9,6 +9,7 @@ import type {
   PluginSummaryView,
   PluginView,
   SourceAutostart,
+  TaskSourcePolicy,
 } from "@kodel-ai/node-client";
 
 /** Which tasks of a source the node starts on its own, in a few words. */
@@ -213,3 +214,13 @@ export function problemText(message: string): string {
     return "The node is not signed in to GitHub, so its issues cannot be read. Connect GitHub.";
   return message;
 }
+
+/** Whether the agent may do what a policy covers: only `agent` lets it. */
+export const agentMay = (policy: TaskSourcePolicy): boolean => policy === "agent";
+
+/** The policy a switch "the agent may" sets: the agent too, or the person alone. */
+export const agentPolicy = (on: boolean): TaskSourcePolicy => (on ? "agent" : "person");
+
+/** Kodel only reads the tracker: nobody creates tasks there or moves their status through kodel. */
+export const readOnly = (create: TaskSourcePolicy, transition: TaskSourcePolicy): boolean =>
+  create === "off" && transition === "off";
