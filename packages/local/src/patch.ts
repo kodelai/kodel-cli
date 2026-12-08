@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { minimatch } from "minimatch";
-import { checkTreeId, commandName, type Deadline, DeadlineError, git } from "./git";
+import { checkTreeId, commandName, type Deadline, DeadlineError, git } from "./git-run";
 
 /**
  * The text of `git diff` from the tree `from` to the tree `to`, paths relative to the project
