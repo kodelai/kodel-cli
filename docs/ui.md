@@ -28,8 +28,10 @@ new kind of problem. The visual reference (which product's look we follow) is st
 ## Forms
 
 - Every field has a visible label in plain words. A placeholder is only an example of a value, never the label.
-  Never show a raw key (`api_url`, `key_prefix`) as a field's name; take the manifest's description as help text
-  under the field.
+  Never show a raw key (`api_url`, `key_prefix`) as a field's name. A field's help (the manifest's description
+  included) sits behind an (i) next to its name, shown on hover and on focus: it takes no room until asked for. What
+  the person must read before acting (a warning, what happens next) stays visible.
+- A control fills its column: no select or field of a fixed width with an empty stretch beside it.
 - One Save per form, and it is enabled only when something changed. A disabled button says why it is disabled.
 - Fill what can be known: a value from the project (its remote, its name), the usual default.
 - An error appears next to the control that caused it, in words that say what to do.
@@ -54,4 +56,4 @@ new kind of problem. The visual reference (which product's look we follow) is st
 ## Look
 
 - Spacing, sizes and colors come from the variables of `app.css`. Important text is never small and grey.
-- Long lines of a setting's help text wrap under it at the width of the card.
+- Long lines of a warning or a note wrap at the width of the card.

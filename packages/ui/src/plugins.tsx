@@ -35,7 +35,7 @@ import {
   summaryLines,
 } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
-import { SectionHead } from "./settings-frame";
+import { InfoTip, SectionHead } from "./settings-frame";
 import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -519,7 +519,7 @@ function SourceCard(props: {
             </Field>
             <Field label="Only in status" help="Leave empty for any status.">
               <input
-                class="ws-ap-input ws-src-input short"
+                class="ws-ap-input ws-src-input"
                 aria-label="Only in status"
                 value={status}
                 {...PLAIN_TEXT}
@@ -643,7 +643,7 @@ function Field(props: { label: string; help?: string; children: ComponentChildre
     <div class="ws-src-field">
       <div class="ws-src-label">
         <span>{props.label}</span>
-        {props.help ? <span class="ws-src-help">{props.help}</span> : null}
+        {props.help ? <InfoTip tip={props.help} /> : null}
       </div>
       <div class="ws-src-ctl">{props.children}</div>
     </div>
@@ -821,7 +821,7 @@ function AddSource(props: {
               </Field>
               <Field label="Branch, tag or commit (optional)" help="Its default branch when empty.">
                 <input
-                  class="ws-ap-input ws-src-input short"
+                  class="ws-ap-input ws-src-input"
                   aria-label="Branch, tag or commit"
                   value={ref}
                   {...PLAIN_TEXT}
@@ -860,7 +860,7 @@ function AddSource(props: {
         <div class="ws-src-form">
           <Field label="Prefix of its keys" help={`Its tasks get keys like ${prefix || "ABC"}-12.`}>
             <input
-              class="ws-ap-input ws-src-input short"
+              class="ws-ap-input ws-src-input"
               id="ws-plugin-prefix"
               aria-label="Prefix of its keys"
               value={prefix}

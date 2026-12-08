@@ -137,3 +137,13 @@ export function SectionHead(props: { title: string; lead?: string; children?: Co
     </header>
   );
 }
+
+/** A hint behind an (i) next to a setting's name: shown on hover and on focus, so it takes no room until asked for. */
+export function InfoTip(props: { tip: string }) {
+  return (
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover
+    <span class="ws-info" tabIndex={0} role="note" aria-label={props.tip} data-tip={props.tip}>
+      i
+    </span>
+  );
+}

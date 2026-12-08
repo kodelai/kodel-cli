@@ -13,7 +13,7 @@ import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import { SecretsSection } from "./secrets";
-import { SectionHead, SettingsFrame } from "./settings-frame";
+import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
 import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
 import {
   agentsProblem,
@@ -480,10 +480,7 @@ function Row(props: { name: string; tip: string; children: ComponentChildren }) 
     <div class="ws-srow">
       <div class="ws-srow-name">
         <span>{props.name}</span>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover */}
-        <span class="ws-info" tabIndex={0} role="note" aria-label={props.tip} data-tip={props.tip}>
-          i
-        </span>
+        <InfoTip tip={props.tip} />
       </div>
       <div class="ws-srow-val">{props.children}</div>
     </div>

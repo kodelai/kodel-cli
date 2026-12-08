@@ -3665,9 +3665,8 @@ body:has(.ws) {
 .ws-info:focus-visible::after {
   content: attr(data-tip);
   position: absolute;
-  left: 50%;
+  left: -8px;
   top: calc(100% + 6px);
-  transform: translateX(-50%);
   z-index: 20;
   width: max-content;
   max-width: 300px;
@@ -3678,9 +3677,12 @@ body:has(.ws) {
   background: var(--ws-bg);
   box-shadow: var(--ws-shadow);
   color: var(--ws-ink);
-  font: 400 12px / 1.4 inherit;
-  font-family: inherit;
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
   font-style: normal;
+  line-height: 1.4;
+  text-align: left;
 }
 /* The readiness of the node (readiness.tsx): the rows of the settings, a dot a state, what to do under the value. */
 .ws-rd-ok {
@@ -7785,16 +7787,19 @@ a.uc-item:hover {
 }
 .ws-src-field {
   display: grid;
-  grid-template-columns: minmax(150px, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(140px, 220px) minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
-  padding: 10px 0;
+  align-items: center;
+  padding: 8px 0;
   border-bottom: 1px solid var(--ws-line);
 }
+/* The name and its (i) flow as one line of text, so the (i) stays after the last word when the name wraps. */
 .ws-src-label {
-  display: grid;
-  gap: 2px;
-  padding-top: 5px;
+  line-height: 1.4;
+}
+.ws-src-label .ws-info {
+  margin-left: 6px;
+  vertical-align: -2px;
 }
 .ws-src-label > span:first-child {
   color: var(--ws-ink);
@@ -7815,17 +7820,12 @@ a.uc-item:hover {
 }
 .ws-src-pick {
   width: 100%;
-  max-width: 360px;
 }
 .ws-src-pick .ws-picker-btn {
   width: 100%;
 }
 .ws-src-input {
   width: 100%;
-  max-width: 420px;
-}
-.ws-src-input.short {
-  max-width: 160px;
 }
 .ws-src-secrets {
   display: flex;
