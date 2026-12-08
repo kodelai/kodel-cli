@@ -94,6 +94,23 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/tools/{tool}", auth: "device" },
   { method: "POST", path: "/v1/node/tools/{tool}/try", auth: "device" },
   { method: "POST", path: "/v1/node/tools/{tool}/connect", auth: "device" },
+  // The plugins developed on the node (TASK-YX58): their working folders, the versions a person accepts, and the
+  // conversations with the agent that develops one.
+  { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/dev/{plugin}", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/accept", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/dev/{plugin}/versions", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/restore", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/dev/{plugin}/sessions", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions", auth: "device" },
+  { method: "GET", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "GET", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/events", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/send", auth: "device" },
+  // biome-ignore format: one route a line, as the desktop's route table reads them (routes.rs)
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt", auth: "device" },
+  { method: "POST", path: "/v1/node/plugins/dev/{plugin}/sessions/{session}/stop", auth: "device" },
   { method: "GET", path: "/v1/node/secrets", auth: "device" },
   { method: "POST", path: "/v1/node/secrets", auth: "device" },
   { method: "DELETE", path: "/v1/node/secrets/{name}", auth: "device" },
@@ -198,6 +215,7 @@ export const routeKey = (r: ScopeRoute): RouteKey => `${r.method} ${r.path}` as 
 export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /v1/events",
   "GET /v1/managers/{manager}/events",
+  "GET /v1/node/plugins/dev/{plugin}/sessions/{session}/events",
   `GET ${R}/agent/events`,
   `GET ${R}/feed/events`,
   `GET ${W}/events`,
@@ -254,6 +272,21 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${P}/connectors`,
   `POST ${P}/connectors/{connector}/grant`,
   `DELETE ${P}/connectors/{connector}/grant`,
+]);
+/** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
+export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/plugins/dev",
+  "POST /v1/node/plugins/dev",
+  "GET /v1/node/plugins/dev/{plugin}",
+  "POST /v1/node/plugins/dev/{plugin}/accept",
+  "GET /v1/node/plugins/dev/{plugin}/versions",
+  "POST /v1/node/plugins/dev/{plugin}/restore",
+  "GET /v1/node/plugins/dev/{plugin}/sessions",
+  "POST /v1/node/plugins/dev/{plugin}/sessions",
+  "GET /v1/node/plugins/dev/{plugin}/sessions/{session}",
+  "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send",
+  "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
+  "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
 ]);
 export const isMcpRoute = (key: RouteKey): boolean =>
   key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");

@@ -80,6 +80,8 @@ export interface NodeWebSource {
   node(): NodeInfo;
   /** The conversations with a manager of the node; absent where the node has none (a fixed source, a platform without sessions). */
   managers?(): ManagerService | undefined;
+  /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
+  pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
   /**
    * Has the node look at its registry now and waits, a bounded time, until the project is open or cannot be opened
    * (`open`), or is no longer served (`gone`): what an add and a remove answer after. Absent in a fixed source.

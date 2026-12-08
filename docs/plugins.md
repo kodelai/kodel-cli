@@ -186,6 +186,42 @@ On disk, in the state base:
   back into the working folder, to go on from there; nothing accepted is lost.
 - Publishing a plugin to a git repository or to Kodel Server comes later.
 
+### The session that develops it
+
+A person develops a plugin by talking to an agent about it: a session of the node, like a conversation with a
+manager, named `kp-<n>` in the place of that plugin (its working folder is the place's root). The first message starts
+it, the next ones continue it; idle, it frees its process, and a message continues it.
+
+- **It runs in the node's sandbox**, its area the plugin's working folder (`docs/sandbox.md`, "The working folder of a
+  plugin"): it reads and writes that folder and nothing else of the state base. With `executor.sandbox.mode: none` it
+  runs as any session there does.
+- **Its tools:** the file tools and a shell (claude's `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`), and the tools of
+  `kodel mcp --role plugin-dev --plugin <id>`, which its holder runs outside the sandbox:
+  - `plugin_check`: the folder as accepting it now would read it (the next version, the files changed, what it reads,
+    where it talks, its tools), or why it cannot be accepted; no code runs;
+  - `plugin_try_tool`: one tool of the folder as it is, with the arguments given, in the plugin's own process under
+    Node's `--permission`, with no secret (`kodel plugin test --tool` does the same at a terminal);
+  - `plugin_versions`: the versions the person accepted.
+
+  It has no subagent, no web tool, no decision tool, and the person's commands are refused to its shell.
+- **Its rules** are the skill `kodel-plugin`, the first part of its prompt (`packages/cli/src/plugin-dev-rules.ts`):
+  what a plugin is, its manifest, its limits, and how to work: say what will be built, write in small steps, check and
+  try after each, and tell the person when it is ready. It never accepts a version: the person does.
+- **The engine** is claude (the node's default), signed in for the sandbox (`kodel agent login claude`).
+
+The window reaches all of it over the node's API (a paired device only; `POST …/accept` names the device in the record):
+
+| Route | Answer |
+| --- | --- |
+| `GET /v1/node/plugins/dev` | `{plugins: [{id, last?, changed, problem?}]}`: `changed` is the count of files changed since the last version, `null` when the folder cannot be accepted |
+| `POST /v1/node/plugins/dev` `{id, description?}` | `{plugin}`: a working folder with a plugin of tools to start from, and its repository |
+| `GET /v1/node/plugins/dev/{plugin}` | `{check: {next, last?, tree, changes, summary, tools, diff}}`: what accepting it now would make |
+| `POST /v1/node/plugins/dev/{plugin}/accept` `{shown, note?}` | `{version}`; `409 changed_since_shown` when the folder is not the `tree` shown |
+| `GET /v1/node/plugins/dev/{plugin}/versions` | `{versions: [{version, ref, commit, accepted_at, by, note?, manifest_version}]}` |
+| `POST /v1/node/plugins/dev/{plugin}/restore` `{version}` | the working folder holds that version again |
+| `GET`, `POST /v1/node/plugins/dev/{plugin}/sessions` `{text}` | the conversations about the plugin, or a new one |
+| `GET /v1/node/plugins/dev/{plugin}/sessions/{session}`, `…/events` (a stream), `POST …/send` `{text}`, `…/interrupt`, `…/stop` | as for a manager's conversation (`/v1/managers…`, `docs/daemon.md`) |
+
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;

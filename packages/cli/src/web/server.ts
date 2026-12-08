@@ -464,6 +464,48 @@ export function startWebServer(options: WebServerOptions): WebServer {
     });
   };
 
+  /** The stream of a conversation about a plugin developed on the node (TASK-YX58), as a manager's. */
+  const pluginDevEvents = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    local: boolean,
+  ) => {
+    const passed = await handler.gate(requestOf(req, url, local));
+    if (!passed.ok) {
+      res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
+      return;
+    }
+    const headers = headersOf(req);
+    const from = parseCursor(headers["last-event-id"]) ?? parseCursor(url.searchParams.get("from"));
+    let stream: Awaited<ReturnType<ManagerService["events"]>> | undefined;
+    try {
+      const service = await source.pluginDev?.()?.sessions(passed.params.plugin ?? "");
+      stream = await service?.events(passed.params.session ?? "", from);
+    } catch {
+      stream = undefined;
+    }
+    if (stream === undefined) {
+      refuse(res, 404, "not_found", "There is no such session.");
+      return;
+    }
+    res.writeHead(200, STREAM_HEADERS);
+    res.write("retry: 3000\n\n");
+    res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.manager, redactText))}\n\n`);
+    const open = stream;
+    req.on("close", () => open.close());
+    stream.onEvent((event, session) => {
+      res.write(
+        `id: ${session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redactText))}\n\n`,
+      );
+    });
+    stream.onEnd(() => {
+      res.write("event: end\ndata: {}\n\n");
+      open.close();
+      res.end();
+    });
+  };
+
   const endpointOf = (id: string, mcp: NonNullable<NodeWebProject["mcp"]>): McpEndpoint => {
     const kept = endpoints.get(id);
     if (kept && kept.mcp === mcp) return kept.endpoint;
@@ -546,6 +588,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
       }
       if (match.found && match.key === "GET /v1/managers/{manager}/events") {
         await managerEvents(req, res, url, local);
+        return;
+      }
+      if (
+        match.found &&
+        match.key === "GET /v1/node/plugins/dev/{plugin}/sessions/{session}/events"
+      ) {
+        await pluginDevEvents(req, res, url, local);
         return;
       }
       if (match.found && match.key === "GET /v1/projects/{id}/runs/{run}/feed/events") {

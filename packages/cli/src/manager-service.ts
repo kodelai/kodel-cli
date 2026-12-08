@@ -101,7 +101,7 @@ export interface ManagerEngineDef {
     resume?: string;
     /** The model a person chose for the conversation; the node's default (`manager:` block) when absent. */
     model?: string;
-  }): Promise<Pick<SessionSpec, "argv" | "env" | "sdk" | "agent">>;
+  }): Promise<Pick<SessionSpec, "argv" | "env" | "sdk" | "agent" | "sandbox">>;
 }
 
 export type ManagerSessions = SessionAdapter & {
@@ -114,6 +114,11 @@ export interface ManagerServiceDeps {
   sessions: ManagerSessions;
   /** The folder the sessions run in (empty). */
   home: string;
+  /**
+   * The rules every session starts with, kodel's, before the person's words: the manager's by default. A session that
+   * develops a plugin on the node has its own (`plugin-dev-rules.ts`, TASK-YX58).
+   */
+  rules?: string;
   engines: readonly ManagerEngineDef[];
   /** Starts the first session of a conversation under the next free `km-<n>`. */
   startNew(sessions: ManagerSessions, spec: Omit<SessionSpec, "name">): Promise<StartResult>;
@@ -356,7 +361,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
 
   const promptOf = (text: string, recap?: string, kodel?: string): string =>
     [
-      MANAGER_NODE_RULES,
+      deps.rules ?? MANAGER_NODE_RULES,
       ...(recap === undefined ? [] : [recap]),
       ...(kodel === undefined ? [] : [kodel]),
       text,

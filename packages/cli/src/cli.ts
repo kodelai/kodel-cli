@@ -250,6 +250,8 @@ interface McpFlags {
   node?: boolean;
   /** `--run <id>`: the run this server's agent works; its connectors are served and checked by its steps. */
   run?: string;
+  /** `--plugin <id>`: with `--role plugin-dev`, the plugin developed on the node this server's session works on. */
+  plugin?: string;
   sessionRequired?: boolean;
 }
 
@@ -1791,6 +1793,63 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     });
 
   /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
+  /** The server of a session that develops a plugin on the node (TASK-YX58): run by its holder, outside the sandbox. */
+  async function servePluginDev(plugin: string): Promise<void> {
+    const environment = env.environment ?? process.env;
+    const base = resolveBase(environment);
+    const { devPaths, listVersions, snapshotDevPlugin, tryPluginTool } = await import(
+      "@kodel-ai/local"
+    );
+    const { createPluginDevServer } = await import("./plugin-dev-server");
+    const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+    const work = devPaths(base, plugin).work;
+    const server = createPluginDevServer({
+      version: pkg.version,
+      plugin,
+      work,
+      check: async () => {
+        const snap = await snapshotDevPlugin(base, plugin);
+        try {
+          return {
+            ok: true,
+            next: `v${snap.next}`,
+            last: snap.last === undefined ? null : `v${snap.last.version}`,
+            changes: snap.changes,
+            reads: snap.summary.reads,
+            talks_to: snap.summary.talks_to,
+            surfaces: snap.summary.surfaces,
+            tools: (snap.inspected.manifest.tools ?? []).map((t) => t.name),
+          };
+        } finally {
+          await snap.dispose();
+        }
+      },
+      tryTool: (input) =>
+        tryPluginTool({
+          folder: work,
+          tool: input.tool,
+          args: input.args,
+          ...(input.options === undefined ? {} : { options: input.options }),
+          hostEnv: environment,
+          signal: input.signal,
+        }),
+      versions: async () =>
+        (await listVersions(base, plugin)).map((v) => ({
+          version: `v${v.version}`,
+          ref: `plugin:${plugin}@v${v.version}`,
+          accepted_at: v.accepted_at,
+          ...(v.note === undefined ? {} : { note: v.note }),
+        })),
+    });
+    await server.connect(new StdioServerTransport());
+    // The command ends when its action returns: the server stays until its client goes.
+    await new Promise<void>((resolve) => {
+      server.server.onclose = resolve;
+      process.stdin.once("end", resolve);
+      process.stdin.once("close", resolve);
+    });
+  }
+
   async function serveManagerNode(): Promise<void> {
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
@@ -1936,7 +1995,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option(
       "--role <role>",
-      "serve the tools of one role: worker (works a run) or manager (looks after the runs for the person); without it, every tool",
+      "serve the tools of one role: worker (works a run), manager (looks after the runs for the person) or plugin-dev (with --plugin: develops a plugin on the node); without it, every tool",
     )
     .option(
       "--read-only",
@@ -1950,7 +2009,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "--session-required",
       "with --node: serve only while the holder of the manager session above this process is alive",
     )
+    .option(
+      "--plugin <id>",
+      "with --role plugin-dev: the plugin developed on the node whose session this server serves (docs/plugins.md)",
+    )
     .action(async (opts: McpFlags) => {
+      if (opts.role === "plugin-dev" || opts.plugin !== undefined) {
+        if (opts.role !== "plugin-dev" || opts.plugin === undefined) {
+          throw new UserError("--role plugin-dev needs --plugin <id>, and --plugin needs it");
+        }
+        await servePluginDev(opts.plugin);
+        return;
+      }
       if (opts.node === true || opts.sessionRequired === true) {
         if (opts.node !== true || opts.sessionRequired !== true || opts.role !== "manager") {
           throw new UserError("--node needs --role manager and --session-required, all three");
@@ -2683,6 +2753,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 uuid: randomUUID,
               });
             }
+            // The plugins developed on the node and the sessions that develop them (TASK-YX58).
+            let pluginDev: import("./web/plugin-dev").NodePluginDev | undefined;
+            if (platform !== "win32") {
+              const { createPluginDevSessions } = await import("./plugin-dev-sessions");
+              const { nodePluginDev } = await import("./web/plugin-dev");
+              const { execChild } = await import("./worker-launcher-session");
+              const { randomUUID } = await import("node:crypto");
+              const self = env.sessionLauncher ?? {
+                exec: process.execPath,
+                args: [process.argv[1] ?? "kodel"],
+              };
+              pluginDev = nodePluginDev({
+                base,
+                sessions: createPluginDevSessions({
+                  base,
+                  environment,
+                  self,
+                  sessionsOf: (work) => pipesAdapter({ root: work, environment, launcher: self }),
+                  exec: execChild,
+                  uuid: randomUUID,
+                }),
+              });
+            }
             const { agentsAtWorkOf, createNodeAdmin } = await import("./node/project-admin");
             /** The agents of a project at work, as `kodel agent ls` lists them: a delete of its files waits for none. */
             const agentsAtWork = async (root: string) =>
@@ -2769,6 +2862,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ask: opts.ask === true,
                 }),
                 managers: () => managers,
+                pluginDev: () => pluginDev,
                 // The add and the remove are refused until the node is made (`adminOnceReady`).
                 settle: (id, want) =>
                   node()?.settle(id, want) ??

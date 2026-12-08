@@ -64,7 +64,8 @@ This repository adds these rules:
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings, and never make a call of the node's API for them
-  (`/v1/node/connectors…`, `/v1/node/secrets…`, `/v1/node/tools…`, `/v1/projects/{id}/connectors…`): they are the person's, like the
+  (`/v1/node/connectors…`, `/v1/node/secrets…`, `/v1/node/tools…`, `/v1/projects/{id}/connectors…`, and those of the
+  plugins developed on the node, `/v1/node/plugins/dev…`): they are the person's, like the
   commands. A pipeline's `mcp` block only asks for connectors; a step gets only what the person granted the project.
 - The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the
   engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`) and the private homes
@@ -80,7 +81,8 @@ This repository adds these rules:
   `plugins/dev/<id>` in the state base: the one folder of the state base a sandbox opens, and only to the session
   kodel starts to develop that plugin. Write there only in that session. Its repository (`plugins/repos/`), its
   versions (`plugins/versions/`) and their records (`trust/plugins/`) are kodel's: a version exists only when the
-  person accepted it (`kodel plugin accept <id>`, or Accept in the window); tell them when the plugin is ready.
+  person accepted it (`kodel plugin accept <id>`, or Accept in the window); tell them when the plugin is ready. In such
+  a session (`kp-<n>`, `kodel mcp --role plugin-dev`) check it with `plugin_check` and try it with `plugin_try_tool`.
 - The node's records of workspaces (`workspaces/` in the state base, `docs/workspaces.md`) are the node's, and the
   workspace templates (`workspace-templates/` in a project's folder under the state base, and `executor.sandbox` of
   the registry with its `templates` and `workspace_paths`) are the person's: never write one, and never edit or move a workspace's `.git` file or the worktree's own folder in `.git/worktrees/` (a pointer
