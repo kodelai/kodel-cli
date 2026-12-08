@@ -24,6 +24,7 @@ import {
   workspaceOfFolder,
 } from "./workspace-records";
 import { type ChosenTemplate, runPostSetup } from "./workspace-templates";
+import { worktreesDirOf } from "./worktree-dir";
 
 export interface Workdir {
   /** Absolute, as the file system names it (symbolic links resolved). */
@@ -289,16 +290,21 @@ export class GitWorktreeProvider implements WorkdirProvider {
   private async resolveDir(): Promise<string> {
     const root = await realPath(this.root);
     const dir = await realOfFuture(
-      isAbsolute(this.config.dir) ? this.config.dir : join(root, this.config.dir),
+      await worktreesDirOf({
+        root,
+        config: this.config,
+        ...(this.records?.env === undefined ? {} : { env: this.records.env }),
+      }),
     );
+    const named = this.config.dir ?? dir;
     if (sameDir(dir, root)) {
       throw new KodelError(
         "CONFIG_INVALID",
-        `worktree.dir "${this.config.dir}" is the repository root itself`,
+        `worktree.dir "${named}" is the repository root itself`,
       );
     }
     if (isInside(await commonDir(root), dir)) {
-      throw new KodelError("CONFIG_INVALID", `worktree.dir "${this.config.dir}" is inside .git`);
+      throw new KodelError("CONFIG_INVALID", `worktree.dir "${named}" is inside .git`);
     }
     return dir;
   }

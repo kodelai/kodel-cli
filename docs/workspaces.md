@@ -4,6 +4,16 @@ A **workspace** is one folder the node prepared for work: today the git worktree
 session started by hand (`kodel/<wid>`). The word and the fields are Kodel Server's (`WorkspaceView`), so the two
 answer the same questions the same way.
 
+## Where the folders are
+
+A workspace's folder lies outside the project's checkout, in the node's folder of workspaces, one folder per project:
+`kodel-workspaces/<project>/<run or session id>` beside the state base (`~/kodel-workspaces` for `~/.kodel`).
+`<project>` is the project's id on the node, else the checkout's folder name and a hash of its path. Never inside
+the state base, which every sandbox closes. The person moves the whole folder with `executor.workspaces_dir` of the
+registry (`~/…` or absolute), and a project keeps them in a folder of its own with `worktree.dir` of its config
+(relative to the repository, as `.kodel/worktrees` was the default before). The hook, the CLI and the history find the
+project from a workspace through git, whatever folder it is in.
+
 ## The node's record
 
 When the node makes the folder it writes a record of it, `<state base>/workspaces/<id>.json` (the id is a UUID):
@@ -167,7 +177,7 @@ refusal. The routes are `GET` and `DELETE /v1/projects/{id}/workspaces` (`docs/w
 
 ## Not yet
 
-Folders outside the checkout (today they are under `worktree.dir`), a person naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
+A person naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
 several repositories in one workspace.
 
 ## Tests
@@ -176,5 +186,6 @@ several repositories in one workspace.
 taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`), templates, the
 narrowing (a property test over the axes), the registry's refusals and `post_setup`
 (`packages/local/test/workspace-templates.test.ts`), where a run works and
-an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), `post_setup` on the real sandbox,
+an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), where the folders are
+(`packages/local/test/workspace-folders.test.ts`), `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

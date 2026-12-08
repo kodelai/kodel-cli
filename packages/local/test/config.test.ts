@@ -47,7 +47,8 @@ const failure = async (text: string) => {
 
 describe("the project config", () => {
   test("tNN_config_defaults_when_there_is_no_file_or_it_is_empty", async () => {
-    const expected = { mode: "auto" as const, dir: DEFAULT_WORKTREE_DIR };
+    // No `dir`: the node's folder of workspaces (TASK-WS).
+    const expected = { mode: "auto" as const };
     expect((await loadConfig(dir)).worktree).toEqual(expected);
     await write("");
     expect((await loadConfig(dir)).worktree).toEqual(expected);

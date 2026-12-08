@@ -60,3 +60,4 @@ export * from "./workspace-records";
 export * from "./workspace-templates";
 export * from "./workspaces";
 export * from "./worktree";
+export * from "./worktree-dir";

@@ -462,18 +462,22 @@ describe("a run of another checkout", () => {
 });
 
 describe("what stays in the project in home mode", () => {
-  test("worktrees and the hook log stay in the project; runs and the index do not", async () => {
-    // The default `worktree` mode: the run works in a worktree under `.kodel/worktrees`.
+  test("worktrees are the node's, outside the project and the state base; runs and the index are not in the project", async () => {
+    // The default `worktree` mode: the run works in a worktree in the node's folder of workspaces (TASK-WS).
     await writeFile(join(dir, ".kodel", "config.yaml"), `storage: home\nproject_id: ${ID}\n`);
     execFileSync("git", ["add", ".kodel"], { cwd: dir, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "config"], { cwd: dir, stdio: "ignore" });
     const place = await placeOf(dir, { KODEL_STATE_DIR: base });
-    const { run } = await hostFor(dir, place).start({
+    const { run, workdir } = await hostFor(dir, place).start({
       pipeline: "demo",
       task: "t",
       restart: false,
     });
-    expect(await exists(join(dir, ".kodel", "worktrees", run.runId))).toBe(true);
+    const worktree = workdir?.path ?? "";
+    expect(worktree.endsWith(run.runId)).toBe(true);
+    expect(await exists(worktree)).toBe(true);
+    expect(worktree.startsWith(dir)).toBe(false);
+    expect(worktree.startsWith(base)).toBe(false);
     expect(await exists(join(tree(), "runs", run.runId, "meta.json"))).toBe(true);
     expect(await exists(join(dir, ".kodel", "runs"))).toBe(false);
     expect(await exists(join(dir, ".kodel", "sessions.jsonl"))).toBe(false);

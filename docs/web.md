@@ -671,8 +671,9 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
     (`path_unreadable` 422), or git cannot list its worktrees (`worktrees_unknown` 422).
 
   The same checks hold for each worktree the node made for the project's runs and sessions outside its folder (a
-  linked worktree of its repository on a branch `kodel/<id>`, in a folder named `<id>`, as `worktree.dir` puts them):
-  those are deleted with it. The ones inside the folder (`.kodel/worktrees`, the default) go with the folder; a
+  linked worktree of its repository on a branch `kodel/<id>`, in a folder named `<id>`, as the node's folder of
+  workspaces or `worktree.dir` puts them, `docs/workspaces.md`): those are deleted with it. The ones inside the folder
+  (a `worktree.dir` such as `.kodel/worktrees`) go with the folder; a
   worktree of yours, on another branch or in a folder of another name, stays. When the project is itself a linked
   worktree of another checkout, only its folder is deleted. Then the node removes the project as without `files`,
   waits until it no longer serves it, checks everything again (an agent may have started) and deletes the worktrees,
