@@ -1251,6 +1251,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   // ── the end
   const cleanups: (() => void)[] = [];
   let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
+  let sandboxOfSession: ProcessSandbox | undefined;
+  let areaOfSession = input.cwd;
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
   /**
@@ -1425,6 +1427,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
     }
     const area = input.sandbox?.area ?? input.cwd;
+    sandboxOfSession = sandbox;
+    areaOfSession = area;
     if (sdk.mcp !== undefined) {
       if (parts.mcpBridge === undefined) {
         leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
@@ -1721,5 +1725,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     for (const cleanup of cleanups) cleanup();
     leave({ reason: "holder_error", text: "the holder ended" });
     await bridge?.close().catch(() => {});
+    // A container lives as long as the session that started it (TASK-M4CA); its files are the mounted folders. A
+    // private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
+    if (sandboxOfSession?.mode === "docker") await sandboxOfSession.release(areaOfSession).catch(() => {});
   }
 }

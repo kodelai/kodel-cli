@@ -25,6 +25,19 @@ executor:
 `KODEL_SANDBOX=none|disk|docker` in the node's environment overrides the mode for that process (a test, a person trying a
 mode once); `kodel agent doctor` says when it does.
 
+## The image of `docker`
+
+`images/agent/Dockerfile` is the reference image: Node 22 on Debian, git, ripgrep, and the three engines at the
+versions kodel was checked with. A project adds its own toolchain on top of it (`FROM`). Build it on the node's
+machine and name it in the registry:
+
+```bash
+docker build -t kodel/agent:1 images/agent
+```
+
+The container of an area lives as long as the session that started it: the holder removes it when the session ends
+(its files are the mounted folders and stay).
+
 ## The modes
 
 | | `none` | `disk` | `docker` |

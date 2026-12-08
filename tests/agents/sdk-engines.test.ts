@@ -58,7 +58,7 @@ import {
   type LocalRun,
   PipesSessionAdapter,
 } from "../../packages/local/src";
-import type { SessionEvent } from "../../packages/pipeline-core/src";
+import { DOCKER_SANDBOX_DEFAULTS, type SessionEvent } from "../../packages/pipeline-core/src";
 import { decisionOf } from "../../packages/pipeline-core/src/serve/resume";
 import {
   agentEngines,
@@ -360,7 +360,22 @@ function world(
     ptyProbe: noTerminal,
     ...(SANDBOX === undefined
       ? {}
-      : { sandbox: async () => ({ mode: SANDBOX, read_paths: [], write_paths: [] }) }),
+      : {
+          sandbox: async () => ({
+            mode: SANDBOX,
+            read_paths: [],
+            write_paths: [],
+            // docker: the image of `KODEL_AGENT_DOCKER_IMAGE` (`images/agent`, built on this machine).
+            ...(SANDBOX === "docker"
+              ? {
+                  docker: {
+                    image: process.env.KODEL_AGENT_DOCKER_IMAGE ?? "kodel/agent:1",
+                    ...DOCKER_SANDBOX_DEFAULTS,
+                  },
+                }
+              : {}),
+          }),
+        }),
   });
   // The person's side: the same repository and the same record of what this machine vouches for.
   const host = new LocalPipelineHost({ root: dir, integrityDir: stateDir, heartbeatMs: 0 });
