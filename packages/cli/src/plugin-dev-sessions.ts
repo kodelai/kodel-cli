@@ -260,6 +260,7 @@ export function createPluginDevSessions(deps: PluginDevDeps): PluginDevSessions 
           sessions: deps.sessionsOf(work),
           home: work,
           rules: PLUGIN_DEV_RULES,
+          who: "the agent that develops a plugin",
           engines: [claudePluginDevEngine(deps, plugin)],
           startNew: startPluginDevSession,
           projects: async () => [],

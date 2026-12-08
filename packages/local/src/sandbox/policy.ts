@@ -304,6 +304,9 @@ export function sandboxEnvOverrides(policy: DiskPolicy): Record<string, string> 
   return {
     HOME: policy.privateHome,
     TMPDIR: policy.privateTmp,
+    // claude keeps its own temp files (the shell's working-folder file, `/tmp/claude-<uid>` by default) apart from
+    // TMPDIR; the sandbox's /tmp is read only, so without this its Bash tool fails before any command runs.
+    CLAUDE_CODE_TMPDIR: policy.privateTmp,
     XDG_CACHE_HOME: join(policy.privateHome, ".cache"),
     XDG_CONFIG_HOME: join(policy.privateHome, ".config"),
     XDG_DATA_HOME: join(policy.privateHome, ".local", "share"),

@@ -119,6 +119,8 @@ export interface ManagerServiceDeps {
    * develops a plugin on the node has its own (`plugin-dev-rules.ts`, TASK-YX58).
    */
   rules?: string;
+  /** Who works the conversations, as a refusal names them: "a manager" by default. */
+  who?: string;
   engines: readonly ManagerEngineDef[];
   /** Starts the first session of a conversation under the next free `km-<n>`. */
   startNew(sessions: ManagerSessions, spec: Omit<SessionSpec, "name">): Promise<StartResult>;
@@ -212,8 +214,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     new ManagerError(
       "no_manager_engine",
       reasons.size === 0
-        ? "this node has no engine a manager can run on"
-        : `no engine a manager can run on: ${[...reasons].map(([name, why]) => `${name}: ${why}`).join("; ")}`,
+        ? `this node has no engine ${deps.who ?? "a manager"} can run on`
+        : `no engine ${deps.who ?? "a manager"} can run on: ${[...reasons].map(([name, why]) => `${name}: ${why}`).join("; ")}`,
     );
 
   const textProblem = (text: unknown): string | undefined =>

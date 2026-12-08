@@ -29,6 +29,7 @@ import {
   programFolders,
   quoteSbpl,
   SandboxUnavailableError,
+  sandboxEnvOverrides,
   sandboxReadiness,
   validatePersonPaths,
 } from "../src/sandbox";
@@ -67,6 +68,21 @@ describe("TASK-M4CA disk policy", () => {
     expect([...policy.allowRead, ...policy.allowReadWrite].some((p) => sock.startsWith(p))).toBe(
       false,
     );
+  });
+
+  test("yx58_claude_keeps_its_temp_files_in_the_private_tmp_not_in_the_closed_tmp", () => {
+    const f = fixture();
+    const policy = buildDiskPolicy({
+      platform: "darwin",
+      stateBase: f.base,
+      homeDir: f.home,
+      area: f.repo,
+    });
+    const env = sandboxEnvOverrides(policy);
+    // claude's Bash tool writes /tmp/claude-<uid> by default, which the sandbox closes: it failed before any command.
+    expect(env.CLAUDE_CODE_TMPDIR).toBe(policy.privateTmp);
+    expect(env.TMPDIR).toBe(policy.privateTmp);
+    expect(policy.allowReadWrite.some((p) => policy.privateTmp.startsWith(p))).toBe(true);
   });
 
   test("m4ca_policy_refuses_an_area_that_holds_the_home_or_the_state_base", () => {
