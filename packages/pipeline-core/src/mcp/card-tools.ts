@@ -63,6 +63,11 @@ export const CARD_TOOL_SPECS: readonly CardToolSpec[] = [
     title: "Show the person what waits for them",
     description: `Use it when the person asks what waits for them (or what they should look at), instead of listing gates, pauses and approvals with their commands in text. Shows what waits as a card (gates, pauses, changes, tasks to approve, failed runs), oldest first, grouped by project; \`kinds\` and \`projects\` narrow it. ${AFTER}`,
   },
+  {
+    name: "show_plugin_proposal",
+    title: "Show the person a plugin you proposed",
+    description: `Use it when the person asks again about a plugin you proposed (manager_propose_plugin shows it already). Shows the proposal as a card the person acts in: what it would do, why, and Start developing or Dismiss. Refused when the person started or dismissed it. ${AFTER}`,
+  },
 ];
 
 /** One project as a card reads it: the manager's reads and, when its tasks are on, its task service. */
@@ -77,6 +82,8 @@ export interface CardReads {
   one(project: string | undefined): Promise<CardProject>;
   /** The projects named, or every project of the node. */
   many(projects: readonly string[] | undefined): Promise<CardProject[]>;
+  /** A plugin's proposal as the node keeps it, or nothing when it is gone; absent where the node keeps none. */
+  pluginProposal?(id: string): Promise<CardSnapshot<"show_plugin_proposal"> | undefined>;
   signal?: AbortSignal;
 }
 
@@ -680,6 +687,45 @@ async function taskCard(args: CardArgs<"show_task">, reads: CardReads): Promise<
   };
 }
 
+async function proposalCard(
+  args: CardArgs<"show_plugin_proposal">,
+  reads: CardReads,
+): Promise<Answer> {
+  if (reads.pluginProposal === undefined) {
+    return {
+      ok: false,
+      failure: failure("HISTORY_UNAVAILABLE", "this node keeps no proposals of plugins"),
+    };
+  }
+  const found = await reads.pluginProposal(args.proposal);
+  if (found === undefined) {
+    return {
+      ok: false,
+      failure: failure(
+        "INVALID_ARGUMENTS",
+        `no proposal ${args.proposal} waits: the person started developing it or dismissed it`,
+      ),
+    };
+  }
+  const snapshot = checkCardSnapshot("show_plugin_proposal", found);
+  if (!snapshot.ok) {
+    return { ok: false, failure: failure("INVALID_ARGUMENTS", snapshot.message, snapshot.issues) };
+  }
+  return {
+    ok: true,
+    resolved: {
+      show: {
+        tool: "show_plugin_proposal",
+        uri: CARD_URIS.show_plugin_proposal,
+        args,
+        snapshot: snapshot.value,
+      },
+      text: `Shown to the person: the proposal ${args.proposal} of a plugin (${snapshot.value.kind}). They start developing it or dismiss it in the card; nothing is built until they start it.`,
+      structured: {},
+    },
+  };
+}
+
 /**
  * One call of a card's tool, resolved: the arguments checked strictly, the things they name found, the snapshot
  * taken. Never throws for a bad call; a `KodelError` of the reads (an unknown project) is the caller's to shape.
@@ -707,6 +753,9 @@ export async function resolveCard(
       break;
     case "show_task":
       answer = await taskCard(checked.value as CardArgs<"show_task">, reads);
+      break;
+    case "show_plugin_proposal":
+      answer = await proposalCard(checked.value as CardArgs<"show_plugin_proposal">, reads);
       break;
   }
   return answer.ok ? answer : answer.failure;

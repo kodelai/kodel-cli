@@ -11,6 +11,7 @@ import {
   type DevPluginVersionView,
   type DevPluginView,
   type NodeConnectorView,
+  type PluginProposalView,
   type PluginSessionView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -25,10 +26,12 @@ import {
   connectorVersion,
   devPluginBadge,
   firstMessage,
+  kindLabel,
   PLUGIN_KINDS,
   type PluginKind,
   type PluginTone,
   pluginIdOk,
+  proposedBy,
   suggestPluginId,
 } from "./plugin-dev-model";
 import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
@@ -49,14 +52,51 @@ function Badge(props: { tone: PluginTone; text: string }) {
   );
 }
 
+/**
+ * How many plugins agents proposed and wait for the person, for the count beside Plugins in the left column; read
+ * again when `key` changes (the place the person opens). A node without proposals counts none.
+ */
+export function usePluginProposalCount(key: string): number {
+  const api = useClient();
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api.pluginProposals().then(
+      (p) => live && setCount(p.length),
+      () => live && setCount(0),
+    );
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return count;
+}
+
 // ── the list ────────────────────────────────────────────────────────────────
 
-export function PluginsScreen() {
+export function PluginsScreen(props: { proposal?: string } = {}) {
   const api = useClient();
   const [list, setList] = useState<DevPluginView[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [making, setMaking] = useState(false);
+  const [proposals, setProposals] = useState<PluginProposalView[]>([]);
+  /** The proposal the new plugin form starts from. */
+  const [from, setFrom] = useState<PluginProposalView | undefined>(undefined);
+  const readProposals = () =>
+    api.pluginProposals().then(
+      (list) => {
+        setProposals(list);
+        // Opened from a card: New plugin starts from that proposal while it still waits.
+        const named = list.find((p) => p.id === props.proposal);
+        if (named !== undefined) {
+          setFrom(named);
+          setMaking(true);
+        }
+      },
+      () => setProposals([]),
+    );
   useEffect(() => {
+    void readProposals();
     api.devPlugins().then(
       (plugins) => {
         setList(plugins);
@@ -90,10 +130,29 @@ export function PluginsScreen() {
             use it.
           </p>
           {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
+          {proposals.length > 0 && !making ? (
+            <Proposals
+              proposals={proposals}
+              onStart={(p) => {
+                setFrom(p);
+                setMaking(true);
+              }}
+              onDismissed={() => void readProposals()}
+            />
+          ) : null}
           {making && list !== undefined ? (
             <NewPlugin
+              key={from?.id ?? "new"}
               taken={list.map((p) => p.id)}
-              {...(list.length > 0 ? { onCancel: () => setMaking(false) } : {})}
+              {...(from === undefined ? {} : { from })}
+              {...(list.length > 0 || from !== undefined
+                ? {
+                    onCancel: () => {
+                      setMaking(false);
+                      setFrom(undefined);
+                    },
+                  }
+                : {})}
             />
           ) : null}
           {list === undefined && error === undefined ? <p class="ws-faint">Reading…</p> : null}
@@ -107,6 +166,67 @@ export function PluginsScreen() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** What agents proposed to develop: each with its reason, to start developing or to dismiss. */
+function Proposals(props: {
+  proposals: PluginProposalView[];
+  onStart(p: PluginProposalView): void;
+  onDismissed(): void;
+}) {
+  const api = useClient();
+  const [busy, setBusy] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const dismiss = async (p: PluginProposalView) => {
+    setBusy(p.id);
+    setError(undefined);
+    try {
+      await api.dismissPluginProposal(p.id);
+      props.onDismissed();
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  return (
+    <section class="pd-proposals" id="pd-proposals">
+      <h2 class="pd-h">Proposed by agents</h2>
+      {props.proposals.map((p) => (
+        <article key={p.id} class="ws-cn-card pd-proposal" data-proposal={p.id}>
+          <div class="ws-cn-row">
+            <div class="ws-cn-name">
+              <b>{kindLabel(p.kind)}</b>
+              <span class="ws-faint">{proposedBy(p)}</span>
+            </div>
+          </div>
+          <p class="pd-idea-text">{p.idea}</p>
+          <p class="pd-idea-text pd-why">
+            <span class="pd-why-label">Why</span> {p.why}
+          </p>
+          <div class="ws-cn-acts ws-cn-end">
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={busy !== undefined}
+              onClick={() => void dismiss(p)}
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              disabled={busy !== undefined}
+              onClick={() => props.onStart(p)}
+            >
+              Start developing
+            </button>
+          </div>
+        </article>
+      ))}
+      {error !== undefined ? <p class="ws-bad ws-cn-error">{error}</p> : null}
+    </section>
   );
 }
 
@@ -137,10 +257,15 @@ function PluginRow(props: { plugin: DevPluginView }) {
 }
 
 /** A new plugin in two steps: what it is for (the known kinds first) and what it should do; its id is picked. */
-function NewPlugin(props: { taken: string[]; onCancel?: () => void }) {
+function NewPlugin(props: {
+  taken: string[];
+  onCancel?: () => void;
+  /** The agent's proposal it starts from: its kind and idea filled, its reason sent with the first message. */
+  from?: PluginProposalView;
+}) {
   const api = useClient();
-  const [kind, setKind] = useState<PluginKind>("tools");
-  const [idea, setIdea] = useState("");
+  const [kind, setKind] = useState<PluginKind>(props.from?.kind ?? "tools");
+  const [idea, setIdea] = useState(props.from?.idea ?? "");
   const [id, setId] = useState("");
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -158,7 +283,13 @@ function NewPlugin(props: { taken: string[]; onCancel?: () => void }) {
     setError(undefined);
     try {
       await api.createDevPlugin({ id: shown });
-      const session = await api.startPluginSession(shown, firstMessage(kind, idea));
+      const session = await api.startPluginSession(
+        shown,
+        firstMessage(kind, idea, props.from?.why),
+      );
+      // The proposal is done with: developing it started.
+      if (props.from !== undefined)
+        await api.dismissPluginProposal(props.from.id).catch(() => undefined);
       location.hash = pluginHash(shown, session.id);
     } catch (e) {
       setError(problemOf(e));
@@ -208,6 +339,11 @@ function NewPlugin(props: { taken: string[]; onCancel?: () => void }) {
       <span class="ws-cn-note">
         The agent reads this first, says what it will build and asks what is unclear.
       </span>
+      {props.from !== undefined ? (
+        <p class="pd-idea-text pd-why">
+          <span class="pd-why-label">Sent with it</span> why an agent proposed it: {props.from.why}
+        </p>
+      ) : null}
       <label class="pd-label" for="pd-id">
         Name
       </label>

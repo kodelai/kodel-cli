@@ -1221,6 +1221,18 @@ export interface DevPluginVersionView {
   manifest_version: string;
 }
 
+/** A plugin an agent proposed to develop (`GET /v1/node/plugins/proposals`): it waits for the person. */
+export interface PluginProposalView {
+  id: string;
+  kind: "tools" | "tracker" | "code-host";
+  idea: string;
+  why: string;
+  /** The project it would serve, when the agent named one. */
+  project?: string;
+  by: { role: "manager" | "worker"; session?: string; run?: string };
+  proposed_at: string;
+}
+
 /** A conversation with the agent that develops a plugin (`kp-<n>`): a session of the node like a manager's. */
 export interface PluginSessionView extends AgentView {
   title: string;

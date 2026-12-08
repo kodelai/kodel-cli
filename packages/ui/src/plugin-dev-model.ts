@@ -171,5 +171,25 @@ const KIND_LINE: Record<PluginKind, string> = {
 };
 
 /** The first message of the conversation that develops a new plugin: its kind, then the person's words. */
-export const firstMessage = (kind: PluginKind, idea: string): string =>
-  `${KIND_LINE[kind]}\n\n${idea.trim()}`;
+export const firstMessage = (kind: PluginKind, idea: string, why?: string): string =>
+  `${KIND_LINE[kind]}\n\n${idea.trim()}${
+    why === undefined || why.trim() === "" ? "" : `\n\nWhy an agent proposed it: ${why.trim()}`
+  }`;
+
+/** Who proposed a plugin, in a few words: the manager, or the agent of a run, and for which project. */
+export function proposedBy(p: {
+  project?: string;
+  by: { role: "manager" | "worker"; run?: string };
+  proposed_at: string;
+}): string {
+  const who =
+    p.by.role === "manager"
+      ? "The manager"
+      : p.by.run === undefined
+        ? "An agent"
+        : `The agent of ${p.by.run}`;
+  return `${who} proposed it${p.project === undefined ? "" : ` for ${p.project}`} · ${p.proposed_at.slice(0, 10)}`;
+}
+
+export const kindLabel = (kind: PluginKind): string =>
+  PLUGIN_KINDS.find((k) => k.id === kind)?.label ?? kind;

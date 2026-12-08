@@ -4,7 +4,8 @@
  * drawn by the component its URI names in the catalogue, after the window checked the event again with the schemas of
  * `@kodel-ai/pipeline-core`; anything else is one quiet line. A card shows the snapshot the server took when the agent
  * showed it, marks what became of it since from the node, and acts only on the live state, with the person's rights.
- * No text of the agent is ever drawn inside a card.
+ * No text of the agent is drawn inside a card, but for a plugin's proposal, whose words are the agent's by nature and
+ * are marked as such (`card-plugin.tsx`).
  */
 import {
   type CardShow,
@@ -17,6 +18,7 @@ import { useMemo } from "preact/hooks";
 import { CardVia, GateBody } from "./card-gate";
 import { RunBody, TaskBody } from "./card-items";
 import { InboxCard, TasksCard } from "./card-lists";
+import { PluginProposalCard } from "./card-plugin";
 import { cannotShowText, checkCardLine } from "./cards-model";
 import type { CardLine } from "./chat-model";
 import type { NodeData } from "./node-data";
@@ -74,6 +76,7 @@ export const CARD_CATALOGUE: Partial<Record<CardUri, ComponentType<CardProps>>> 
   "ui://kodel/task": TaskCard,
   "ui://kodel/tasks": TasksCard,
   "ui://kodel/inbox": InboxCard,
+  "ui://kodel/plugin-proposal": PluginProposalCard,
 };
 
 /** A card line of a conversation: its card, or the quiet line when this window cannot draw it. */

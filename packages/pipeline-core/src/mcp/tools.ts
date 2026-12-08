@@ -37,8 +37,9 @@ import { START_WORKSPACES } from "../workspace-template";
  * 12: `pipeline_ci_logs` and `pipeline_ci_rerun`: what an agent reads of and asks of the checks of its run on the
  * code host, served by a host whose runs reach one.
  * 13: `workspace` of `pipeline_start` (TASK-WS): a run of a task works in the task's workspace or a new one.
+ * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
  */
-export const CONTRACT_VERSION = 13;
+export const CONTRACT_VERSION = 14;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -789,6 +790,41 @@ export const TOOLS: ToolDescriptor[] = [
     idempotent: true,
     run: (service, input) =>
       service.proposeChange(input as Parameters<PipelineService["proposeChange"]>[0]),
+  },
+  {
+    name: "pipeline_propose_plugin",
+    title: "Propose a plugin to develop",
+    description:
+      "Propose a plugin the person could develop with an agent on this node: tools for agents, a task tracker or a " +
+      "code host. Use it when the work shows that one would help (a service a step keeps reaching by hand, a " +
+      "tracker the tasks live in). It never blocks the run and creates nothing: the proposal waits in the Plugins " +
+      "window, where the person starts developing it or dismisses it. Do not write the plugin yourself.",
+    shape: {
+      kind: z
+        .enum(["tools", "tracker", "code-host"])
+        .describe(
+          "tools: tools for agents (a connector); tracker: tasks from another tracker; code-host: where branches are pushed and pull requests opened.",
+        ),
+      idea: z
+        .string()
+        .min(1)
+        .max(LIMITS.text)
+        .describe(
+          "What the plugin would do: its tools or what it serves, what it reads and where it goes.",
+        ),
+      why: z
+        .string()
+        .min(1)
+        .max(LIMITS.text)
+        .describe(
+          "Why it would help: what in the work you saw that it would make easier or possible.",
+        ),
+      run_id: runId.optional(),
+    },
+    readOnly: false,
+    idempotent: false,
+    run: (service, input) =>
+      service.proposePlugin(input as unknown as Parameters<PipelineService["proposePlugin"]>[0]),
   },
 ];
 

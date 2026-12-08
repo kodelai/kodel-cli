@@ -9,6 +9,7 @@ export * from "./git-source";
 export * from "./host-script";
 export * from "./policies";
 export * from "./process";
+export * from "./proposals";
 export * from "./scaffold";
 export * from "./store";
 export * from "./tracker";

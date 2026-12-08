@@ -35,7 +35,9 @@ import {
   nodeProjectFolder,
   openTaskService,
   type ProjectRoot,
+  proposePlugin,
   readNodeRecord,
+  readPluginProposal,
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
@@ -1317,6 +1319,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
+      // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
+      proposePlugin: async (ask) => {
+        const base = resolveBase(env.environment ?? process.env);
+        const entry = (await readRegistry(base)).projects.find((p) => p.path === resolved.root);
+        return proposePlugin(base, {
+          kind: ask.kind,
+          idea: ask.idea,
+          why: ask.why,
+          ...(entry === undefined ? {} : { project: entry.id }),
+          by: { role: "worker", ...(ask.run_id === undefined ? {} : { run: ask.run_id }) },
+        });
+      },
       ...(storage === undefined ? {} : { storage, watchStorage: () => resolvePlace(true) }),
       ...(storageError === undefined ? {} : { storageError }),
       agentDecisions: settings.agentDecisions,
@@ -1949,6 +1963,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
         await sessions.showCard(own.session.id, card);
       },
+      pluginProposal: async (id) => {
+        const p = await readPluginProposal(base, id);
+        return p === undefined
+          ? undefined
+          : {
+              id: p.id,
+              kind: p.kind,
+              idea: p.idea,
+              why: p.why,
+              ...(p.project === undefined ? {} : { project: p.project }),
+              by: p.by.role,
+              ...(p.by.run === undefined ? {} : { run: p.by.run }),
+              proposed_at: p.proposed_at,
+            };
+      },
+      proposePlugin: (input) =>
+        proposePlugin(base, {
+          ...input,
+          by: {
+            role: "manager",
+            ...(own?.ok ? { session: own.session.id } : {}),
+          },
+        }),
     });
     await server.connect(new StdioServerTransport());
     await new Promise<void>((resolve) => {

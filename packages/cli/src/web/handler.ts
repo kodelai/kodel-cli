@@ -2751,6 +2751,17 @@ export function createHandler(options: HandlerOptions): Handler {
     const clean = <T>(value: T): T => redactAll(value, redactText);
     try {
       switch (key) {
+        case "GET /v1/node/plugins/proposals":
+          return answer(await dev.proposals());
+        case "DELETE /v1/node/plugins/proposals/{proposal}": {
+          const proposal = params.proposal ?? "";
+          if (!/^pp_[0-9a-f]{12}$/.test(proposal))
+            return fail(404, "not_found", "No such proposal.");
+          return answer(
+            await dev.dismissProposal(proposal),
+            `was done with the proposal ${proposal} of a plugin`,
+          );
+        }
         case "GET /v1/node/plugins/dev":
           return answer(await dev.list());
         case "POST /v1/node/plugins/dev": {

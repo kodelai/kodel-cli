@@ -26,7 +26,7 @@ import {
   StepWindow,
   type StepWindowDetail,
 } from "./pipelines";
-import { PluginScreen, PluginsScreen } from "./plugin-dev";
+import { PluginScreen, PluginsScreen, usePluginProposalCount } from "./plugin-dev";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -396,6 +396,8 @@ function Left(props: {
   const { data, route } = props;
   const platform = usePlatform();
   const [isFolded, toggle] = useFolded();
+  // Read again at each place the person opens, and when the node's data comes.
+  const proposals = usePluginProposalCount(`${hashOf(route)}|${data === undefined ? "" : "live"}`);
   return (
     <aside class="ws-left" aria-label="Sections and sessions">
       {platform.titleBarInset ? (
@@ -439,6 +441,7 @@ function Left(props: {
           id="ws-plugins"
           href="#/plugins"
           on={route.kind === "plugins" || route.kind === "plugin"}
+          count={proposals}
         >
           Plugins
         </NavLink>
@@ -737,7 +740,12 @@ function Center(props: {
         />
       );
     case "plugins":
-      return <PluginsScreen />;
+      return (
+        <PluginsScreen
+          key={route.proposal ?? ""}
+          {...(route.proposal === undefined ? {} : { proposal: route.proposal })}
+        />
+      );
     case "plugin":
       return (
         <PluginScreen

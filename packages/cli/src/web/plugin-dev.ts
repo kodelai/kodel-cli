@@ -8,7 +8,10 @@ import {
   acceptDevPlugin,
   createDevPlugin,
   devPluginIds,
+  listPluginProposals,
   listVersions,
+  type PluginProposal,
+  removePluginProposal,
   restoreDevPlugin,
   snapshotDevPlugin,
 } from "@kodel-ai/local";
@@ -69,6 +72,10 @@ export interface NodePluginDev {
   ): Promise<AdminResult<{ version: DevVersionView }>>;
   versions(id: string): Promise<AdminResult<{ versions: DevVersionView[] }>>;
   restore(id: string, version: number): Promise<AdminResult<object>>;
+  /** The plugins agents proposed to develop, waiting for the person. */
+  proposals(): Promise<AdminResult<{ proposals: PluginProposal[] }>>;
+  /** Done with one: developing it started, or the person dismissed it. */
+  dismissProposal(id: string): Promise<AdminResult<{ removed: boolean }>>;
   /** The conversations about a plugin; a `ManagerError` (`not_found`) for one not developed here. */
   sessions(id: string): Promise<ManagerService>;
 }
@@ -190,6 +197,9 @@ export function nodePluginDev(deps: { base: string; sessions: PluginDevSessions 
         await restoreDevPlugin(base, id, version);
         return {};
       }),
+    proposals: () => guarded(async () => ({ proposals: await listPluginProposals(base) })),
+    dismissProposal: (id) =>
+      guarded(async () => ({ removed: await removePluginProposal(base, id) })),
     sessions: (id) => deps.sessions.of(id),
   };
 }

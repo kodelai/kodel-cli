@@ -15,7 +15,7 @@ describe("zkrh the list of the engine's own tools", () => {
     // registers all of it.
     for (const name of pipelineNames(TOOLS)) expect(PIPELINE_TOOL_NAMES).toContain(name);
     const everything = pipelineNames([
-      ...toolsFor({ taskLink: true, attachments: true }),
+      ...toolsFor({ taskLink: true, attachments: true, code: true }),
       ...decisionTools({ gate: true, pipelineChange: true }, decider),
     ]).sort();
     expect([...PIPELINE_TOOL_NAMES].sort()).toEqual(everything);

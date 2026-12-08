@@ -22,6 +22,7 @@ export const CARD_TOOLS = [
   "show_task",
   "show_tasks",
   "show_inbox",
+  "show_plugin_proposal",
 ] as const;
 export type CardTool = (typeof CARD_TOOLS)[number];
 
@@ -31,6 +32,7 @@ export const CARD_URIS = {
   show_task: "ui://kodel/task",
   show_tasks: "ui://kodel/tasks",
   show_inbox: "ui://kodel/inbox",
+  show_plugin_proposal: "ui://kodel/plugin-proposal",
 } as const satisfies Record<CardTool, string>;
 export type CardUri = (typeof CARD_URIS)[CardTool];
 export const CARD_URI_LIST = Object.values(CARD_URIS) as [CardUri, ...CardUri[]];
@@ -56,6 +58,9 @@ export const INBOX_KINDS = [
   "unreadable",
 ] as const;
 
+/** The id of a plugin an agent proposed (`manager_propose_plugin`, TASK-YX58). */
+export const PLUGIN_PROPOSAL_ID_PATTERN = /^pp_[0-9a-f]{12}$/;
+
 export const CARD_LIMITS = {
   /** Keys a `show_tasks` may name. */
   keys: 50,
@@ -75,6 +80,8 @@ export const CARD_LIMITS = {
   instructions: 2_000,
   /** One reason a project could not be read. */
   reason: 300,
+  /** The agent's words of a plugin's proposal: what it would do, and why. */
+  proposal: 4_000,
   /** What one snapshot may weigh as JSON: it travels in one frame and in one line of the feed. */
   snapshotBytes: 48 * 1024,
 } as const;
@@ -138,6 +145,12 @@ export const CARD_INPUT_SHAPES = {
       .describe("Only these kinds of waits; without it, every kind.")
       .optional(),
   },
+  show_plugin_proposal: {
+    proposal: z
+      .string()
+      .regex(PLUGIN_PROPOSAL_ID_PATTERN, "not the id of a proposal (`pp_…`)")
+      .describe("The proposal's id (`pp_…`), as manager_propose_plugin answered it."),
+  },
 } as const satisfies Record<CardTool, z.ZodRawShape>;
 
 const inputSchemas = {
@@ -146,6 +159,7 @@ const inputSchemas = {
   show_task: z.object(CARD_INPUT_SHAPES.show_task).strict(),
   show_tasks: z.object(CARD_INPUT_SHAPES.show_tasks).strict(),
   show_inbox: z.object(CARD_INPUT_SHAPES.show_inbox).strict(),
+  show_plugin_proposal: z.object(CARD_INPUT_SHAPES.show_plugin_proposal).strict(),
 } as const;
 
 export type CardArgs<T extends CardTool> = z.infer<(typeof inputSchemas)[T]>;
@@ -291,6 +305,23 @@ const SNAPSHOTS = {
       listed: count,
       groups: z.array(group(inboxRow)).max(CARD_LIMITS.rows),
       problems: problems.optional(),
+    })
+    .strict(),
+  /**
+   * A plugin an agent proposed: the one card whose text is an agent's own words (what the plugin would do, and why),
+   * since they are what the person judges; the node redacted them when it kept the proposal, and the card says whose
+   * words they are.
+   */
+  show_plugin_proposal: z
+    .object({
+      id: z.string().regex(PLUGIN_PROPOSAL_ID_PATTERN),
+      kind: z.enum(["tools", "tracker", "code-host"]),
+      idea: z.string().min(1).max(CARD_LIMITS.proposal),
+      why: z.string().min(1).max(CARD_LIMITS.proposal),
+      project: projectId.optional(),
+      by: z.enum(["manager", "worker"]),
+      run: runId.optional(),
+      proposed_at: time,
     })
     .strict(),
 } as const satisfies Record<CardTool, z.ZodTypeAny>;

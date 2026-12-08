@@ -79,6 +79,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/connectors/{connector}/unapprove"),
     json("POST", "/v1/node/connectors/{connector}/manager"),
     json("DELETE", "/v1/node/connectors/{connector}/manager"),
+    json("GET", "/v1/node/plugins/proposals"),
+    json("DELETE", "/v1/node/plugins/proposals/{proposal}"),
     json("GET", "/v1/node/plugins/dev"),
     json("POST", "/v1/node/plugins/dev"),
     json("GET", "/v1/node/plugins/dev/{plugin}"),

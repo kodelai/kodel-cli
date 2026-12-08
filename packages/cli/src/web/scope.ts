@@ -91,6 +91,8 @@ export const SCOPE = [
   { method: "DELETE", path: "/v1/node/connectors/{connector}/manager", auth: "device" },
   // The plugins developed on the node (TASK-YX58): their working folders, the versions a person accepts, and the
   // conversations with the agent that develops one.
+  { method: "GET", path: "/v1/node/plugins/proposals", auth: "device" },
+  { method: "DELETE", path: "/v1/node/plugins/proposals/{proposal}", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
   { method: "POST", path: "/v1/node/plugins/dev", auth: "device" },
   { method: "GET", path: "/v1/node/plugins/dev/{plugin}", auth: "device" },
@@ -265,6 +267,8 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
 ]);
 /** The routes of the plugins developed on the node: answered by `web/plugin-dev.ts` (TASK-YX58). */
 export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/plugins/proposals",
+  "DELETE /v1/node/plugins/proposals/{proposal}",
   "GET /v1/node/plugins/dev",
   "POST /v1/node/plugins/dev",
   "GET /v1/node/plugins/dev/{plugin}",

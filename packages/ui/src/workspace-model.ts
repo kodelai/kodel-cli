@@ -27,7 +27,7 @@ export type WsRoute =
   | { kind: "pipeline-new"; project?: string }
   | { kind: "proposal"; project: string; name: string }
   /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
-  | { kind: "plugins" }
+  | { kind: "plugins"; proposal?: string }
   | { kind: "plugin"; id: string; session?: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
@@ -46,6 +46,10 @@ export const proposalHash = (project: string, name: string): string =>
 
 /** The address of the plugins developed on the node. */
 export const pluginsHash = (): string => "#/plugins";
+
+/** The address of the Plugins window with New plugin filled from an agent's proposal. */
+export const pluginProposalHash = (proposal: string): string =>
+  `#/plugins/proposal/${encodeURIComponent(proposal)}`;
 
 /** The address of a plugin developed on the node, at one of its conversations or at the latest. */
 export const pluginHash = (id: string, session?: string): string =>
@@ -130,6 +134,11 @@ export function targetOf(hash: string): WsTarget {
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
   if (hash === "#/plugins") return { route: { kind: "plugins" } };
+  const fromProposal = /^#\/plugins\/proposal\/([^/]+)$/.exec(hash);
+  if (fromProposal?.[1]) {
+    const proposal = decode(fromProposal[1]);
+    if (proposal !== undefined) return { route: { kind: "plugins", proposal } };
+  }
   const plugin = /^#\/plugin\/([^/]+)(?:\/([^/]+))?$/.exec(hash);
   if (plugin?.[1]) {
     const id = decode(plugin[1]);
@@ -215,7 +224,7 @@ export function hashOf(route: WsRoute): string {
         ? "#/pipeline-new"
         : `#/pipeline-new/${encodeURIComponent(route.project)}`;
     case "plugins":
-      return pluginsHash();
+      return route.proposal === undefined ? pluginsHash() : pluginProposalHash(route.proposal);
     case "plugin":
       return pluginHash(route.id, route.session);
   }

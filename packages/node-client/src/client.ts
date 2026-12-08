@@ -56,6 +56,7 @@ import type {
   PipelineSaveAnswer,
   PipelineView,
   PluginDoctorView,
+  PluginProposalView,
   PluginSessionView,
   PluginSummaryView,
   PluginsView,
@@ -600,6 +601,14 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
       ).then((r) => r.connector),
+    /** The plugins agents proposed to develop, the oldest first. */
+    pluginProposals: () =>
+      call<{ proposals: PluginProposalView[] }>("GET", "/v1/node/plugins/proposals").then(
+        (r) => r.proposals,
+      ),
+    /** Done with a proposal: developing it started, or the person dismissed it. */
+    dismissPluginProposal: (id: string) =>
+      call<{ removed: boolean }>("DELETE", `/v1/node/plugins/proposals/${encodeURIComponent(id)}`),
     /** The plugins developed on the node: each with its last version and what changed since. */
     devPlugins: () =>
       call<{ plugins: DevPluginView[] }>("GET", "/v1/node/plugins/dev").then((r) => r.plugins),

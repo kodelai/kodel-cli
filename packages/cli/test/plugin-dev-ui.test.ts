@@ -7,6 +7,7 @@ import {
   connectorOffer,
   devPluginBadge,
   firstMessage,
+  proposedBy,
   suggestPluginId,
 } from "../../ui/src/plugin-dev-model";
 import { hashOf, targetOf } from "../../ui/src/workspace-model";
@@ -98,6 +99,22 @@ describe("yx58 the Plugins window", () => {
     expect(suggestPluginId("Инструмент погоды", [])).toBe("my-tools");
     expect(firstMessage("tracker", "  Tasks from Jira ")).toBe(
       "A plugin that serves tasks from a tracker (the tasks surface).\n\nTasks from Jira",
+    );
+  });
+
+  test("yx58_plugins_window_says_who_proposed_a_plugin_and_passes_the_reason_on", () => {
+    expect(
+      proposedBy({
+        project: "etude",
+        by: { role: "manager" },
+        proposed_at: "2026-12-08T10:00:00Z",
+      }),
+    ).toBe("The manager proposed it for etude · 2026-12-08");
+    expect(
+      proposedBy({ by: { role: "worker", run: "r_1" }, proposed_at: "2026-12-08T10:00:00Z" }),
+    ).toBe("The agent of r_1 proposed it · 2026-12-08");
+    expect(firstMessage("tools", "Weather tools", " Asked in three runs ")).toBe(
+      "A plugin of tools for agents.\n\nWeather tools\n\nWhy an agent proposed it: Asked in three runs",
     );
   });
 
