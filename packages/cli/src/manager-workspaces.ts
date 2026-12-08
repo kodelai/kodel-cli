@@ -4,13 +4,15 @@
  * record), the local adapters that read and run in them, the project's named commands as committed, and the record of
  * every command: a line of the node's audit, and an event in the journal of the run whose worktree it ran in.
  */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   appendAuditLine,
   committedCommands,
+  listWorkspaceRecords,
   localWorkspaces,
   resolveBase,
   type WorkspaceLocation,
+  type WorkspaceOccupant,
 } from "@kodel-ai/local";
 import {
   type ChangesData,
@@ -110,11 +112,62 @@ export function workspaceLocations(
         // No session records can be read here: the runs and the main checkout are still served.
       }
     }
-    return found;
+    return withRecords(found, resolveBase(input.environment));
   };
 }
 
-/** A working copy as a person's page reads it (RWSP), by its id: `run:<id>`, `session:<wid>` or `main`. */
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
+/** Each copy the node made a record of carries the record's id (TASK-WS): `ws:<id>` names it too. */
+function withRecords(found: WorkspaceLocation[], stateBase: string): WorkspaceLocation[] {
+  const byPath = new Map<string, string>();
+  for (const record of listWorkspaceRecords(stateBase)) {
+    if (record.status === "ready" || record.status === "preparing")
+      byPath.set(record.path, record.id);
+  }
+  if (byPath.size === 0) return found;
+  return found.map((location) => {
+    const id = byPath.get(realOr(location.path));
+    return id === undefined ? location : { ...location, workspace: id };
+  });
+}
+
+const SESSION_OVER = ["exited", "killed", "lost"];
+
+/**
+ * The runs and sessions of a project with the folder each works in, and whether it still works there (TASK-WS): a run
+ * that has not ended, a session that is not over. What a workspace is asked before it is taken away.
+ */
+export function workspaceOccupants(
+  input: Omit<WorkspacePortsInput, "dataDir" | "now">,
+): () => Promise<WorkspaceOccupant[]> {
+  const locations = workspaceLocations(input);
+  return async () =>
+    (await locations()).flatMap((location): WorkspaceOccupant[] => {
+      const ref = location.ref;
+      if (ref.kind !== "run" && ref.kind !== "session") return [];
+      const user =
+        ref.kind === "run"
+          ? { kind: "run" as const, runId: ref.runId }
+          : { kind: "session" as const, wid: ref.wid };
+      const over = ref.kind === "run" ? ENDED : SESSION_OVER;
+      return [
+        {
+          user,
+          path: realOr(location.path),
+          live: location.state === undefined || !over.includes(location.state),
+        },
+      ];
+    });
+}
+
+/** A working copy as a person's page reads it (RWSP), by its id: `run:<id>`, `session:<wid>`, `ws:<id>` or `main`. */
 export interface WebWorkspaces {
   place(id: string): Promise<WorkspacePlace>;
   tree(id: string, dir: string): Promise<TreeData>;

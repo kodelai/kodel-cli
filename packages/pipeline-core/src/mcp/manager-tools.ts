@@ -88,7 +88,7 @@ const workspace = z
   .min(1)
   .max(64)
   .describe(
-    "The working copy: `main` (the main checkout), `run:<run id>` (a run's worktree) or `session:<wid>` (a session's worktree), as manager_workspaces lists them.",
+    "The working copy: `main` (the main checkout), `run:<run id>` (a run's worktree), `session:<wid>` (a session's worktree) or `ws:<id>` (the node's record of a worktree, the `workspace` of a row), as manager_workspaces lists them.",
   );
 
 const relPath = (what: string) =>
@@ -407,7 +407,7 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     name: "manager_workspaces",
     title: "List the working copies",
     description:
-      "List the working copies of this project the other workspace tools read: `main` (the main checkout), `run:<run id>` (the worktree of a run) and `session:<wid>` (the worktree of a session started by hand or by a manager). Each has its `branch`, its `base` (what it is compared with), `ahead` and `behind` of the base, `dirty` (changes not committed), its `task` and `state` when it has them, and a `problem` where the rest could not be told. " +
+      "List the working copies of this project the other workspace tools read: `main` (the main checkout), `run:<run id>` (the worktree of a run) and `session:<wid>` (the worktree of a session started by hand or by a manager). Each has its `branch`, its `base` (what it is compared with), `ahead` and `behind` of the base, `dirty` (changes not committed), its `task`, `state` and `workspace` (the id of the node's record, which `ws:<id>` names) when it has them, and a `problem` where the rest could not be told. " +
       FILE_DATA,
     shape: {},
     readOnly: true,

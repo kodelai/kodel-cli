@@ -7,16 +7,21 @@
  */
 import { KodelError } from "./errors";
 import { SESSION_WID_PATTERN } from "./manager-view";
+import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
 
-/** `main`, `run:<run id>` or `session:<wid>`. */
+/**
+ * `main`, `run:<run id>`, `session:<wid>`, or `ws:<id>`: the node's record of the folder (TASK-WS), another name of the
+ * run's or the session's copy it was made for.
+ */
 export type WorkspaceRef =
   | { kind: "main" }
   | { kind: "run"; runId: string }
-  | { kind: "session"; wid: string };
+  | { kind: "session"; wid: string }
+  | { kind: "ws"; id: string };
 
 export const WORKSPACE_ID_HINT =
-  "a workspace is `main` (the main checkout), `run:<run id>` or `session:<wid>`, as manager_workspaces lists them";
+  "a workspace is `main` (the main checkout), `run:<run id>`, `session:<wid>` or `ws:<id>`, as manager_workspaces lists them";
 
 /** The workspace an id names; `INVALID_ARGUMENTS` for anything else. */
 export function parseWorkspaceId(id: string): WorkspaceRef {
@@ -27,6 +32,9 @@ export function parseWorkspaceId(id: string): WorkspaceRef {
   if (id.startsWith("session:") && SESSION_WID_PATTERN.test(id.slice(8))) {
     return { kind: "session", wid: id.slice(8) };
   }
+  if (id.startsWith("ws:") && UUID_PATTERN.test(id.slice(3))) {
+    return { kind: "ws", id: id.slice(3) };
+  }
   throw new KodelError(
     "INVALID_ARGUMENTS",
     `"${id.slice(0, 80)}" is not a workspace: ${WORKSPACE_ID_HINT}`,
@@ -34,7 +42,13 @@ export function parseWorkspaceId(id: string): WorkspaceRef {
 }
 
 export const workspaceIdOf = (ref: WorkspaceRef): string =>
-  ref.kind === "main" ? "main" : ref.kind === "run" ? `run:${ref.runId}` : `session:${ref.wid}`;
+  ref.kind === "main"
+    ? "main"
+    : ref.kind === "run"
+      ? `run:${ref.runId}`
+      : ref.kind === "session"
+        ? `session:${ref.wid}`
+        : `ws:${ref.id}`;
 
 export const WORKSPACE_LIMITS = {
   /** Paths in one listing. */
@@ -207,6 +221,8 @@ export interface WorkspaceRow {
   dirty?: boolean;
   /** The task of its run or session, when it has one. */
   task?: string;
+  /** The node's record of the folder (`ws:<id>` names it too), when the node made it. */
+  workspace?: string;
   /** The status of its run, or the state of its session. */
   state?: string;
   /** Why the rest could not be told (the folder is gone, git failed). */

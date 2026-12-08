@@ -761,6 +761,37 @@ describe("an add and a remove wait for the node", () => {
   });
 });
 
+describe("TASK-WS the node sweeps idle workspaces", () => {
+  test("tws_node_sweeps_each_projects_workspaces_every_ten_minutes", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      sweepWorkspaces: async () => {
+        calls++;
+        return calls === 1 ? ["00000000-0000-4000-8000-000000000001"] : [];
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    expect(w.log.join("\n")).toContain(
+      "etude: 1 idle workspace(s) removed, their branches kept: 00000000-0000-4000-8000-000000000001",
+    );
+    w.advance(5 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    w.advance(6 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(2);
+    expect(w.log.filter((l) => l.includes("idle workspace")).length).toBe(1);
+  });
+});
+
 describe("TASK-M4CA the node sweeps the sandbox's leftovers", () => {
   test("m4ca_node_sweeps_at_most_every_ten_minutes_and_says_what_it_removed", async () => {
     const w = world([entry("etude")]);

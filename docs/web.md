@@ -296,7 +296,7 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 
 | Call | Answer |
 | --- | --- |
-| `GET /v1/projects/<project>/workspaces/<ws>` | `{"ok":true,"workspace":WorkspacePlace}`; `400 bad_request` for a `<ws>` that is not `run:<id>`, `session:<wid>` or `main`; `404 unknown_workspace` when the project has no such workspace or its folder is gone |
+| `GET /v1/projects/<project>/workspaces/<ws>` | `{"ok":true,"workspace":WorkspacePlace}`; `400 bad_request` for a `<ws>` that is not `run:<id>`, `session:<wid>`, `ws:<id>` or `main`; `404 unknown_workspace` when the project has no such workspace or its folder is gone |
 
 `WorkspacePlace` is the engine's own shape (`@kodel-ai/pipeline-core`, `workspace-adapter.ts`), so a backend that serves
 working copies elsewhere (Kodel Server's runners) answers with it too: `machine {kind, host, user?, os?, isolation?}`,

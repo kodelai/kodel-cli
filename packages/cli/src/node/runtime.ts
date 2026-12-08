@@ -4,6 +4,8 @@
  * serve cycle (`createServeDaemon`, as `kodel serve` ran it). Built again when the project's config
  * changes; the old one takes no new call and finishes the ones in hand.
  */
+import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import {
   createHostDriver,
   createManagerReads,
@@ -11,16 +13,25 @@ import {
   createServeDaemon,
   ensureProjectIdentity,
   type LocalPipelineHost,
+  liveUsersAmong,
   openTaskService,
   type ProjectRoot,
   readAgentLimits,
+  resolveBase,
   type ServeRecordHandle,
   type ServeSlotsPort,
   type ServeTasksPort,
   type StoragePlace,
   serveTasksOf,
+  sweepWorkspaces,
+  type WorkspaceOccupant,
 } from "@kodel-ai/local";
-import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
+import {
+  type HostQueue,
+  type InboxItem,
+  isTerminalState,
+  type SessionListEntry,
+} from "@kodel-ai/pipeline-core";
 import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
@@ -31,7 +42,16 @@ import type { WebApi } from "../web/handler";
 import type { NodeWebProject } from "../web/node-web";
 import { serveLauncherOf } from "../worker-factory";
 import type { WorkerLauncher } from "../worker-launcher";
+import { workerSessionWidOf } from "../worker-launcher";
 import type { ProjectRuntime } from "./daemon";
+
+const realOr = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
 
 /** What the node needs of a project's scope (`scopeOf` in `cli.ts`). */
 export interface RuntimeScope {
@@ -226,6 +246,45 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     },
     async drive() {
       await driver?.drive();
+    },
+    async sweepWorkspaces() {
+      try {
+        const occupants = async (): Promise<WorkspaceOccupant[]> => {
+          const found: WorkspaceOccupant[] = [];
+          for (const summary of await host.runSummaries()) {
+            const state = summary.state;
+            if (state === undefined) throw new Error(`run ${summary.meta.runId} cannot be read`);
+            if (state.workdir === undefined) continue;
+            found.push({
+              user: { kind: "run", runId: summary.meta.runId },
+              path: realOr(state.workdir),
+              live: !["completed", "failed", "canceled"].includes(state.status),
+            });
+          }
+          const rows =
+            scope.sessionAdapter === undefined ? [] : await (await scope.sessionAdapter()).list();
+          for (const row of rows) {
+            const wid = row.name === undefined ? undefined : workerSessionWidOf(row.name);
+            if (wid === undefined || row.cwd === undefined) continue;
+            found.push({
+              user: { kind: "session", wid },
+              path: realOr(row.cwd),
+              live: !isTerminalState(row.status.state),
+            });
+          }
+          return found;
+        };
+        // A list that cannot be read keeps every workspace: nothing is taken away on a guess.
+        const known = await occupants();
+        return await sweepWorkspaces(resolveBase(input.environment), await realpath(root), {
+          liveUsers: async (record) => liveUsersAmong(record, known),
+        });
+      } catch (error) {
+        input.log(
+          `${entry.id}: the idle workspaces were not swept (${error instanceof Error ? error.message : String(error)})`,
+        );
+        return [];
+      }
     },
     async close(drainMs: number) {
       if (input.webs.get(entry.id) === project) input.webs.delete(entry.id);

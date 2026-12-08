@@ -26,18 +26,40 @@ another format is not read (a workspace made before records goes by the folder's
 
 A folder that is taken away after a start that did not complete keeps its record, marked `deleted`.
 
+## Who works in a workspace
+
+A run that has not ended (`completed`, `failed`, `canceled`) and a session that is not over, whose folder lies in the
+workspace, work in it: a run that waits at a gate works there too. Nothing below takes a workspace away under them.
+
 ## Commands
 
-`kodel workspace ls` lists the workspaces of the project of the current folder (`--all`: of every project of this
-machine, `--json`: the records). It only reads.
+- `kodel workspace ls` lists the workspaces of the project of the current folder (`--all`: of every project of this
+  machine, `--json`: the records). It only reads.
+- `kodel workspace rm <id>` is a person's command: it asks first, then takes the folder away (`git worktree remove`)
+  and marks the record `deleted`. The branch kodel made stays, with its commits; `--delete-branch` deletes it too.
+  While a run or a session works there it refuses and names them; `--force` takes the folder away all the same. A
+  record that names a folder holding the project's checkout is refused, never followed.
+
+## The sweep
+
+`kodel daemon` sweeps each project's workspaces every 10 minutes: one nobody has used for a week (168 hours, as on Kodel
+Server) is taken away, its branch kept. A workspace someone works in is marked as used at each sweep, so its idle time
+counts from the last time anyone worked there. When the runs or the sessions of a project cannot be read, nothing of it
+is swept.
+
+## In the manager's tools and the window
+
+`ws:<id>` names the copy of the run or the session the workspace was made for, wherever a workspace id is taken
+(`manager_files`, `manager_git_*`, `manager_run_command`, the routes `/v1/projects/{id}/workspaces/{ws}`).
+`manager_workspaces` and a place carry `workspace`, the id of the record, beside `run:<id>` and `session:<wid>`.
 
 ## Not yet
 
-Taking a workspace away (`kodel workspace rm`), the sweep of idle workspaces by their records, folders outside the
-checkout and workspaces in the manager's tools and the window come next; the templates of workspaces (what to clone,
-the image, `post_setup`) and several repositories in one workspace after that.
+Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, the templates
+of workspaces (what to clone, the image, `post_setup`) and several repositories in one workspace.
 
 ## Tests
 
 `tws_*` tests (decision TASK-WS): the record and git from the record (`packages/local/test/workspace-records.test.ts`),
+taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`),
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).
