@@ -3,6 +3,7 @@
  * task service and the daemon read them, labels in the local tracker, and the doctor the window's banner reads.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,5 +163,42 @@ describe("ghpol doctor", () => {
         { id: "gh", source: "gh", state: "trusted", ok: true, verified: true, problems: [] },
       ],
     });
+  });
+
+  test("ghcode_doctor_verify_sees_the_project_remotes", async () => {
+    const env = { ...process.env, KODEL_STATE_DIR: state };
+    await mkdir(join(root, ".kodel"), { recursive: true });
+    execFileSync("git", ["init", "-q", root]);
+    execFileSync("git", [
+      "-C",
+      root,
+      "remote",
+      "add",
+      "origin",
+      "https://github.com/acme/shop.git",
+    ]);
+    const dir = writePlugin(
+      join(state, "plugins", "local", "rp"),
+      "rp",
+      `export default {
+  setup(host) {
+    host.tasks.provide({
+      resolveKey: async (i) => i,
+      schema: async () => ({ statuses: [], priorities: [], types: [], fields: [] }),
+      create: async () => undefined, get: async () => undefined, update: async () => undefined,
+      list: async () => ({ tasks: [], truncated: false, problems: [] }),
+      verify: async () => [{ message: "repos: " + host.project.repos.map((r) => r.url).join(",") }],
+    });
+  },
+};
+`,
+    );
+    const place = await pluginPlace(root, env);
+    await addPluginSource(place, { folder: dir, prefix: "RP" });
+    await trustPluginSource(place, "rp", { kind: "terminal" }, new Date());
+    const report = await pluginDoctor(place, { env });
+    expect(report.plugins[0]?.problems).toEqual([
+      { kind: "verify", message: "repos: https://github.com/acme/shop.git" },
+    ]);
   });
 });

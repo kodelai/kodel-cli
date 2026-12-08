@@ -136,6 +136,7 @@ async function verifyOf(
     store: place.store,
     secrets: place.secrets,
     hostScript: defaultPluginHost(env),
+    projectRoot: place.root,
     env: env as NodeJS.ProcessEnv,
   })) as {
     verify?: (o: { signal: AbortSignal }) => Promise<{ message: string }[]>;

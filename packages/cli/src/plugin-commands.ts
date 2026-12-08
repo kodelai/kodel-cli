@@ -372,7 +372,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
         .filter(([, set]) => !set)
         .map(([n]) => n);
       ctx.out(
-        `added as a task source; nothing of it runs until you trust it: kodel plugin trust ${status.id}\n`,
+        status.state === "untrusted"
+          ? `added as a task source; nothing of it runs until you trust it: kodel plugin trust ${status.id}\n`
+          : "added as a task source\n",
       );
       if (missing.length > 0) ctx.out(`set its secrets first: kodel secret set ${missing[0]}\n`);
     });
