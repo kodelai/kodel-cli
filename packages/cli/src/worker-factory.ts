@@ -15,7 +15,7 @@ import {
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
+import { connectorToolName, KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
 import { terminalSizeOf } from "./attach-client";
@@ -85,6 +85,7 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     environment,
     rules: [],
     servedTools,
+    connectorTools: () => projectConnectorTools(root, environment),
     which: (name) => findOnPath(name, environment),
     exec: execChild,
     platform: input.platform ?? process.platform,
@@ -147,4 +148,21 @@ export function serveLauncherOf(launcher: WorkerLauncher): ServeLauncherPort {
       return out;
     },
   };
+}
+
+/** The connectors' tools a project's agents may be served (`<connector>__<tool>`): approved and granted now. */
+export async function projectConnectorTools(
+  root: string,
+  environment: Record<string, string | undefined>,
+): Promise<string[]> {
+  const { connectorPlace } = await import("@kodel-ai/local");
+  const place = await connectorPlace(root, environment);
+  const o = { signal: AbortSignal.timeout(30_000) };
+  const names: string[] = [];
+  for (const c of await place.source.list(place.scope, o)) {
+    if (c.facts.grant === undefined) continue;
+    for (const t of await place.source.tools(c.id, place.scope, o))
+      names.push(connectorToolName(c.id, t.name));
+  }
+  return names;
 }

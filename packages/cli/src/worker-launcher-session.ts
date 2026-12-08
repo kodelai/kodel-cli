@@ -156,6 +156,8 @@ export interface SessionLauncherDeps {
    * block), and then nothing is spawned: a worker whose server would not start has no kodel tool.
    */
   servedTools: readonly string[] | (() => Promise<readonly string[]>);
+  /** The connectors' tools of the project (`<connector>__<tool>`), approved and granted (TASK-YX58). */
+  connectorTools?: () => Promise<readonly string[]>;
   /** Finds a program on PATH. */
   which: (name: string) => Promise<string | undefined>;
   exec: Exec;
@@ -439,14 +441,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
    * itself; a print worker ends at a wait, and an sdk worker's holder watches the run for it (`kodel wait` stays
    * denied to both, and their server offers no wait command).
    */
-  const partsOf = (p: AgentProfile, mechanism: WorkerMechanism) =>
+  const partsOf = (p: AgentProfile, mechanism: WorkerMechanism, srv: typeof server = server) =>
     mechanism === "terminal"
       ? {
-          mcpConfig: p.mcpConfig({ ...server, waitCommand: p.waitCommand(server) }),
+          mcpConfig: p.mcpConfig({ ...srv, waitCommand: p.waitCommand(srv) }),
           denied: p.denylist(deps.root, deps.stateBase, { terminal: true }),
         }
       : {
-          mcpConfig: p.mcpConfig(server),
+          mcpConfig: p.mcpConfig(srv),
           denied: p.denylist(deps.root, deps.stateBase),
         };
   /** The profile of an engine a record names: the launcher's own, or the table's entry; never another one. */
@@ -611,7 +613,14 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     /** The host drives the run one step at a time (decision V13); taken by an sdk agent only. */
     driver?: "host";
   }) => {
-    const { profile: p, mechanism, settings, allowed, conversation } = input;
+    const { profile: p, mechanism, settings, conversation } = input;
+    // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
+    // steps and checks every call; an engine with an allow list must still name them.
+    const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
+    const allowed =
+      connectorNames.length === 0
+        ? input.allowed
+        : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const terminal = mechanism === "terminal";
@@ -624,11 +633,16 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       input.runId === undefined && input.personFirst === true
         ? { ...(input.worker?.task === undefined ? {} : { task: input.worker.task }) }
         : undefined;
+    // The run the agent works: its server serves and checks the connectors of that run's steps (TASK-YX58).
+    const runServer = input.runId === undefined ? server : { ...server, run: input.runId };
     const { mcpConfig, denied } = hostDrives
-      ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, hostDrives: true }) }
+      ? {
+          ...partsOf(p, mechanism, runServer),
+          mcpConfig: p.mcpConfig({ ...runServer, hostDrives: true }),
+        }
       : manual !== undefined
         ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, manual }) }
-        : partsOf(p, mechanism);
+        : partsOf(p, mechanism, runServer);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
     const id: string | undefined =
       "resume" in conversation ? conversation.resume : conversation.sessionId;

@@ -56,9 +56,30 @@ export function filterTools(
   return tools.filter((tool) => masks.some((mask) => matchesMask(mask, tool)));
 }
 
-/** Why a tool cannot be served to an engine under this connector, or undefined when it can. */
+/** Between a connector's id and its tool in the name kodel's server serves it under: `github__get_issue`. */
+export const CONNECTOR_TOOL_SEP = "__";
+
+/** The name kodel's server serves a connector's tool under. An id has no `_`, so the first `__` splits it back. */
+export const connectorToolName = (connector: string, tool: string): string =>
+  `${connector}${CONNECTOR_TOOL_SEP}${tool}`;
+
+/** The connector and the tool of a served name, or undefined for a name that is not a connector's. */
+export function parseConnectorToolName(
+  name: string,
+): { connector: string; tool: string } | undefined {
+  const at = name.indexOf(CONNECTOR_TOOL_SEP);
+  if (at < 0) return undefined;
+  const connector = name.slice(0, at);
+  const tool = name.slice(at + CONNECTOR_TOOL_SEP.length);
+  return CONNECTOR_ID.test(connector) && tool !== "" ? { connector, tool } : undefined;
+}
+
+/**
+ * Why a tool cannot be served to an engine under this connector, or undefined when it can. kodel's own server serves
+ * it (`mcp__kodel__<id>__<tool>` in claude, the longest form of the engines), so the name must fit with that prefix.
+ */
 export function engineToolNameProblem(connector: string, tool: string): string | undefined {
-  const full = `mcp__${connector}__${tool}`;
+  const full = `mcp__kodel__${connectorToolName(connector, tool)}`;
   if (!/^[A-Za-z0-9_-]+$/.test(tool)) {
     return `tool "${tool}" of connector "${connector}" has characters an engine does not take in a tool name`;
   }
@@ -372,6 +393,25 @@ export function checkConnectorCall(
       ...(call.step === undefined ? {} : { step: call.step }),
     },
   );
+}
+
+/**
+ * The tools a call may reach now: for each connector, the union over the given steps of what each step may call
+ * (each step's request evaluated on its own, so one step's masks never widen another's).
+ */
+export function allowanceOf(
+  steps: readonly (readonly McpServerRef[])[],
+  facts: readonly ConnectorFacts[],
+): Map<string, string[]> {
+  const allowed = new Map<string, string[]>();
+  for (const request of steps) {
+    for (const [id, tools] of connectorPlan(evaluateConnectorAccess(request, facts)).allowed) {
+      const into = allowed.get(id) ?? [];
+      for (const tool of tools) if (!into.includes(tool)) into.push(tool);
+      allowed.set(id, into);
+    }
+  }
+  return allowed;
 }
 
 // ── the record of one call ──────────────────────────────────────────────────

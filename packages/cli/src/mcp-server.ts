@@ -36,6 +36,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createAgentDecider } from "./agent-decisions";
 import type { CancelInput, CancelResult } from "./cancel-run";
+import {
+  connectorInstructions,
+  registerConnectorTools,
+  type ServedConnectors,
+} from "./connector-tools";
 import { createElicitor, type HumanHost, newDialogState } from "./elicit";
 
 /** A host that can also stop the work it started (the local host does); it says how much it stopped. */
@@ -186,6 +191,8 @@ export interface ServerOptions {
    * to create or link one once. Absent for the agent of a background run and for a manager.
    */
   sessionTask?: SessionTaskHint;
+  /** The connectors' tools this server serves, and the gateway each call goes through (TASK-YX58). */
+  connectors?: ServedConnectors;
 }
 
 /**
@@ -274,8 +281,11 @@ export function createServer(
     taskTools.length > 0
       ? `${[...sessionRule, base].join("\n\n")}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
       : base;
-  const instructions =
+  const driven =
     options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
+  const connectorTools = options.connectors?.tools ?? [];
+  const instructions =
+    connectorTools.length === 0 ? driven : `${driven}\n\n${connectorInstructions(connectorTools)}`;
   const server = new McpServer({ name: "kodel", version }, { instructions });
   const service = new PipelineService(host, {
     engineVersion: version,
@@ -314,6 +324,7 @@ export function createServer(
   registerHistoryTools(server, service, { only: served });
   registerManagerTools(server, options.manager ?? {}, { only: served });
   if (tasks) registerTaskTools(server, tasks, { only: served });
+  if (options.connectors !== undefined) registerConnectorTools(server, options.connectors);
   return server;
 }
 

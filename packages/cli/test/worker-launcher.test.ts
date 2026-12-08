@@ -365,6 +365,8 @@ describe("task_9pns the claude profile", () => {
       "worker",
       "--no-decisions",
       "--no-wait-hint",
+      "--run",
+      RUN,
     ]);
     expect(mcp.mcpServers.kodel.env).toEqual({ KODEL_STATE_DIR: "/home/u/state" });
     // Without `KODEL_STATE_DIR` in the TUI's environment the server gets none.
@@ -1192,6 +1194,8 @@ describe("5m9d the launcher and the worker's own server", () => {
         "worker",
         "--no-decisions",
         "--no-wait-hint",
+        "--run",
+        RUN,
       ]);
       // The allow-list is the worker's set: no history, no change of a task, no decision.
       const allowed = allowedOf(argv);
@@ -1994,7 +1998,7 @@ describe("t47 the launcher on the profile", () => {
     expect(spec).toEqual({
       argv: terminalWorkerArgv({
         prompt: workerPrompt(RUN, "Add a flag", WORKTREE),
-        mcpConfig: workerMcpConfig({ ...self, waitCommand: workerWaitCommand(self) }),
+        mcpConfig: workerMcpConfig({ ...self, run: RUN, waitCommand: workerWaitCommand(self) }),
         allowed: workerAllowlist(SERVED),
         denied: terminal,
         sessionId: UUID,
@@ -2054,7 +2058,8 @@ describe("t47 the launcher on the profile", () => {
     const launcher = createSessionWorkerLauncher(terminalDeps(adapter, {}, "print"));
     await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
     const { agent, ...spec } = adapter.specs[0] ?? { agent: undefined };
-    // Byte for byte the spec of the `claude -p` worker of main (5M9D: `--role worker`); only the `agent` record is new.
+    // Byte for byte the spec of the `claude -p` worker of main (5M9D: `--role worker`, YX58: `--run`); only the
+    // `agent` record is new.
     expect(spec).toEqual({
       argv: [
         "claude",
@@ -2079,6 +2084,8 @@ describe("t47 the launcher on the profile", () => {
                 "worker",
                 "--no-decisions",
                 "--no-wait-hint",
+                "--run",
+                RUN,
               ],
               env: { KODEL_STATE_DIR: "/home/u/state" },
             },

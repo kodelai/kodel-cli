@@ -108,8 +108,9 @@ describe("yx58 the catalog and the local source", () => {
   test("yx58_secrets_reach_the_server_only_and_the_project_wins", async () => {
     const channel = await place.source.open("echo", place.scope, o());
     try {
+      // The server got the node's token: it answers with it, and the agent's copy has it taken out.
       const who = await channel.call("whoami", {}, o());
-      expect(who.content).toEqual([{ type: "text", text: "tok-node-1234567890" }]);
+      expect(who.content).toEqual([{ type: "text", text: "***" }]);
       // The server gets the variables its entry names, PATH, HOME, LANG, TMPDIR and the MCP SDK's own
       // (LOGNAME, SHELL, TERM, USER): nothing of kodel's, no other secret.
       const leaked = String(
@@ -128,8 +129,12 @@ describe("yx58 the catalog and the local source", () => {
     });
     const again = await place.source.open("echo", place.scope, o());
     try {
+      // Only the token in use is taken out of answers: the server answered with the project's.
       expect((await again.call("whoami", {}, o())).content).toEqual([
-        { type: "text", text: "tok-project-123456" },
+        { type: "text", text: "***" },
+      ]);
+      expect((await again.call("echo", { text: "tok-node-1234567890" }, o())).content).toEqual([
+        { type: "text", text: "tok-node-1234567890" },
       ]);
     } finally {
       await again.close();

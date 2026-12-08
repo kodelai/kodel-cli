@@ -2,5 +2,6 @@
 
 export * from "./admin";
 export * from "./client";
+export * from "./gateway";
 export * from "./source";
 export * from "./store";

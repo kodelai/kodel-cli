@@ -1066,3 +1066,31 @@ export function connectorsOfStep(
   }
   return needs === "agent" ? stepConnectors(spec.mcp, node.mcp) : [];
 }
+
+/**
+ * The agent steps of a run that an agent works now (`running`, or `rework` after a failed check): the steps whose
+ * connectors a call may reach. A step at a gate or one not entered yet gives none.
+ */
+export function openAgentSteps(
+  spec: PipelineSpec,
+  nodes: Readonly<Record<string, { status: string }>>,
+  registry: Registry = defaultRegistry(),
+): string[] {
+  return spec.nodes
+    .filter((n) => {
+      const status = nodes[n.slug]?.status;
+      return status === "running" || status === "rework";
+    })
+    .filter((n) => {
+      try {
+        return registry.node(n.kind)?.begin(n.params, (text) => text).needs === "agent";
+      } catch {
+        return false;
+      }
+    })
+    .map((n) => n.slug);
+}
+
+/** The connectors every agent step of the pipeline asks for, one list a step: what a session of the run is given. */
+export const connectorsOfPipeline = (spec: PipelineSpec, registry: Registry = defaultRegistry()) =>
+  spec.nodes.map((n) => connectorsOfStep(spec, n.slug, registry)).filter((refs) => refs.length > 0);

@@ -12,7 +12,11 @@ import {
   ChoiceNeeded,
   canonicalPipeline,
   commandsOf,
+  connectorPlan,
+  connectorsOfPipeline,
+  connectorsUnavailableError,
   diffNodes,
+  evaluateConnectorAccess,
   type HistoryAgentLogData,
   type HistoryConfig,
   type HistoryRunData,
@@ -45,12 +49,14 @@ import {
   runSlug,
   type ServedSurface,
   type StartOutcome,
+  sessionConnectors,
   summarizeRun,
 } from "@kodel-ai/pipeline-core";
 import { AgentLogWriter, logVisitOf, readStoredAgentLog } from "./agent-log";
 import { AgentLogTickers, type Timers } from "./agent-log-ticker";
 import { codeHostRunner } from "./code-runner";
 import { loadConfig, type ProjectConfig, type WorktreeConfig } from "./config";
+import { connectorPlace } from "./connectors/admin";
 import { GitSnapshotter, git } from "./git";
 import {
   engineStepsRefusal,
@@ -990,6 +996,7 @@ export class LocalPipelineHost implements PipelineHost {
         }
       }
     }
+    await this.assertConnectors(found.spec, { task: input.task, restart });
     const { run, reused, terminal, workdir } = await this.hostFor(
       found.spec,
       found.source,
@@ -1111,6 +1118,26 @@ export class LocalPipelineHost implements PipelineHost {
   }
 
   /** Whether a start for this task would pick up a run that exists, instead of making one. */
+  /**
+   * A new run whose pipeline asks for a connector it cannot have is refused before anything is made
+   * (`CONNECTOR_UNAVAILABLE`, naming each and what the person does), TASK-YX58. A run that goes on is not.
+   */
+  private async assertConnectors(spec: PipelineSpec, input: { task: string; restart: boolean }) {
+    const asked = connectorsOfPipeline(spec, this.registry);
+    if (asked.length === 0) return;
+    const required = sessionConnectors(asked).filter((ref) => ref.optional !== true);
+    if (required.length === 0) return;
+    if (await this.runExists(spec.name, input)) return;
+    const place = await connectorPlace(this.options.root, this.options.environment ?? process.env);
+    const facts = await place.source.facts(
+      required.map((r) => r.name),
+      place.scope,
+      { signal: AbortSignal.timeout(30_000) },
+    );
+    const { blocking } = connectorPlan(evaluateConnectorAccess(required, facts));
+    if (blocking.length > 0) throw connectorsUnavailableError(blocking);
+  }
+
   private async runExists(name: string, input: { task: string; restart: boolean }) {
     const task = normalizeTask(input.task, this.options.rules ?? []);
     if (await this.store.findActive(name, task)) return true;
