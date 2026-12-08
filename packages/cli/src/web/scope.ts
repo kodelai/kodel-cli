@@ -66,6 +66,9 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/github/connect", auth: "device" },
   { method: "POST", path: "/v1/node/github/disconnect", auth: "device" },
   { method: "GET", path: "/v1/node/github/repos", auth: "device" },
+  // The node's update of its own kodel (`node/self-update.ts`): only when its person started it with --self-update.
+  { method: "GET", path: "/v1/node/update", auth: "device" },
+  { method: "POST", path: "/v1/node/update", auth: "device" },
   { method: "POST", path: "/v1/projects/check", auth: "device" },
   { method: "POST", path: "/v1/projects/clone", auth: "device" },
   { method: "POST", path: "/v1/projects", auth: "device" },

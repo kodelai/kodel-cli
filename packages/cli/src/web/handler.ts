@@ -58,6 +58,7 @@ import type { WebWorkspaces } from "../manager-workspaces";
 import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
+import type { SelfUpdate } from "../node/self-update";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -299,6 +300,8 @@ export interface HandlerOptions {
     machine?(): Promise<{ checked_at: number; groups: ReadinessGroup[]; projects: string[] }>;
     project?(id: string): Promise<ReadinessGroup | undefined>;
   };
+  /** The node's update of its own kodel (`--self-update`); absent, the routes are not found. */
+  selfUpdate?: SelfUpdate;
   /** Pauses or resumes the queue of the node or of a project (the registry); absent (the demo) the routes are not found. */
   autostart?: (input: {
     project?: string;
@@ -517,6 +520,7 @@ const cloneBody = z
   })
   .strict();
 const nodeSettingsBody = z.object({ projects_folder: z.string().max(4096).nullable() }).strict();
+const selfUpdateBody = z.object({ version: z.string().max(64) }).strict();
 const emptyBody = z.object({}).strict();
 const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
 const autostartBody = z.object({ paused: z.boolean() }).strict();
@@ -2410,6 +2414,42 @@ export function createHandler(options: HandlerOptions): Handler {
     };
   };
 
+  /**
+   * The node's update of its own kodel: a person's, like the node's settings; the install is audited. The version comes
+   * from the request only to be compared with what the channel names, never to choose what is taken.
+   */
+  const selfUpdateAnswer = async (
+    key: "GET /v1/node/update" | "POST /v1/node/update",
+    request: WebRequest,
+    device: Device,
+  ): Promise<WebResponse> => {
+    const self = options.selfUpdate;
+    if (!self) {
+      return fail(
+        404,
+        "self_update_off",
+        "This node does not update itself: its person starts it with --self-update <channel>.",
+      );
+    }
+    if (key === "GET /v1/node/update") {
+      const r = await self.check();
+      return r.ok ? json(200, { ok: true, update: r.update }) : fail(r.status, r.code, r.message);
+    }
+    const body = parseStrict(selfUpdateBody, request.body);
+    if (!body) return fail(400, "bad_request", "give the version to install as version");
+    const who = callerOf(device, request);
+    const r = await self.install(body.version);
+    if (!r.ok) {
+      const asked = /^[0-9A-Za-z.+-]+$/.test(body.version) ? body.version : "<invalid>";
+      options.audit(`${who} was refused: ${r.code} (update the node to ${asked})`);
+      return fail(r.status, r.code, r.message);
+    }
+    options.audit(
+      `${who} updated the node's kodel to ${r.version} (${self.channel}); the node restarts`,
+    );
+    return json(200, { ok: true, version: r.version, restarting: true });
+  };
+
   /** A person's command, past `personCommand`: the admin does it, the answer and its line say what was done. */
   const command = async (
     key: RouteKey,
@@ -3018,6 +3058,9 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, node: source.node() });
         case "GET /v1/node/readiness":
           return await readinessAnswer(options.readiness, request.query);
+        case "GET /v1/node/update":
+        case "POST /v1/node/update":
+          return await selfUpdateAnswer(key, request, device);
         case "GET /v1/projects":
           return json(200, { ok: true, projects: projectViews(source) });
         case "GET /v1/inbox":

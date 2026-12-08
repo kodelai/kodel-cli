@@ -1,10 +1,16 @@
 # One release of Kodel: the `kodel` CLI on npm and the desktop app on GitHub Releases, under one version
-# (docs/desktop.md, "Releases and updates"). Started by hand. A dry run builds and checks everything and keeps the
-# would-be release as an artifact of the run; it publishes nothing.
+# (docs/desktop.md, "Releases and updates"). A beta or a stable release is started by hand; a dry run builds and
+# checks everything and keeps the would-be release as an artifact of the run, and publishes nothing. Every push to
+# the working branch makes an alpha build: the version of its package.json with the run's number, for Apple silicon
+# and Linux x86_64, on the alpha channel. The file keeps its name: npm's trusted publishing names it.
 name: release
-run-name: ${{ inputs.dry_run && 'Dry run of' || 'Release' }} kodel ${{ inputs.version }} (${{ inputs.channel }})
+run-name: >-
+  ${{ github.event_name == 'push' && format('Alpha build of {0}', github.sha)
+  || format('{0} kodel {1} ({2})', inputs.dry_run && 'Dry run of' || 'Release', inputs.version, inputs.channel) }}
 
 on:
+  push:
+    branches: [main-scenario]
   workflow_dispatch:
     inputs:
       version:
@@ -12,11 +18,11 @@ on:
         required: true
         type: string
       channel:
-        description: "beta (a prerelease, npm dist-tag beta) or latest"
+        description: "beta (a prerelease, npm dist-tag beta) or stable (npm dist-tag latest)"
         required: true
         default: beta
         type: choice
-        options: [beta, latest]
+        options: [beta, stable]
       dry_run:
         description: "Build and check only; publish nothing"
         required: true
@@ -26,12 +32,62 @@ on:
 permissions:
   contents: read
 
+# A newer alpha build replaces one still building; a release by hand waits for the one before.
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: release-${{ github.event_name == 'push' && 'alpha' || 'manual' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: The version, the channel and the platforms
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RUN: ${{ github.run_number }}
+        run: |
+          mac_arm='{"os":"macos-15","arch":"aarch64"}'
+          mac_intel='{"os":"macos-15-intel","arch":"x64"}'
+          # The oldest Ubuntu runner: the deb and the AppImage then need no newer glibc than 2.35.
+          linux='{"os":"ubuntu-22.04","arch":"amd64"}'
+          if [ "$EVENT" = push ]; then
+            base=$(jq -r .version packages/cli/package.json)
+            version=$(bun apps/desktop/scripts/release.ts alpha-version --base "$base" --run "$RUN")
+            channel=alpha
+            dry_run=false
+            matrix="[$mac_arm,$linux]"
+            platforms=darwin-aarch64-app,linux-x86_64-appimage,linux-x86_64-deb
+          else
+            version=$INPUT_VERSION
+            channel=$INPUT_CHANNEL
+            dry_run=$INPUT_DRY_RUN
+            matrix="[$mac_arm,$mac_intel,$linux]"
+            platforms=
+          fi
+          bun apps/desktop/scripts/release.ts check --version "$version" --channel "$channel"
+          {
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "dry_run=$dry_run"
+            echo "matrix=$matrix"
+            echo "platforms=$platforms"
+          } >> "$GITHUB_OUTPUT"
+          echo "$version on $channel (dry run: $dry_run)"
+
   check:
+    needs: plan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,43 +96,33 @@ jobs:
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
-      - name: Check the version and the channel
-        run: bun apps/desktop/scripts/release.ts check --version "$VERSION" --channel "$CHANNEL"
-        env:
-          VERSION: ${{ inputs.version }}
-          CHANNEL: ${{ inputs.channel }}
       - name: Check the tag is free
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
             echo "v$VERSION is already released"; exit 1
           fi
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun test
+      # The whole suite gates a release; an alpha build has had the CI of its pull request.
+      - if: needs.plan.outputs.channel != 'alpha'
+        run: bun test
 
   desktop:
-    needs: check
+    needs: [plan, check]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            arch: aarch64
-          - os: macos-15-intel
-            arch: x64
-          # The oldest Ubuntu runner: the deb and the AppImage then need no newer glibc than 2.35.
-          - os: ubuntu-22.04
-            arch: amd64
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
       run:
         working-directory: apps/desktop
     env:
-      VERSION: ${{ inputs.version }}
-      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       # The AppImage tools are AppImages themselves, and a runner has no FUSE.
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
@@ -211,11 +257,12 @@ jobs:
 
   # The would-be release, put together and checked on every run; a dry run stops here.
   assemble:
-    needs: desktop
+    needs: [plan, desktop]
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version }}
-      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      PLATFORMS: ${{ needs.plan.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -233,7 +280,13 @@ jobs:
           {
             echo "Kodel $VERSION: the desktop app and the \`kodel\` CLI (\`npm install -g @kodel-ai/kodel@$VERSION\`)."
             echo
-            echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon), \`Kodel_${VERSION}_x64.dmg\` (Intel)."
+            if [ "$CHANNEL" = alpha ]; then
+              echo "An alpha build of $GITHUB_SHA, made when it landed: tested no more than its pull request."
+              echo
+              echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon)."
+            else
+              echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon), \`Kodel_${VERSION}_x64.dmg\` (Intel)."
+            fi
             echo "- Linux (x86_64): \`Kodel_${VERSION}_amd64.AppImage\` or \`Kodel_${VERSION}_amd64.deb\`."
             if grep -qh 'signed=false' build-*.txt; then
               echo
@@ -249,20 +302,20 @@ jobs:
           cp ./*.sig ./*.app.tar.gz "$out/" 2>/dev/null || true
           if grep -qh 'updates=true' build-*.txt; then
             bun "$GITHUB_WORKSPACE/apps/desktop/scripts/release.ts" manifest --version "$VERSION" \
-              --repo "$GITHUB_REPOSITORY" --dir "$out" --notes "$notes" --out "$out/latest.json"
+              --repo "$GITHUB_REPOSITORY" --dir "$out" --platforms "$PLATFORMS" --notes "$notes" --out "$out/latest.json"
           fi
           (cd "$out" && shopt -s nullglob && sha256sum -- ./*.dmg ./*.deb ./*.AppImage ./*.app.tar.gz > SHA256SUMS)
           ls -l "$out"
           cat "$notes"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ inputs.version }}
+          name: release-${{ needs.plan.outputs.version }}
           path: ${{ runner.temp }}/release
           if-no-files-found: error
 
   npm:
-    needs: assemble
-    if: ${{ !inputs.dry_run }}
+    needs: [plan, assemble]
+    if: needs.plan.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -276,24 +329,28 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: bun install --frozen-lockfile
       - name: Set the version
-        run: npm pkg set version="${{ inputs.version }}"
+        run: npm pkg set version="$VERSION"
         working-directory: packages/cli
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
       - run: bun run build
       - run: node scripts/check-artifact.mjs
       - name: Add LICENSE and README to the package
         run: cp LICENSE README.md packages/cli/
       - name: Publish
-        run: npm publish --tag "${{ inputs.channel }}" --provenance --access public
+        run: npm publish --tag "$(bun ../../apps/desktop/scripts/release.ts npm-tag --channel "$CHANNEL")" --provenance --access public
         working-directory: packages/cli
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
 
   github:
-    needs: npm
+    needs: [plan, npm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      VERSION: ${{ inputs.version }}
-      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -301,13 +358,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: actions/download-artifact@v4
         with:
-          name: release-${{ inputs.version }}
+          name: release-${{ needs.plan.outputs.version }}
           path: ${{ runner.temp }}/release
       - name: Publish the release
         working-directory: ${{ runner.temp }}/release
         run: |
           pre=()
-          if [ "$CHANNEL" = beta ]; then pre=(--prerelease); fi
+          if [ "$CHANNEL" != stable ]; then pre=(--prerelease); fi
           files=()
           for f in *; do [ "$f" = notes.md ] || files+=("$f"); done
           gh release create "v$VERSION" "${pre[@]}" --target "$GITHUB_SHA" --title "Kodel $VERSION" \

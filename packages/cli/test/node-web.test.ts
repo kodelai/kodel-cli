@@ -441,6 +441,8 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/node/github/connect device",
       "POST /v1/node/github/disconnect device",
       "GET /v1/node/github/repos device",
+      "GET /v1/node/update device",
+      "POST /v1/node/update device",
       "POST /v1/projects/check device",
       "POST /v1/projects/clone device",
       "POST /v1/projects device",

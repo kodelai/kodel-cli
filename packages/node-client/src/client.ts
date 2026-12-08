@@ -47,6 +47,7 @@ import type {
   NodeConnectorView,
   NodeReadiness,
   NodeSecretView,
+  NodeSelfUpdateView,
   NodeSettingsView,
   NodeView,
   PipelineCheckView,
@@ -150,6 +151,8 @@ const SETTLE_WAIT_MS = 30_000;
 const REMOVE_FILES_WAIT_MS = 120_000;
 /** The node reads up to ten pages of repositories from GitHub. */
 const GITHUB_WAIT_MS = 60_000;
+/** An update of the node asks npm and downloads its package; the desktop app waits two minutes at most. */
+const NODE_UPDATE_WAIT_MS = 120_000;
 /** The readiness check runs the engines and git on the node; it gives up on each well within this. */
 const READINESS_WAIT_MS = 60_000;
 
@@ -319,6 +322,28 @@ export function createNodeClient(options: NodeClientOptions) {
         undefined,
         READINESS_WAIT_MS,
       ).then((r) => r.group),
+    /**
+     * The node's kodel against its channel on npm, when the node updates itself (`self_update` in `node()`); it asks
+     * npm, so it may take a while.
+     */
+    nodeUpdate: () =>
+      call<{ update: NodeSelfUpdateView }>(
+        "GET",
+        "/v1/node/update",
+        undefined,
+        NODE_UPDATE_WAIT_MS,
+      ).then((r) => r.update),
+    /**
+     * Puts the channel's `version` in place of the node's kodel: the node then restarts once the calls in hand are
+     * done, and its event stream comes back with the new kodel. Refused (`update_moved`) when the channel has moved on.
+     */
+    updateNode: (version: string) =>
+      call<{ version: string; restarting: boolean }>(
+        "POST",
+        "/v1/node/update",
+        { version },
+        NODE_UPDATE_WAIT_MS,
+      ),
     /** The node's registered projects, with what each is doing. */
     projects: () =>
       call<{ projects: ProjectView[] }>("GET", "/v1/projects").then((r) => r.projects),

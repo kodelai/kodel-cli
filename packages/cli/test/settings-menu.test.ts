@@ -15,3 +15,10 @@ test("ui_rules_the_app_section_is_there_only_where_the_platform_has_settings", (
   expect(nodeSections(true).map((s) => s.id)).toContain("app");
   expect(nodeSection("app", false)).toBe("readiness");
 });
+
+test("the node's own kodel is listed only on a node that updates itself", () => {
+  expect(nodeSections(false).map((s) => s.id)).not.toContain("kodel");
+  expect(nodeSections(false, true).map((s) => s.id)).toContain("kodel");
+  // The address opens it anyway: the section says when the node does not update itself.
+  expect(nodeSection("kodel", false)).toBe("kodel");
+});

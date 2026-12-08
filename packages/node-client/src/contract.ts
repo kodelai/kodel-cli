@@ -1391,6 +1391,30 @@ export interface NodeView {
   mcp: boolean;
   ask: boolean;
   demo?: boolean;
+  /**
+   * The channel the node updates itself from, when its person started it with `--self-update` (`docs/daemon.md`,
+   * "Updating the node"); absent, the node does not update itself and a window offers nothing.
+   */
+  self_update?: { channel: "alpha" | "beta" | "stable" };
+}
+
+/** The node's kodel against its channel on npm (`GET /v1/node/update`). */
+export interface NodeSelfUpdateView {
+  channel: "alpha" | "beta" | "stable";
+  /** The release the node runs. */
+  current: string;
+  /** The release the channel names now. */
+  latest?: string;
+  /** `latest` is not what the node runs or has put in place, and the node can update itself. */
+  available: boolean;
+  /** `latest` is older than what runs: a channel the node was moved to. */
+  older?: boolean;
+  /** A release already put in place: the node restarts with it once the calls in hand are done. */
+  installed?: string;
+  installing?: boolean;
+  /** Why the node cannot update itself here (it runs from source, cannot write its files). */
+  unavailable?: string;
+  checked_at: number;
 }
 
 /** Whether a node can work on its own: on a server, with nobody at its terminal (`docs/daemon.md`, "On a server"). */

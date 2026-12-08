@@ -29,7 +29,14 @@ export const PROJECT_SECTIONS: MenuItem<ProjectSection>[] = [
   { id: "remove", label: "Remove project" },
 ];
 
-export type NodeSection = "readiness" | "github" | "folder" | "devices" | "connectors" | "app";
+export type NodeSection =
+  | "readiness"
+  | "github"
+  | "folder"
+  | "devices"
+  | "connectors"
+  | "kodel"
+  | "app";
 
 export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "readiness", label: "Readiness" },
@@ -37,6 +44,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "folder", label: "Projects folder" },
   { id: "devices", label: "Devices" },
   { id: "connectors", label: "Connectors" },
+  { id: "kodel", label: "Kodel" },
   { id: "app", label: "This app" },
 ];
 
@@ -48,12 +56,20 @@ export function projectSection(section: string | undefined): ProjectSection {
   return PROJECT_SECTIONS.find((s) => s.id === section)?.id ?? "tasks";
 }
 
-/** The node's sections there are here (`app` only where the platform adds settings of its own). */
-export function nodeSections(hasApp: boolean): MenuItem<NodeSection>[] {
-  return NODE_SECTIONS.filter((s) => s.id !== "app" || hasApp);
+/**
+ * The node's sections the menu lists: `app` only where the platform adds settings of its own, `kodel` (the node's
+ * update of its own kodel) only on a node started with `--self-update`.
+ */
+export function nodeSections(hasApp: boolean, selfUpdate = false): MenuItem<NodeSection>[] {
+  return NODE_SECTIONS.filter(
+    (s) => (s.id !== "app" || hasApp) && (s.id !== "kodel" || selfUpdate),
+  );
 }
 
-/** The node's section an address names, else readiness. */
+/**
+ * The node's section an address names, else readiness. `kodel` opens on any node: the section itself says when the
+ * node does not update itself, and the menu does not list it there.
+ */
 export function nodeSection(section: string | undefined, hasApp: boolean): NodeSection {
-  return nodeSections(hasApp).find((s) => s.id === section)?.id ?? "readiness";
+  return nodeSections(hasApp, true).find((s) => s.id === section)?.id ?? "readiness";
 }

@@ -1,26 +1,44 @@
 import { expect, test } from "bun:test";
 import {
+  alphaVersion,
   buildManifest,
   checkChannel,
   MANIFEST_BASE,
   manifestChannels,
+  npmTag,
   releaseConfig,
   updaterAssets,
 } from "../scripts/release.ts";
 
-test("a prerelease goes to beta only, a stable version to latest only", () => {
+test("an alpha build goes to alpha, another prerelease to beta, a stable version to stable", () => {
+  expect(checkChannel("0.2.0-alpha.41", "alpha")).toBeUndefined();
   expect(checkChannel("0.1.0-beta.2", "beta")).toBeUndefined();
-  expect(checkChannel("0.1.0", "latest")).toBeUndefined();
-  expect(checkChannel("0.1.0-beta.2", "latest")).toMatch(/prerelease/);
+  expect(checkChannel("0.1.0", "stable")).toBeUndefined();
+  expect(checkChannel("0.1.0-beta.2", "stable")).toMatch(/prerelease/);
   expect(checkChannel("0.1.0", "beta")).toMatch(/stable/);
+  expect(checkChannel("0.2.0-alpha.41", "beta")).toMatch(/alpha channel/);
+  expect(checkChannel("0.1.0-beta.2", "alpha")).toMatch(/alpha\.<n>/);
+  expect(checkChannel("0.1.0", "alpha")).toMatch(/alpha\.<n>/);
   for (const bad of ["0.1", "v0.1.0", "0.1.0-", "0.1.0-a..b", "0.1.0 ", "0.1.0;rm"]) {
     expect(checkChannel(bad, "beta")).toMatch(/not a semantic version/);
   }
 });
 
-test("a stable release also moves the beta channel on", () => {
+test("a stable release also moves the beta channel on; the alpha channel takes alpha builds only", () => {
+  expect(manifestChannels("alpha")).toEqual(["alpha"]);
   expect(manifestChannels("beta")).toEqual(["beta"]);
-  expect(manifestChannels("latest")).toEqual(["latest", "beta"]);
+  expect(manifestChannels("stable")).toEqual(["stable", "beta"]);
+  expect(npmTag("stable")).toBe("latest");
+  expect(npmTag("beta")).toBe("beta");
+  expect(npmTag("alpha")).toBe("alpha");
+});
+
+test("an alpha build is the branch's version with the build's number", () => {
+  expect(alphaVersion("0.2.0", 41)).toBe("0.2.0-alpha.41");
+  expect(alphaVersion("0.1.0-beta.3", 7)).toBe("0.1.0-alpha.7");
+  expect(() => alphaVersion("0.2", 1)).toThrow(/semantic/);
+  expect(() => alphaVersion("0.2.0", 0)).toThrow(/build number/);
+  expect(() => alphaVersion("0.2.0", Number.NaN)).toThrow(/build number/);
 });
 
 test("a release build adds the dmg, and the updater only with its key", () => {
@@ -86,4 +104,34 @@ test("an installable asset without its signature fails the release; a deb's is n
     now,
   });
   expect(manifest.platforms["linux-x86_64-deb"]?.signature).toBe("unsigned");
+});
+
+test("a build of some platforms lists only those, and still needs each of them whole", () => {
+  const platforms = ["darwin-aarch64-app", "linux-x86_64-appimage", "linux-x86_64-deb"];
+  const some = all.filter((f) => !f.includes("_x64.app"));
+  const manifest = buildManifest({
+    version: v,
+    repo: "r/r",
+    files: some,
+    read,
+    notes: "",
+    now,
+    platforms,
+  });
+  expect(Object.keys(manifest.platforms).sort()).toEqual(platforms);
+  const noSig = some.filter((f) => f !== `Kodel_${v}_aarch64.app.tar.gz.sig`);
+  expect(() =>
+    buildManifest({ version: v, repo: "r/r", files: noSig, read, notes: "", now, platforms }),
+  ).toThrow(`Kodel_${v}_aarch64.app.tar.gz.sig`);
+  expect(() =>
+    buildManifest({
+      version: v,
+      repo: "r/r",
+      files: some,
+      read,
+      notes: "",
+      now,
+      platforms: ["windows-x86_64"],
+    }),
+  ).toThrow(/no platform windows-x86_64/);
 });

@@ -552,6 +552,8 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/node/github/connect` | starts a GitHub device sign-in: a code for the person to type at GitHub |
 | POST | `/v1/node/github/disconnect` | forgets the node's GitHub token |
 | GET | `/v1/node/github/repos` | the repositories the node's GitHub account can read |
+| GET | `/v1/node/update` | the kodel the node runs against its channel on npm; only on a node started with `--self-update` (`docs/daemon.md`, "Updating the node") |
+| POST | `/v1/node/update` | puts the channel's version (`{"version"}`, which must be the one it names now) in place of the node's kodel; the node then restarts |
 | POST | `/v1/projects/check` | looks at a folder and says what adding it would do; changes nothing |
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |

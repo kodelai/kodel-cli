@@ -2631,6 +2631,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "serve the manager's MCP tools at /v1/projects/<id>/mcp to clients that carry a token (kodel web token add)",
     )
     .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
+    .option(
+      "--self-update <channel>",
+      "let a paired device update this node's kodel from npm (alpha, beta or stable); only under a service manager that starts it again after exit 75",
+    )
     .action(
       async (opts: {
         port: string;
@@ -2639,6 +2643,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         ask?: boolean;
         mcp?: boolean;
         demo?: boolean;
+        selfUpdate?: string;
       }) => {
         const environment = env.environment ?? process.env;
         const platform = (env.platform ?? process.platform) as NodeJS.Platform;
@@ -2659,6 +2664,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }
         if (opts.mcp === true && opts.demo === true) {
           return refuse("--mcp serves the projects' runs; it does not go with --demo");
+        }
+        const { isNodeChannel } = await import("./node/self-update");
+        const selfUpdateChannel = opts.selfUpdate;
+        if (selfUpdateChannel !== undefined) {
+          if (!isNodeChannel(selfUpdateChannel)) {
+            return refuse(`--self-update takes alpha, beta or stable (got ${selfUpdateChannel})`);
+          }
+          if (opts.demo === true) return refuse("--self-update does not go with --demo");
         }
         let base: string;
         try {
@@ -2841,8 +2854,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 githubClientId(environment, await readRegistry(base).catch(() => undefined)),
               changed: () => refreshWithheldVariables(base, environment),
             });
+            let selfUpdate: import("./node/self-update").SelfUpdate | undefined;
+            if (selfUpdateChannel !== undefined && isNodeChannel(selfUpdateChannel)) {
+              const { createSelfUpdate } = await import("./node/self-update");
+              selfUpdate = createSelfUpdate({
+                channel: selfUpdateChannel,
+                current: BUILD.version,
+                program: process.argv[1],
+                fetch: globalThis.fetch,
+                now: Date.now,
+              });
+            }
             const opened = await startNodeWeb(io, {
               ...listen,
+              ...(selfUpdate === undefined ? {} : { selfUpdate }),
               // The node's record is held by now, so no other node is judging this socket; not on Windows.
               ...(platform === "win32" ? {} : { localSignIn: { platform } }),
               admin: adminOnceReady(
@@ -2897,6 +2922,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   url,
                   mcp: opts.mcp === true,
                   ask: opts.ask === true,
+                  ...(selfUpdate === undefined
+                    ? {}
+                    : { self_update: { channel: selfUpdate.channel } }),
                 }),
                 managers: () => managers,
                 pluginDev: () => pluginDev,

@@ -24,6 +24,18 @@ export function SettingsFrame(props: SettingsWhere & { children: ComponentChildr
   const platform = usePlatform();
   const { project } = props;
   const [flags, setFlags] = useState<Record<string, true>>({});
+  // Whether the node updates its own kodel (`--self-update`): only then is its section listed.
+  const [selfUpdate, setSelfUpdate] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.node().then(
+      (n) => live && setSelfUpdate(n.self_update !== undefined),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // A dot beside a section that needs the person: a task source that does not work, GitHub not connected.
   useEffect(() => {
@@ -111,7 +123,7 @@ export function SettingsFrame(props: SettingsWhere & { children: ComponentChildr
             </div>
             <div class="ws-cfg-name">{node}</div>
             <div class="ws-cfg-items">
-              {nodeSections(platform.nodeSettings !== undefined).map((s) =>
+              {nodeSections(platform.nodeSettings !== undefined, selfUpdate).map((s) =>
                 item("node", s, `#/node/${s.id}`),
               )}
             </div>

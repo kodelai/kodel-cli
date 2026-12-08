@@ -59,6 +59,9 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/github/connect"),
     json("POST", "/v1/node/github/disconnect"),
     json("GET", "/v1/node/github/repos"),
+    // The node's update of its own kodel, where its person started it with --self-update.
+    json("GET", "/v1/node/update"),
+    json("POST", "/v1/node/update"),
     // The person's settings of a project, kept by the node.
     json("GET", "/v1/projects/{id}/settings"),
     json("POST", "/v1/projects/{id}/settings"),

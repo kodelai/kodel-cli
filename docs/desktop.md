@@ -566,16 +566,27 @@ arm64 Mac a first run takes about 11 minutes, a later one about 4.
 
 ## Releases and updates
 
-One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`, started
-by hand (Actions → release → Run workflow) with the version, the channel and `dry_run`.
+One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`. A beta
+or a stable release is started by hand (Actions → release → Run workflow) with the version, the channel and
+`dry_run`; every push to the working branch (`main-scenario`) makes an alpha build by itself.
 
-| channel | version | npm dist-tag | GitHub release |
-|---|---|---|---|
-| `beta` | a prerelease, `0.1.0-beta.2` | `beta` | a prerelease |
-| `latest` | a stable one, `0.1.0` | `latest` | a release |
+| channel | version | made | npm dist-tag | GitHub release |
+|---|---|---|---|---|
+| `alpha` | `<package.json's x.y.z>-alpha.<run number>`, `0.1.0-alpha.212` | on every push to `main-scenario` | `alpha` | a prerelease |
+| `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | a prerelease |
+| `stable` | a stable one, `0.1.0` | by hand, from `main` | `latest` | a release |
 
-Its jobs: `check` (the version against the channel, the tag not taken yet, typecheck, lint, tests); `desktop` on
-`macos-15` (Apple silicon), `macos-15-intel` and `ubuntu-22.04` (the oldest glibc we build on), each with the version
+The way through them: a task's branch lands in `main-scenario` and is built as an alpha at once; the whole test suite
+runs from time to time and before `main-scenario` goes into `main`; a release is made from `main`. An alpha build
+runs no more tests than its pull request had (typecheck and lint, not `bun test`), builds only Apple silicon and Linux
+x86_64, and a newer push cancels one still building. Its number only grows, so the alpha channel always moves on; the
+alpha channel takes only alpha builds, since a beta of the same version would count as newer than every alpha of it.
+Alpha builds pile up as prereleases with their tags: delete the old ones by hand from time to time.
+
+Its jobs: `plan` (the version, the channel and the platforms: from the inputs, or for a push from package.json and the
+run's number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
+tests); `desktop` on `macos-15` (Apple silicon), `macos-15-intel` (not for an alpha) and `ubuntu-22.04` (the oldest
+glibc we build on), each with the version
 set in `packages/cli` and `apps/desktop`, `bun run build` with the release configuration, the smoke check and, when
 signed, a check of the signature, the entitlements and the notarization; `assemble` (the notes, `latest.json`,
 `SHA256SUMS`, kept as the artifact `release-<version>`). A **dry run** stops there and publishes nothing; download that
@@ -587,7 +598,8 @@ updater's `Kodel_<v>_<arch>.app.tar.gz`, the `.sig` of each update, `latest.json
 on arm64 come later.
 
 `bun scripts/release.ts` (in `apps/desktop`) holds what the workflow decides: `check`, `config` (the Tauri
-configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`) and `channels`.
+configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`), `channels`,
+`npm-tag` and `alpha-version`.
 
 ### The updater
 
@@ -597,7 +609,8 @@ configuration adds; a development build and the bundles of CI have none, and `up
 
 - **Where it looks**: `https://releases.kodel.ai/desktop/<channel>/latest.json`, a domain of our own, so the files can
   move (to a bucket, a CDN) without a new app. Today it redirects to the `latest.json` of the GitHub release
-  `updates-<channel>`, which each release replaces. A stable release moves both channels, so an app on `beta` takes it.
+  `updates-<channel>`, which each release replaces. A stable release moves the `stable` and the `beta` channel, so an
+  app on `beta` takes it; an app follows the channel it was built for.
 - **What it trusts**: `latest.json` itself is not signed; each update is, with the updater's key (minisign). The
   public key is `apps/desktop/updater-key.pub` (committed); the private key and its password are only in the
   repository's secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Without both, the
@@ -651,7 +664,7 @@ build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, n
 2. **The domain** (Cloudflare, zone `kodel.ai`):
    - DNS → Add record: type `AAAA`, name `releases`, address `100::`, Proxied (orange cloud). The address is never
      reached: the redirect answers first.
-   - Rules → Redirect Rules → Create rule, twice (`beta`, then `latest`): "Custom filter expression",
+   - Rules → Redirect Rules → Create rule, three times (`alpha`, `beta`, `stable`): "Custom filter expression",
      `(http.host eq "releases.kodel.ai" and http.request.uri.path eq "/desktop/beta/latest.json")`, then "Static",
      URL `https://github.com/kodelai/kodel/releases/download/updates-beta/latest.json`, status 302, without the query
      string.
@@ -664,6 +677,8 @@ build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, n
 1. Run the workflow with `dry_run` on; download `release-<version>`, open the dmg or the AppImage, and read the notes.
 2. Run it again with `dry_run` off. The tag is the commit the workflow ran on.
 3. An app of the previous release finds the update within 6 hours (or at its next start).
+4. After a release, raise the version in `packages/cli/package.json` on `main-scenario` to the next one: the alpha
+   builds take theirs from it.
 
 ## Adding a command
 
