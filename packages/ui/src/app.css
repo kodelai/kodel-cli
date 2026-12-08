@@ -7768,7 +7768,7 @@ a.uc-item:hover {
 }
 .ws-src-field {
   display: grid;
-  grid-template-columns: minmax(150px, 240px) minmax(0, 1fr);
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
   padding: 10px 0;
@@ -7797,7 +7797,8 @@ a.uc-item:hover {
   min-height: 30px;
 }
 .ws-src-pick {
-  width: 220px;
+  width: 100%;
+  max-width: 360px;
 }
 .ws-src-pick .ws-picker-btn {
   width: 100%;
@@ -8032,9 +8033,6 @@ a.ws-btn {
 .ws-cfg-main {
   min-width: 0;
   overflow: auto;
-}
-.ws-cfg-main .ws-set {
-  max-width: 880px;
 }
 .ws-cfg-head {
   display: flex;
