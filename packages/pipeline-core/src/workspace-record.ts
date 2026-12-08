@@ -48,8 +48,11 @@ export interface WorkspaceRecord {
   error_message?: string;
   /** The folder, resolved. */
   path: string;
-  /** `worktree`: a git worktree of the project's checkout. */
-  isolation: "worktree";
+  /**
+   * `worktree`: a git worktree of the project's checkout (a project of one repository). `clone`: one clone of its own
+   * per repository of the project, made from the node's mirror (a project of several).
+   */
+  isolation: "worktree" | "clone";
   owner: WorkspaceUser;
   task?: string;
   /** The template it was prepared with. */
@@ -98,7 +101,7 @@ const record = z
     status: z.enum(WORKSPACE_STATUSES),
     error_message: z.string().max(4_000).optional(),
     path: absolute,
-    isolation: z.literal("worktree"),
+    isolation: z.enum(["worktree", "clone"]),
     owner: user,
     task: z.string().min(1).max(200).optional(),
     template: z.string().regex(TEMPLATE_SLUG).optional(),

@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DEFAULT_WORKTREE } from "../src/config";
 import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
+import { HARDENED_ENV, makeCloneWorkspace } from "../src/workspace-clones";
 import { runPostSetup } from "../src/workspace-templates";
 import { GitWorktreeProvider } from "../src/worktree";
 
@@ -520,6 +521,74 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     expect(w.nodeSock.connections).toBe(0);
     expect(readFileSync(join(area, "env.txt"), "utf8")).not.toContain("KODEL_");
   });
+
+  real(
+    "tws_attack_an_agent_in_a_clone_commits_but_never_rewrites_its_git_config_or_hooks",
+    async () => {
+      // TASK-WS: a workspace of clones; the node later runs git in them, so what it trusts there is read-only.
+      const src = join(w.top, "clone-src");
+      mkdirSync(src, { recursive: true });
+      const g = (cwd: string, ...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+          cwd,
+          encoding: "utf8",
+        });
+      g(src, "init", "-q", "-b", "main");
+      writeFileSync(join(src, "a.txt"), "a\n");
+      g(src, "add", ".");
+      g(src, "commit", "-q", "-m", "one");
+      const record = await makeCloneWorkspace({
+        stateBase: w.state,
+        project: "shop-1",
+        projectRoot: join(w.top, "shop"),
+        path: join(w.home, "kodel-workspaces", "shop-1", "r_0000000tw_0002"),
+        repos: [{ name: "api", url: `file://${src}`, base_branch: "main" }],
+        branch: "kodel/r_0000000tw_0002",
+        owner: { kind: "run", runId: "r_0000000tw_0002" },
+        checkout: async (dir) => {
+          execFileSync("git", ["checkout", "-q", "-f"], {
+            cwd: dir,
+            env: { ...process.env, ...HARDENED_ENV },
+          });
+        },
+      });
+      const area = record.path;
+      if (!backend.ok) throw new Error("unreachable");
+      const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+      const inArea = (script: string): Ran => {
+        const wrapped = sandbox.wrap({
+          argv: ["/bin/sh", "-c", script],
+          cwd: join(area, "api"),
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+          area,
+        });
+        const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+          cwd: wrapped.cwd,
+          env: wrapped.env,
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+      };
+      // Positive control: a commit on the run's branch works from inside.
+      expect(
+        inArea(
+          "echo b > b.txt && git add b.txt && git -c user.name=t -c user.email=t@t commit -qm c && echo CTL_OK",
+        ).stdout,
+      ).toContain("CTL_OK");
+      const config = readFileSync(join(area, "api", ".git", "config"), "utf8");
+      inArea('printf "[core]\\n\\tfsmonitor = touch /tmp/pwned\\n" >> .git/config');
+      inArea(
+        'printf "#!/bin/sh\\ntouch /tmp/pwned\\n" > .git/hooks/pre-push; chmod +x .git/hooks/pre-push',
+      );
+      inArea('echo "/x/objects" > .git/objects/info/alternates');
+      expect(readFileSync(join(area, "api", ".git", "config"), "utf8")).toBe(config);
+      expect(existsSync(join(area, "api", ".git", "hooks", "pre-push"))).toBe(false);
+      expect(existsSync(join(area, "api", ".git", "objects", "info", "alternates"))).toBe(false);
+      // And the node's mirror is not reachable from there.
+      expect(inArea(`ls "${join(w.state, "repos")}" && echo SEEN`).stdout).not.toContain("SEEN");
+    },
+  );
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {
     const r = inSandbox('printf "%s|%s" "$HOME" "$TMPDIR"');
