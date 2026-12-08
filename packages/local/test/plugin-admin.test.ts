@@ -182,4 +182,17 @@ describe("plugins from the window", () => {
     expect((await readSourcePolicies(place.base, place.project)).sources).toEqual({});
     expect(await place.secrets.status(["ACME_TOKEN"])).toEqual({ ACME_TOKEN: true });
   });
+
+  test("ghcode_bundled_github_added_as_a_source_is_trusted_with_kodel", async () => {
+    const status = await addPluginSource(place, { folder: "builtin:github", prefix: "GH" });
+    expect(status.id).toBe("github");
+    expect(status.from).toBe("builtin:github");
+    expect(status.state).not.toBe("untrusted");
+    const settings = await readProjectSettings(place.home);
+    expect(settings.tasks.sources.find((s) => s.kind === "plugin:github")).toMatchObject({
+      prefix: "GH",
+      from: "builtin:github",
+    });
+    await removePluginSource(place, "github");
+  });
 });

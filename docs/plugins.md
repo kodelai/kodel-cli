@@ -61,6 +61,8 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
 - It uses the node's GitHub sign-in at every request (`credentials: ["github"]`). Options: `api_url` and `web_host`
   for a GitHub Enterprise server.
+- Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
+  --prefix GH`, or the folder `builtin:github` in the window's add form.
 
 ## The code host surface
 

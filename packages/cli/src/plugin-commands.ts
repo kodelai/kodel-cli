@@ -153,6 +153,14 @@ async function codeDiff(place: PluginPlace, s: PluginStatus): Promise<string[]> 
   }
 }
 
+/**
+ * Whether `kodel plugin add` reads its source as a place on this machine (a folder, or a plugin bundled with kodel,
+ * `builtin:github`) rather than a git url.
+ */
+export function isLocalPluginSource(source: string): boolean {
+  return source.startsWith("/") || source.startsWith("~/") || source.startsWith("builtin:");
+}
+
 export function registerPluginCommands(program: Command, ctx: PluginContext): void {
   const place = async () => pluginPlace(await ctx.root(), ctx.environment);
   const find = async (p: PluginPlace, id: string): Promise<PluginStatus> => {
@@ -334,9 +342,8 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .action(async (source: string, opts: Record<string, string | string[] | undefined>) => {
       ctx.requireHuman();
       const fail = ctx.fail;
-      const isFolder = source.startsWith("/") || source.startsWith("~/");
       const status = await addPluginSource(await place(), {
-        ...(isFolder
+        ...(isLocalPluginSource(source)
           ? { folder: source }
           : {
               git: {
