@@ -411,6 +411,14 @@ device's cookie is a person; a token (`Authorization: Bearer kodel_...`) opens t
 (`401` anywhere else). A write must come from a page of this server, as JSON. The table of routes is
 `packages/cli/src/web/scope.ts`.
 
+The version is one constant, `NODE_API_VERSION` of `@kodel-ai/node-client`. What the clients read from the answers of
+the main scenario is a check of its own, `checkContract` of `@kodel-ai/node-client/contract-check`: the node, its
+projects, the inbox, the managers, a project's rights (`me`), tasks, runs and sessions, a run's feed, the event stream
+and the refusal of another version, each answer held to a zod schema that the typecheck keeps in step with the types of
+`contract.ts`. It only reads, takes an address, a device's credential, a project and a run, and lists what does not
+hold. The end-to-end test of a remote node (`packages/cli/test/remote-node-e2e.test.ts`) runs it against a real node;
+any other host of this API (Kodel Server, once it serves it) is held to the same check.
+
 | Path | Method | Who |
 | --- | --- | --- |
 | `/healthz` | GET | anyone |
