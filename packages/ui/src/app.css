@@ -8775,6 +8775,10 @@ body:has(.ws.phone) {
 :root.ws-kb .ws.phone .ws-composer {
   padding-bottom: 8px;
 }
+/* With the keyboard up the list keeps what room is left: the hint under the field goes. */
+:root.ws-kb .ws.phone .ws-cbar .ws-hint {
+  visibility: hidden;
+}
 .ws-phonebar {
   position: relative;
   z-index: 32;

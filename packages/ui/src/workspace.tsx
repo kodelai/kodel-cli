@@ -1003,16 +1003,23 @@ export function Workspace(props: {
     if (!phone || !vv) return;
     const root = document.documentElement;
     const fit = () => {
+      // The keyboard, or only the bar iOS shows above a field: either takes the bottom of the screen.
+      const kb = window.innerHeight - vv.height > 24;
+      // iOS scrolls the page to bring the field into view, which takes the bar on top away; the workspace is already
+      // cut to what is seen, so the page goes back to its top.
+      if (kb && (window.scrollY !== 0 || vv.offsetTop !== 0)) window.scrollTo(0, 0);
       root.style.setProperty("--ws-vv-h", `${vv.height}px`);
       root.style.setProperty("--ws-vv-top", `${vv.offsetTop}px`);
-      root.classList.toggle("ws-kb", window.innerHeight - vv.height > 120);
+      root.classList.toggle("ws-kb", kb);
     };
     fit();
     vv.addEventListener("resize", fit);
     vv.addEventListener("scroll", fit);
+    window.addEventListener("scroll", fit);
     return () => {
       vv.removeEventListener("resize", fit);
       vv.removeEventListener("scroll", fit);
+      window.removeEventListener("scroll", fit);
       root.style.removeProperty("--ws-vv-h");
       root.style.removeProperty("--ws-vv-top");
       root.classList.remove("ws-kb");
