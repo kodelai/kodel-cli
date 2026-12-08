@@ -111,6 +111,21 @@ would start with. An agent's later change of the labels or the type is an edit t
 (`docs/tasks.md`), so what the person approves is what starts. A session started by hand in a folder of its own gets
 the template of its task too.
 
+## Who writes, and what is approved
+
+One run of a task writes in the task's workspace at a time: a later run of the task gets the workspace only once every
+run in it has ended (above). Two runs share a workspace only when one is started from inside the other's folder (a
+pipeline used as a skill), and that is the person's choice. People's sessions may work beside a run, as on Kodel Server.
+
+An approval at a gate is of the commit the person was shown. The page sends that commit; the command and the terminal
+take the one the run is at. The approval is refused when the run's commit moved since:
+- once when the decision is prepared;
+- again under the run's lock, with the write, so a commit that lands between the look and the write (a session or a
+  skill run sharing the workspace committed) is never approved unseen.
+
+The commit approved is kept on the gate, and a `merge` that names the gate merges exactly that commit, not the
+workspace as it is later.
+
 ## Who works in a workspace
 
 A run that has not ended (`completed`, `failed`, `canceled`) and a session that is not over, whose folder lies in the
@@ -149,6 +164,6 @@ several repositories in one workspace.
 `tws_*` tests (decision TASK-WS): the record and git from the record (`packages/local/test/workspace-records.test.ts`),
 taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`), templates, the
 narrowing (a property test over the axes), the registry's refusals and `post_setup`
-(`packages/local/test/workspace-templates.test.ts`), where a run works
-(`packages/local/test/workspace-placement.test.ts`), `post_setup` on the real sandbox,
+(`packages/local/test/workspace-templates.test.ts`), where a run works and
+an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

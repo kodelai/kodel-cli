@@ -106,3 +106,48 @@ describe("TASK-WS a workspace for each task", () => {
     expect(b.workdir?.path).not.toBe(a.workdir?.path);
   });
 });
+
+describe("TASK-WS an approval is of the commit the person saw", () => {
+  test("tws_approval_of_a_commit_that_moved_is_refused_under_the_lock", async () => {
+    const w = world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd: path,
+        encoding: "utf8",
+      }).trim();
+    const shown = git("rev-parse", "HEAD");
+    // Someone sharing the workspace commits after the person looked.
+    writeFileSync(join(path, "late.txt"), "late\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "late");
+    const refused = await run.decideHuman(
+      "approve",
+      "approved",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      shown,
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.ok ? "" : refused.error.message).toMatch(/moved since you looked/);
+    expect((await run.state()).nodes.approve?.approvedHead).toBeUndefined();
+    // Positive control: the commit it is at now is approved.
+    const now = git("rev-parse", "HEAD");
+    const done = await run.decideHuman(
+      "approve",
+      "approved",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      now,
+    );
+    expect(done.ok).toBe(true);
+    expect((await run.state()).nodes.approve?.approvedHead).toBe(now);
+  });
+});
