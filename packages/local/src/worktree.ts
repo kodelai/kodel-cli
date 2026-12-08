@@ -12,10 +12,16 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { KodelError, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
 import { realPath } from "./real-path";
+import {
+  createWorkspaceRecord,
+  joinWorkspace,
+  updateWorkspaceRecord,
+  workspaceOfFolder,
+} from "./workspace-records";
 
 export interface Workdir {
   /** Absolute, as the file system names it (symbolic links resolved). */
@@ -28,6 +34,13 @@ export interface Workdir {
   note?: string;
   /** The commit the work began at; none for a directory without commits. */
   base?: string;
+  /** The node's record of the folder (TASK-WS), when the provider keeps records. */
+  workspace?: string;
+}
+
+/** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
+export interface WorkspaceRecordsPlace {
+  stateBase: string;
 }
 
 export interface WorkdirProvider {
@@ -36,7 +49,11 @@ export interface WorkdirProvider {
    * `undefined`: the run works in the repository root (the feature is off, or there is no git).
    * Throws `WORKDIR_CREATE_FAILED` when a directory was due and could not be made.
    */
-  prepare(input: { runId: string; callerCwd?: string }): Promise<Workdir | undefined>;
+  prepare(input: {
+    runId: string;
+    callerCwd?: string;
+    task?: string;
+  }): Promise<Workdir | undefined>;
   /** Throws `WORKDIR_MISSING` or `WORKDIR_INVALID`; called before every command and snapshot. */
   verify(workdir: string): Promise<void>;
   /** Take away what `prepare` made, after a start that did not complete. */
@@ -117,17 +134,60 @@ export class GitWorktreeProvider implements WorkdirProvider {
   constructor(
     private readonly root: string,
     private readonly config: WorktreeConfig = DEFAULT_WORKTREE,
+    private readonly records?: WorkspaceRecordsPlace,
   ) {}
 
-  async prepare(input: { runId: string; callerCwd?: string }): Promise<Workdir | undefined> {
+  async prepare(input: {
+    runId: string;
+    callerCwd?: string;
+    task?: string;
+  }): Promise<Workdir | undefined> {
     if (this.config.mode === "off") return undefined;
     // Nothing to isolate in a directory without git; a pipeline without diff checks may well run there.
     if (!(await isRepo(this.root))) return undefined;
+    const user: WorkspaceUser = { kind: "run", runId: input.runId };
     if (input.callerCwd !== undefined) {
       const reused = await this.reusable(input.callerCwd);
-      if (reused) return reused;
+      if (reused) return this.joined(reused, user);
     }
-    return this.create(input.runId);
+    return this.create(input.runId, user, input.task);
+  }
+
+  /** A folder that is reused gets its new user in the record. */
+  private async joined(workdir: Workdir, user: WorkspaceUser): Promise<Workdir> {
+    if (this.records === undefined) return workdir;
+    const found = workspaceOfFolder(this.records.stateBase, workdir.path);
+    if (found === undefined || found.path !== workdir.path) return workdir;
+    await joinWorkspace(this.records.stateBase, found.id, user);
+    return { ...workdir, workspace: found.id };
+  }
+
+  /** The node's record of a folder it made: what a sandbox opens of git comes from here, not from the folder. */
+  private async record(
+    path: string,
+    branch: string,
+    owner: WorkspaceUser,
+    task: string | undefined,
+    base: string | undefined,
+  ): Promise<string | undefined> {
+    if (this.records === undefined) return undefined;
+    const { stdout } = await git(["rev-parse", "--path-format=absolute", "--git-dir"], path);
+    const made = createWorkspaceRecord(this.records.stateBase, {
+      project: await realPath(this.root),
+      path,
+      owner,
+      ...(task === undefined ? {} : { task }),
+      repos: [
+        {
+          clone_path: ".",
+          branch: `refs/heads/${branch}`,
+          ...(base === undefined ? {} : { base_commit: base }),
+          gitdir: await realPath(stdout.trim()),
+          common_dir: await commonDir(path),
+        },
+      ],
+    });
+    return made.id;
   }
 
   /**
@@ -172,7 +232,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     return dir;
   }
 
-  private async create(runId: string): Promise<Workdir> {
+  private async create(runId: string, owner: WorkspaceUser, task?: string): Promise<Workdir> {
     const dir = await this.resolveDir();
     const path = join(dir, runId);
     const branch = `kodel/${runId}`;
@@ -190,11 +250,14 @@ export class GitWorktreeProvider implements WorkdirProvider {
         GIT_CONFIG_VALUE_0: hooks,
       });
       made = true;
+      const real = await realPath(path);
+      const workspace = await this.record(real, branch, owner, task, base);
       const workdir: Workdir = {
-        path: await realPath(path),
+        path: real,
         branch,
         created: true,
         ...(base === undefined ? {} : { base }),
+        ...(workspace === undefined ? {} : { workspace }),
       };
       if (await this.rootIsDirty().catch(() => false)) {
         workdir.note =
@@ -223,14 +286,19 @@ export class GitWorktreeProvider implements WorkdirProvider {
     wid: string;
     /** The workdir of the single open run of the task, when there is one. */
     sharedWith?: string;
+    task?: string;
   }): Promise<(Workdir & { shared: boolean; branch: string }) | undefined> {
     if (this.config.mode === "off") return undefined;
     if (!(await isRepo(this.root))) return undefined;
+    const user: WorkspaceUser = { kind: "session", wid: input.wid };
     if (input.sharedWith !== undefined) {
       const reused = await this.reusable(input.sharedWith);
-      if (reused) return { ...reused, shared: true, branch: await branchOf(reused.path) };
+      if (reused) {
+        const joined = await this.joined(reused, user);
+        return { ...joined, shared: true, branch: await branchOf(reused.path) };
+      }
     }
-    const made = await this.create(input.wid);
+    const made = await this.create(input.wid, user, input.task);
     return { ...made, shared: false, branch: made.branch ?? `kodel/${input.wid}` };
   }
 
@@ -289,6 +357,12 @@ export class GitWorktreeProvider implements WorkdirProvider {
 
   async discard(workdir: Workdir): Promise<void> {
     if (!workdir.created) return;
+    if (this.records !== undefined && workdir.workspace !== undefined) {
+      await updateWorkspaceRecord(this.records.stateBase, workdir.workspace, (current) => ({
+        ...current,
+        status: "deleted",
+      })).catch(() => undefined);
+    }
     await git(["worktree", "remove", "--force", workdir.path], this.root).catch(async () => {
       await rm(workdir.path, { recursive: true, force: true });
       await git(["worktree", "prune"], this.root).catch(() => undefined);

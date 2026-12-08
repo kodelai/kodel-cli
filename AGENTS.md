@@ -76,6 +76,9 @@ This repository adds these rules:
   command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings. A plugin
   of tools is yours to start and try (`kodel plugin new <id> --tools`, `kodel plugin test <folder> --tool <name>`,
   `docs/connectors.md`); turning it on (`kodel connector add --plugin`, `approve`, `grant`) is the person's.
+- The node's records of workspaces (`workspaces/` in the state base, `docs/workspaces.md`) are the node's: never write
+  one, and never edit or move a workspace's `.git` file or the worktree's own folder in `.git/worktrees/` (a pointer
+  that does not match the record refuses the next start). `kodel workspace ls` only reads and is yours.
 - Do not run `kodel daemon run` (it refuses under `KODEL_ENGINE` and inside a kodel agent session, but not in your
   own shell), and never write the node's registry (`projects.yaml` in the state base, `~/.kodel` by default) or its
   records by hand: the person starts the node and says which projects it serves, whether it starts their tasks on

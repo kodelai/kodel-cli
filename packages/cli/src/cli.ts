@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, stat } from "node:fs/promises";
+import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -24,6 +24,7 @@ import {
   interruptibleSleep,
   LocalPipelineHost,
   type LocalRun,
+  listWorkspaceRecords,
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
@@ -78,6 +79,7 @@ import {
   type TaskService,
   type TaskSummary,
   type ToolResult,
+  workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
 import { autostartOf, DEFAULT_MAX_AGENTS, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import { Command, CommanderError, Option } from "commander";
@@ -984,7 +986,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const { root, dataDir, host: h, tasks } = input;
     const environment = env.environment ?? process.env;
     const worktrees = async () =>
-      new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree);
+      new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
+        stateBase: resolveBase(environment),
+      });
     return workerSessions({
       adapter: pipesAdapter({
         root,
@@ -3058,6 +3062,45 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .action(async (id: string | undefined, opts: { node?: boolean }) => {
       requireHuman();
       await queueCommand(false)(id, opts);
+    });
+
+  /** `kodel workspace`: the node's records of the folders runs and sessions work in (TASK-WS). */
+  const workspaces = program
+    .command("workspace")
+    .description("The folders the node made for runs and sessions (workspaces)");
+
+  workspaces
+    .command("ls")
+    .description(
+      "List the workspaces of this project (--all: of every project), from the node's records",
+    )
+    .option("--all", "every project of this machine")
+    .option("--json", "the records as JSON")
+    .action(async (opts: { all?: boolean; json?: boolean }) => {
+      const base = resolveBase(env.environment ?? process.env);
+      const project = opts.all === true ? undefined : await realpath((await locateFromCwd()).root);
+      const found = listWorkspaceRecords(base, project).filter((w) => w.status !== "deleted");
+      if (opts.json === true) {
+        env.out(`${JSON.stringify(found, null, 2)}\n`);
+        return;
+      }
+      if (found.length === 0) {
+        env.out("no workspace: a run or a session started in a worktree makes one\n");
+        return;
+      }
+      const lines = formatTable(
+        ["ID", "STATUS", "OWNER", "TASK", "USERS", "PATH"],
+        found.map((w) => [
+          w.id,
+          w.status,
+          workspaceUserLabel(w.owner),
+          plain(w.task ?? "-"),
+          String(w.users.length),
+          plain(w.path),
+        ]),
+        true,
+      );
+      env.out(`${lines.join("\n")}\n`);
     });
 
   web

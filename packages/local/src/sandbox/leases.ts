@@ -9,16 +9,9 @@
  * while the last one ends either is seen by it or finds the container gone and makes a new one.
  */
 import { randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withDirLock } from "../dir-lock";
 
 const LEASES = join("sandbox", "leases");
 /** A lock older than this was left by a process that died in it (the removal of a container takes under a minute). */
@@ -54,35 +47,19 @@ function dirOf(stateBase: string, key: string): string {
   return join(stateBase, LEASES, key);
 }
 
-const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
 async function withLock<T>(dir: string, now: () => number, fn: () => T | Promise<T>): Promise<T> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = join(dir, ".lock");
-  const until = now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
-        if (now() - statSync(lock).mtimeMs > STALE_LOCK_MS) rmdirSync(lock);
-      } catch {
-        // released meanwhile
-      }
-      if (now() > until) throw new Error("sandbox lease: the area's lock is held too long");
-      sleep(50);
-    }
-  }
   try {
-    return await fn();
-  } finally {
-    try {
-      rmdirSync(lock);
-    } catch {
-      // a stale-lock breaker took it
+    return await withDirLock(join(dir, ".lock"), fn, {
+      now,
+      staleMs: STALE_LOCK_MS,
+      waitMs: LOCK_WAIT_MS,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("held too long")) {
+      throw new Error("sandbox lease: the area's lock is held too long");
     }
+    throw error;
   }
 }
 

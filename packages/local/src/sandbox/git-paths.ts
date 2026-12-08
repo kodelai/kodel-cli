@@ -12,6 +12,8 @@
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { WorkspaceRecord } from "@kodel-ai/pipeline-core";
+import { workspaceOfFolder } from "../workspace-records";
 import { canonicalPath, isSameOrInside } from "./policy";
 
 export interface GitAccess {
@@ -91,4 +93,67 @@ export function gitAccessOf(area: string): GitAccess {
     checkout: dirname(commonDir),
     write: [...new Set(write.filter((p): p is string => p !== undefined && existsSync(p)))],
   };
+}
+
+/** A folder whose `.git` is not the pointer the node made: nothing is started in it. */
+export class GitPointerRefused extends Error {}
+
+/**
+ * What a workspace the node made needs of git, from the node's record of it (TASK-WS): the worktree's folder and the
+ * branch are the ones the node wrote down, not what `.git` and `HEAD` say now. The `.git` file of each repository
+ * must still lead to the folder of the record; a pointer that was changed refuses the start.
+ */
+export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
+  const write: (string | undefined)[] = [];
+  let checkout: string | undefined;
+  for (const repo of record.repos) {
+    const dir = repo.clone_path === "." ? record.path : join(record.path, repo.clone_path);
+    const dotGit = join(dir, ".git");
+    const refuse = (why: string): never => {
+      throw new GitPointerRefused(
+        `the git pointer of ${dir} is not the one kodel made for workspace ${record.id}: ${why}`,
+      );
+    };
+    if (!lstatSync(dotGit, { throwIfNoEntry: false })?.isFile()) refuse(".git is not a file");
+    const pointer = /^gitdir:\s*(.+)$/m.exec(read(dotGit) ?? "")?.[1]?.trim();
+    if (pointer === undefined) refuse(".git names no folder");
+    const target = real(
+      isAbsolute(pointer as string) ? (pointer as string) : resolve(dir, pointer as string),
+    );
+    if (target !== repo.gitdir) refuse(`.git leads to ${target ?? "nothing"}`);
+    const commonDir = repo.common_dir;
+    if (dirname(dirname(repo.gitdir)) !== commonDir) refuse("the record's folders do not match");
+    const within = (path: string): string | undefined => {
+      const canonical = canonicalPath(path);
+      return isSameOrInside(commonDir, canonical) ? canonical : undefined;
+    };
+    write.push(within(join(commonDir, "objects")), repo.gitdir);
+    if (plainBranch(repo.branch)) {
+      const branchDir = dirname(repo.branch);
+      const refs = within(join(commonDir, branchDir));
+      const logs = within(join(commonDir, "logs", branchDir));
+      if (refs !== undefined && logs !== undefined) {
+        try {
+          mkdirSync(logs, { recursive: true });
+        } catch {
+          // git makes it at the first commit; the sandbox then refuses that commit's log
+        }
+        write.push(within(refs), within(logs));
+      }
+    }
+    checkout ??= dirname(commonDir);
+  }
+  return {
+    ...(checkout === undefined ? {} : { checkout }),
+    write: [...new Set(write.filter((p): p is string => p !== undefined && existsSync(p)))],
+  };
+}
+
+/**
+ * What an area needs of git: from the node's record of the workspace it lies in when there is one, else from the
+ * folder itself (`gitAccessOf`, for the main checkout and for folders made before records).
+ */
+export function gitAccessFor(stateBase: string | undefined, area: string): GitAccess {
+  const found = stateBase === undefined ? undefined : workspaceOfFolder(stateBase, area);
+  return found === undefined ? gitAccessOf(area) : gitAccessOfRecord(found);
 }
