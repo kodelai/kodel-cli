@@ -3400,13 +3400,21 @@ body:has(.ws) {
 .ws-ns-row {
   margin: 8px 0 4px;
 }
+/* The code waits for the person: one card in the middle of the space, the code large in it. */
 .ws-gh-flow {
   display: grid;
-  gap: 8px;
-  justify-items: start;
+  gap: 14px;
+  justify-items: center;
+  width: min(100%, 440px);
+  margin: 32px auto;
+  padding: 28px 24px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  text-align: center;
 }
 .ws-gh-code {
-  padding: 6px 14px;
+  padding: 8px 18px;
   border: 1px solid var(--ws-line-2);
   border-radius: 9px;
   background: var(--ws-bg);
@@ -3415,6 +3423,7 @@ body:has(.ws) {
 }
 .ws-gh-acts {
   display: flex;
+  justify-content: center;
   gap: 8px;
 }
 .ws-gh-sign {
@@ -3426,6 +3435,8 @@ body:has(.ws) {
 }
 .ws-gh-coderow {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 8px;
 }
