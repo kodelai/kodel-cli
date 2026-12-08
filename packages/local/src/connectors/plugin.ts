@@ -207,7 +207,7 @@ export interface TryToolResult {
 }
 
 /**
- * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, the workshop's Try): the
+ * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, `plugin_try_tool` of the session that develops a plugin): the
  * process reads the folder as it is and writes a scratch folder, under Node's `--permission`, with only the variables
  * given. The arguments are checked against the tool's declared input first. Nothing is recorded or approved.
  */

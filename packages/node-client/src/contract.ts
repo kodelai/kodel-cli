@@ -1174,25 +1174,57 @@ export interface ConnectorProbeView {
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
 }
 
-/** A plugin of tools written in the window (`GET /v1/node/tools…`): its files and whether it is a connector. */
-export interface OwnToolView {
+/** A plugin developed on the node (`GET /v1/node/plugins/dev`): its last accepted version and what changed since. */
+export interface DevPluginView {
   id: string;
-  folder: string;
-  exists: boolean;
-  manifest: string;
-  code: string;
+  /** The last version the person accepted; absent before the first. */
+  last?: number;
+  /** Files changed since the last version (every file before the first); null when the folder cannot be accepted. */
+  changed: number | null;
+  /** Why the folder cannot be accepted as it is. */
   problem?: string;
-  tools: string[];
-  connector: boolean;
 }
 
-/** One untrusted call of a tool from the workshop. */
-export interface OwnToolTryView {
-  ok: boolean;
-  result?: { content: unknown[]; isError?: boolean };
-  problem?: string;
-  log: string[];
-  ms: number;
+/** What accepting the folder now would make (`GET /v1/node/plugins/dev/{plugin}`). */
+export interface DevPluginCheckView {
+  id: string;
+  next: number;
+  last?: number;
+  /** What the person was shown: sent back with the acceptance, which is refused if the folder changed since. */
+  tree: string;
+  changes: { status: "A" | "M" | "D"; path: string }[];
+  summary: {
+    plugin: string;
+    version: string;
+    surfaces: string[];
+    capabilities?: string[];
+    code_hosts?: string[];
+    reads: string[];
+    credentials: string[];
+    talks_to: string[];
+    receives: string[];
+    files: number;
+    bytes: number;
+  };
+  tools: string[];
+  diff: string;
+}
+
+/** A version of a plugin the person accepted: what a project or a connector names as `plugin:<id>@v<N>`. */
+export interface DevPluginVersionView {
+  version: number;
+  ref: string;
+  commit: string;
+  accepted_at: string;
+  by: string;
+  note?: string;
+  manifest_version: string;
+}
+
+/** A conversation with the agent that develops a plugin (`kp-<n>`): a session of the node like a manager's. */
+export interface PluginSessionView extends AgentView {
+  title: string;
+  started_at: number;
 }
 
 /** A secret of the node, for connectors of every project: never its value. */

@@ -7600,60 +7600,254 @@ a.uc-item:hover {
   justify-content: space-between;
   gap: 10px;
 }
-/* The tool workshop (TASK-YX58, phase 8c). */
-.ws-tw-grid {
+/* The Plugins window (plugin-dev.tsx, TASK-YX58): the plugins developed on the node with an agent. */
+.pd-col {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 14px;
+  gap: 12px;
 }
-.ws-tw-files,
-.ws-tw-try {
+.pd-list {
   display: grid;
-  gap: 6px;
-  align-content: start;
+  gap: 8px;
 }
-.ws-tw-try {
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--ws-sunk);
+.pd-row {
+  color: inherit;
+  text-decoration: none;
 }
-.ws-tw-label {
-  font-size: 12px;
+.pd-row:hover {
+  border-color: var(--ws-faint);
+}
+.pd-new {
+  gap: 8px;
+}
+.pd-label {
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ws-ink);
 }
-.ws-tw-text {
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre;
-  overflow: auto;
-  resize: vertical;
-}
-.ws-tw-result {
+.pd-kinds {
   display: grid;
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
-.ws-tw-out,
-.ws-tw-log {
+.pd-kinds legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+.pd-kind {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pd-kind span {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pd-kind[aria-pressed="true"] {
+  border-color: var(--ws-accent);
+  background: var(--ws-sunk);
+}
+.pd-idea {
+  resize: vertical;
+  font-family: inherit;
+}
+.pd-place {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  height: 100%;
+  min-height: 0;
+}
+.pd-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pd-main > .ws-view {
+  flex: 1;
+  min-height: 0;
+}
+.pd-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 24px;
+  border-left: 1px solid var(--ws-line);
+  background: var(--ws-side);
+}
+.pd-side-head {
+  display: grid;
+  gap: 2px;
+}
+.pd-back {
+  font-size: 12px;
+  text-decoration: none;
+}
+.pd-name {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.pd-h {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.pd-headline {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ws-ink);
+}
+.pd-changes {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pd-changes li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.pd-changes code {
+  overflow-wrap: anywhere;
+}
+.pd-st {
+  flex: none;
+  width: 64px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pd-st.s-A {
+  color: var(--ws-done);
+}
+.pd-st.s-D {
+  color: var(--ws-fail);
+}
+.pd-abilities {
+  display: grid;
+  gap: 4px;
   margin: 0;
   padding: 8px 10px;
   border-radius: 6px;
-  background: var(--ws-bg);
-  font-family: var(--mono);
-  font-size: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  background: var(--ws-sunk);
 }
-.ws-tw-log {
+.pd-abilities div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+}
+.pd-abilities dt {
+  font-size: 12px;
   color: var(--ws-muted);
 }
-.ws-cn-own {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.pd-abilities dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
 }
-
+.pd-diff {
+  margin-top: 0;
+}
+.pd-pre {
+  max-height: 360px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--ws-bg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre;
+}
+.pd-accept {
+  justify-self: start;
+}
+.pd-good {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-done);
+  overflow-wrap: anywhere;
+}
+.pd-use {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+}
+.pd-v {
+  display: grid;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ws-line);
+}
+.pd-v:first-of-type {
+  border-top: 0;
+}
+.pd-v .ws-cn-name {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.pd-v .ws-chip {
+  white-space: nowrap;
+}
+.pd-v-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-ink);
+}
+.pd-conv {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--ws-ink);
+  text-decoration: none;
+  font-size: 12.5px;
+}
+.pd-conv:hover,
+.pd-conv[aria-current="page"] {
+  background: var(--ws-hover);
+}
+.pd-conv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .pd-place {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .pd-side {
+    border-left: 0;
+    border-top: 1px solid var(--ws-line);
+    max-height: 45vh;
+  }
+  .pd-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 /* Task sources of a project (plugins.tsx, docs/ui.md): one card per source, adding one in steps. */
 .ws-src-head {
   display: flex;

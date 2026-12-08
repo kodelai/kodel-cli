@@ -31,7 +31,7 @@ import {
 } from "./connectors-model";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
-import { ToolWorkshop } from "./tool-workshop";
+import { pluginsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -70,20 +70,10 @@ export function NodeConnectorsSection() {
   const [secrets, setSecrets] = useState<NodeSecretView[]>([]);
   const [missing, setMissing] = useState(false);
   const [adding, setAdding] = useState(false);
-  /** The tool workshop: a new tool (no id) or one to edit. */
-  const [workshop, setWorkshop] = useState<{ id?: string } | undefined>(undefined);
-  const [ownTools, setOwnTools] = useState<string[]>([]);
   const load = async () => {
     const [connectors, nodeSecrets] = await Promise.all([api.connectors(), api.nodeSecrets()]);
     setList(connectors);
     setSecrets(nodeSecrets);
-    // An older node has no workshop: its tools are simply not listed.
-    setOwnTools(
-      await api
-        .ownTools()
-        .then((tools) => tools.map((t) => t.id))
-        .catch(() => []),
-    );
   };
   const { busy, error, setError, act } = useBusy(load);
   useEffect(() => {
@@ -104,11 +94,16 @@ export function NodeConnectorsSection() {
             only to projects you grant it to.
           </p>
         </div>
-        {adding || workshop !== undefined ? null : (
+        {adding ? null : (
           <div class="ws-cn-acts">
-            <button type="button" class="ws-btn" id="ws-tool-open" onClick={() => setWorkshop({})}>
+            <a
+              class="ws-btn"
+              id="ws-tool-open"
+              href={pluginsHash()}
+              title="A plugin of tools, written with an agent in the Plugins window"
+            >
               Write a tool
-            </button>
+            </a>
             <button
               type="button"
               class="ws-btn"
@@ -120,26 +115,6 @@ export function NodeConnectorsSection() {
           </div>
         )}
       </div>
-      {workshop !== undefined ? (
-        <ToolWorkshop
-          {...(workshop.id === undefined ? {} : { id: workshop.id })}
-          onClose={() => {
-            setWorkshop(undefined);
-            void load();
-          }}
-          onConnected={() => void load()}
-        />
-      ) : null}
-      {ownTools.length > 0 && workshop === undefined ? (
-        <div class="ws-cn-own" id="ws-own-tools">
-          <span class="ws-cn-quiet-line">Your tools</span>
-          {ownTools.map((id) => (
-            <button key={id} type="button" class="ws-btn" onClick={() => setWorkshop({ id })}>
-              Edit {id}
-            </button>
-          ))}
-        </div>
-      ) : null}
       {error !== undefined ? (
         <p class="ws-bad ws-cn-error" id="ws-connectors-error">
           {error}

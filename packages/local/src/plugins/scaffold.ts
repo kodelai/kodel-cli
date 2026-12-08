@@ -1,6 +1,6 @@
 /**
- * A plugin of tools to start from (TASK-YX58, phase 8): the files `kodel plugin new --tools` and the tool workshop of
- * the window write. One tool, `hello`, a manifest that declares it, the code that handles it, and a README that says
+ * A plugin of tools to start from (TASK-YX58, phase 8): the files `kodel plugin new --tools` and a plugin developed on
+ * the node start from. One tool, `hello`, a manifest that declares it, the code that handles it, and a README that says
  * what the plugin may read and how it is turned on. Writing it runs nothing and trusts nothing.
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";

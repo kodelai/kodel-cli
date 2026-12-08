@@ -89,11 +89,6 @@ export const SCOPE = [
   { method: "POST", path: "/v1/node/connectors/{connector}/unapprove", auth: "device" },
   { method: "POST", path: "/v1/node/connectors/{connector}/manager", auth: "device" },
   { method: "DELETE", path: "/v1/node/connectors/{connector}/manager", auth: "device" },
-  { method: "GET", path: "/v1/node/tools", auth: "device" },
-  { method: "GET", path: "/v1/node/tools/{tool}", auth: "device" },
-  { method: "POST", path: "/v1/node/tools/{tool}", auth: "device" },
-  { method: "POST", path: "/v1/node/tools/{tool}/try", auth: "device" },
-  { method: "POST", path: "/v1/node/tools/{tool}/connect", auth: "device" },
   // The plugins developed on the node (TASK-YX58): their working folders, the versions a person accepts, and the
   // conversations with the agent that develops one.
   { method: "GET", path: "/v1/node/plugins/dev", auth: "device" },
@@ -261,11 +256,6 @@ export const CONNECTOR_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/connectors/{connector}/unapprove",
   "POST /v1/node/connectors/{connector}/manager",
   "DELETE /v1/node/connectors/{connector}/manager",
-  "GET /v1/node/tools",
-  "GET /v1/node/tools/{tool}",
-  "POST /v1/node/tools/{tool}",
-  "POST /v1/node/tools/{tool}/try",
-  "POST /v1/node/tools/{tool}/connect",
   "GET /v1/node/secrets",
   "POST /v1/node/secrets",
   "DELETE /v1/node/secrets/{name}",

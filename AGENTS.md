@@ -64,7 +64,7 @@ This repository adds these rules:
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings, and never make a call of the node's API for them
-  (`/v1/node/connectors…`, `/v1/node/secrets…`, `/v1/node/tools…`, `/v1/projects/{id}/connectors…`, and those of the
+  (`/v1/node/connectors…`, `/v1/node/secrets…`, `/v1/projects/{id}/connectors…`, and those of the
   plugins developed on the node, `/v1/node/plugins/dev…`): they are the person's, like the
   commands. A pipeline's `mcp` block only asks for connectors; a step gets only what the person granted the project.
 - The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the

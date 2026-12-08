@@ -146,12 +146,10 @@ export default {
   of the folder as it is, untrusted: its arguments are checked against its input, it runs in a plugin process under
   Node's `--permission` with only the variables given (this environment or the file: test values, never the node's
   secrets), and nothing is approved or recorded. An agent iterates with it; the person turns the plugin on at the end.
-- **In the window**, the node's settings → Connectors → **Write a tool** opens the tool workshop: the plugin's
-  manifest and code (a new id starts from the same files as `kodel plugin new`), kept on the node in
-  `<state base>/plugins/local/<id>/`; **Try** calls one tool as the files are, untrusted, with test values of its
-  variables (never a secret), and shows its answer, its time and its log; **Add to connectors** puts it in the
-  catalog (`kind: plugin`, that folder), where it is approved and granted like any. **Your tools** lists them, to
-  edit; an edit of an approved one waits for a new approval.
+- **In the window**, the node's settings → Connectors → **Write a tool** opens the Plugins window, where an agent
+  writes the plugin with the person in a folder of the node and the person accepts its versions; the card of an
+  accepted version of a plugin of tools offers **Add to connectors** (`--plugin plugin:<id>@v<N>`), and moving the
+  connector to another version, a later one or an earlier one (`docs/plugins.md`, "Developing a plugin on the node").
 - `kodel connector add <id> --plugin <folder> [--option name=value]…`: the connector's id is the plugin's. Its tools
   are listed from the manifest, without running anything; `approve` pins **the code and the manifest** with the
   rest, and copies the code to `<state base>/verified/`: that copy is what runs. A changed file makes the connector
@@ -238,9 +236,6 @@ device and audited, and an approval names the device:
 | `POST /v1/node/connectors/{connector}/unapprove` | withdraw the approval |
 | `POST`, `DELETE /v1/node/connectors/{connector}/manager` `{tools?}` | the grant to the node's manager |
 | `GET`, `POST /v1/node/secrets`, `DELETE /v1/node/secrets/{name}` | the node's secrets, never a value back |
-| `GET /v1/node/tools`, `GET`, `POST /v1/node/tools/{tool}` `{manifest, code}` | the tool workshop: your plugins of tools, their files |
-| `POST /v1/node/tools/{tool}/try` `{tool, args, env?}` | one untrusted call of a tool, with test values of its variables |
-| `POST /v1/node/tools/{tool}/connect` | make it a connector of the catalog (not approved) |
 | `GET /v1/projects/{id}/connectors` | the catalog as the project sees it, with its grants |
 | `POST /v1/projects/{id}/connectors/{connector}/grant` `{tools?}`, `DELETE …/grant` | the project's grant |
 

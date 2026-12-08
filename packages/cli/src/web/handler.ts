@@ -579,16 +579,6 @@ const connectorGrantBody = z
       .optional(),
   })
   .strict();
-const ownToolBody = z
-  .object({ manifest: z.string().max(64 * 1024), code: z.string().max(512 * 1024) })
-  .strict();
-const ownToolTryBody = z
-  .object({
-    tool: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-    args: z.record(z.unknown()),
-    env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/), z.string().max(16_384)).optional(),
-  })
-  .strict();
 const devPluginCreateBody = z
   .object({
     id: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/),
@@ -2850,13 +2840,10 @@ export function createHandler(options: HandlerOptions): Handler {
     const connectors = options.connectors;
     if (!connectors) return fail(404, "not_found", "This node does not manage connectors.");
     const id = params.id;
-    const connector = params.connector ?? params.tool ?? "";
+    const connector = params.connector ?? "";
     if (id !== undefined && !PROJECT_ID_PATTERN.test(id))
       return fail(404, "unknown_project", NO_PROJECT);
-    if (
-      (params.connector !== undefined || params.tool !== undefined) &&
-      !PLUGIN_ID_PATTERN.test(connector)
-    ) {
+    if (params.connector !== undefined && !PLUGIN_ID_PATTERN.test(connector)) {
       return fail(404, "connector_not_found", "No such connector.");
     }
     const who = callerOf(device, request);
@@ -2928,32 +2915,6 @@ export function createHandler(options: HandlerOptions): Handler {
         return answer(
           await connectors.setManager(connector, null),
           `took connector ${connector} from the node's manager`,
-        );
-      case "GET /v1/node/tools":
-        return answer(await connectors.ownTools());
-      case "GET /v1/node/tools/{tool}":
-        return answer(await connectors.ownTool(connector));
-      case "POST /v1/node/tools/{tool}": {
-        const body = parseStrict(ownToolBody, request.body);
-        if (!body) return bad();
-        return answer(await connectors.saveOwnTool(connector, body), `saved the tool ${connector}`);
-      }
-      case "POST /v1/node/tools/{tool}/try": {
-        const body = parseStrict(ownToolTryBody, request.body);
-        if (!body) return bad();
-        return answer(
-          await connectors.tryOwnTool(connector, {
-            tool: body.tool,
-            args: body.args,
-            ...(body.env === undefined ? {} : { env: body.env }),
-          }),
-          `tried the tool ${connector}.${body.tool}`,
-        );
-      }
-      case "POST /v1/node/tools/{tool}/connect":
-        return answer(
-          await connectors.connectOwnTool(connector),
-          `made the tool ${connector} a connector; not approved`,
         );
       case "GET /v1/node/secrets":
         return answer(await connectors.secrets());

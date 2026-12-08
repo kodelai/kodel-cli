@@ -26,6 +26,7 @@ import {
   StepWindow,
   type StepWindowDetail,
 } from "./pipelines";
+import { PluginScreen, PluginsScreen } from "./plugin-dev";
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
@@ -434,6 +435,13 @@ function Left(props: {
         >
           Pipelines
         </NavLink>
+        <NavLink
+          id="ws-plugins"
+          href="#/plugins"
+          on={route.kind === "plugins" || route.kind === "plugin"}
+        >
+          Plugins
+        </NavLink>
       </nav>
       <div class="ws-hist" id="ws-sessions" aria-busy={data === undefined}>
         {data ? (
@@ -725,6 +733,17 @@ function Center(props: {
           key={`${route.project}:${route.name}`}
           project={route.project}
           name={route.name}
+          data={data}
+        />
+      );
+    case "plugins":
+      return <PluginsScreen />;
+    case "plugin":
+      return (
+        <PluginScreen
+          key={route.id}
+          id={route.id}
+          {...(route.session === undefined ? {} : { session: route.session })}
           data={data}
         />
       );

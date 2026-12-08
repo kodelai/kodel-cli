@@ -90,8 +90,8 @@ export interface ConversationOps<V extends ConversationView> {
 }
 
 export function Conversation<V extends ConversationView>(props: {
-  /** `manager` or `worker`: the ids of the screen's parts (`ws-<kind>-…`) and its look. */
-  kind: "manager" | "worker";
+  /** `manager`, `worker` or `plugin` (developing one): the ids of the screen's parts (`ws-<kind>-…`) and its look. */
+  kind: "manager" | "worker" | "plugin";
   /** The session's key: a new one starts the stream again. */
   id: string;
   listed: V | undefined;
@@ -107,6 +107,8 @@ export function Conversation<V extends ConversationView>(props: {
   extra?: (view: V | undefined) => ComponentChildren;
   /** The project of a session started on one: a task key several projects have links to its task there. */
   project?: string;
+  /** Called each time a turn of the agent ends: what it changed may be read again. */
+  onTurnEnd?: () => void;
 }) {
   const { kind, id, ops, data, listed } = props;
   const [view, setView] = useState<V | undefined>(listed);
@@ -161,6 +163,12 @@ export function Conversation<V extends ConversationView>(props: {
     });
     return () => stream.close();
   }, [id, round]);
+
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (wasWorking.current && !chat.working) props.onTurnEnd?.();
+    wasWorking.current = chat.working;
+  }, [chat.working]);
 
   // The feed said a model: it is the one shown from now on.
   useEffect(() => setPicked(undefined), [chat.model]);
