@@ -49,6 +49,7 @@ import {
   runSlug,
   type ServedSurface,
   type StartOutcome,
+  type StartWorkspace,
   sessionConnectors,
   summarizeRun,
 } from "@kodel-ai/pipeline-core";
@@ -166,6 +167,8 @@ export interface StartInput {
   title?: string;
   task_key?: string;
   restart_task?: boolean;
+  /** The task's own workspace or a new one (TASK-WS). */
+  workspace?: StartWorkspace;
   caller?: Caller;
   surface?: ServedSurface;
   /**
@@ -1013,6 +1016,7 @@ export class LocalPipelineHost implements PipelineHost {
             },
           }),
       ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
       worktree,
       history,
       ...(input.cwd === undefined ? {} : { cwd: input.cwd }),

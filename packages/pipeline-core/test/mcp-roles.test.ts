@@ -461,7 +461,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(12);
+    expect(CONTRACT_VERSION).toBe(13);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

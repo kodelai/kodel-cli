@@ -45,6 +45,7 @@ import { HOST_TURN_OVER_HINT, hostTurnOver } from "./serve/drive";
 import { runSlug, validateTitle } from "./slug";
 import type { ExecutorRole } from "./tool-roles";
 import { BASELINE_VERSION, MAX_SUPPORTED_MAJOR } from "./version";
+import type { StartWorkspace } from "./workspace-template";
 
 // ── what a host provides ────────────────────────────────────────────────────
 
@@ -312,6 +313,8 @@ export interface PipelineHost extends HistoryHost {
     /** The task to tie the run to, as the person named it; `restart_task` allows a task that is done. */
     task_key?: string;
     restart_task?: boolean;
+    /** The task's own workspace or a new one (TASK-WS); absent: the template's placement, `per_task` by default. */
+    workspace?: StartWorkspace;
     /** Who the transport says is calling. Never read from the tool's arguments. */
     caller?: Caller;
     /** What the agent was told and given when it connected, as text for the host to hash. */
@@ -712,6 +715,7 @@ export class PipelineService {
     title?: string;
     task_key?: string;
     restart_task?: boolean;
+    workspace?: StartWorkspace;
   }): Promise<ToolResult> {
     return guarded(async () => {
       // First of all: the host makes a worktree and a branch before it writes the run, and a title
@@ -755,6 +759,7 @@ export class PipelineService {
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.task_key === undefined ? {} : { task_key: input.task_key }),
           ...(input.restart_task === true ? { restart_task: true } : {}),
+          ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
           ...this.who(),
           ...(this.surface === undefined ? {} : { surface: this.surface }),
         });

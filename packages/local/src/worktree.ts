@@ -12,13 +12,14 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { KodelError, type WorkspaceUser } from "@kodel-ai/pipeline-core";
+import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
 import { realPath } from "./real-path";
 import {
   createWorkspaceRecord,
   joinWorkspace,
+  listWorkspaceRecords,
   updateWorkspaceRecord,
   workspaceOfFolder,
 } from "./workspace-records";
@@ -59,11 +60,19 @@ export interface WorkdirProvider {
     callerCwd?: string;
     task?: string;
     template?: ChosenTemplate;
+    /** The task's own workspace when one is free (TASK-WS `per_task`); a new one otherwise. */
+    reuse?: TaskReuse;
   }): Promise<Workdir | undefined>;
   /** Throws `WORKDIR_MISSING` or `WORKDIR_INVALID`; called before every command and snapshot. */
   verify(workdir: string): Promise<void>;
   /** Take away what `prepare` made, after a start that did not complete. */
   discard(workdir: Workdir): Promise<void>;
+}
+
+/** How a provider asks whether a task's workspace is taken. */
+export interface TaskReuse {
+  /** Whether a run that has not ended works in it. */
+  busy(record: WorkspaceRecord): Promise<boolean>;
 }
 
 class SetupFailed extends Error {
@@ -157,6 +166,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     callerCwd?: string;
     task?: string;
     template?: ChosenTemplate;
+    reuse?: TaskReuse;
   }): Promise<Workdir | undefined> {
     if (this.config.mode === "off") return undefined;
     // Nothing to isolate in a directory without git; a pipeline without diff checks may well run there.
@@ -166,7 +176,44 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const reused = await this.reusable(input.callerCwd);
       if (reused) return this.joined(reused, user);
     }
+    if (input.task !== undefined && input.reuse !== undefined) {
+      const reused = await this.ofTask(input.task, input.reuse);
+      if (reused !== undefined) return this.joined(reused, user);
+    }
     return this.create(input.runId, user, input.task, input.template);
+  }
+
+  /**
+   * The workspace of a task a new run may work in: made by the node for the task, ready, a worktree of this
+   * repository still, and held by no run that has not ended (people's sessions may work beside it). The one used
+   * last first.
+   */
+  private async ofTask(task: string, reuse: TaskReuse): Promise<Workdir | undefined> {
+    if (this.records === undefined) return undefined;
+    const project = await realPath(this.root);
+    const found = listWorkspaceRecords(this.records.stateBase, project)
+      .filter((r) => r.task === task && r.status === "ready" && r.repos.length === 1)
+      .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
+    for (const record of found) {
+      if (await reuse.busy(record)) continue;
+      try {
+        await this.verify(record.path);
+      } catch {
+        continue;
+      }
+      const repo = record.repos[0];
+      if (repo === undefined) continue;
+      const base = await readHead(record.path);
+      return {
+        path: record.path,
+        created: false,
+        branch: repo.branch.replace(/^refs\/heads\//, ""),
+        workspace: record.id,
+        note: `the run works in the workspace of task ${task} (${record.id}), on its branch`,
+        ...(base === undefined ? {} : { base }),
+      };
+    }
+    return undefined;
   }
 
   /** A folder that is reused gets its new user in the record. */

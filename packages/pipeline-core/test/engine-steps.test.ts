@@ -586,17 +586,18 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
     // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write),
     // with the words of `pipeline_next_step` that name the `stopped` answer (stop after the step), the
     // `summary` of `pipeline_complete_step` as a note to the person (the task feed shows it at the gate), and
-    // `task_link_run` on a server whose runs can be tied to tasks (contract 11, TASK-FGVA).
+    // `task_link_run` on a server whose runs can be tied to tasks (contract 11, TASK-FGVA), and `workspace` of
+    // `pipeline_start` where runs are tied to tasks (contract 13, TASK-WS).
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(12);
+    expect(CONTRACT_VERSION).toBe(13);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
     expect(hash(false)).toBe("e6ad7736cb5257942f724c0416d50e929e93a5c589c2e25b9f18a32c3ff9e25b");
-    expect(hash(true)).toBe("f317b1e5fbff4ee7ac5eda43d451f59b6eb09629ef463af2847a8f1bab16c943");
+    expect(hash(true)).toBe("f52c2110f0ae9a7b6a3e60fe97748355541687e922b4d2850da8c2e956d3ecde");
   });
 
   test("t42_error_codes_unchanged", async () => {
@@ -666,6 +667,8 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "CODE_RATE_LIMITED",
       "CODE_NOT_FOUND",
       "CODE_ADAPTER_FAILED",
+      "TEMPLATE_AMBIGUOUS",
+      "WORKSPACE_SETUP_FAILED",
     ]);
   });
 });

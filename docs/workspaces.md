@@ -91,6 +91,26 @@ A failure leaves the record `failed`, with the end of the output (redacted, the 
 and refuses the start (`WORKSPACE_SETUP_FAILED`, the workspace's id in `details.workspace`). Only the template file
 names commands: neither a pipeline nor a start can add one.
 
+## Where a run works
+
+A run of a task works in the task's workspace when one is free, as on Kodel Server (`per_task`). A workspace is free
+when the node made it for the task, it is `ready`, git still lists it, and no run that has not ended works there;
+people's sessions may work beside a run. The run goes on with the workspace's branch, and its record gets the run as
+a user. When none is free, a new workspace is made.
+
+What decides, from the strongest:
+1. **The start**: `workspace` of `pipeline_start`, `task` (the task's workspace when free) or `new` (one of its own).
+   An agent passes it only when the person asks.
+2. **The template**: `workspace: per_task` (the default) or `per_run` (always a new one).
+
+A run without a task always gets a new workspace. A run started from inside a workspace (a session's or another
+run's folder, given as `cwd`) works in that workspace, as before.
+
+The template of a task is chosen at the start by its labels and type. `kodel task approve` shows the template the task
+would start with. An agent's later change of the labels or the type is an edit that waits for a new approval
+(`docs/tasks.md`), so what the person approves is what starts. A session started by hand in a folder of its own gets
+the template of its task too.
+
 ## Who works in a workspace
 
 A run that has not ended (`completed`, `failed`, `canceled`) and a session that is not over, whose folder lies in the
@@ -120,14 +140,15 @@ is swept.
 
 ## Not yet
 
-Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, choosing the
-template when a task is approved, a workspace for each task (`per_task`) and the start's choice of one, templates for
-sessions started by hand, and several repositories in one workspace.
+Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, a person
+naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
+several repositories in one workspace.
 
 ## Tests
 
 `tws_*` tests (decision TASK-WS): the record and git from the record (`packages/local/test/workspace-records.test.ts`),
 taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`), templates, the
 narrowing (a property test over the axes), the registry's refusals and `post_setup`
-(`packages/local/test/workspace-templates.test.ts`), `post_setup` on the real sandbox,
+(`packages/local/test/workspace-templates.test.ts`), where a run works
+(`packages/local/test/workspace-placement.test.ts`), `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).
