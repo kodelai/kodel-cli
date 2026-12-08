@@ -13,7 +13,7 @@
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { git } from "./git";
+import { git } from "./git-run";
 import { type NodeProject, nodeProjectOf, readRoots } from "./node-roots";
 import { realPath } from "./real-path";
 import { resolveBase } from "./storage-paths";

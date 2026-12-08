@@ -9,9 +9,10 @@
  * package and no file comes from the request.
  */
 import { createHash } from "node:crypto";
-import { access, constants, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, constants, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { realPath } from "@kodel-ai/local";
 import { compareReleases, type NodeSelfUpdateView } from "@kodel-ai/node-client";
 
 export const PACKAGE = "@kodel-ai/kodel";
@@ -154,7 +155,7 @@ export async function distOf(program: string | undefined): Promise<string | { wh
   if (program === undefined) return { why: "the node does not know its program file" };
   let file: string;
   try {
-    file = await realpath(program);
+    file = await realPath(program);
   } catch {
     return { why: "the node's program file is not found" };
   }
