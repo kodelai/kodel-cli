@@ -292,6 +292,7 @@ revisit the decision instead of bending the test.
 
 - TypeScript in strict mode (`noUncheckedIndexedAccess`), ESM only, no `any`. Validate external input with `zod` (v3, aligned with Kodel Server). Biome formats and lints.
 - The shipped artifact must run on plain Node, not only under Bun: CI runs `scripts/check-artifact.mjs` against the built file.
+- A change of the window (`packages/ui`, `apps/desktop/src`) follows `docs/ui.md`: read it before you start, and hand the screen over with a screenshot of it in a browser.
 - Errors: `KodelError` with a stable string code (see the error codes in the MCP contract); tools return `{ok:false, code, message}` rather than throwing.
 - Keep dependencies minimal and justify each new one in the PR description. Licenses must be compatible with Apache-2.0.
 - Keep comments rare and about *why*, not *what*. Match the style of the surrounding code.

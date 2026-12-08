@@ -17,10 +17,8 @@ import {
   agentsProblem,
   draftOf,
   draftProblem,
-  LOCAL_SOURCE,
   patchOf,
   pipelinesLeft,
-  policyText,
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
@@ -256,28 +254,6 @@ export function ProjectSettingsScreen(props: { project: string }) {
                   The tasks already kept in the other place are not moved.
                 </span>
               ) : null}
-            </Row>
-            <Row
-              name="Sources"
-              tip="Where the project's tasks come from. The local tracker is always one; another tracker is added beside it in the settings file. A key goes to the source whose prefix it starts with. Who may create tasks in a source and move their status (nobody, only you, or the agent too) is set there as well."
-            >
-              <ul class="ws-set-sources" id="ws-set-sources">
-                {view.settings.tasks.sources.map((source) => (
-                  <li key={source.name} data-source={source.name}>
-                    <b>{source.name}</b>
-                    <span class="ws-faint">
-                      {" "}
-                      {source.kind}
-                      {source.kind === LOCAL_SOURCE
-                        ? ` · ${draft.prefix || "TASK"}-…`
-                        : source.prefix === undefined
-                          ? ""
-                          : ` · ${source.prefix}-…`}
-                      {` · ${policyText(source)}`}
-                    </span>
-                  </li>
-                ))}
-              </ul>
             </Row>
             <Row
               name="Prefix of the keys"
