@@ -1,7 +1,7 @@
 # One release of Kodel: the `kodel` CLI on npm and the desktop app on GitHub Releases, under one version
 # (docs/desktop.md, "Releases and updates"). A beta or a stable release is started by hand; a dry run builds and
 # checks everything and keeps the would-be release as an artifact of the run, and publishes nothing. Every push to
-# the working branch makes an alpha build: the version of its package.json with the run's number, for Apple silicon
+# the branch `alpha` makes an alpha build: the version of its package.json with the run's number, for Apple silicon
 # and Linux x86_64, on the alpha channel. The file keeps its name: npm's trusted publishing names it.
 name: release
 run-name: >-
@@ -10,7 +10,7 @@ run-name: >-
 
 on:
   push:
-    branches: [main-scenario]
+    branches: [alpha]
   workflow_dispatch:
     inputs:
       version:
