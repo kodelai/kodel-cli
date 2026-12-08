@@ -161,3 +161,107 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
     },
   };
 }
+
+export interface TryToolInput {
+  /** The plugin's folder as it is: nothing is approved or copied. */
+  folder: string;
+  tool: string;
+  args: Record<string, unknown>;
+  options?: Record<string, unknown>;
+  /** The values of the variables the manifest declares, as the one who tries it gives them; never the node's secrets. */
+  env?: Record<string, string>;
+  /** The variables the host script and Node are found by (`KODEL_PLUGIN_HOST`, `KODEL_NODE`). */
+  hostEnv?: Record<string, string | undefined>;
+  /** Its scratch folder (`host.storageDir`); a fresh one in the system's temporary folder when absent. */
+  storageDir?: string;
+  signal?: AbortSignal;
+}
+
+export interface TryToolResult {
+  ok: boolean;
+  result?: ConnectorCallResult;
+  /** Why it did not answer: its arguments do not fit, it did not start, it failed. */
+  problem?: string;
+  /** What it wrote to its log while it ran. */
+  log: string[];
+  ms: number;
+}
+
+/**
+ * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, the workshop's Try): the
+ * process reads the folder as it is and writes a scratch folder, under Node's `--permission`, with only the variables
+ * given. The arguments are checked against the tool's declared input first. Nothing is recorded or approved.
+ */
+export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult> {
+  const started = Date.now();
+  const log: string[] = [];
+  const done = (r: Omit<TryToolResult, "log" | "ms">): TryToolResult => ({
+    ...r,
+    log,
+    ms: Date.now() - started,
+  });
+  const inspected = await inspectPlugin(input.folder);
+  const manifest = inspected.manifest;
+  const decl = manifest.tools?.find((t) => t.name === input.tool);
+  if (decl === undefined) {
+    return done({
+      ok: false,
+      problem: `plugin "${manifest.id}" declares no tool "${input.tool}" (${(manifest.tools ?? []).map((t) => t.name).join(", ") || "no tools"})`,
+    });
+  }
+  const args = validateOptions(decl.input, input.args);
+  if (!args.ok)
+    return done({
+      ok: false,
+      problem: `the arguments do not fit its input: ${args.issues.join("; ")}`,
+    });
+  const options = validateOptions(manifest.options, input.options ?? {});
+  if (!options.ok)
+    return done({ ok: false, problem: `the options do not fit: ${options.issues.join("; ")}` });
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const storageDir =
+    input.storageDir ?? (await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
+  const env: Record<string, string> = {};
+  for (const name of manifest.env) {
+    const v = input.env?.[name];
+    if (v !== undefined) env[name] = v;
+  }
+  const proc = new PluginProcess({
+    plugin: manifest.id,
+    hostScript: defaultPluginHost(input.hostEnv ?? process.env),
+    root: inspected.root,
+    entry: join(inspected.root, ...manifest.entry.split("/")),
+    storageDir,
+    env,
+    options: options.options,
+    surfaces: ["tools"],
+    serve: ["tools"],
+    tools: (manifest.tools ?? []).map((t) => t.name),
+    onLog: (line) => log.push(line),
+  });
+  try {
+    await proc.start();
+  } catch (error) {
+    return done({
+      ok: false,
+      problem: `it did not start: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  try {
+    const result = (await proc.request(
+      "tools.call",
+      { name: input.tool, args: args.options },
+      (decl.timeout_s ?? 60) * 1000,
+      input.signal,
+    )) as ConnectorCallResult;
+    return done({
+      ok: true,
+      result: { content: Array.isArray(result?.content) ? result.content : [] },
+    });
+  } catch (error) {
+    return done({ ok: false, problem: error instanceof Error ? error.message : String(error) });
+  } finally {
+    await proc.stop();
+  }
+}

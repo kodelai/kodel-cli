@@ -8,6 +8,7 @@ export * from "./git-source";
 export * from "./host-script";
 export * from "./policies";
 export * from "./process";
+export * from "./scaffold";
 export * from "./store";
 export * from "./tracker";
 export * from "./tree";

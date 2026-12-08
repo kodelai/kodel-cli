@@ -73,7 +73,9 @@ This repository adds these rules:
   copies or the projects' secrets (`trust/`, `verified/`, `secrets/` in the state base; `kodel secret ls` only
   names them and is yours), and never put a plugin's
   source into the person's settings yourself: you may write a plugin's folder when asked, then tell the person the
-  command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings.
+  command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings. A plugin
+  of tools is yours to start and try (`kodel plugin new <id> --tools`, `kodel plugin test <folder> --tool <name>`,
+  `docs/connectors.md`); turning it on (`kodel connector add --plugin`, `approve`, `grant`) is the person's.
 - Do not run `kodel daemon run` (it refuses under `KODEL_ENGINE` and inside a kodel agent session, but not in your
   own shell), and never write the node's registry (`projects.yaml` in the state base, `~/.kodel` by default) or its
   records by hand: the person starts the node and says which projects it serves, whether it starts their tasks on

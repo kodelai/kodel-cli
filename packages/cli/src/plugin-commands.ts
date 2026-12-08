@@ -4,6 +4,7 @@
  * person's (`requireHuman`): `add`, `update`, `rm`, `secret`, `trust`, `untrust`.
  */
 
+import { join, resolve } from "node:path";
 import {
   addPluginSource,
   hashTree,
@@ -19,7 +20,9 @@ import {
   setTaskSourcePolicies,
   sourcePolicyViews,
   trustPluginSource,
+  tryPluginTool,
   untrustPluginSource,
+  writeToolsPlugin,
 } from "@kodel-ai/local";
 import { autostartText, KodelError, type SourceAutostart } from "@kodel-ai/pipeline-core";
 import { parseFrom, type TrustSummary } from "@kodel-ai/pipeline-core/plugins";
@@ -311,6 +314,105 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
           if (e instanceof KodelError) ctx.fail(e.message);
           throw e;
         }
+      },
+    );
+
+  plugin
+    .command("new <id>")
+    .description(
+      "Write a new plugin of tools to start from (one tool, hello): into .kodel/plugins/<id> of this project, or --dir; it runs and trusts nothing",
+    )
+    .option("--tools", "a plugin of tools an agent may call (the one kind this command writes)")
+    .option("--dir <folder>", "where to write it (a folder that does not exist or is empty)")
+    .option("--description <text>", "one line on what its tools are for")
+    .action(async (id: string, opts: { tools?: boolean; dir?: string; description?: string }) => {
+      if (opts.tools !== true)
+        ctx.fail("give --tools: a plugin of tools is the kind this command writes");
+      const dir =
+        opts.dir === undefined
+          ? join(await ctx.root(), ".kodel", "plugins", id)
+          : resolve(opts.dir);
+      let files: string[];
+      try {
+        files = await writeToolsPlugin(dir, id, opts.description);
+      } catch (e) {
+        if (e instanceof KodelError) ctx.fail(e.message);
+        throw e;
+      }
+      ctx.out(
+        `wrote ${files.join(", ")} in ${dir}\ntry it: kodel plugin test ${dir} --tool hello --args '{"name":"Ann"}'\nturn it on (the person): kodel connector add ${id} --plugin ${dir}, then approve and grant it\n`,
+      );
+    });
+
+  plugin
+    .command("test <folder>")
+    .description(
+      "Call one tool of a plugin folder as it is, untrusted: nothing is approved or recorded; the variables it reads come from this environment or --env-file",
+    )
+    .requiredOption("--tool <name>", "the tool to call")
+    .option("--args <json>", "its arguments, as a JSON object", "{}")
+    .option("--option <name=value>", "an option of the plugin; repeat for more", collect)
+    .option(
+      "--env-file <file>",
+      "NAME=value lines for the variables its manifest declares (test values)",
+    )
+    .option("--json", "print the answer as JSON")
+    .action(
+      async (
+        folder: string,
+        opts: { tool: string; args: string; option?: string[]; envFile?: string; json?: boolean },
+      ) => {
+        let args: unknown;
+        try {
+          args = JSON.parse(opts.args);
+        } catch {
+          ctx.fail("--args takes a JSON object");
+        }
+        if (args === null || typeof args !== "object" || Array.isArray(args))
+          ctx.fail("--args takes a JSON object");
+        const env: Record<string, string> = {};
+        for (const [k, v] of Object.entries(ctx.environment)) if (v !== undefined) env[k] = v;
+        if (opts.envFile !== undefined) {
+          const { readFile } = await import("node:fs/promises");
+          for (const line of (await readFile(opts.envFile, "utf8")).split("\n")) {
+            const at = line.indexOf("=");
+            if (at > 0 && !line.trimStart().startsWith("#"))
+              env[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+          }
+        }
+        let tried: Awaited<ReturnType<typeof tryPluginTool>>;
+        try {
+          tried = await tryPluginTool({
+            folder: resolve(folder),
+            tool: opts.tool,
+            args: args as Record<string, unknown>,
+            ...(() => {
+              const o = optionsOf(opts.option, ctx.fail);
+              return o ? { options: o } : {};
+            })(),
+            env,
+            hostEnv: ctx.environment,
+          });
+        } catch (e) {
+          if (e instanceof KodelError) ctx.fail(e.message);
+          throw e;
+        }
+        if (opts.json) {
+          ctx.out(`${JSON.stringify(tried, null, 2)}\n`);
+        } else {
+          for (const line of tried.log) ctx.out(`log  ${line}\n`);
+          if (tried.ok) {
+            const parts = (tried.result?.content ?? []) as { type?: string; text?: string }[];
+            const text = parts
+              .map((p) => (p.type === "text" ? p.text : JSON.stringify(p)))
+              .join("\n");
+            ctx.out(`${tried.result?.isError ? "error" : "ok"} in ${tried.ms} ms\n${text}\n`);
+          } else {
+            ctx.out(`failed in ${tried.ms} ms: ${tried.problem}\n`);
+          }
+        }
+        if (!tried.ok) ctx.fail(`the tool did not answer: ${tried.problem ?? "unknown"}`);
+        if (tried.result?.isError === true) ctx.fail("the tool answered with an error");
       },
     );
 
