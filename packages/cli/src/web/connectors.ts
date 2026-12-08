@@ -16,9 +16,11 @@ import {
   grantConnector,
   LocalConnectorSource,
   NodeSecrets,
+  readRegistry,
   revokeConnector,
   secretNameProblem,
   servedTools,
+  setManagerConnectorGrant,
 } from "@kodel-ai/local";
 import {
   type CatalogEntry,
@@ -52,6 +54,8 @@ export interface NodeConnectorView {
     served: string[];
   };
   config: string;
+  /** The grant to the node's manager sessions: masks, or `all`; absent when it has none. */
+  manager?: string[] | "all";
 }
 
 /** What `probe` found: the tools as the server lists them now, against the last approval. */
@@ -89,6 +93,11 @@ export interface NodeConnectors {
     by: string,
   ): Promise<AdminResult<{ secret: NodeSecretView }>>;
   removeSecret(name: string): Promise<AdminResult<{ removed: boolean }>>;
+  /** Grant a connector to the node's manager sessions (`manager.connectors` of the registry); `null` takes it away. */
+  setManager(
+    id: string,
+    tools: string[] | undefined | null,
+  ): Promise<AdminResult<{ connector: NodeConnectorView }>>;
   /** The connectors as one project sees them: each with its facts there, its grant included. */
   ofProject(project: string): Promise<AdminResult<{ connectors: ConnectorInfo[] }>>;
   grant(
@@ -163,11 +172,15 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     const approval = await store.readApproval(id).catch(() => undefined);
     const names = secretRefsOf(entry);
     const set = await nodeSecrets.status(names);
+    const managerGrant = (await readRegistry(o.base).catch(() => undefined))?.manager?.connectors?.[
+      id
+    ];
     return {
       id,
       entry,
       secrets: names.map((name) => ({ name, node: set[name] === true })),
       config: connectorConfigHash(entry),
+      ...(managerGrant === undefined ? {} : { manager: managerGrant.tools ?? "all" }),
       ...(approval === undefined
         ? {}
         : {
@@ -312,6 +325,16 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
         const removed = await nodeSecrets.remove(name);
         await o.secretsChanged?.();
         return { ok: true, removed };
+      }),
+    setManager: (id, tools) =>
+      guarded(async () => {
+        await one(id);
+        await setManagerConnectorGrant(
+          o.base,
+          id,
+          tools === null ? undefined : tools === undefined || tools.length === 0 ? {} : { tools },
+        );
+        return { ok: true, connector: await one(id) };
       }),
     ofProject: (project) => guarded(() => ofProject(project)),
     grant: (project, id, tools) =>

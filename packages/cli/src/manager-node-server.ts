@@ -10,6 +10,7 @@
  *
  * This module imports no reader of configuration: rights come in through `deps.rights` and nowhere else.
  */
+
 import {
   AGENT_ACTION_KEYS,
   CARD_INPUT_SHAPES,
@@ -44,6 +45,11 @@ import {
 } from "@kodel-ai/pipeline-core/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  connectorInstructions,
+  registerConnectorTools,
+  type ServedConnectors,
+} from "./connector-tools";
 
 export interface ManagerNodeDeps {
   version: string;
@@ -66,6 +72,8 @@ export interface ManagerNodeDeps {
   showCard?(card: CardShow): Promise<void>;
   /** The clock of a card's `at`. */
   now?(): number;
+  /** The connectors granted to the node's manager and the gateway each call goes through (TASK-YX58). */
+  connectors?: ServedConnectors;
 }
 
 /** Tools that read and cover every project when no project is named. */
@@ -296,7 +304,12 @@ async function callTaskTool(
 export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
   const server = new McpServer(
     { name: "kodel", version: deps.version },
-    { instructions: managerNodeInstructions() },
+    {
+      instructions:
+        (deps.connectors?.tools.length ?? 0) === 0
+          ? managerNodeInstructions()
+          : `${managerNodeInstructions()}\n\n${connectorInstructions(deps.connectors?.tools ?? [], "manager")}`,
+    },
   );
   const text = (result: ToolResult) => ({
     content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
@@ -369,5 +382,6 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
         text(await callManagerNodeTool(deps, tool.name, args, extra.signal))) as never,
     );
   }
+  if (deps.connectors !== undefined) registerConnectorTools(server, deps.connectors);
   return server;
 }

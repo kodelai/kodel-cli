@@ -2735,6 +2735,19 @@ export function createHandler(options: HandlerOptions): Handler {
           await connectors.unapprove(connector),
           `withdrew the approval of connector ${connector}`,
         );
+      case "POST /v1/node/connectors/{connector}/manager": {
+        const body = parseStrict(connectorGrantBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(
+          await connectors.setManager(connector, body.tools),
+          `granted connector ${connector} to the node's manager${body.tools?.length ? ` (${body.tools.join(", ")})` : ""}`,
+        );
+      }
+      case "DELETE /v1/node/connectors/{connector}/manager":
+        return answer(
+          await connectors.setManager(connector, null),
+          `took connector ${connector} from the node's manager`,
+        );
       case "GET /v1/node/secrets":
         return answer(await connectors.secrets());
       case "POST /v1/node/secrets": {

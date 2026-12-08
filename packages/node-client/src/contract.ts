@@ -1127,6 +1127,8 @@ export interface NodeConnectorView {
   };
   /** The hash of how it is reached, sent back with an approval. */
   config: string;
+  /** The grant to the node's manager sessions: masks, or `all`; absent when it has none. */
+  manager?: string[] | "all";
 }
 
 /** One tool of a connector as its server lists it. */

@@ -12,6 +12,7 @@ import {
   grantConnector,
   revokeConnector,
   servedTools,
+  setManagerConnectorGrant,
 } from "@kodel-ai/local";
 import {
   type CatalogEntry,
@@ -352,24 +353,45 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
   connector
     .command("grant <id>")
     .description(
-      "Let this project's agents call a connector of the catalog: every approved tool, or those the masks match",
+      "Let this project's agents (or with --manager the node's manager) call a connector of the catalog: every approved tool, or those the masks match",
     )
     .option("--tools <mask>", "a tool name or mask (get_*); repeat for more", collect)
-    .action(async (id: string, opts: { tools?: string[] }) => {
+    .option(
+      "--manager",
+      "grant it to the node's manager sessions (manager.connectors of the registry)",
+    )
+    .action(async (id: string, opts: { tools?: string[]; manager?: boolean }) => {
       ctx.requireHuman();
       const p = await place();
-      await guard(() => grantConnector(p, id, opts.tools?.length ? { tools: opts.tools } : {}));
+      const grant = opts.tools?.length ? { tools: opts.tools } : {};
+      if (opts.manager === true) {
+        if ((await p.store.readCatalog()).connectors[id] === undefined) {
+          ctx.fail(`no connector "${id}" in the node's catalog (kodel connector ls)`);
+        }
+        await guard(() => setManagerConnectorGrant(p.base, id, grant));
+      } else {
+        await guard(() => grantConnector(p, id, grant));
+      }
       ctx.out(
-        `granted ${id} to this project${opts.tools?.length ? `: ${opts.tools.join(", ")}` : ""}\n`,
+        `granted ${id} to ${opts.manager === true ? "the node's manager" : "this project"}${opts.tools?.length ? `: ${opts.tools.join(", ")}` : ""}\n`,
       );
     });
 
   connector
     .command("revoke <id>")
-    .description("Take a connector away from this project's agents")
-    .action(async (id: string) => {
+    .description(
+      "Take a connector away from this project's agents (or with --manager from the node's manager)",
+    )
+    .option("--manager", "take it from the node's manager sessions")
+    .action(async (id: string, opts: { manager?: boolean }) => {
       ctx.requireHuman();
-      const removed = await guard(async () => revokeConnector(await place(), id));
+      const p = await place();
+      if (opts.manager === true) {
+        await guard(() => setManagerConnectorGrant(p.base, id, undefined));
+        ctx.out(`revoked ${id} from the node's manager\n`);
+        return;
+      }
+      const removed = await guard(async () => revokeConnector(p, id));
       ctx.out(removed ? `revoked ${id}\n` : `${id} was not granted to this project\n`);
     });
 }

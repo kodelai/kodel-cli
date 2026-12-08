@@ -5,8 +5,10 @@
  * kept. Version 3 gave every project its `uuid` (the one of its settings, `project.ts`); a file of an older
  * version is not read.
  */
+
 import { stringify } from "yaml";
 import { z } from "zod";
+import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
 import { MANAGER_MODEL_ID } from "../model-id";
 import { UUID_PATTERN } from "../project";
@@ -29,12 +31,17 @@ export const MANAGER_ENGINE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 const managerEngineSchema = z.object({ model: z.string().regex(MANAGER_MODEL_ID) }).strict();
 const managerSchema = z
-  .object({ engines: z.record(z.string().regex(MANAGER_ENGINE_NAME), managerEngineSchema) })
+  .object({
+    engines: z.record(z.string().regex(MANAGER_ENGINE_NAME), managerEngineSchema).default({}),
+    /** The connectors of the node's catalog its manager sessions may call (TASK-YX58, `docs/connectors.md`). */
+    connectors: connectorGrantsSchema.optional(),
+  })
   .strict();
 
-/** What the person set for the manager sessions of the node: the model of each engine. */
+/** What the person set for the manager sessions of the node: the model of each engine, the connectors granted. */
 export interface ManagerConfig {
   engines: Record<string, { model: string }>;
+  connectors?: ConnectorGrants;
 }
 
 export { PROJECT_ID_PATTERN };
@@ -243,7 +250,14 @@ export const autostartOf = (registry: Pick<Registry, "autostart">): boolean =>
 /** The block of a registry that cannot be used, or `undefined` when it is right. */
 const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: string } => {
   const parsed = managerSchema.safeParse(raw);
-  if (parsed.success) return { manager: { engines: parsed.data.engines } };
+  if (parsed.success) {
+    return {
+      manager: {
+        engines: parsed.data.engines,
+        ...(parsed.data.connectors === undefined ? {} : { connectors: parsed.data.connectors }),
+      },
+    };
+  }
   const first = parsed.error.issues[0];
   if (first?.code === "unrecognized_keys") {
     const at = where(["manager", ...first.path]);

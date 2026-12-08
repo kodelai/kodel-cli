@@ -11,6 +11,7 @@ import {
   connectorIdProblem,
   KodelError,
 } from "@kodel-ai/pipeline-core";
+import { readRegistry } from "../node/registry-file";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
@@ -96,4 +97,26 @@ export async function revokeConnector(place: ConnectorPlace, id: string): Promis
     Object.keys(grants).length === 0 ? rest : { ...rest, connectors: grants },
   );
   return true;
+}
+
+/**
+ * The connectors of the node's manager sessions (TASK-YX58): the same catalog, the grants of `manager.connectors` in
+ * the registry, the node's secrets only (no project's). A registry that cannot be read grants nothing.
+ */
+export function managerConnectorSource(
+  base: string,
+  env: Record<string, string | undefined> = process.env,
+): { source: LocalConnectorSource; scope: ConnectorScope; store: ConnectorStore } {
+  const store = new ConnectorStore(base);
+  const nodeSecrets = new NodeSecrets(base);
+  const source = new LocalConnectorSource({
+    store,
+    grants: async (scope) =>
+      scope.kind === "manager"
+        ? ((await readRegistry(base).catch(() => undefined))?.manager?.connectors ?? {})
+        : {},
+    secrets: () => [nodeSecrets],
+    env,
+  });
+  return { source, scope: { kind: "manager" }, store };
 }
