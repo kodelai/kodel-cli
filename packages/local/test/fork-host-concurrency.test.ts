@@ -1023,14 +1023,15 @@ describe("t40 the shared tree at a gate and at a hand-in", () => {
     // the label of a result is the version on the effect, not the run's version read when the job
     // starts: a change accepted in between that leaves the node alone must not make it stale
     const { run, latch } = await latched(GATED);
-    const inner = run as unknown as { spawn(effect: Effect): void };
-    const spawn = inner.spawn.bind(run);
+    // The work is started, and its result applied, by the run's loop (`RunLoop`).
+    const inner = run.loop as unknown as { spawn(effect: Effect): void };
+    const spawn = inner.spawn.bind(run.loop);
     inner.spawn = (effect: Effect) => {
       spawn(effect.type === "run_command" ? { ...effect, spec: "issued-under" } : effect);
     };
     const labels: (string | undefined)[] = [];
-    const apply = run.apply.bind(run);
-    run.apply = (event, options) => {
+    const apply = run.loop.apply.bind(run.loop);
+    run.loop.apply = (event, options) => {
       if (event.type === "work_finished") labels.push(event.specHash);
       return apply(event, options);
     };

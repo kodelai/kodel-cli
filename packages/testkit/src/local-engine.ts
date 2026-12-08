@@ -80,20 +80,10 @@ export class LocalScenarioEngine implements ScenarioEngine {
    * a scenario fails on it as it does on the memory engine.
    */
   private watch(run: LocalRun): LocalRun {
-    const apply = run.apply.bind(run);
-    run.apply = async (event, options) => {
-      const decision = await apply(event, options);
-      if (!decision.ok && (event.type === "work_finished" || event.type === "check_finished")) {
-        const status = (await run.state().catch(() => undefined))?.status;
-        this.refused.push({
-          event: event.type,
-          code: decision.error.code,
-          message: decision.error.message,
-          afterEnd: status !== "running" && status !== "paused",
-        });
-      }
-      return decision;
-    };
+    run.onRefusedFollowUp(({ event, error, afterEnd }) => {
+      if (event.type !== "work_finished" && event.type !== "check_finished") return;
+      this.refused.push({ event: event.type, code: error.code, message: error.message, afterEnd });
+    });
     return run;
   }
 
