@@ -7581,3 +7581,56 @@ a.uc-item:hover {
   justify-content: space-between;
   gap: 10px;
 }
+/* The tool workshop (TASK-YX58, phase 8c). */
+.ws-tw-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+}
+.ws-tw-files,
+.ws-tw-try {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.ws-tw-try {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+}
+.ws-tw-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-tw-text {
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}
+.ws-tw-result {
+  display: grid;
+  gap: 6px;
+}
+.ws-tw-out,
+.ws-tw-log {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ws-bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-tw-log {
+  color: var(--ws-muted);
+}
+.ws-cn-own {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

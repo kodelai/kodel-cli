@@ -46,6 +46,8 @@ import type {
   NodeSecretView,
   NodeSettingsView,
   NodeView,
+  OwnToolTryView,
+  OwnToolView,
   PipelineCheckView,
   PipelineEdit,
   PipelineListView,
@@ -591,6 +593,34 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ connector: NodeConnectorView }>(
         "DELETE",
         `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
+      ).then((r) => r.connector),
+    /** The plugins of tools written in the window, with their files. */
+    ownTools: () => call<{ tools: OwnToolView[] }>("GET", "/v1/node/tools").then((r) => r.tools),
+    /** One of them; a new id comes with the files to start from. */
+    ownTool: (id: string) =>
+      call<{ tool: OwnToolView }>("GET", `/v1/node/tools/${encodeURIComponent(id)}`).then(
+        (r) => r.tool,
+      ),
+    saveOwnTool: (id: string, files: { manifest: string; code: string }) =>
+      call<{ tool: OwnToolView }>("POST", `/v1/node/tools/${encodeURIComponent(id)}`, files).then(
+        (r) => r.tool,
+      ),
+    /** Call one of its tools as its files are, untrusted, with test values of its variables. */
+    tryOwnTool: (
+      id: string,
+      input: { tool: string; args: Record<string, unknown>; env?: Record<string, string> },
+    ) =>
+      call<{ tried: OwnToolTryView }>(
+        "POST",
+        `/v1/node/tools/${encodeURIComponent(id)}/try`,
+        input,
+      ).then((r) => r.tried),
+    /** Make it a connector of the catalog: approved and granted like any. */
+    connectOwnTool: (id: string) =>
+      call<{ connector: NodeConnectorView }>(
+        "POST",
+        `/v1/node/tools/${encodeURIComponent(id)}/connect`,
+        {},
       ).then((r) => r.connector),
     /** The node's own secrets (for connectors of every project); never a value. */
     nodeSecrets: () =>

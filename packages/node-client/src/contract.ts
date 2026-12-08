@@ -1150,6 +1150,27 @@ export interface ConnectorProbeView {
   diff?: { added: string[]; removed: string[]; changed: string[]; same: string[] };
 }
 
+/** A plugin of tools written in the window (`GET /v1/node/tools…`): its files and whether it is a connector. */
+export interface OwnToolView {
+  id: string;
+  folder: string;
+  exists: boolean;
+  manifest: string;
+  code: string;
+  problem?: string;
+  tools: string[];
+  connector: boolean;
+}
+
+/** One untrusted call of a tool from the workshop. */
+export interface OwnToolTryView {
+  ok: boolean;
+  result?: { content: unknown[]; isError?: boolean };
+  problem?: string;
+  log: string[];
+  ms: number;
+}
+
 /** A secret of the node, for connectors of every project: never its value. */
 export interface NodeSecretView {
   name: string;
