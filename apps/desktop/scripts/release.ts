@@ -55,7 +55,7 @@ export function checkChannel(version: string, channel: Channel): string | undefi
 /**
  * The manifests a release writes: a stable release to the stable and the beta channel, so an app on the beta channel
  * moves on to it too; a beta to beta, an alpha build to alpha. The alpha channel takes only alpha builds: they are
- * built from the working branch, which has everything a release has, and their versions grow with each build, while
+ * built from the branch `alpha`, which has everything a release has, and their versions grow with each build, while
  * a beta of the same version would count as newer than every alpha of it and stop the channel there.
  */
 export function manifestChannels(channel: Channel): Channel[] {
@@ -69,7 +69,7 @@ export function npmTag(channel: Channel): string {
 }
 
 /**
- * The version of an alpha build: the version in the working branch's package.json without its prerelease, and the
+ * The version of an alpha build: the version in the package.json of the branch `alpha` without its prerelease, and the
  * number of the build, which only grows.
  */
 export function alphaVersion(base: string, run: number): string {

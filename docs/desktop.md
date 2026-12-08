@@ -568,16 +568,18 @@ arm64 Mac a first run takes about 11 minutes, a later one about 4.
 
 One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`. A beta
 or a stable release is started by hand (Actions → release → Run workflow) with the version, the channel and
-`dry_run`; every push to the working branch (`main-scenario`) makes an alpha build by itself.
+`dry_run`; every push to the branch `alpha` makes an alpha build by itself.
 
 | channel | version | made | npm dist-tag | GitHub release |
 |---|---|---|---|---|
-| `alpha` | `<package.json's x.y.z>-alpha.<run number>`, `0.1.0-alpha.212` | on every push to `main-scenario` | `alpha` | a prerelease |
+| `alpha` | `<package.json's x.y.z>-alpha.<run number>`, `0.1.0-alpha.212` | on every push to `alpha` | `alpha` | a prerelease |
 | `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | a prerelease |
 | `stable` | a stable one, `0.1.0` | by hand, from `main` | `latest` | a release |
 
-The way through them: a task's branch lands in `main-scenario` and is built as an alpha at once; the whole test suite
-runs from time to time and before `main-scenario` goes into `main`; a release is made from `main`. An alpha build
+The way through them: a task's branch lands in `main-scenario`, where the agents' work comes together and nothing is
+built; the person brings `main-scenario` into `alpha` when they want a build (`git push origin
+origin/main-scenario:alpha`), and it is built as an alpha at once; the whole test suite runs from time to time and
+before the work goes into `main`; a release is made from `main`. An alpha build
 runs no more tests than its pull request had (typecheck and lint, not `bun test`), builds only Apple silicon and Linux
 x86_64, and a newer push cancels one still building. Its number only grows, so the alpha channel always moves on; the
 alpha channel takes only alpha builds, since a beta of the same version would count as newer than every alpha of it.
@@ -677,7 +679,7 @@ build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, n
 1. Run the workflow with `dry_run` on; download `release-<version>`, open the dmg or the AppImage, and read the notes.
 2. Run it again with `dry_run` off. The tag is the commit the workflow ran on.
 3. An app of the previous release finds the update within 6 hours (or at its next start).
-4. After a release, raise the version in `packages/cli/package.json` on `main-scenario` to the next one: the alpha
+4. After a release, raise the version in `packages/cli/package.json` on `main-scenario` (and so on `alpha`) to the next one: the alpha
    builds take theirs from it.
 
 ## Adding a command
