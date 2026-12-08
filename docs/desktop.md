@@ -147,6 +147,14 @@ the middle shows the notice of the state:
 | `error` | a 401 on `/v1/projects` (on this machine, a node that does not take its socket as the way in: older than TASK-E63M, "update kodel"; on a remote node, `not_paired`: the device was revoked there, "pair it again"), any other error of the node, or the shell's own refusal | its code and message |
 | `ready` | `GET /v1/projects` answers | the shared `App` of `packages/ui`, under a bar with the version of kodel and the `kodel` command |
 
+The version of the API (`Kodel-Api`, one constant in `@kodel-ai/node-client`: `NODE_API_VERSION`) stays `1` until the
+first release, while the API itself changes without keeping the old one working: an app and a node of two releases
+may both speak `1` and still not understand each other. So once a node is `ready` the window also reads its build
+(`GET /v1/node`, `<version>+<commit>`) and compares its release with the kodel the app runs (`src/node/build.ts`). When
+they differ, the foot of the left column says so (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and this
+app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
+update). The node opens all the same. Commits do not count: two builds of one release from source are the same.
+
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
 stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
 notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the

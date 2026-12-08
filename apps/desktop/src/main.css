@@ -53,6 +53,12 @@
   margin: 0;
 }
 
+/* The open node runs another release of kodel than the app (`node/build.ts`): a hint above the foot's line. */
+.node-build-hint {
+  color: var(--wait);
+  overflow-wrap: anywhere;
+}
+
 /* Where the window's buttons lie over the page (macOS), the strip at its top moves the window. */
 .desktop-drag {
   position: fixed;

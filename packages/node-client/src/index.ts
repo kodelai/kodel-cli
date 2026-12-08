@@ -1,3 +1,4 @@
+export * from "./api-version";
 export * from "./client";
 export type * from "./contract";
 export * from "./events";
