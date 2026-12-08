@@ -55,3 +55,23 @@ describe("the Secrets screen", () => {
     }
   });
 });
+
+describe("a secret's row", () => {
+  test("e2e_left_secrets_row_keeps_its_facts_on_one_line_and_its_change_on_the_next", async () => {
+    const css = await Bun.file(new URL("../../ui/src/app.css", import.meta.url)).text();
+    const tsx = await Bun.file(new URL("../../ui/src/secrets.tsx", import.meta.url)).text();
+    const rule = (sel: string) => {
+      const at = css.indexOf(`${sel} {`);
+      return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+    };
+    expect(rule(".ws-srow-val.ws-srow-stack")).toContain("flex-direction: column");
+    expect(rule(".ws-srow-facts label")).toContain("white-space: nowrap");
+    // The inputs and the buttons of a change sit together, after what is known of the secret.
+    const facts = tsx.indexOf('class="ws-srow-facts"');
+    const edit = tsx.indexOf('class="ws-srow-edit"');
+    expect(facts).toBeGreaterThan(-1);
+    expect(edit).toBeGreaterThan(facts);
+    expect(tsx.indexOf("the agents get it")).toBeLessThan(edit);
+    expect(tsx.indexOf('placeholder="expires YYYY-MM-DD"', facts)).toBeGreaterThan(edit);
+  });
+});

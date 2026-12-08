@@ -3572,6 +3572,38 @@ body:has(.ws) {
   gap: 6px 12px;
   min-height: 30px;
 }
+/* A secret's row: what is known of it on one line, the change of it on the next, each kept together. */
+.ws-srow-val.ws-srow-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.ws-srow-facts,
+.ws-srow-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+.ws-srow-facts label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ws-srow-facts label input {
+  margin: 0;
+}
+.ws-srow-edit {
+  gap: 8px;
+}
+.ws-srow-edit .ws-ap-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 220px;
+}
 .ws-set-note {
   font-size: 12px;
 }
