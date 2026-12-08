@@ -90,6 +90,13 @@ name under `refs/heads`, and every folder opened stays inside the main checkout'
 Anything else opens nothing of git. (Before this, a `.git` file the agent rewrote opened the folder it named at the
 next start, `~/.ssh` included.)
 
+A folder the node made for a run or a session has a record of the node (`docs/workspaces.md`), and then git is opened
+from the record, not from the folder: the worktree's folder and the branch the node wrote down when it made the
+folder. A `.git` file that no longer leads to the record's folder refuses the start, and an agent that moves `HEAD` to
+another branch still commits only to its own. A project in a subfolder of its repository works in that subfolder of
+the worktree and gets the git of the worktree it lies in (read from the folder, a subfolder has no `.git`, and a commit
+from it failed). The folder's own checks above stay for the main checkout and for folders made before records.
+
 A person's folder in `read_paths` or `write_paths` may not be `/`, the home folder, the state base or a folder that holds
 it; the registry with such a folder is refused when the agent starts.
 
@@ -153,7 +160,7 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
-project, writes outside, links, unix sockets, a planted `.git` pointer; the loopback stays open by design); the docker argv and a real container
+project, writes outside, links, unix sockets, a planted `.git` pointer, a moved `HEAD` (`tws_*`); the loopback stays open by design); the docker argv and a real container
 (`packages/local/test/sandbox-docker.test.ts`); the leases of an area (`packages/local/test/sandbox-leases.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
 and an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`). The real backends skip with the

@@ -1,0 +1,129 @@
+/**
+ * The node's record of a workspace (TASK-WS): one prepared folder a run or a session works in, as Kodel Server's
+ * `WorkspaceView` names it. The node writes it when it makes the folder, outside anything an agent can write, and
+ * every later question about the folder (which git folders a sandbox opens, who still works there) is answered from
+ * the record, never from the files in the folder: an agent writes those.
+ *
+ * Pure: the shape, its codec and the rules of an id. Where records are kept is an adapter's (`@kodel-ai/local`).
+ */
+import { z } from "zod";
+import { KodelError } from "./errors";
+import { SESSION_WID_PATTERN } from "./manager-view";
+import { UUID_PATTERN } from "./project";
+import { RUN_ID_PATTERN } from "./run-id";
+
+export const WORKSPACE_RECORD_VERSION = 1;
+
+export const WORKSPACE_STATUSES = ["preparing", "ready", "failed", "deleting", "deleted"] as const;
+export type WorkspaceStatus = (typeof WORKSPACE_STATUSES)[number];
+
+/** Who works in a workspace: a run or a session started without one. */
+export type WorkspaceUser = { kind: "run"; runId: string } | { kind: "session"; wid: string };
+
+/** One repository of a workspace, as git laid it out when the node made the folder. */
+export interface WorkspaceRecordRepo {
+  /** Where the repository is inside the workspace: `.` for a workspace of one repository. */
+  clone_path: string;
+  /** The branch the node made for the work, as a full ref (`refs/heads/kodel/<id>`). */
+  branch: string;
+  /** The commit the work began at; none for a repository without commits. */
+  base_commit?: string;
+  /** The worktree's own folder in the main checkout's `.git` (`<common>/worktrees/<name>`), resolved. */
+  gitdir: string;
+  /** The main checkout's `.git`, resolved. */
+  common_dir: string;
+}
+
+export interface WorkspaceRecord {
+  v: typeof WORKSPACE_RECORD_VERSION;
+  id: string;
+  /** The project's checkout, resolved: the records of a node are listed per project by it. */
+  project: string;
+  status: WorkspaceStatus;
+  error_message?: string;
+  /** The folder, resolved. */
+  path: string;
+  /** `worktree`: a git worktree of the project's checkout. */
+  isolation: "worktree";
+  owner: WorkspaceUser;
+  task?: string;
+  repos: WorkspaceRecordRepo[];
+  /** Everyone who works or worked in it; the owner first. */
+  users: WorkspaceUser[];
+  created_at: string;
+  last_activity_at: string;
+}
+
+const user = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("run"), runId: z.string().regex(RUN_ID_PATTERN) }).strict(),
+  z.object({ kind: z.literal("session"), wid: z.string().regex(SESSION_WID_PATTERN) }).strict(),
+]);
+
+const absolute = z
+  .string()
+  .min(1)
+  .max(4_096)
+  .refine((p) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p), "must be an absolute path");
+
+const repo = z
+  .object({
+    clone_path: z.string().min(1).max(200),
+    branch: z.string().regex(/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/),
+    base_commit: z
+      .string()
+      .regex(/^[0-9a-f]{40,64}$/)
+      .optional(),
+    gitdir: absolute,
+    common_dir: absolute,
+  })
+  .strict();
+
+const record = z
+  .object({
+    v: z.literal(WORKSPACE_RECORD_VERSION),
+    id: z.string().regex(UUID_PATTERN),
+    project: absolute,
+    status: z.enum(WORKSPACE_STATUSES),
+    error_message: z.string().max(4_000).optional(),
+    path: absolute,
+    isolation: z.literal("worktree"),
+    owner: user,
+    task: z.string().min(1).max(200).optional(),
+    repos: z.array(repo).max(64),
+    users: z.array(user).max(1_000),
+    created_at: z.string().datetime(),
+    last_activity_at: z.string().datetime(),
+  })
+  .strict();
+
+export const encodeWorkspaceRecord = (value: WorkspaceRecord): string =>
+  `${JSON.stringify(record.parse(value), null, 2)}\n`;
+
+/** A record from its text; `undefined` for one that is not a record of this format ("cannot read"). */
+export function decodeWorkspaceRecord(text: string): WorkspaceRecord | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const parsed = record.safeParse(raw);
+  return parsed.success ? (parsed.data as WorkspaceRecord) : undefined;
+}
+
+export const isWorkspaceId = (id: string): boolean => UUID_PATTERN.test(id);
+
+export function assertWorkspaceId(id: string): string {
+  if (!isWorkspaceId(id)) {
+    throw new KodelError("INVALID_ARGUMENTS", `"${id.slice(0, 80)}" is not a workspace id`);
+  }
+  return id;
+}
+
+export const sameWorkspaceUser = (a: WorkspaceUser, b: WorkspaceUser): boolean =>
+  a.kind === "run"
+    ? b.kind === "run" && a.runId === b.runId
+    : b.kind === "session" && a.wid === b.wid;
+
+export const workspaceUserLabel = (u: WorkspaceUser): string =>
+  u.kind === "run" ? `run:${u.runId}` : `session:${u.wid}`;

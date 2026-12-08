@@ -42,7 +42,7 @@ import {
   ownerLabel,
 } from "./docker-policy";
 import { engineAccessFor, engineHomeOf, SANDBOX_ENGINES } from "./engines";
-import { gitAccessOf } from "./git-paths";
+import { gitAccessFor } from "./git-paths";
 import { type LeaseDeps, takeLease } from "./leases";
 import {
   AREA_MARKER,
@@ -238,7 +238,7 @@ class DockerSandbox implements ProcessSandbox {
 
   /** The folders of an area, as `disk` would open them (programs come from the image). */
   private policyOf(area: string): DiskPolicy {
-    const git = gitAccessOf(area);
+    const git = gitAccessFor(this.stateBase, area);
     return buildDiskPolicy({
       platform: "linux",
       stateBase: this.stateBase,
