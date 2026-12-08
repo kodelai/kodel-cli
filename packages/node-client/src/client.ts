@@ -27,6 +27,9 @@ import type {
   ConnectorProbeView,
   DecisionOutcome,
   DecisionRef,
+  DevPluginCheckView,
+  DevPluginVersionView,
+  DevPluginView,
   EngineView,
   GateDetail,
   GitHubFlowView,
@@ -46,8 +49,6 @@ import type {
   NodeSecretView,
   NodeSettingsView,
   NodeView,
-  OwnToolTryView,
-  OwnToolView,
   PipelineCheckView,
   PipelineEdit,
   PipelineListView,
@@ -55,6 +56,7 @@ import type {
   PipelineSaveAnswer,
   PipelineView,
   PluginDoctorView,
+  PluginSessionView,
   PluginSummaryView,
   PluginsView,
   PluginView,
@@ -186,6 +188,9 @@ export function createNodeClient(options: NodeClientOptions) {
   const tasksApi = (project?: string) => `${projectApi(project)}/tasks`;
   const task = (key: string, project?: string) => `${tasksApi(project)}/${encodeURIComponent(key)}`;
   const managerApi = (id: string) => `/v1/managers/${encodeURIComponent(id)}`;
+  const devPluginApi = (id: string) => `/v1/node/plugins/dev/${encodeURIComponent(id)}`;
+  const pluginSessionApi = (id: string, session: string) =>
+    `${devPluginApi(id)}/sessions/${encodeURIComponent(session)}`;
   const authHeaders = (): Record<string, string> =>
     auth.kind === "bearer" ? { authorization: `Bearer ${auth.token}` } : {};
 
@@ -595,34 +600,47 @@ export function createNodeClient(options: NodeClientOptions) {
         "DELETE",
         `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
       ).then((r) => r.connector),
-    /** The plugins of tools written in the window, with their files. */
-    ownTools: () => call<{ tools: OwnToolView[] }>("GET", "/v1/node/tools").then((r) => r.tools),
-    /** One of them; a new id comes with the files to start from. */
-    ownTool: (id: string) =>
-      call<{ tool: OwnToolView }>("GET", `/v1/node/tools/${encodeURIComponent(id)}`).then(
-        (r) => r.tool,
+    /** The plugins developed on the node: each with its last version and what changed since. */
+    devPlugins: () =>
+      call<{ plugins: DevPluginView[] }>("GET", "/v1/node/plugins/dev").then((r) => r.plugins),
+    /** Start one: its working folder and repository, from the files of a plugin of tools. */
+    createDevPlugin: (input: { id: string; description?: string }) =>
+      call<{ plugin: DevPluginView }>("POST", "/v1/node/plugins/dev", input).then((r) => r.plugin),
+    /** What accepting the folder now would make: the next version, its changes, what it reads and where it goes. */
+    checkDevPlugin: (id: string) =>
+      call<{ check: DevPluginCheckView }>("GET", devPluginApi(id)).then((r) => r.check),
+    /** Accept the folder as it was shown (`shown` is the check's `tree`): a `changed_since_shown` refusal if not. */
+    acceptDevPlugin: (id: string, input: { shown: string; note?: string }) =>
+      call<{ version: DevPluginVersionView }>("POST", `${devPluginApi(id)}/accept`, input).then(
+        (r) => r.version,
       ),
-    saveOwnTool: (id: string, files: { manifest: string; code: string }) =>
-      call<{ tool: OwnToolView }>("POST", `/v1/node/tools/${encodeURIComponent(id)}`, files).then(
-        (r) => r.tool,
+    devPluginVersions: (id: string) =>
+      call<{ versions: DevPluginVersionView[] }>("GET", `${devPluginApi(id)}/versions`).then(
+        (r) => r.versions,
       ),
-    /** Call one of its tools as its files are, untrusted, with test values of its variables. */
-    tryOwnTool: (
-      id: string,
-      input: { tool: string; args: Record<string, unknown>; env?: Record<string, string> },
-    ) =>
-      call<{ tried: OwnToolTryView }>(
-        "POST",
-        `/v1/node/tools/${encodeURIComponent(id)}/try`,
-        input,
-      ).then((r) => r.tried),
-    /** Make it a connector of the catalog: approved and granted like any. */
-    connectOwnTool: (id: string) =>
-      call<{ connector: NodeConnectorView }>(
-        "POST",
-        `/v1/node/tools/${encodeURIComponent(id)}/connect`,
-        {},
-      ).then((r) => r.connector),
+    /** Put the files of an accepted version back into the working folder; the versions stay as they are. */
+    restoreDevPlugin: (id: string, version: number) =>
+      call<{ ok: true }>("POST", `${devPluginApi(id)}/restore`, { version }),
+    /** The conversations with the agent that develops a plugin, the most recent first. */
+    pluginSessions: (id: string) =>
+      call<{ sessions: PluginSessionView[] }>("GET", `${devPluginApi(id)}/sessions`).then(
+        (r) => r.sessions,
+      ),
+    startPluginSession: (id: string, text: string) =>
+      call<{ session: PluginSessionView }>("POST", `${devPluginApi(id)}/sessions`, { text }).then(
+        (r) => r.session,
+      ),
+    pluginSession: (id: string, session: string) =>
+      call<{ session: PluginSessionView }>("GET", pluginSessionApi(id, session)).then(
+        (r) => r.session,
+      ),
+    /** As `managerEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`. */
+    pluginSessionEvents: (id: string, session: string, handlers: EventHandlers) =>
+      events(`${pluginSessionApi(id, session)}/events`, handlers),
+    pluginSessionSend: (id: string, session: string, text: string) =>
+      call<{ ok: true }>("POST", `${pluginSessionApi(id, session)}/send`, { text }),
+    pluginSessionInterrupt: (id: string, session: string) =>
+      call<{ ok: true }>("POST", `${pluginSessionApi(id, session)}/interrupt`, {}),
     /** The node's own secrets (for connectors of every project); never a value. */
     nodeSecrets: () =>
       call<{ secrets: NodeSecretView[] }>("GET", "/v1/node/secrets").then((r) => r.secrets),

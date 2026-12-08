@@ -222,6 +222,26 @@ The window reaches all of it over the node's API (a paired device only; `POST �
 | `GET`, `POST /v1/node/plugins/dev/{plugin}/sessions` `{text}` | the conversations about the plugin, or a new one |
 | `GET /v1/node/plugins/dev/{plugin}/sessions/{session}`, `…/events` (a stream), `POST …/send` `{text}`, `…/interrupt`, `…/stop` | as for a manager's conversation (`/v1/managers…`, `docs/daemon.md`) |
 
+### The Plugins window
+
+**Plugins** in the left column of the window lists the plugins developed on the node, each with its state (No version
+yet, `v<N>`, Changed since `v<N>`, Needs attention with the reason). **New plugin** asks what it is (tools for agents, a
+task tracker, a code host) and what it should do, picks a name from those words (the person may change it), creates the
+working folder and starts the first conversation with that text.
+
+A plugin's screen is the conversation in the centre and, beside it:
+
+- **Version**: what accepting the folder now would make, read again after each turn of the agent: the next version,
+  the files changed, what it may do (its tools, the variables it reads, where it goes, the sign-ins it gets), the diff in
+  a fold, a note, and **Accept v<N>**. A folder changed after it was shown is refused and shown again.
+- For a plugin of tools, the last version as a connector of the catalog: **Add to connectors**, or **Use v<N>** when the
+  connector of the same id runs another version; the connector then waits for the person's approval of its tools
+  again (`docs/connectors.md`). A connector of the same id from another source is left alone.
+- **Accepted versions**: each with its date, who accepted it and its note; **Use** moves the connector to it (a rollback
+  is using an older version), **Restore files** puts its files back in the working folder to go on from it (what the
+  folder has that is in no version is lost, and the window asks first).
+- **Conversations**: the earlier conversations, and **New** for another one on the folder as it is.
+
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;

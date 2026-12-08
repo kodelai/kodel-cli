@@ -25,7 +25,10 @@ export type WsRoute =
   | { kind: "pipelines" }
   | { kind: "pipeline"; project: string; name: string }
   | { kind: "pipeline-new"; project?: string }
-  | { kind: "proposal"; project: string; name: string };
+  | { kind: "proposal"; project: string; name: string }
+  /** The plugins developed on the node; one of them, at one of its conversations or at the latest. */
+  | { kind: "plugins" }
+  | { kind: "plugin"; id: string; session?: string };
 
 /** Where an address leads: a place in the centre, or a task or a run's panel to open on the right. */
 export type WsTarget =
@@ -40,6 +43,13 @@ export const pipelineHash = (project: string, name: string): string =>
 /** The address of an agent's proposal of a pipeline. */
 export const proposalHash = (project: string, name: string): string =>
   `#/proposal/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
+
+/** The address of the plugins developed on the node. */
+export const pluginsHash = (): string => "#/plugins";
+
+/** The address of a plugin developed on the node, at one of its conversations or at the latest. */
+export const pluginHash = (id: string, session?: string): string =>
+  `#/plugin/${encodeURIComponent(id)}${session === undefined ? "" : `/${encodeURIComponent(session)}`}`;
 
 /** The address of a session started by hand. */
 export const workerHash = (project: string, wid: string): string =>
@@ -119,6 +129,17 @@ export function targetOf(hash: string): WsTarget {
     }
   }
   if (hash === "#/pipelines") return { route: { kind: "pipelines" } };
+  if (hash === "#/plugins") return { route: { kind: "plugins" } };
+  const plugin = /^#\/plugin\/([^/]+)(?:\/([^/]+))?$/.exec(hash);
+  if (plugin?.[1]) {
+    const id = decode(plugin[1]);
+    const session = plugin[2] === undefined ? undefined : decode(plugin[2]);
+    if (id !== undefined && (plugin[2] === undefined || session !== undefined)) {
+      return {
+        route: session === undefined ? { kind: "plugin", id } : { kind: "plugin", id, session },
+      };
+    }
+  }
   const fresh = /^#\/pipeline-new(?:\/([^/]+))?$/.exec(hash);
   if (fresh) {
     const project = fresh[1] === undefined ? undefined : decode(fresh[1]);
@@ -193,6 +214,10 @@ export function hashOf(route: WsRoute): string {
       return route.project === undefined
         ? "#/pipeline-new"
         : `#/pipeline-new/${encodeURIComponent(route.project)}`;
+    case "plugins":
+      return pluginsHash();
+    case "plugin":
+      return pluginHash(route.id, route.session);
   }
 }
 

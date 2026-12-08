@@ -6,8 +6,6 @@
  * starts it again at the approval, which records only what the person was shown.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import {
   type ConnectorPlace,
   ConnectorStore,
@@ -17,16 +15,11 @@ import {
   grantConnector,
   LocalConnectorSource,
   NodeSecrets,
-  PluginStore,
   readRegistry,
   revokeConnector,
   secretNameProblem,
   servedTools,
   setManagerConnectorGrant,
-  TOOLS_PLUGIN_ENTRY,
-  type TryToolResult,
-  toolsPluginFiles,
-  tryPluginTool,
 } from "@kodel-ai/local";
 import {
   type CatalogEntry,
@@ -36,11 +29,10 @@ import {
   diffTools,
   engineToolNameProblem,
   KodelError,
-  secretRefsOf,
   stableJson,
   type ToolsDiff,
 } from "@kodel-ai/pipeline-core";
-import { PLUGIN_ID, parseManifest, type TrustVia } from "@kodel-ai/pipeline-core/plugins";
+import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import type { AdminResult } from "./admin";
 
 /** A connector of the node's catalog as the window shows it: its entry (secrets by name only) and its approval. */
@@ -80,40 +72,7 @@ export interface NodeSecretView {
   expires_at?: number;
 }
 
-/** A plugin of tools written in the window: its files, and whether it is a connector of the catalog yet. */
-export interface OwnToolView {
-  id: string;
-  /** Its folder on the node: `<base>/plugins/local/<id>`. */
-  folder: string;
-  /** Whether the folder exists; a new one is given the files to start from. */
-  exists: boolean;
-  manifest: string;
-  code: string;
-  /** Why its manifest cannot be used, as it stands. */
-  problem?: string;
-  /** The tools its manifest declares. */
-  tools: string[];
-  /** It is in the node's catalog as a connector. */
-  connector: boolean;
-}
-
 export interface NodeConnectors {
-  /** The plugins of tools the window keeps on the node (`<base>/plugins/local/`), each with its files. */
-  ownTools(): Promise<AdminResult<{ tools: OwnToolView[] }>>;
-  /** One of them; a new id is given the files to start from (`kodel plugin new --tools`). */
-  ownTool(id: string): Promise<AdminResult<{ tool: OwnToolView }>>;
-  /** Write its manifest and its code; a manifest that cannot be used is written all the same, and said. */
-  saveOwnTool(
-    id: string,
-    files: { manifest: string; code: string },
-  ): Promise<AdminResult<{ tool: OwnToolView }>>;
-  /** One call of one of its tools as its files are, untrusted, with test values of its variables (never a secret). */
-  tryOwnTool(
-    id: string,
-    input: { tool: string; args: Record<string, unknown>; env?: Record<string, string> },
-  ): Promise<AdminResult<{ tried: TryToolResult }>>;
-  /** Make it a connector of the catalog (kind plugin, its folder): approved and granted like any. */
-  connectOwnTool(id: string): Promise<AdminResult<{ connector: NodeConnectorView }>>;
   list(): Promise<AdminResult<{ connectors: NodeConnectorView[] }>>;
   put(id: string, entry: CatalogEntry): Promise<AdminResult<{ connector: NodeConnectorView }>>;
   remove(id: string): Promise<AdminResult<{ removed: boolean }>>;
@@ -292,112 +251,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     };
   };
 
-  const pluginStore = new PluginStore(o.base);
-  const ownToolOf = async (id: string): Promise<OwnToolView> => {
-    if (!PLUGIN_ID.test(id))
-      throw new KodelError("INVALID_ARGUMENTS", `"${id}" is not a plugin id`);
-    const folder = pluginStore.localDir(id);
-    const read = async (name: string) =>
-      readFile(join(folder, name), "utf8").catch(() => undefined);
-    const [manifestText, codeText] = await Promise.all([
-      read("kodel-plugin.json"),
-      read(TOOLS_PLUGIN_ENTRY),
-    ]);
-    const exists = manifestText !== undefined;
-    const fresh = toolsPluginFiles(id);
-    const manifest = manifestText ?? (fresh["kodel-plugin.json"] as string);
-    const code = codeText ?? (fresh[TOOLS_PLUGIN_ENTRY] as string);
-    let tools: string[] = [];
-    let problem: string | undefined;
-    try {
-      const parsed = parseManifest(manifest);
-      if (parsed.id !== id) problem = `the manifest's id is "${parsed.id}", the tool is "${id}"`;
-      tools = (parsed.tools ?? []).map((t) => t.name);
-      if (parsed.tools === undefined) problem = "the manifest declares no tools";
-    } catch (e) {
-      problem = e instanceof Error ? e.message : String(e);
-    }
-    const catalog = await store.readCatalog();
-    const entry = catalog.connectors[id];
-    return {
-      id,
-      folder,
-      exists,
-      manifest,
-      code,
-      ...(problem === undefined ? {} : { problem }),
-      tools,
-      connector: entry?.transport.kind === "plugin" && entry.transport.from === folder,
-    };
-  };
-
   return {
-    ownTools: () =>
-      guarded(async () => {
-        const ids = (await readdir(join(o.base, "plugins", "local")).catch(() => [] as string[]))
-          .filter((name) => PLUGIN_ID.test(name))
-          .sort();
-        const tools: OwnToolView[] = [];
-        for (const id of ids) {
-          const view = await ownToolOf(id);
-          if (view.exists) tools.push(view);
-        }
-        return { ok: true, tools };
-      }),
-    ownTool: (id) => guarded(async () => ({ ok: true, tool: await ownToolOf(id) })),
-    saveOwnTool: (id, files) =>
-      guarded(async () => {
-        if (!PLUGIN_ID.test(id))
-          throw new KodelError("INVALID_ARGUMENTS", `"${id}" is not a plugin id`);
-        const folder = pluginStore.localDir(id);
-        await mkdir(folder, { recursive: true, mode: 0o700 });
-        await writeFile(join(folder, "kodel-plugin.json"), files.manifest);
-        await writeFile(join(folder, TOOLS_PLUGIN_ENTRY), files.code);
-        return { ok: true, tool: await ownToolOf(id) };
-      }),
-    tryOwnTool: (id, input) =>
-      guarded(async () => {
-        const view = await ownToolOf(id);
-        if (!view.exists)
-          throw new KodelError("INVALID_ARGUMENTS", `the tool "${id}" is not saved yet`);
-        const tried = await tryPluginTool({
-          folder: view.folder,
-          tool: input.tool,
-          args: input.args,
-          ...(input.env === undefined ? {} : { env: input.env }),
-          hostEnv: o.env,
-          signal: AbortSignal.timeout(120_000),
-        });
-        return { ok: true, tried };
-      }),
-    connectOwnTool: (id) =>
-      guarded(async () => {
-        const view = await ownToolOf(id);
-        if (!view.exists)
-          throw new KodelError("INVALID_ARGUMENTS", `the tool "${id}" is not saved yet`);
-        if (view.problem !== undefined) throw new KodelError("INVALID_ARGUMENTS", view.problem);
-        const before = (await store.readCatalog()).connectors[id];
-        if (before !== undefined && !view.connector) {
-          throw new KodelError(
-            "INVALID_ARGUMENTS",
-            `the catalog has another connector "${id}"; remove it first`,
-          );
-        }
-        if (before === undefined) {
-          const title = (() => {
-            try {
-              return parseManifest(view.manifest).description;
-            } catch {
-              return undefined;
-            }
-          })();
-          await store.put(id, {
-            ...(title === undefined ? {} : { title }),
-            transport: { kind: "plugin", from: view.folder },
-          });
-        }
-        return { ok: true, connector: await one(id) };
-      }),
     list: () =>
       guarded(async () => {
         const catalog = await store.readCatalog();
