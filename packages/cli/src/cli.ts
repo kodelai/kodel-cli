@@ -35,6 +35,7 @@ import {
   nodeProjectFolder,
   openTaskService,
   type ProjectRoot,
+  proposePlugin,
   readNodeRecord,
   readRegistry,
   readServeStatus,
@@ -1317,6 +1318,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const local = new LocalPipelineHost({
       root: resolved.root,
       storeRoot: resolved.dataDir,
+      // The node's proposals of plugins (TASK-YX58), named by the project the node registered at this root.
+      proposePlugin: async (ask) => {
+        const base = resolveBase(env.environment ?? process.env);
+        const entry = (await readRegistry(base)).projects.find((p) => p.path === resolved.root);
+        return proposePlugin(base, {
+          kind: ask.kind,
+          idea: ask.idea,
+          why: ask.why,
+          ...(entry === undefined ? {} : { project: entry.id }),
+          by: { role: "worker", ...(ask.run_id === undefined ? {} : { run: ask.run_id }) },
+        });
+      },
       ...(storage === undefined ? {} : { storage, watchStorage: () => resolvePlace(true) }),
       ...(storageError === undefined ? {} : { storageError }),
       agentDecisions: settings.agentDecisions,
@@ -1949,6 +1962,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
         await sessions.showCard(own.session.id, card);
       },
+      proposePlugin: (input) =>
+        proposePlugin(base, {
+          ...input,
+          by: {
+            role: "manager",
+            ...(own?.ok ? { session: own.session.id } : {}),
+          },
+        }),
     });
     await server.connect(new StdioServerTransport());
     await new Promise<void>((resolve) => {

@@ -33,6 +33,7 @@ export const PIPELINE_TOOL_NAMES: readonly string[] = [
   "pipeline_complete_step",
   "pipeline_feedback",
   "pipeline_propose_change",
+  "pipeline_propose_plugin",
   "pipeline_decide_gate",
   "pipeline_accept_change",
   "pipeline_attachment_write",

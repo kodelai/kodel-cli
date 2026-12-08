@@ -242,6 +242,19 @@ A plugin's screen is the conversation in the centre and, beside it:
   folder has that is in no version is lost, and the window asks first).
 - **Conversations**: the earlier conversations, and **New** for another one on the folder as it is.
 
+### When an agent proposes a plugin
+
+An agent that sees a plugin would help says so to the person instead of writing one: the node's manager with
+`manager_propose_plugin {kind, idea, why, project?}`, the agent of a run with `pipeline_propose_plugin {kind, idea, why,
+run_id?}`. `kind` is `tools`, `tracker` or `code-host`. The proposal is kept on the node, its words redacted, in
+`<state base>/plugins/proposals/<id>.json` (20 at most wait at once), and nothing is created or started.
+
+The Plugins window shows them above the list, under **Proposed by agents**, with who proposed it, for which project and
+why; the count beside **Plugins** in the left column says how many wait. **Start developing** opens New plugin filled with
+the proposal (the reason goes with the first message to the agent) and is done with the proposal once the conversation
+starts; **Dismiss** is done with it. The calls: `GET /v1/node/plugins/proposals` and `DELETE
+/v1/node/plugins/proposals/{proposal}` (a paired device).
+
 ## Trust
 
 A plugin runs only after a person trusted its **exact code, manifest and source entry** (`from`, `prefix`, `options`;

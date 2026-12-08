@@ -321,6 +321,20 @@ export interface PipelineHost extends HistoryHost {
     surface?: ServedSurface;
   }): Promise<StartOutcome>;
   open(runId: string): Promise<RunHandle | undefined>;
+  /**
+   * The agent proposes a plugin for the person to develop on the node (TASK-YX58); nothing is created. Returns the
+   * proposal's id; throws `KodelError` for a refusal. A host whose node keeps no proposals leaves it out.
+   */
+  proposePlugin?(input: PluginProposalAsk): Promise<{ id: string }>;
+}
+
+/** A plugin an agent proposes (`pipeline_propose_plugin`): its kind, what it would do, why it helps. */
+export interface PluginProposalAsk {
+  kind: "tools" | "tracker" | "code-host";
+  idea: string;
+  why: string;
+  /** The run the agent works, when it named one. */
+  run_id?: string;
 }
 
 // ── what a tool returns ─────────────────────────────────────────────────────
@@ -626,6 +640,22 @@ export class PipelineService {
             : outcome.status === "withdrawn"
               ? "The proposal was taken back."
               : "There was no proposal to take back.",
+      };
+    });
+  }
+
+  proposePlugin(input: PluginProposalAsk): Promise<ToolResult> {
+    return guarded(async () => {
+      if (!this.host.proposePlugin) {
+        return failure("HISTORY_UNAVAILABLE", "this server keeps no proposals of plugins");
+      }
+      if (input.run_id !== undefined) await this.run(input.run_id);
+      const kept = await this.host.proposePlugin(input);
+      return {
+        ok: true,
+        status: "proposed",
+        proposal: kept.id,
+        note: "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Say in a sentence what you proposed and why, and go on with your step: nothing is built until they start it.",
       };
     });
   }

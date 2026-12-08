@@ -20,7 +20,8 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
 `pipeline_report_result`, `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
-`pipeline_feedback`, `pipeline_propose_change`, the three attachment tools (`pipeline_attachment_write`,
+`pipeline_feedback`, `pipeline_propose_change`, `pipeline_propose_plugin` (a plugin for the person to develop,
+`docs/plugins.md`), the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
 attachments), the two CI tools (`pipeline_ci_logs`, the logs of the failed checks of the run's commit, and
 `pipeline_ci_rerun`, which runs them again at most twice per commit, `docs/code-host.md`; only on a host whose runs
@@ -527,6 +528,8 @@ differences are meant:
   and `manager_exec` is always listed and refused, naming the project and the key, where its committed config has no
   `decisions.agent.exec: true`;
 - `manager_projects` lists the projects, what the manager may do in each and the rules of the session;
+- `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
+  plugin"); it needs no right of a project, since nothing is created or started by it;
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
   manager no rights; the refusal names the project and the key;

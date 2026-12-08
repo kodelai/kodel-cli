@@ -66,6 +66,7 @@ test("t36tw_no_new_agent_tool_or_argument_and_agent_answers_do_not_leak_patch_da
       "pipeline_next_step",
       "pipeline_plan",
       "pipeline_propose_change",
+      "pipeline_propose_plugin",
       "pipeline_report_result",
       "pipeline_resolve",
       "pipeline_start",

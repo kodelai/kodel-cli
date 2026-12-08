@@ -34,6 +34,7 @@ import {
   type PipelineProblem,
   type PipelineProposalOutcome,
   type PipelineSpec,
+  type PluginProposalAsk,
   type PreparedTask,
   parsePipeline,
   placeCall,
@@ -94,6 +95,8 @@ import { projectTaskMoves } from "./tasks/move-store";
 import { outsideSpans } from "./usage";
 
 export interface LocalPipelineHostOptions extends HostOptions {
+  /** Keeps an agent's proposal of a plugin on the node (`pipeline_propose_plugin`); without it the tool refuses. */
+  proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
   /** Where the pipeline files are; found from the project's settings when absent (`pipeline-store.ts`). */
   pipelinesDir?: string;
   /** Instead of the `worktree` section of the project config; mostly for tests. */
@@ -291,7 +294,11 @@ export class LocalPipelineHost implements PipelineHost {
   /** One handle per run, so that work running in this process is shared by every call. */
   private readonly runs = new Map<string, LocalRun>();
 
+  /** Present only where the node keeps proposals of plugins: the service refuses the tool otherwise. */
+  readonly proposePlugin?: (input: PluginProposalAsk) => Promise<{ id: string }>;
+
   constructor(private readonly options: LocalPipelineHostOptions) {
+    if (options.proposePlugin !== undefined) this.proposePlugin = options.proposePlugin;
     this.storeRoot = options.storeRoot ?? `${options.root}/.kodel`;
     this.registry = options.engine?.registry ?? localRegistry();
     this.store = new FileStore({

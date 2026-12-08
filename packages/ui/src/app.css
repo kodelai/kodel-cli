@@ -7605,9 +7605,28 @@ a.uc-item:hover {
   display: grid;
   gap: 12px;
 }
-.pd-list {
+.pd-list,
+.pd-proposals {
   display: grid;
   gap: 8px;
+}
+.pd-proposals .pd-h {
+  margin: 0;
+}
+.pd-proposal {
+  border-color: color-mix(in srgb, var(--ws-mgr) 40%, var(--ws-line-2));
+}
+.pd-why-label {
+  margin-right: 4px;
+  font-weight: 600;
+  color: var(--ws-muted);
+}
+.pd-idea-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .pd-row {
   color: inherit;

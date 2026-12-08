@@ -12,6 +12,11 @@
  */
 
 import {
+  PLUGIN_PROPOSAL_KINDS,
+  PLUGIN_PROPOSAL_TEXT,
+  type PluginProposalKind,
+} from "@kodel-ai/local";
+import {
   AGENT_ACTION_KEYS,
   CARD_INPUT_SHAPES,
   CARD_TOOLS,
@@ -74,7 +79,41 @@ export interface ManagerNodeDeps {
   now?(): number;
   /** The connectors granted to the node's manager and the gateway each call goes through (TASK-YX58). */
   connectors?: ServedConnectors;
+  /** Keeps a proposal of a plugin for the person (TASK-YX58); without it the tool refuses. */
+  proposePlugin?(input: ProposePluginInput): Promise<{ id: string }>;
 }
+
+/** What `manager_propose_plugin` takes: the kind of plugin, what it would do, why it helps, and for which project. */
+export interface ProposePluginInput {
+  kind: PluginProposalKind;
+  idea: string;
+  why: string;
+  project?: string;
+}
+
+/** The node's manager proposes a plugin to develop; the person starts it, or dismisses it, in the Plugins window. */
+export const MANAGER_PROPOSE_PLUGIN_TOOL = "manager_propose_plugin";
+
+const proposePluginShape = {
+  kind: z
+    .enum(PLUGIN_PROPOSAL_KINDS)
+    .describe(
+      "tools: tools for agents (served as a connector); tracker: tasks from another tracker; code-host: where branches are pushed and pull requests opened.",
+    ),
+  idea: z
+    .string()
+    .min(1)
+    .max(PLUGIN_PROPOSAL_TEXT)
+    .describe(
+      "What the plugin would do: its tools or what it serves, what it reads and where it goes.",
+    ),
+  why: z
+    .string()
+    .min(1)
+    .max(PLUGIN_PROPOSAL_TEXT)
+    .describe("Why it would help: what you saw that it would make easier or possible."),
+  project: z.string().min(1).max(64).optional().describe("The project it would serve, if one."),
+};
 
 /** Tools that read and cover every project when no project is named. */
 const FAN_OUT = new Set([
@@ -98,6 +137,7 @@ const rightsLine = (rights: ManagerRights): Record<string, boolean> => ({
 export const MANAGER_NODE_TOOL_NAMES: readonly string[] = [
   ...MANAGER_TOOLS.map((tool) => tool.name),
   MANAGER_PROJECTS_TOOL,
+  MANAGER_PROPOSE_PLUGIN_TOOL,
   ...TASK_TOOL_NAMES,
   ...CARD_TOOLS,
 ];
@@ -138,7 +178,7 @@ export const CARDS_INSTRUCTIONS =
   "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
 
 export const managerNodeInstructions = (): string =>
-  `${MANAGER_NODE_RULES}\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
+  `${MANAGER_NODE_RULES}\n\nWhen a plugin would help (tools for agents, a tracker, a code host), propose it with \`${MANAGER_PROPOSE_PLUGIN_TOOL}\`: the person decides whether to develop it.\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
 
 /** One call, whole: the answer the model reads. Never throws for a bad call. */
 export async function callManagerNodeTool(
@@ -164,6 +204,32 @@ export async function callManagerNodeTool(
         }),
       );
       return { ok: true, projects: rows, rules: MANAGER_NODE_RULES };
+    }
+    if (name === MANAGER_PROPOSE_PLUGIN_TOOL) {
+      if (deps.proposePlugin === undefined) {
+        return failure("HISTORY_UNAVAILABLE", "this node keeps no proposals of plugins");
+      }
+      const parsed = z.object(proposePluginShape).strict().safeParse(raw);
+      if (!parsed.success) {
+        return failure("INVALID_ARGUMENTS", parsed.error.issues.map((i) => i.message).join("; "));
+      }
+      const { project, ...rest } = parsed.data;
+      if (project !== undefined && !projects.some((p) => p.id === project)) {
+        return failure(
+          "INVALID_ARGUMENTS",
+          `UNKNOWN_PROJECT: the node serves no project "${project}"`,
+        );
+      }
+      const kept = await deps.proposePlugin({
+        ...rest,
+        ...(project === undefined ? {} : { project }),
+      });
+      return {
+        ok: true,
+        status: "proposed",
+        proposal: kept.id,
+        next: "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Tell them in a sentence what you proposed and why; nothing is built until they start it.",
+      };
     }
     if (isCardTool(name)) return await callCardTool(deps, projects, name, raw, signal);
     const { project: named, ...input } = raw;
@@ -326,6 +392,20 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
     } as never,
     (async (_args: unknown, extra: { signal: AbortSignal }) =>
       text(await callManagerNodeTool(deps, MANAGER_PROJECTS_TOOL, {}, extra.signal))) as never,
+  );
+  server.registerTool(
+    MANAGER_PROPOSE_PLUGIN_TOOL,
+    {
+      title: "Propose a plugin to develop",
+      description:
+        "Propose a plugin the person could develop with an agent on this node: tools for agents, a task tracker or a code host. Use it when you see that one would help (a call that keeps being made by hand, a tracker the tasks live in, a service a step needs). Nothing is created or started: the proposal waits in the Plugins window of kodel, where the person starts developing it or dismisses it.",
+      inputSchema: z.object(proposePluginShape).strict(),
+      annotations: { readOnlyHint: false, idempotentHint: false },
+    } as never,
+    (async (args: Record<string, unknown>, extra: { signal: AbortSignal }) =>
+      text(
+        await callManagerNodeTool(deps, MANAGER_PROPOSE_PLUGIN_TOOL, args, extra.signal),
+      )) as never,
   );
   for (const tool of MANAGER_TOOLS) {
     server.registerTool(
