@@ -529,7 +529,8 @@ differences are meant:
   `decisions.agent.exec: true`;
 - `manager_projects` lists the projects, what the manager may do in each and the rules of the session;
 - `manager_propose_plugin` proposes a plugin for the person to develop (`docs/plugins.md`, "When an agent proposes a
-  plugin"); it needs no right of a project, since nothing is created or started by it;
+  plugin"); it needs no right of a project, since nothing is created or started by it, and shows the proposal as a
+  card (`show_plugin_proposal` shows it again);
 - the acting tools are always listed, and every call is checked against `decisions.agent` **as committed** in that project
   (the manager project server reads the working copy once, at its start); a project whose config is not in git gives the
   manager no rights; the refusal names the project and the key;

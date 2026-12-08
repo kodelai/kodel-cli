@@ -37,6 +37,7 @@ import {
   type ProjectRoot,
   proposePlugin,
   readNodeRecord,
+  readPluginProposal,
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
@@ -1961,6 +1962,21 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           },
         });
         await sessions.showCard(own.session.id, card);
+      },
+      pluginProposal: async (id) => {
+        const p = await readPluginProposal(base, id);
+        return p === undefined
+          ? undefined
+          : {
+              id: p.id,
+              kind: p.kind,
+              idea: p.idea,
+              why: p.why,
+              ...(p.project === undefined ? {} : { project: p.project }),
+              by: p.by.role,
+              ...(p.by.run === undefined ? {} : { run: p.by.run }),
+              proposed_at: p.proposed_at,
+            };
       },
       proposePlugin: (input) =>
         proposePlugin(base, {

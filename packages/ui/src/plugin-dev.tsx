@@ -74,7 +74,7 @@ export function usePluginProposalCount(key: string): number {
 
 // ── the list ────────────────────────────────────────────────────────────────
 
-export function PluginsScreen() {
+export function PluginsScreen(props: { proposal?: string } = {}) {
   const api = useClient();
   const [list, setList] = useState<DevPluginView[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -82,7 +82,19 @@ export function PluginsScreen() {
   const [proposals, setProposals] = useState<PluginProposalView[]>([]);
   /** The proposal the new plugin form starts from. */
   const [from, setFrom] = useState<PluginProposalView | undefined>(undefined);
-  const readProposals = () => api.pluginProposals().then(setProposals, () => setProposals([]));
+  const readProposals = () =>
+    api.pluginProposals().then(
+      (list) => {
+        setProposals(list);
+        // Opened from a card: New plugin starts from that proposal while it still waits.
+        const named = list.find((p) => p.id === props.proposal);
+        if (named !== undefined) {
+          setFrom(named);
+          setMaking(true);
+        }
+      },
+      () => setProposals([]),
+    );
   useEffect(() => {
     void readProposals();
     api.devPlugins().then(

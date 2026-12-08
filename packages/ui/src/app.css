@@ -6659,6 +6659,13 @@ a.uc-item:hover {
   padding: 1px 4px;
   color: var(--ws-ink);
 }
+.uc-pwords {
+  border-left-color: var(--ws-mgr);
+}
+.uc-plugincard .is-off {
+  pointer-events: none;
+  opacity: 0.5;
+}
 .uc-meta .uc-ref {
   margin-left: auto;
 }

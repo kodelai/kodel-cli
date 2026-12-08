@@ -740,7 +740,12 @@ function Center(props: {
         />
       );
     case "plugins":
-      return <PluginsScreen />;
+      return (
+        <PluginsScreen
+          key={route.proposal ?? ""}
+          {...(route.proposal === undefined ? {} : { proposal: route.proposal })}
+        />
+      );
     case "plugin":
       return (
         <PluginScreen

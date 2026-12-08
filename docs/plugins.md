@@ -249,6 +249,12 @@ An agent that sees a plugin would help says so to the person instead of writing 
 run_id?}`. `kind` is `tools`, `tracker` or `code-host`. The proposal is kept on the node, its words redacted, in
 `<state base>/plugins/proposals/<id>.json` (20 at most wait at once), and nothing is created or started.
 
+In the manager's conversation the proposal is a card (`ui://kodel/plugin-proposal`), shown by `manager_propose_plugin`
+itself (`show_plugin_proposal {proposal}` shows it again while it waits): the kind, who proposed it, and the agent's own
+words, marked as such, with **Start developing** (the Plugins window, New plugin filled from it) and **Dismiss**; once the
+person is done with it the card says so. It is the one card that shows an agent's words, since they are what is judged;
+the node redacted them when it kept the proposal.
+
 The Plugins window shows them above the list, under **Proposed by agents**, with who proposed it, for which project and
 why; the count beside **Plugins** in the left column says how many wait. **Start developing** opens New plugin filled with
 the proposal (the reason goes with the first message to the agent) and is done with the proposal once the conversation

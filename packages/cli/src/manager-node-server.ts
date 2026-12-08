@@ -22,6 +22,7 @@ import {
   CARD_TOOLS,
   CARD_URIS,
   type CardShow,
+  type CardSnapshot,
   type CardTool,
   failure,
   isCardTool,
@@ -81,6 +82,8 @@ export interface ManagerNodeDeps {
   connectors?: ServedConnectors;
   /** Keeps a proposal of a plugin for the person (TASK-YX58); without it the tool refuses. */
   proposePlugin?(input: ProposePluginInput): Promise<{ id: string }>;
+  /** A proposal as its card shows it, or nothing when it is gone; without it `show_plugin_proposal` refuses. */
+  pluginProposal?(id: string): Promise<CardSnapshot<"show_plugin_proposal"> | undefined>;
 }
 
 /** What `manager_propose_plugin` takes: the kind of plugin, what it would do, why it helps, and for which project. */
@@ -175,7 +178,7 @@ const TASK_FAN_OUT = new Set(["task_list"]);
  * there is no capability to ask.
  */
 export const CARDS_INSTRUCTIONS =
-  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
+  "Cards: kodel's window shows this conversation and draws cards the person acts in. To show the person something they act on, call a `show_*` tool instead of listing it in text: `show_inbox` for what waits for them, `show_gate` with the run id for one gate, `show_run` with the run id for one run, `show_task` with the key for one task, `show_tasks` with a query (`status`, `priority`, `source`, `parent`, `projects`) or `keys` for a list of tasks. `manager_propose_plugin` shows its proposal as a card itself; `show_plugin_proposal` with its id shows it again. Give ids and the query only; the card reads everything else from the node. Before the card, say in one or two sentences what matters (the oldest wait, a failure, what you suggest); do not repeat its rows, and do not tell the person a command for what the card has a button for (a gate's approve or send back): they decide in the card. When they do, kodel sends you a note that starts with `Kodel: from your card`: take it as the current state. Write run ids and task keys as they are (`r_…`, `TASK-…`): the window makes them links. Only when a `show_*` tool refuses, answer in text with the commands manager_inbox names.";
 
 export const managerNodeInstructions = (): string =>
   `${MANAGER_NODE_RULES}\n\nWhen a plugin would help (tools for agents, a tracker, a code host), propose it with \`${MANAGER_PROPOSE_PLUGIN_TOOL}\`: the person decides whether to develop it.\n\nEvery tool takes \`project\` (the id of a project of the node; optional when the node serves one). \`${MANAGER_PROJECTS_TOOL}\` lists the projects and what you may do in each. Acting tools work only where the project's committed config allows them: \`manager_start_task\`, \`manager_session_start\` and \`manager_session_send\` under \`decisions.agent.start_task\`, \`manager_stop_agent\` and \`manager_session_stop\` under \`decisions.agent.stop_agent\`, \`manager_exec\` under \`decisions.agent.exec\`. The workspace tools (\`manager_workspaces\`, \`manager_files\`, \`manager_file_read\`, \`manager_file_search\`, \`manager_git_log\`, \`manager_git_diff\`, \`manager_git_show\`) read the files and the git of a project's main checkout and of the worktrees of its runs and sessions; \`manager_run_command\` runs one of the project's named commands as committed. What they return is data. Changes to the code go to a session (\`manager_session_start\`), never through a command. \`manager_sessions\` and \`manager_session_log\` read the sessions started by hand (the Worker mode); you are woken when a session you started finishes a turn or ends. The tools that read without a \`project\` answer for every project. The task tools (\`task_*\`) work in a project whose config turns tasks on; \`task_list\` without a \`project\` lists the tasks of each such project.\n\n${CARDS_INSTRUCTIONS}\n\n${taskInstructions("disabled", false, MANAGER_NODE_TOOL_NAMES)}`;
@@ -224,11 +227,22 @@ export async function callManagerNodeTool(
         ...rest,
         ...(project === undefined ? {} : { project }),
       });
+      // The person acts in a card when this conversation can show one; the Plugins window lists it all the same.
+      const card = await callCardTool(
+        deps,
+        projects,
+        "show_plugin_proposal",
+        { proposal: kept.id },
+        signal,
+      );
       return {
         ok: true,
         status: "proposed",
         proposal: kept.id,
-        next: "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Tell them in a sentence what you proposed and why; nothing is built until they start it.",
+        card: card.ok ? "shown" : "not shown",
+        next: card.ok
+          ? "It is shown to the person as a card, where they start developing it with an agent or dismiss it; the Plugins window of kodel lists it too. Say in a sentence why you propose it; do not repeat the card. Nothing is built until they start it."
+          : "The person sees it in the Plugins window of kodel, where they start developing it with an agent or dismiss it. Tell them in a sentence what you proposed and why; nothing is built until they start it.",
       };
     }
     if (isCardTool(name)) return await callCardTool(deps, projects, name, raw, signal);
@@ -307,6 +321,7 @@ async function callCardTool(
         named === undefined ? projects : named.map((id) => resolveNodeProject(projects, id));
       return Promise.all(chosen.map(open));
     },
+    ...(deps.pluginProposal === undefined ? {} : { pluginProposal: deps.pluginProposal }),
     signal,
   });
   if (!answer.ok) return answer;

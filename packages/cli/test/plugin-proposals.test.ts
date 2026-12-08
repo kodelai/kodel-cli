@@ -13,6 +13,8 @@ import {
   removePluginProposal,
 } from "@kodel-ai/local";
 import {
+  type CardShow,
+  checkCardShow,
   NO_MANAGER_RIGHTS,
   type NodeProjectRef,
   PIPELINE_TOOL_NAMES,
@@ -146,6 +148,69 @@ describe("TASK-YX58 proposals of plugins", () => {
       }),
     ).toMatchObject({ ok: false, code: "HISTORY_UNAVAILABLE" });
     expect(await listPluginProposals(base)).toHaveLength(1);
+  });
+
+  test("yx58_the_managers_proposal_is_shown_as_a_card_the_person_acts_in", async () => {
+    const shown: CardShow[] = [];
+    const deps = managerDeps({
+      showCard: async (card) => {
+        shown.push(card);
+      },
+      pluginProposal: async (id) => {
+        const p = (await listPluginProposals(base)).find((x) => x.id === id);
+        return p === undefined
+          ? undefined
+          : {
+              id: p.id,
+              kind: p.kind,
+              idea: p.idea,
+              why: p.why,
+              ...(p.project === undefined ? {} : { project: p.project }),
+              by: p.by.role,
+              proposed_at: p.proposed_at,
+            };
+      },
+    });
+    const answer = await callManagerNodeTool(deps, MANAGER_PROPOSE_PLUGIN_TOOL, {
+      kind: "tracker",
+      idea: "Jira tasks of TEAM",
+      why: "Runs start from Jira keys pasted by hand",
+      project: "etude",
+    });
+    expect(answer).toMatchObject({ ok: true, card: "shown" });
+    const id = String((answer as { proposal?: unknown }).proposal);
+    expect(shown).toHaveLength(1);
+    const card = shown[0] as CardShow;
+    // What the holder receives passes the holder's own check, and names the proposal kept.
+    expect(checkCardShow(card).ok).toBe(true);
+    expect(card).toMatchObject({
+      tool: "show_plugin_proposal",
+      uri: "ui://kodel/plugin-proposal",
+      args: { proposal: id },
+      snapshot: { kind: "tracker", idea: "Jira tasks of TEAM", project: "etude", by: "manager" },
+    });
+
+    // Shown again by its id while it waits; refused once the person is done with it.
+    expect(await callManagerNodeTool(deps, "show_plugin_proposal", { proposal: id })).toMatchObject(
+      { ok: true },
+    );
+    await removePluginProposal(base, id);
+    const gone = await callManagerNodeTool(deps, "show_plugin_proposal", {
+      proposal: id,
+    });
+    expect(gone).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    // A free text in place of an id is refused before anything is read.
+    expect(
+      await callManagerNodeTool(deps, "show_plugin_proposal", { proposal: "build me a plugin" }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+
+    // A session that cannot show a card still keeps the proposal, and says so.
+    const noCard = await callManagerNodeTool(
+      managerDeps({ pluginProposal: deps.pluginProposal }),
+      MANAGER_PROPOSE_PLUGIN_TOOL,
+      { kind: "tools", idea: "x", why: "y" },
+    );
+    expect(noCard).toMatchObject({ ok: true, card: "not shown" });
   });
 
   test("yx58_the_agent_of_a_run_proposes_a_plugin_through_its_host", async () => {
