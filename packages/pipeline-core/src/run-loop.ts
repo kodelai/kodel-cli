@@ -269,20 +269,26 @@ export class RunLoop {
     event: RunEvent,
     options: { trust?: boolean; guard?: () => Promise<KodelError | undefined> } = {},
   ): Promise<Decision> {
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() =>
-        this.o.store.withLock(async () => {
-          const error = await options.guard?.();
-          if (error !== undefined) return { ok: false, error } satisfies Decision;
-          return this.decideHeld(event, options.trust === true);
-        }),
-      );
-    this.queue = step;
+    const step = this.serial(async (): Promise<Decision> => {
+      const error = await options.guard?.();
+      if (error !== undefined) return { ok: false, error } satisfies Decision;
+      return this.decideHeld(event, options.trust === true);
+    });
     return step.then(async (decision) => {
       await this.o.hooks?.afterApply?.(decision);
       return decision;
     });
+  }
+
+  /**
+   * Run `fn` in this run's queue, holding the run's lock: after every event this process applied
+   * before, and before every one after. A host's own write that looks at the run first (a note that
+   * must not be written twice) runs here and decides with `decideHeld`.
+   */
+  serial<T>(fn: () => Promise<T>): Promise<T> {
+    const step = this.queue.catch(() => undefined).then(() => this.o.store.withLock(fn));
+    this.queue = step;
+    return step;
   }
 
   /**
@@ -447,8 +453,13 @@ export class RunLoop {
     this.track(job, effect.node);
   }
 
+  /** Whether this process runs the session of this step now. */
+  runsSession(node: string, attempt: number): boolean {
+    return this.running.has(`${node}#${attempt}#session`);
+  }
+
   /** Start or join the session of an engine step; what it proves comes back as an event. */
-  private spawnSession(effect: SessionEffect) {
+  spawnSession(effect: SessionEffect): void {
     const key = `${effect.node}#${effect.attempt}#session`;
     if (this.running.has(key)) return;
     const engineStep = this.o.executor.engineStep;
