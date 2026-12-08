@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DEFAULT_WORKTREE } from "../src/config";
 import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
+import { runPostSetup } from "../src/workspace-templates";
 import { GitWorktreeProvider } from "../src/worktree";
 
 const backend = detectDiskBackend();
@@ -494,6 +495,30 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     ).toContain("MOVED");
     inArea(`echo c > c.txt && git add c.txt && ${commit}`);
     expect(existsSync(join(repo, ".git", "refs", "heads", "other", "x"))).toBe(false);
+  });
+
+  real("tws_attack_post_setup_reads_nothing_of_the_node", async () => {
+    // TASK-WS: a template's post_setup runs in the workspace's sandbox, without the node's keys or environment.
+    const area = join(w.home, "code", "tws-setup");
+    mkdirSync(area, { recursive: true });
+    const ssh = join(w.home, ".ssh", "id_ed25519");
+    const failure = await runPostSetup({
+      commands: [
+        `cat "${ssh}" > leak-ssh.txt 2>&1; cat "${join(w.state, "projects.yaml")}" > leak-registry.txt 2>&1; true`,
+        `printf x | nc -U "${w.nodeSock.path}" > /dev/null 2>&1; env > env.txt; echo CTL_OK > ok.txt`,
+      ],
+      path: area,
+      stateBase: w.state,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", KODEL_SANDBOX: "disk" },
+      homeDir: w.home,
+    });
+    expect(failure).toBeUndefined();
+    // Positive control: the commands ran and wrote in the workspace.
+    expect(readFileSync(join(area, "ok.txt"), "utf8")).toContain("CTL_OK");
+    expect(readFileSync(join(area, "leak-ssh.txt"), "utf8")).not.toContain(w.canary.ssh);
+    expect(readFileSync(join(area, "leak-registry.txt"), "utf8")).not.toContain(w.canary.registry);
+    expect(w.nodeSock.connections).toBe(0);
+    expect(readFileSync(join(area, "env.txt"), "utf8")).not.toContain("KODEL_");
   });
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {

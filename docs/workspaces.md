@@ -26,6 +26,71 @@ another format is not read (a workspace made before records goes by the folder's
 
 A folder that is taken away after a start that did not complete keeps its record, marked `deleted`.
 
+## Templates
+
+A **workspace template** says what a new workspace of a project is prepared with. It is the person's file
+`<state base>/projects/<id>/workspace-templates/<slug>.yaml`. Only a project of the node has templates: the file lies
+under the state base, which no sandbox opens, so no agent writes one. The same file in a checkout's `.kodel` is never
+read.
+
+```yaml
+version: 1
+slug: mobile            # the file's name
+name: Mobile
+post_setup:             # run in order in the new workspace; the first failure stops them
+  - bun install --frozen-lockfile
+select:                 # which tasks take it
+  labels: [mobile]      # any one of them on the task (case ignored)
+  types: [bug]          # and the task's type is one of them
+  pipelines: [feature]  # and the run's pipeline is one of them
+  priority: 10          # the highest of the matching ones wins
+```
+
+The template of a new run's workspace is chosen at the start, by the task's labels and type and the run's pipeline.
+- The matching template with the highest `priority` wins.
+- Two matches with the same priority refuse the start (`TEMPLATE_AMBIGUOUS`): the person orders them.
+- When none matches, the template `default` is used, if the project has one.
+- A project without templates works as before.
+
+### The node's layer
+
+The image and the resources are the node's, as on Kodel Server the runner's operator sets them. They live in the
+registry, by the template's slug:
+
+```yaml
+executor:
+  sandbox:
+    mode: docker
+    docker: { image: kodel/agent:1, memory: 8g }
+    workspace_paths: [~/caches]              # where a template may open folders of its own
+    templates:
+      mobile:
+        docker: { image: kodel/agent-mobile:1, memory: 4g, cpus: 2 }
+        write_paths: [~/caches/gradle]
+```
+
+A template's layer only ever narrows the node's sandbox. A registry whose layer would widen it is refused as a whole:
+- a mode weaker than the node's;
+- more memory, CPUs or processes than the node's;
+- a folder outside `workspace_paths`;
+- a docker key other than `image`, `memory`, `pids` and `cpus`.
+
+The layer is pinned on the workspace's record when the folder is made. A later edit of the template does not change a
+workspace that exists. A node tightened afterwards so that the pinned layer no longer narrows it refuses the next
+start in that workspace rather than widen it. Every start in a workspace takes its sandbox this way: the session's
+engine, the run's commands and checks, a manager's commands.
+
+### post_setup
+
+`post_setup` runs in the new workspace, in its sandbox:
+- the environment holds only `PATH` and `LANG`;
+- each command may run up to 30 minutes, and the first failure stops them;
+- the workspace is `preparing` until they pass.
+
+A failure leaves the record `failed`, with the end of the output (redacted, the command too), takes the folder away
+and refuses the start (`WORKSPACE_SETUP_FAILED`, the workspace's id in `details.workspace`). Only the template file
+names commands: neither a pipeline nor a start can add one.
+
 ## Who works in a workspace
 
 A run that has not ended (`completed`, `failed`, `canceled`) and a session that is not over, whose folder lies in the
@@ -55,11 +120,14 @@ is swept.
 
 ## Not yet
 
-Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, the templates
-of workspaces (what to clone, the image, `post_setup`) and several repositories in one workspace.
+Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, choosing the
+template when a task is approved, a workspace for each task (`per_task`) and the start's choice of one, templates for
+sessions started by hand, and several repositories in one workspace.
 
 ## Tests
 
 `tws_*` tests (decision TASK-WS): the record and git from the record (`packages/local/test/workspace-records.test.ts`),
-taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`),
+taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace-lifecycle.test.ts`), templates, the
+narrowing (a property test over the axes), the registry's refusals and `post_setup`
+(`packages/local/test/workspace-templates.test.ts`), `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

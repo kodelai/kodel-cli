@@ -19,6 +19,7 @@ import {
   encodeWorkspaceRecord,
   isWorkspaceId,
   sameWorkspaceUser,
+  type TemplateSandboxLayer,
   WORKSPACE_RECORD_VERSION,
   type WorkspaceRecord,
   type WorkspaceRecordRepo,
@@ -100,6 +101,10 @@ export interface NewWorkspace {
   path: string;
   owner: WorkspaceUser;
   task?: string;
+  template?: string;
+  sandbox_layer?: TemplateSandboxLayer;
+  /** `preparing` while `post_setup` runs; `ready` by default. */
+  status?: "preparing" | "ready";
   repos: WorkspaceRecordRepo[];
 }
 
@@ -113,11 +118,13 @@ export function createWorkspaceRecord(
     v: WORKSPACE_RECORD_VERSION,
     id: randomUUID(),
     project: input.project,
-    status: "ready",
+    status: input.status ?? "ready",
     path: input.path,
     isolation: "worktree",
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
+    ...(input.template === undefined ? {} : { template: input.template }),
+    ...(input.sandbox_layer === undefined ? {} : { sandbox_layer: input.sandbox_layer }),
     repos: input.repos,
     users: [input.owner],
     created_at: at,
