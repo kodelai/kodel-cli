@@ -10,8 +10,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
   addProject,
+  addProjectRepository,
   canonicalRoot,
   chooseWorkspaceTemplate,
+  clonesOf,
   committedAgentRights,
   createManagerReads,
   enginesAgainstHead,
@@ -38,10 +40,12 @@ import {
   proposePlugin,
   readNodeRecord,
   readPluginProposal,
+  readProjectIdentity,
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
   removeProject,
+  removeProjectRepository,
   removeWorkspace,
   resolveBase,
   resolveStoragePlace,
@@ -999,11 +1003,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const { readManualTask } = await import("./manager-ports");
     const { root, dataDir, host: h, tasks } = input;
     const environment = env.environment ?? process.env;
-    const worktrees = async () =>
-      new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
+    const worktrees = async () => {
+      // A project of several repositories gives its sessions a workspace of clones too (TASK-WS).
+      const identity = await readProjectIdentity(root, environment).catch(() => undefined);
+      const clones = clonesOf(identity, await realpath(root));
+      return new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
         stateBase: resolveBase(environment),
         env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
+        ...(clones === undefined ? {} : { clones }),
       });
+    };
     return workerSessions({
       adapter: pipesAdapter({
         root,
@@ -3121,6 +3130,70 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     if (added.config === "kept") return `its config is ${file}, as it was there`;
     return `its config is ${file}`;
   };
+
+  /** `kodel project repo`: the repositories of the project (TASK-WS); a project of several works in clones of them. */
+  const repos = projects
+    .command("repo")
+    .description(
+      "The repositories of this project: a project of several gets a workspace of clones of them",
+    );
+
+  repos
+    .command("ls")
+    .description("List the repositories of this project")
+    .action(async () => {
+      const { root } = await project();
+      const identity = await readProjectIdentity(root, env.environment ?? process.env);
+      const list = identity?.repositories ?? [];
+      if (list.length === 0) {
+        env.out("the project names no repository yet: it is its own checkout\n");
+        return;
+      }
+      const lines = formatTable(
+        ["NAME", "BRANCH", "URL"],
+        list.map((r) => [
+          `${plain(r.name)}${r.primary ? " (checkout)" : ""}`,
+          plain(r.default_branch),
+          plain(r.clone_url ?? "-"),
+        ]),
+        true,
+      );
+      env.out(`${lines.join("\n")}\n`);
+    });
+
+  repos
+    .command("add <name> <url>")
+    .description(
+      "Add a repository to this project (a person's command); its runs then work in clones of all of them",
+    )
+    .option("--branch <branch>", "the branch the work starts from", "main")
+    .action(async (name: string, url: string, opts: { branch: string }) => {
+      requireHuman();
+      const { root } = await project();
+      const identity = await addProjectRepository(
+        root,
+        { name, clone_url: url, default_branch: opts.branch },
+        env.environment ?? process.env,
+      );
+      env.out(
+        `added ${plain(name)}: the project has ${identity.repositories.length} repositories, and its new runs and sessions work in clones of all of them\n`,
+      );
+    });
+
+  repos
+    .command("rm <name>")
+    .description(
+      "Take a repository out of this project (a person's command); its clones in workspaces stay",
+    )
+    .action(async (name: string) => {
+      requireHuman();
+      const { root } = await project();
+      await mustConfirm(`Take ${plain(name)} out of this project? New runs will not have it.`);
+      const identity = await removeProjectRepository(root, name, env.environment ?? process.env);
+      env.out(
+        `removed ${plain(name)}: the project has ${identity.repositories.length} repositories\n`,
+      );
+    });
 
   /** What `project add` and the toggles say when no node runs for this state base. */
   const nodeLine = async (base: string): Promise<string | undefined> => {

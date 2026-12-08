@@ -15,11 +15,14 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { KodelError, type WorkspaceRecord, type WorkspaceUser } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE, type WorktreeConfig } from "./config";
 import { git, readHead } from "./git";
+import type { ProjectClones } from "./project-repositories";
 import { realPath } from "./real-path";
+import { checkoutInSandbox, makeCloneWorkspace } from "./workspace-clones";
 import {
   createWorkspaceRecord,
   joinWorkspace,
   listWorkspaceRecords,
+  readWorkspaceRecord,
   updateWorkspaceRecord,
   workspaceOfFolder,
 } from "./workspace-records";
@@ -48,6 +51,8 @@ export interface WorkspaceRecordsPlace {
   env?: Record<string, string | undefined>;
   /** The project's redaction, for the output of `post_setup`. */
   redact?: (text: string) => string;
+  /** The repositories of a project of several: its workspaces are made of clones of them (`project-repositories.ts`). */
+  clones?: ProjectClones;
 }
 
 export interface WorkdirProvider {
@@ -174,6 +179,9 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (!(await isRepo(this.root))) return undefined;
     const user: WorkspaceUser = { kind: "run", runId: input.runId };
     if (input.callerCwd !== undefined) {
+      // A run started from inside a workspace of clones (a skill) works in it.
+      const clones = await this.clonesAround(input.callerCwd);
+      if (clones !== undefined) return this.joined(clones, user);
       const reused = await this.reusable(input.callerCwd);
       if (reused) return this.joined(reused, user);
     }
@@ -193,7 +201,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (this.records === undefined) return undefined;
     const project = await realPath(this.root);
     const found = listWorkspaceRecords(this.records.stateBase, project)
-      .filter((r) => r.task === task && r.status === "ready" && r.repos.length === 1)
+      .filter((r) => r.task === task && r.status === "ready" && r.repos.length >= 1)
       .sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
     for (const record of found) {
       if (await reuse.busy(record)) continue;
@@ -215,6 +223,21 @@ export class GitWorktreeProvider implements WorkdirProvider {
       };
     }
     return undefined;
+  }
+
+  /** The workspace of clones of this project a folder lies in, as a folder to reuse. */
+  private async clonesAround(cwd: string): Promise<Workdir | undefined> {
+    if (this.records === undefined || !isAbsolute(cwd)) return undefined;
+    const found = workspaceOfFolder(this.records.stateBase, cwd);
+    if (found?.isolation !== "clone" || found.status !== "ready") return undefined;
+    if (!sameDir(found.project, await realPath(this.root))) return undefined;
+    const branch = found.repos[0]?.branch.replace(/^refs\/heads\//, "");
+    return {
+      path: found.path,
+      created: false,
+      workspace: found.id,
+      ...(branch === undefined ? {} : { branch }),
+    };
   }
 
   /** A folder that is reused gets its new user in the record. */
@@ -318,6 +341,17 @@ export class GitWorktreeProvider implements WorkdirProvider {
     const dir = await this.resolveDir();
     const path = join(dir, runId);
     const branch = `kodel/${runId}`;
+    if (this.records?.clones !== undefined) {
+      return this.createClones(
+        this.records,
+        this.records.clones,
+        path,
+        branch,
+        owner,
+        task,
+        template,
+      );
+    }
     // A hook the repository carries (post-checkout) would run as the person; it is switched off for
     // this one call with an empty hooks directory.
     const hooks = await mkdtemp(join(tmpdir(), "kodel-hooks-"));
@@ -384,6 +418,11 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (!(await isRepo(this.root))) return undefined;
     const user: WorkspaceUser = { kind: "session", wid: input.wid };
     if (input.sharedWith !== undefined) {
+      const clones = await this.clonesAround(input.sharedWith);
+      if (clones !== undefined) {
+        const joined = await this.joined(clones, user);
+        return { ...joined, shared: true, branch: clones.branch ?? "(detached)" };
+      }
       const reused = await this.reusable(input.sharedWith);
       if (reused) {
         const joined = await this.joined(reused, user);
@@ -405,6 +444,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
   }
 
   async verify(workdir: string): Promise<void> {
+    const clone = this.cloneRecordOf(workdir);
+    if (clone !== undefined) return this.verifyClones(workdir, clone);
     let actual: string;
     try {
       actual = await realPath(workdir);
@@ -448,6 +489,68 @@ export class GitWorktreeProvider implements WorkdirProvider {
   }
 
   /**
+   * A workspace of clones, one per repository of the project (TASK-WS): the node fetches and clones, the files are
+   * checked out in the workspace's sandbox, `post_setup` runs after them.
+   */
+  private async createClones(
+    records: WorkspaceRecordsPlace,
+    clones: ProjectClones,
+    path: string,
+    branch: string,
+    owner: WorkspaceUser,
+    task: string | undefined,
+    template: ChosenTemplate | undefined,
+  ): Promise<Workdir> {
+    const env = records.env ?? process.env;
+    let made: WorkspaceRecord;
+    try {
+      made = await makeCloneWorkspace({
+        stateBase: records.stateBase,
+        project: clones.project,
+        projectRoot: await realPath(this.root),
+        path,
+        repos: clones.repos,
+        branch,
+        owner,
+        ...(task === undefined ? {} : { task }),
+        ...(template === undefined
+          ? {}
+          : {
+              template: template.slug,
+              ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+            }),
+        stayPreparing: template !== undefined && template.post_setup.length > 0,
+        checkout: (dir) => checkoutInSandbox(records.stateBase, path, dir, env),
+      });
+    } catch (error) {
+      throw new KodelError(
+        "WORKDIR_CREATE_FAILED",
+        `could not make a workspace of the project's repositories for ${branch}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (template !== undefined && template.post_setup.length > 0) {
+      try {
+        await this.setUp(made.id, made.path, template);
+      } catch (error) {
+        await rm(made.path, { recursive: true, force: true });
+        if (error instanceof SetupFailed) {
+          throw new KodelError("WORKSPACE_SETUP_FAILED", error.message, undefined, {
+            workspace: error.workspace,
+          });
+        }
+        throw error;
+      }
+    }
+    return {
+      path: made.path,
+      branch,
+      created: true,
+      workspace: made.id,
+      note: `the run works in a workspace of ${made.repos.length} repositories, each its own git repository in a folder of its own (${made.repos.map((r) => `${r.clone_path}/`).join(", ")}), all on branch ${branch}: commit in each one you change`,
+    };
+  }
+
+  /**
    * `post_setup` of the template, in the workspace's sandbox. A failure leaves the record `failed` with the end of the
    * output and takes the folder away; the start is refused (`WORKSPACE_SETUP_FAILED`).
    */
@@ -478,8 +581,56 @@ export class GitWorktreeProvider implements WorkdirProvider {
     throw new SetupFailed(`workspace ${id} (template ${template.slug}): ${failure}`, id);
   }
 
+  /** The record of a workspace of clones whose folder is exactly `path`, by the node's records. */
+  private cloneRecordOf(path: string): WorkspaceRecord | undefined {
+    if (this.records === undefined) return undefined;
+    const found = workspaceOfFolder(this.records.stateBase, path);
+    return found?.isolation === "clone" && sameDir(found.path, path) ? found : undefined;
+  }
+
+  /** A workspace of clones is still the one the node made: its folder and each clone's `.git` folder. */
+  private async verifyClones(workdir: string, record: WorkspaceRecord): Promise<void> {
+    let actual: string;
+    try {
+      actual = await realPath(workdir);
+    } catch {
+      throw new KodelError(
+        "WORKDIR_MISSING",
+        `the working directory of this run is gone: ${workdir}`,
+      );
+    }
+    if (!sameDir(actual, record.path)) {
+      throw new KodelError(
+        "WORKDIR_INVALID",
+        `the working directory of this run is not the one that was made: ${workdir} now leads to ${actual}`,
+      );
+    }
+    for (const repo of record.repos) {
+      const gitdir = await realPath(join(record.path, repo.clone_path, ".git")).catch(
+        () => undefined,
+      );
+      if (gitdir === undefined || !sameDir(gitdir, repo.gitdir)) {
+        throw new KodelError(
+          "WORKDIR_INVALID",
+          `the repository ${repo.clone_path} of this run's workspace is not the clone that was made`,
+        );
+      }
+    }
+  }
+
   async discard(workdir: Workdir): Promise<void> {
     if (!workdir.created) return;
+    if (this.records !== undefined && workdir.workspace !== undefined) {
+      const found = readWorkspaceRecord(this.records.stateBase, workdir.workspace);
+      if (found?.isolation === "clone") {
+        await updateWorkspaceRecord(this.records.stateBase, found.id, (current) => ({
+          ...current,
+          status: "deleted",
+        })).catch(() => undefined);
+        await rm(found.path, { recursive: true, force: true });
+        return;
+      }
+    }
     if (this.records !== undefined && workdir.workspace !== undefined) {
       await updateWorkspaceRecord(this.records.stateBase, workdir.workspace, (current) => ({
         ...current,

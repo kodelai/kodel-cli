@@ -32,6 +32,7 @@ export * from "./process-group";
 export * from "./process-table";
 export * from "./project-archive";
 export * from "./project-identity";
+export * from "./project-repositories";
 export * from "./project-root";
 export * from "./project-secrets";
 export * from "./project-settings";

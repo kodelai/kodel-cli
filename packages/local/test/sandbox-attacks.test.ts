@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DEFAULT_WORKTREE } from "../src/config";
 import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
-import { HARDENED_ENV, makeCloneWorkspace } from "../src/workspace-clones";
+import { checkoutInSandbox, HARDENED_ENV, makeCloneWorkspace } from "../src/workspace-clones";
 import { runPostSetup } from "../src/workspace-templates";
 import { GitWorktreeProvider } from "../src/worktree";
 
@@ -589,6 +589,34 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
       expect(inArea(`ls "${join(w.state, "repos")}" && echo SEEN`).stdout).not.toContain("SEEN");
     },
   );
+
+  real("tws_the_files_of_clones_are_checked_out_inside_the_real_sandbox", async () => {
+    const src = join(w.top, "clone-src-2");
+    mkdirSync(src, { recursive: true });
+    const g = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: src });
+    g("init", "-q", "-b", "main");
+    writeFileSync(join(src, "f.txt"), "f\n");
+    g("add", ".");
+    g("commit", "-q", "-m", "one");
+    const path = join(w.home, "kodel-workspaces", "shop-2", "r_0000000tw_0003");
+    const record = await makeCloneWorkspace({
+      stateBase: w.state,
+      project: "shop-2",
+      projectRoot: join(w.top, "shop-2"),
+      path,
+      repos: [{ name: "api", url: `file://${src}`, base_branch: "main" }],
+      branch: "kodel/r_0000000tw_0003",
+      owner: { kind: "run", runId: "r_0000000tw_0003" },
+      checkout: (dir) =>
+        checkoutInSandbox(w.state, path, dir, {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          KODEL_SANDBOX: "disk",
+        }),
+    });
+    expect(record.status).toBe("ready");
+    expect(readFileSync(join(record.path, "api", "f.txt"), "utf8")).toBe("f\n");
+  });
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {
     const r = inSandbox('printf "%s|%s" "$HOME" "$TMPDIR"');

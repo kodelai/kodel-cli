@@ -12,9 +12,11 @@
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
+import type { TemplateSandboxLayer, WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
+import { runCommand } from "./command";
 import { withDirLock } from "./dir-lock";
 import { git } from "./git";
+import { commandSandbox } from "./sandbox";
 import { createWorkspaceRecord, updateWorkspaceRecord } from "./workspace-records";
 
 /** A repository of a project, as the workspace is made with it. */
@@ -166,6 +168,11 @@ export interface NewCloneWorkspace {
   branch: string;
   owner: WorkspaceUser;
   task?: string;
+  /** The template the workspace is made with, and the node's layer of it (pinned on the record before the checkout). */
+  template?: string;
+  sandbox_layer?: TemplateSandboxLayer;
+  /** Leaves the record `preparing` after the checkout: `post_setup` comes next and says when it is ready. */
+  stayPreparing?: boolean;
   /** Checks out the files of each clone, in the workspace's sandbox; the node never writes them itself. */
   checkout(dir: string): Promise<void>;
 }
@@ -205,6 +212,8 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     path,
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
+    ...(input.template === undefined ? {} : { template: input.template }),
+    ...(input.sandbox_layer === undefined ? {} : { sandbox_layer: input.sandbox_layer }),
     isolation: "clone",
     status: "preparing",
     repos: made,
@@ -221,8 +230,30 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     await rm(path, { recursive: true, force: true });
     throw error;
   }
+  if (input.stayPreparing === true) return record;
   return (
     (await updateWorkspaceRecord(input.stateBase, record.id, (r) => ({ ...r, status: "ready" }))) ??
     record
   );
+}
+
+/** Checks out the files of a clone in the workspace's sandbox: the node never writes them as itself. */
+export async function checkoutInSandbox(
+  stateBase: string,
+  area: string,
+  dir: string,
+  env: Record<string, string | undefined>,
+): Promise<void> {
+  const sandbox = commandSandbox({
+    stateBase,
+    env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...env },
+  })(area);
+  const result = await runCommand("git checkout -q -f", {
+    cwd: dir,
+    inheritEnv: false,
+    env: { PATH: env.PATH ?? process.env.PATH ?? "/usr/bin:/bin", ...HARDENED_ENV },
+    timeoutMs: FETCH_TIMEOUT_MS,
+    sandbox: () => ({ sandbox, area }),
+  });
+  if (result.exit !== 0) throw new Error(`git checkout failed: ${result.tail.slice(-1_000)}`);
 }

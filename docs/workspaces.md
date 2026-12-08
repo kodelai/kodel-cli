@@ -37,8 +37,18 @@ read them so. A snapshot of the workspace is the map of the tree of each clone; 
 as its id, and the node keeps the map next to the workspace's record, so an id written into a run's files by an agent
 is only ever a key into the node's own maps.
 
-Today the node can make such a workspace; runs and sessions still start in worktrees. Starting them in clones, the
-commits and the head by repository, and a pull request per repository come next (the plan of step 3).
+### The repositories of a project
+
+A project's repositories are its catalog, in its settings on the node (`project.repositories`): the checkout it was
+added from, and the ones a person adds with `kodel project repo add <name> <url> [--branch <branch>]` (a person's
+command; `kodel project repo rm <name>` takes one out, the checkout stays; `kodel project repo ls` lists them). A
+project with more than one repository works in clones: each new run and each session started by hand in a folder of
+its own gets a workspace of clones of all of them, works from the workspace's folder, and is told where each
+repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
+and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
+
+The window has no section for the repositories yet; the head of a run, its commits and a pull request per repository
+come next (the plan of step 3).
 
 ## The node's record
 
@@ -215,5 +225,6 @@ narrowing (a property test over the axes), the registry's refusals and `post_set
 an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), where the folders are
 (`packages/local/test/workspace-folders.test.ts`), the workspace of clones and the person's git config that cannot steer
 the node's fetch (`packages/local/test/workspace-clones.test.ts`), the changes of such a workspace
-(`packages/local/test/multi-snapshotter.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
+(`packages/local/test/multi-snapshotter.test.ts`), runs and sessions of a project of several repositories
+(`packages/local/test/workspace-clone-runs.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).
