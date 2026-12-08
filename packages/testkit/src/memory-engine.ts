@@ -16,7 +16,6 @@ import {
   type EffectExecutor,
   type EngineOptions,
   KodelError,
-  liveClaim,
   nextStep,
   type PipelineSpec,
   type RunEvent,
@@ -165,68 +164,32 @@ export class MemoryEngine implements ScenarioEngine {
         const token =
           typeof args.claim_token === "string" ? args.claim_token : randomBytes(16).toString("hex");
         const hash = hashToken(token);
-        const result = await this.process({
-          type: "step_claimed",
+        // As every host does it: the core's loop takes the step and says what came of it.
+        this.loop ??= this.makeLoop();
+        const claim = await this.loop.claim({
           ...(node === undefined ? {} : { node }),
-          token: hash,
+          tokenHash: hash,
           ttlMs: this.claimTtlMs,
           maxParallel: this.maxParallel,
         });
+        await this.loop.settle();
         const none = (state: RunState) => ({
           ok: true as const,
           status: "none",
           next: nextStep(this.spec, state, this.clock, undefined, { worker: true }),
         });
-        if (!result.ok) {
-          if (result.error.code === "NODE_NOT_RUNNING") return none(before);
-          return { ok: false, code: result.error.code, message: result.error.message };
+        if (claim.status === "refused") {
+          return { ok: false, code: claim.error.code, message: claim.error.message };
         }
-        const after = this.state ?? result.state;
-        const ours = (n: RunState["nodes"][string] | undefined) =>
-          liveClaim(n, this.clock)?.tokenHash === hash;
-        // Without a slug the step is the one the machine renewed or claimed, not the first held in
-        // node order: a worker holding two steps renews the one the machine picked.
-        const picked = node ?? result.claimed?.node;
-        const mine =
-          picked === undefined
-            ? undefined
-            : ours(after.nodes[picked])
-              ? after.nodes[picked]
-              : undefined;
-        if (mine === undefined) {
-          if (node === undefined) return none(after);
-          const visit = after.active.find((v) => v.node === node && v.phase === "agent");
-          if (!visit) return none(after);
-          const live = liveClaim(after.nodes[node], this.clock);
-          if (live === undefined) {
-            return {
-              ok: true,
-              status: "queued",
-              node_slug: node,
-              attempt: visit.attempt,
-              held: after.active.filter(
-                (v) => v.phase === "agent" && liveClaim(after.nodes[v.node], this.clock),
-              ).length,
-              max_parallel: this.maxParallel,
-            };
-          }
-          return {
-            ok: true,
-            status: "taken",
-            node_slug: node,
-            attempt: visit.attempt,
-            taken_by: live.by,
-          };
-        }
-        const visit = after.active.find((v) => v.node === mine.slug && v.phase === "agent");
+        const after = this.state ?? before;
+        if (claim.status === "none") return none(after);
+        if (claim.status !== "held") return { ok: true, ...claim };
+        const visit = after.active.find((v) => v.node === claim.node && v.phase === "agent");
         if (!visit) return none(after);
-        // The machine's word on the claim, as the local host reads it; a quiet no-op on a claim the
-        // caller holds is a renewal there too, never a fresh claim.
-        const renewed = result.claimed === undefined || result.claimed.renewed;
         return {
           ok: true,
-          status: renewed ? "renewed" : "claimed",
-          node_slug: mine.slug,
+          status: claim.renewed ? "renewed" : "claimed",
+          node_slug: claim.node,
           attempt: visit.attempt,
           claim_token: token,
         };

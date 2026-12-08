@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type Clock,
   type CommandOutput,
+  defaultHistory,
   type EffectExecutor,
   type KeptOutput,
   KodelError,
@@ -296,5 +297,111 @@ describe("E1: the run loop of the core", () => {
     await loop.settle();
     expect(kept.state?.nodes.build?.status).toBe("failed");
     expect(JSON.stringify(kept.state)).not.toContain("passwd");
+  });
+});
+
+const gated = parsePipeline(
+  [
+    "name: g",
+    "nodes:",
+    "  - slug: a",
+    "    kind: agent",
+    "    prompt: do it",
+    "  - slug: b",
+    "    kind: agent",
+    "    prompt: do it too",
+    "  - slug: look",
+    "    kind: human",
+    "    prompt: is it right?",
+    "    results:",
+    "      columns: { place: text }",
+    "edges:",
+    "  - { from: a, to: look }",
+    "  - { from: look, to: b, when: approved }",
+    "  - { from: look, to: a, when: rejected }",
+    "",
+  ].join("\n"),
+);
+
+describe("E1: the answers of the loop", () => {
+  test("e1_claim_says_held_then_renewed_and_taken_for_another_token", async () => {
+    const kept = new Kept();
+    const loop = loopOf(kept, {}, {}, gated);
+    await loop.apply(start);
+    const mine = await loop.claim({ node: "a", tokenHash: "t1", ttlMs: 60_000, maxParallel: 4 });
+    expect(mine).toEqual({ status: "held", node: "a", renewed: false });
+    const again = await loop.claim({ node: "a", tokenHash: "t1", ttlMs: 60_000, maxParallel: 4 });
+    expect(again).toEqual({ status: "held", node: "a", renewed: true });
+    const other = await loop.claim({ node: "a", tokenHash: "t2", ttlMs: 60_000, maxParallel: 4 });
+    expect(other.status).toBe("taken");
+    const missing = await loop.claim({ node: "b", tokenHash: "t1", ttlMs: 60_000, maxParallel: 4 });
+    expect(missing.status).toBe("none");
+  });
+
+  test("e1_a_rejection_carries_the_comments_and_an_approval_must_say_what_becomes_of_them", async () => {
+    const kept = new Kept();
+    let rows: Record<string, unknown>[] = [];
+    const store = kept.store();
+    const loop = new RunLoop({
+      runId: "r1",
+      store: { ...store, readReport: async () => ({ rows }) as never },
+      executor: {},
+      clock: clock(() => 1_000),
+      owners: { self: "a:1", isAlive: () => true },
+      redactor: { rules: [] },
+      pipeline: async () => gated,
+      engine: async () => ({}),
+    });
+    await loop.apply(start);
+    await loop.apply({ type: "agent_completed", node: "a", attempt: 1 });
+    expect(kept.state?.active[0]?.node).toBe("look");
+    rows = [{ place: "intro" }];
+    const unsaid = await loop.decideGate({ node: "look", decision: "approved" });
+    expect(unsaid.ok).toBe(false);
+    if (!unsaid.ok) expect(unsaid.error.code).toBe("GATE_COMMENTS_UNDECIDED");
+    const back = await loop.decideGate({ node: "look", decision: "rejected", reason: "redo" });
+    expect(back.ok).toBe(true);
+    const reason = JSON.stringify(kept.records.filter((r) => r.event === "gate_decided"));
+    expect(reason).toContain("redo");
+    expect(reason).toContain("intro");
+  });
+
+  test("e1_a_step_is_served_once_per_key_and_a_failed_write_is_journaled", async () => {
+    const kept = new Kept();
+    const written: string[] = [];
+    let fail = false;
+    const store = kept.store();
+    const loop = new RunLoop({
+      runId: "r1",
+      store: {
+        ...store,
+        writeServed: async (ref) => {
+          if (fail) throw new Error("disk full");
+          written.push(ref);
+        },
+      },
+      executor: {},
+      clock: clock(() => 1_000),
+      owners: { self: "a:1", isAlive: () => true },
+      redactor: { rules: [] },
+      pipeline: async () => gated,
+      engine: async () => ({}),
+    });
+    await loop.apply({ ...start, history: defaultHistory() });
+    const state = () => kept.state as RunState;
+    expect(state().served).toBeDefined();
+    const serve = {
+      node: "a",
+      attempt: 1,
+      answer: { prompt: "do it" },
+      promptHash: "h1",
+      key: "k1",
+    };
+    await loop.serve(state(), serve);
+    await loop.serve(state(), serve);
+    expect(written).toHaveLength(1);
+    fail = true;
+    await loop.serve(state(), { ...serve, promptHash: "h2", key: "k2" });
+    expect(kept.journal).toContain("served_write_failed");
   });
 });
