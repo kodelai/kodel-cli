@@ -68,8 +68,14 @@ export interface ProcessSandbox {
    * host on the containers' network and `host.docker.internal`.
    */
   endpoint(area: string): { listen: string; connect: string };
-  /** Releases what the sandbox keeps for an area (a container, a private home). */
+  /** Releases what the sandbox keeps for an area (a container, a private home), whoever still uses it. */
   release(area: string): Promise<void>;
+  /**
+   * Holds what the sandbox keeps for an area while a session works there: released with the last holder, so a session
+   * that ends never pulls the container from under another one in the same area. Absent: nothing is kept per area
+   * that a session would release.
+   */
+  hold?(area: string): Promise<{ release(): Promise<void> }>;
   /**
    * A port of the loopback INSIDE the sandbox, reached from the host (an engine that serves its protocol there:
    * codex's app-server, opencode's server): the port on the host's loopback that leads to it. Absent: the sandbox
