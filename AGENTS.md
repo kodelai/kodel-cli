@@ -79,8 +79,9 @@ This repository adds these rules:
   its own (`autostart`, on by default) and when its queue is paused (`docs/daemon.md`, "Autostart and the pause").
   Never pause or resume a queue yourself (`kodel project pause|resume`, the Start/Stop of the board, `POST
   /v1/node/autostart` or `POST /v1/projects/{id}/autostart`): that is the person's. A
-  task you create or change with the `task_*` tools is not started by it until the person runs
-  `kodel task approve <key>`: tell them so. That approval limits only what the daemon starts on its own: a person
+  task you create or change with the `task_*` tools is not started by it until the person approves it
+  (`kodel task approve <key>`, or Approve on the task's card in the window, a call of a paired device you never
+  make): tell them so. That approval limits only what the daemon starts on its own: a person
   starts a task by hand (`s` in the TUI, Start in the web UI) without it, and so can a manager whose config has
   `decisions.agent.start_task` (`manager_start_task`, never past `force` unless the person said so).
 - The node also listens on a unix socket, `node.sock` in the `run` folder of its state base (`docs/daemon.md`,

@@ -69,6 +69,13 @@ export interface TaskPublisher {
   targets(task: { source?: string; state: TaskState; moved_to?: string }): string[];
 }
 
+/**
+ * A person's approval of a task an agent made or changed (`kodel task approve`), reached only from the window's
+ * Approve of a task the person was shown: `seen` is the `updated_at` it was shown with, and a task changed since is
+ * refused. No agent tool reaches it.
+ */
+export type TaskApprover = (key: string, seen: string) => Promise<void>;
+
 export type TasksHandle =
   | {
       status: "on";
@@ -76,6 +83,7 @@ export type TasksHandle =
       comment?: TaskCommenter;
       create?: TaskCreator;
       publish?: TaskPublisher;
+      approve?: TaskApprover;
     }
   | { status: "error"; message: string };
 
@@ -208,6 +216,7 @@ function parseCard(raw: unknown, subtasks: unknown): TaskCardData | undefined {
     comments,
     subtasks: kids,
     ...(movedTo === undefined ? {} : { movedTo }),
+    ...(text(raw.updated_at) === undefined ? {} : { updatedAt: text(raw.updated_at) as string }),
   };
 }
 

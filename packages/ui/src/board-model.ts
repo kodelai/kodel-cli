@@ -224,7 +224,7 @@ export function cardNote(c: Card): string {
  */
 export function cardNoteHint(c: Card): string | undefined {
   if (c.kind !== "task" || !c.task.waitsForApproval) return undefined;
-  return `The node starts this task on its own once you approve it: run kodel task approve ${c.task.key} in a terminal. Start runs it now without the approval.`;
+  return `The node starts this task on its own once you approve it: Approve… opens it beside the board to read and approve (or kodel task approve ${c.task.key} in a terminal). Start runs it now without the approval.`;
 }
 
 function taskNote(c: Extract<Card, { kind: "task" }>): string {

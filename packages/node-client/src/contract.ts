@@ -454,6 +454,8 @@ export interface TaskCardData extends TaskLinkData {
   body?: string;
   comments: TaskComment[];
   subtasks: { key: string; title: string }[];
+  /** When the task last changed in its source, as it says it: sent back with an approval of what was shown. */
+  updatedAt?: string;
   /** The key this task was published to in another source; it is closed here and goes on there. */
   movedTo?: string;
   /**
@@ -690,6 +692,8 @@ export interface Me {
   canCreateTask: boolean;
   /** Publish a task to another task source (`kodel task publish`): off in the demo and where nothing is written. */
   canPublishTask?: boolean;
+  /** Approve a task an agent made or changed (`kodel task approve`): off in the demo and where nothing is written. */
+  canApproveTask?: boolean;
   canCancel: boolean;
   canStartTask: boolean;
   canStopAgent: boolean;

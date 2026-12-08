@@ -724,7 +724,7 @@ The page is the same code the desktop app will use, in two packages of this repo
   the sessions on the left, the place in the centre, and the windows of the tasks the person opened on the
   right. Its home is the board of the projects (`home.tsx`, `board-model.ts`): Backlog (open tasks the node does
   not start by itself; a ready task no `serve.start` rule takes says `no rule starts it`, an agent's task `waits for
-  task approve`), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
+  your approval`, with Approve… that opens it to be read and approved), Queue (the ones the node starts on its own, in its order; under its title one line says why it does
   not start them now, `Paused by <device> · <time>`, `autostart is off in the node's settings`, a pipeline that does
   not load, `limit reached: 2 of 2 agents at work`, and Start/Stop pauses or resumes the queue of the project on its
   board, of the node on the board of every project; its cards say `paused`, `stopped`, `waits for a place`), Running, Waiting for me (gates,

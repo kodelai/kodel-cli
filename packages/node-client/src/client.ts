@@ -592,6 +592,9 @@ export function createNodeClient(options: NodeClientOptions) {
     commentTask: (key: string, text: string, project?: string) =>
       call<{ ok: true }>("POST", `${task(key, project)}/comments`, { text }),
     /** Publishes a task of the open project, or of `project`, to another task source (`kodel task publish`). */
+    /** A person's approval of a task as shown (`kodel task approve`); `seen` is the `updatedAt` of the card shown. */
+    approveTask: (key: string, seen: string, project?: string) =>
+      call<{ ok: true }>("POST", `${task(key, project)}/approve`, { seen }).then(() => undefined),
     publishTask: (key: string, to: string, project?: string) =>
       call<{ published: PublishedTask }>("POST", `${task(key, project)}/publish`, { to }).then(
         (r) => r.published,

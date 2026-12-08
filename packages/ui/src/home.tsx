@@ -12,6 +12,7 @@ import type {
   WorkerView,
 } from "@kodel-ai/node-client";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { TASKS_CHANGED_EVENT } from "./approve";
 import {
   BOARD_COLUMN,
   type BoardProject,
@@ -86,6 +87,15 @@ export function useTasks(
       clearTimeout(t);
     };
   }, [key, data.runs, asked]);
+  // A task changed here (an approval): read at once.
+  useEffect(() => {
+    const again = () => {
+      read.current = false;
+      setAsked((n) => n + 1);
+    };
+    window.addEventListener(TASKS_CHANGED_EVENT, again);
+    return () => window.removeEventListener(TASKS_CHANGED_EVENT, again);
+  }, []);
   return [
     tasks,
     () => {
@@ -125,6 +135,17 @@ function CardView(props: {
   const start =
     card.kind === "task" && card.column !== "done" ? (
       <span class="ws-cacts">
+        {card.task.waitsForApproval ? (
+          // The approval is made on the task's own card, beside the board, where the task is read in full.
+          <a
+            class="ws-btn"
+            href={href}
+            data-approve-open={card.task.key}
+            title="Read the task beside the board and approve it there"
+          >
+            Approve…
+          </a>
+        ) : null}
         <SessionButton
           taskKey={card.task.key}
           project={card.project}

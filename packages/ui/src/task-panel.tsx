@@ -7,6 +7,7 @@
  */
 import { type CardSlot, formatAge, type Session } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { ApproveButton } from "./approve";
 import { useClient } from "./context";
 import { Markdown, TitleText } from "./md";
 import { PLAIN_TEXT } from "./prompt";
@@ -49,6 +50,8 @@ export function TaskPanel(props: {
   onOpenRun?: (run: string) => void;
   now: number;
   notify: (text: string, ok: boolean) => void;
+  /** This device may approve a task of the project (`canApproveTask`). */
+  canApprove?: boolean;
 }) {
   const api = useClient();
   const { taskKey, project } = props;
@@ -191,6 +194,18 @@ export function TaskPanel(props: {
           {w}
         </p>
       ))}
+      {card.waitsForApproval && card.updatedAt !== undefined && props.canApprove === true ? (
+        <div class="ws-tp-approve" id="ws-tp-approve">
+          <ApproveButton
+            taskKey={card.key}
+            project={project}
+            seen={card.updatedAt}
+            notify={props.notify}
+            onDone={() => setAsked((n) => n + 1)}
+          />
+          <span class="ws-faint">As shown here: the node may then start it on its own.</span>
+        </div>
+      ) : null}
       <div class="ws-tp-body">
         {card.body ? <Markdown text={card.body} /> : <p class="ws-faint">No description.</p>}
       </div>

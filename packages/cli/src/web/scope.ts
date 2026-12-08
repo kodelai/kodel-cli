@@ -151,6 +151,8 @@ export const SCOPE = [
   { method: "GET", path: `${P}/tasks/{key}`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/comments`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/publish`, auth: "device" },
+  // A person's approval of a task an agent made or changed, as `kodel task approve` does.
+  { method: "POST", path: `${P}/tasks/{key}/approve`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/start`, auth: "device" },
   { method: "POST", path: `${P}/mcp`, auth: "token" },
   { method: "GET", path: `${P}/mcp`, auth: "token" },

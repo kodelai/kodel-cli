@@ -376,6 +376,10 @@ kodel task approve KDL-7K3Q
 
 It is a person's command: it needs a terminal, shows the task, asks, and refuses when the task changed
 while you were reading it (`<KEY> changed while you were reading; look again`). It sets `approved_at`.
+The window gives the same approval: the card of a task that waits on the board has **Approve…**, which opens the task
+beside the board, and **Approve** there approves it as shown (`POST /v1/projects/{id}/tasks/{key}/approve` with the
+`updated_at` the card was read with, refused the same way when the task changed since). It is a call of a paired
+device, the person (`docs/web.md`), written to the node's audit; no agent tool reaches it.
 An agent edit after that makes the task wait again. The agent is told that a task it creates or changes is
 not started until you approve it, so it tells you; it never runs the command itself. A task without a mark
 (every task from before this change too) counts as yours.

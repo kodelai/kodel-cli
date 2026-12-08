@@ -166,6 +166,8 @@ export interface WebApi {
   createTask?(input: NewTaskInput): Promise<{ key: string }>;
   /** A person's publish of a task to another task source (`kodel task publish`); absent where nothing is written. */
   publishTask?(key: string, to: string): Promise<PublishedTask>;
+  /** A person's approval of a task (`kodel task approve`); `seen` is the `updated_at` the task was shown with. */
+  approveTask?(key: string, seen: string): Promise<void>;
   /**
    * A run whose state was changed outside kodel: what it says now, and the person's acceptance of it, as `kodel ack`.
    * Absent where nothing can be written. `look` answers `ended` for a finished run (its files are accepted with
@@ -321,6 +323,7 @@ const askBody = z.object({
 const taskCommentBody = z.object({ text: z.string().trim().min(1).max(10_000) });
 
 const publishTaskBody = z.object({ to: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/) });
+const approveTaskBody = z.object({ seen: z.string().min(1).max(40) }).strict();
 
 const newTaskBody = z.object({
   title: z.string().trim().min(1).max(300),
@@ -1148,6 +1151,7 @@ function projectRoutes(
           canCommentTask: api.addTaskComment !== undefined,
           canCreateTask: api.createTask !== undefined,
           canPublishTask: api.publishTask !== undefined,
+          canApproveTask: api.approveTask !== undefined,
           canCancel: api.cancel !== undefined,
           canStartTask: api.startTask !== undefined,
           canStopAgent: api.stopAgent !== undefined,
@@ -1191,6 +1195,7 @@ function projectRoutes(
       case "GET /v1/projects/{id}/tasks/{key}":
       case "POST /v1/projects/{id}/tasks/{key}/comments":
       case "POST /v1/projects/{id}/tasks/{key}/publish":
+      case "POST /v1/projects/{id}/tasks/{key}/approve":
       case "POST /v1/projects/{id}/tasks/{key}/start": {
         if (!api.tasks || !api.task) return noTasks();
         if (!TASK_KEY.test(taskKey)) return fail(400, "bad_request", "Which task?");
@@ -1199,6 +1204,20 @@ function projectRoutes(
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/start") {
           return await startTask(request, device, taskKey);
+        }
+        if (key === "POST /v1/projects/{id}/tasks/{key}/approve") {
+          if (!api.approveTask) return fail(403, "read_only", "Tasks cannot be approved here.");
+          const body = parse(approveTaskBody, request.body);
+          if (!body) return fail(400, "bad_request", "Approve which version of the task?");
+          try {
+            await api.approveTask(taskKey, body.seen);
+            audit(`${whoOf(device)} approved task ${taskKey}`);
+            return json(200, { ok: true });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            audit(`${whoOf(device)} tried to approve task ${taskKey}: refused`);
+            return fail(409, "refused", redact(message));
+          }
         }
         if (key === "POST /v1/projects/{id}/tasks/{key}/publish") {
           if (!api.publishTask) return fail(403, "read_only", "Tasks cannot be published here.");

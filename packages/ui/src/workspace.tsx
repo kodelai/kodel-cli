@@ -9,6 +9,7 @@ import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AddProject, BrokenProject } from "./add-project";
+import { useProjectMe } from "./card-gate";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
 import { Home, useTasks } from "./home";
@@ -874,13 +875,11 @@ function Windows(props: {
               </div>
             ) : (
               <div class="ws-wbody">
-                <TaskPanel
+                <ProjectTaskPanel
                   taskKey={w.id}
-                  project={w.project}
-                  sessions={data.runs.get(project)?.sessions}
+                  project={project}
+                  data={data}
                   onOpenRun={(run) => props.onOpenRun(project, run)}
-                  now={data.now}
-                  notify={data.notify}
                 />
               </div>
             )}
@@ -888,6 +887,28 @@ function Windows(props: {
         );
       })}
     </aside>
+  );
+}
+
+/** A task's window, with what this device may do in the task's project (whether it may approve it). */
+function ProjectTaskPanel(props: {
+  taskKey: string;
+  project: string;
+  data: NodeData;
+  onOpenRun: (run: string) => void;
+}) {
+  const { data, project } = props;
+  const me = useProjectMe(project, data);
+  return (
+    <TaskPanel
+      taskKey={props.taskKey}
+      project={project}
+      sessions={data.runs.get(project)?.sessions}
+      onOpenRun={props.onOpenRun}
+      now={data.now}
+      notify={data.notify}
+      canApprove={me?.canApproveTask === true}
+    />
   );
 }
 

@@ -27,6 +27,8 @@ import {
 type Service = TasksSource & {
   update(input: { key: string; comment: string }): Promise<Answer>;
   create(input: NewTaskInput): Promise<Answer>;
+  /** A person's approval (`kodel task approve`); absent in a test's service, which then offers none. */
+  approve?(input: { key: string; seen: string }): Promise<Answer>;
   /** A person's publish; absent in a test's service, which then offers none. */
   publish?(input: { key: string; to: string }): Promise<Answer>;
   sourceInfo?(): { name: string; create: string; capabilities: { moves?: boolean } }[];
@@ -64,6 +66,17 @@ export async function openTasksForTui(
         if (key === undefined) throw new Error("the tracker answered a task without a key");
         return { key };
       },
+      ...(service.approve === undefined
+        ? {}
+        : {
+            approve: async (key: string, seen: string) => {
+              const answer = await (service as Required<Pick<Service, "approve">>).approve({
+                key,
+                seen,
+              });
+              if (!answer.ok) throw failure(answer, "the task could not be approved");
+            },
+          }),
       ...(service.publish === undefined || service.sourceInfo === undefined
         ? {}
         : { publish: publisher(service as Required<Service>) }),
@@ -104,7 +117,10 @@ function publisher(service: Required<Service>): TaskPublisher {
 export function tuiTaskOptions(
   from: "demo" | TasksHandle,
   now: number = Date.now(),
-): Pick<TuiOptions, "loadTasks" | "loadTask" | "addTaskComment" | "createTask" | "publishTask"> {
+): Pick<
+  TuiOptions,
+  "loadTasks" | "loadTask" | "addTaskComment" | "createTask" | "publishTask" | "approveTask"
+> {
   if (from === "demo") {
     // The sample comments live as long as this call: nothing is written anywhere.
     const added = new Map<string, TaskComment[]>();
@@ -122,11 +138,13 @@ export function tuiTaskOptions(
   const comment = from.status === "on" ? from.comment : undefined;
   const create = from.status === "on" ? from.create : undefined;
   const publish = from.status === "on" ? from.publish : undefined;
+  const approve = from.status === "on" ? from.approve : undefined;
   return {
     loadTasks: () => loadTasks(from),
     loadTask: (key) => loadTask(from, key),
     ...(comment === undefined ? {} : { addTaskComment: comment }),
     ...(create === undefined ? {} : { createTask: create }),
     ...(publish === undefined ? {} : { publishTask: (key, to) => publish.publish(key, to) }),
+    ...(approve === undefined ? {} : { approveTask: approve }),
   };
 }

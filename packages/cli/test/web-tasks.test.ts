@@ -22,14 +22,14 @@ afterEach(async () => {
 
 const HOST = "127.0.0.1:4317";
 
-async function paired(api: WebApi) {
+async function paired(api: WebApi, audit: (line: string) => void = () => undefined) {
   const devices = new DeviceStore(join(dir, "web"));
   const web = createHandler({
     source: sourceOf([{ api }]),
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,
-    audit: () => undefined,
+    audit,
   });
   const { code } = await devices.createPairing();
   const answer = await web.handle({
@@ -170,5 +170,87 @@ describe("task_h9st publishing a task from the page", () => {
     const call = await paired(api);
     expect(json(await call("GET", "/me")).canPublishTask).toBe(false);
     expect((await call("POST", "/tasks/KDL-AB2C/publish", { to: "tracker" })).status).toBe(403);
+  });
+});
+
+describe("approving a task from the window", () => {
+  test("e2e_left_8_the_person_approves_the_version_shown_and_it_is_audited", async () => {
+    const asked: [string, string][] = [];
+    const lines: string[] = [];
+    const api: WebApi = {
+      ...(await demoApi(Date.now())),
+      approveTask: async (key, seen) => {
+        asked.push([key, seen]);
+        if (seen !== "2026-12-07T10:00:00.000Z")
+          throw new Error(`${key} changed while you were reading; look again`);
+      },
+    };
+    const call = await paired(api, (line) => lines.push(line));
+    expect(json(await call("GET", "/me")).canApproveTask).toBe(true);
+    const answer = await call("POST", "/tasks/KDL-AB2C/approve", {
+      seen: "2026-12-07T10:00:00.000Z",
+    });
+    expect(answer.status).toBe(200);
+    expect(asked).toEqual([["KDL-AB2C", "2026-12-07T10:00:00.000Z"]]);
+    expect(lines.some((l) => /approved task KDL-AB2C$/.test(l))).toBe(true);
+    // A task changed since it was shown is refused, and that is audited too.
+    const stale = await call("POST", "/tasks/KDL-AB2C/approve", {
+      seen: "2026-12-07T09:00:00.000Z",
+    });
+    expect(stale.status).toBe(409);
+    expect(json(stale).message).toContain("changed while you were reading");
+    expect(lines.some((l) => /tried to approve task KDL-AB2C: refused$/.test(l))).toBe(true);
+    // No version, no approval.
+    expect((await call("POST", "/tasks/KDL-AB2C/approve", {})).status).toBe(400);
+  });
+
+  test("e2e_left_8_a_server_that_writes_nothing_approves_nothing_and_no_agent_tool_does", async () => {
+    const api: WebApi = { ...(await demoApi(Date.now())) };
+    delete api.approveTask;
+    const call = await paired(api);
+    expect(json(await call("GET", "/me")).canApproveTask).toBe(false);
+    expect((await call("POST", "/tasks/KDL-AB2C/approve", { seen: "x" })).status).toBe(403);
+    // The approval is the person's: no tool of the agents' MCP servers is one.
+    const tools = await Bun.file(
+      new URL("../../pipeline-core/src/mcp/task-tools.ts", import.meta.url),
+    ).text();
+    expect([...tools.matchAll(/name: "(task_[a-z_]+)"/g)].map((m) => m[1])).not.toContain(
+      "task_approve",
+    );
+    expect(tools).not.toMatch(/\.approve\(/);
+  });
+});
+
+describe("the node's approval reaches the task service", () => {
+  test("e2e_left_8_the_approver_calls_approve_with_the_version_shown", async () => {
+    const { openTasksForTui, tuiTaskOptions } = await import("../src/tui/tasks-open");
+    const calls: { key: string; seen: string }[] = [];
+    const handle = await openTasksForTui("/nowhere", async () => ({
+      service: {
+        list: async () => ({ ok: true }),
+        get: async () => ({ ok: true }),
+        update: async () => ({ ok: true }),
+        create: async () => ({ ok: true }),
+        approve: async (input: { key: string; seen: string }) => {
+          calls.push(input);
+          return input.seen === "v1"
+            ? { ok: true }
+            : {
+                ok: false,
+                code: "TASK_TRANSITION_REFUSED",
+                message: "changed while you were reading",
+              };
+        },
+      },
+    }));
+    const options = tuiTaskOptions(handle);
+    await options.approveTask?.("T-3", "v1");
+    await expect(options.approveTask?.("T-3", "v0") ?? Promise.resolve()).rejects.toThrow();
+    expect(calls).toEqual([
+      { key: "T-3", seen: "v1" },
+      { key: "T-3", seen: "v0" },
+    ]);
+    // The demo approves nothing.
+    expect(tuiTaskOptions("demo").approveTask).toBeUndefined();
   });
 });

@@ -184,6 +184,7 @@ const NO_PROJECT_ME: Me = {
   canCommentTask: false,
   canCreateTask: false,
   canPublishTask: false,
+  canApproveTask: false,
   canCancel: false,
   canStartTask: false,
   canStopAgent: false,

@@ -2677,6 +2677,13 @@ body:has(.ws) {
 .ws-pill.p-task-done {
   color: var(--ws-done);
 }
+.ws-tp-approve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
 .ws-tp-wait {
   margin: 0;
   border: 1px solid var(--ws-wait);
