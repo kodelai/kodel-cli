@@ -1642,6 +1642,31 @@ function projectRoutes(
         );
         return json(200, { ok: true, how: done.how });
       }
+      case "GET /v1/projects/{id}/workspaces": {
+        const list = api.workspaces?.list;
+        if (list === undefined) return fail(404, "not_found", "Workspaces are not listed here.");
+        return json(200, { ok: true, workspaces: redactAll(await list(), redact) });
+      }
+      case "DELETE /v1/projects/{id}/workspaces/{ws}": {
+        const remove = api.workspaces?.remove;
+        if (remove === undefined) return fail(404, "not_found", "Workspaces are not removed here.");
+        const ws = params.ws ?? "";
+        const wid = /^ws:([0-9a-f-]{36})$/.exec(ws)?.[1];
+        if (wid === undefined)
+          return fail(400, "bad_request", "A workspace is named ws:<id> here.");
+        const force = request.query.get("force") === "1";
+        const deleteBranch = request.query.get("delete_branch") === "1";
+        const result = await remove(wid, { force, deleteBranch });
+        const what = `workspace ${wid}${force ? " (force)" : ""}${deleteBranch ? " with its branch" : ""}`;
+        if (!result.ok) {
+          audit(`${whoOf(device)} tried to remove ${what}: refused (${result.code})`);
+          const status = result.code === "unknown" ? 404 : result.code === "in_use" ? 409 : 500;
+          const code = result.code === "unknown" ? "unknown_workspace" : result.code;
+          return fail(status, code, redact(result.message));
+        }
+        audit(`${whoOf(device)} removed ${what}`);
+        return json(200, { ok: true, removed: true });
+      }
       case "GET /v1/projects/{id}/workspaces/{ws}":
       case "GET /v1/projects/{id}/workspaces/{ws}/tree":
       case "GET /v1/projects/{id}/workspaces/{ws}/view":

@@ -53,6 +53,7 @@ export function agoWords(time: number, now: number): string {
 export function workspaceTitle(ws: string): string {
   if (ws.startsWith("run:")) return `run ${ws.slice(4)}`;
   if (ws.startsWith("session:")) return `session ${ws.slice(8)}`;
+  if (ws.startsWith("ws:")) return `workspace ${ws.slice(3, 11)}`;
   return ws === "main" ? "the project's checkout" : ws;
 }
 

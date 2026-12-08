@@ -9,11 +9,15 @@ import {
   appendAuditLine,
   committedCommands,
   listWorkspaceRecords,
+  liveUsersAmong,
   localWorkspaces,
+  readWorkspaceRecord,
+  removeWorkspace,
   resolveBase,
   type WorkspaceLocation,
   type WorkspaceOccupant,
 } from "@kodel-ai/local";
+import type { WorkspaceItemView } from "@kodel-ai/node-client";
 import {
   type ChangesData,
   type CommitDetail,
@@ -24,6 +28,7 @@ import {
   parseWorkspaceId,
   type TreeData,
   type WorkspacePlace,
+  workspaceUserLabel,
 } from "@kodel-ai/pipeline-core";
 import { pipesAdapter } from "./agent-commands";
 import { workerSessionWidOf } from "./worker-launcher";
@@ -175,6 +180,13 @@ export interface WebWorkspaces {
   changes(id: string): Promise<ChangesData>;
   log(id: string, input: { skip: number; limit: number }): Promise<LogPage>;
   show(id: string, sha: string): Promise<CommitDetail>;
+  /** The workspaces of the project from the node's records (TASK-WS); the ones taken away are left out. */
+  list?(): Promise<WorkspaceItemView[]>;
+  /** Takes one away (a person's action); `unknown`, `in_use` or `failed` say why it was not. */
+  remove?(
+    id: string,
+    options: { force?: boolean; deleteBranch?: boolean },
+  ): Promise<{ ok: true } | { ok: false; code: "unknown" | "in_use" | "failed"; message: string }>;
 }
 
 /** The working copies of the project for a person's page: where they are, their files and history, to read. */
@@ -192,6 +204,48 @@ export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now"
     changes: (id) => adapters.history.changes(parseWorkspaceId(id)),
     log: (id, page) => adapters.history.log(parseWorkspaceId(id), page),
     show: (id, sha) => adapters.history.show(parseWorkspaceId(id), sha),
+    async list() {
+      const base = resolveBase(input.environment);
+      const project = realOr(input.root);
+      const occupants = await workspaceOccupants(input)();
+      return listWorkspaceRecords(base, project)
+        .filter((r) => r.status !== "deleted")
+        .map((r): WorkspaceItemView => {
+          const repo = r.repos[0];
+          return {
+            id: r.id,
+            status: r.status as WorkspaceItemView["status"],
+            path: r.path,
+            owner: workspaceUserLabel(r.owner),
+            ...(r.task === undefined ? {} : { task: r.task }),
+            ...(r.template === undefined ? {} : { template: r.template }),
+            ...(repo === undefined ? {} : { branch: repo.branch.replace(/^refs\/heads\//, "") }),
+            created_at: r.created_at,
+            last_activity_at: r.last_activity_at,
+            in_use_by: liveUsersAmong(r, occupants).map(workspaceUserLabel),
+            ...(r.error_message === undefined ? {} : { error_message: r.error_message }),
+          };
+        });
+    },
+    async remove(id, options) {
+      const base = resolveBase(input.environment);
+      const record = readWorkspaceRecord(base, id);
+      // A workspace of another project is not this project's to take away: it is as unknown here.
+      if (record === undefined || record.project !== realOr(input.root)) {
+        return {
+          ok: false,
+          code: "unknown",
+          message: `there is no workspace ${id} in this project`,
+        };
+      }
+      const occupants = workspaceOccupants(input);
+      const result = await removeWorkspace(base, id, {
+        liveUsers: async (r) => liveUsersAmong(r, await occupants()),
+        ...(options.force === true ? { force: true } : {}),
+        ...(options.deleteBranch === true ? { deleteBranch: true } : {}),
+      });
+      return result.ok ? { ok: true } : { ok: false, code: result.code, message: result.message };
+    },
   };
 }
 

@@ -24,6 +24,7 @@ import {
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
+import { WorkspacesSection } from "./workspaces";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -144,6 +145,7 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    workspaces: "",
     secrets: "",
     connectors: "",
     remove: "",
@@ -341,6 +343,7 @@ export function ProjectSettingsScreen(props: {
         )}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
+        {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
         {section === "remove" ? (
           <RemoveSection

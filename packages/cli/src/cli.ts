@@ -3167,7 +3167,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         ...(opts.force === true ? { force: true } : {}),
         ...(opts.deleteBranch === true ? { deleteBranch: true } : {}),
       });
-      if (!result.ok) throw new UserError(plain(result.message));
+      if (!result.ok) {
+        throw new UserError(
+          `${plain(result.message)}${result.code === "in_use" ? " (--force)" : ""}`,
+        );
+      }
       env.out(`removed workspace ${plain(id)}\n`);
     });
 

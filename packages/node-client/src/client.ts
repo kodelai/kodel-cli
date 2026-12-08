@@ -86,6 +86,7 @@ import type {
   WebDiff,
   WorkerEngine,
   WorkerView,
+  WorkspaceItemView,
   WorkspacePlace,
 } from "./contract";
 import { DEFAULT_RETRY_MS, type EventHandlers, type EventStream, fetchEvents } from "./events";
@@ -870,6 +871,28 @@ export function createNodeClient(options: NodeClientOptions) {
      * Where a run or a session works: `run:<id>` or `session:<wid>`. `unknown_workspace` (404) when its folder is
      * gone or the project has no such workspace.
      */
+    /** The workspaces of the project (TASK-WS), from the node's records; the ones taken away are not listed. */
+    workspaces: (project?: string) =>
+      call<{ workspaces: WorkspaceItemView[] }>("GET", `${projectApi(project)}/workspaces`).then(
+        (r) => r.workspaces,
+      ),
+    /**
+     * Takes a workspace away (a person's action): its folder, and with `delete_branch` its branch. `in_use` (409)
+     * while a run or a session works there, unless `force`.
+     */
+    removeWorkspace: (
+      id: string,
+      options: { force?: boolean; delete_branch?: boolean } = {},
+      project?: string,
+    ) =>
+      call<{ removed: boolean }>(
+        "DELETE",
+        `${projectApi(project)}/workspaces/${encodeURIComponent(`ws:${id}`)}?${new URLSearchParams({
+          ...(options.force === true ? { force: "1" } : {}),
+          ...(options.delete_branch === true ? { delete_branch: "1" } : {}),
+        })}`,
+        {},
+      ).then((r) => r.removed),
     workspace: (ws: string, project?: string) =>
       call<{ workspace: WorkspacePlace }>(
         "GET",

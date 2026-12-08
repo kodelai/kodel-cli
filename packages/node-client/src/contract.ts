@@ -31,6 +31,29 @@ export type {
   WorkspaceRepo,
 } from "@kodel-ai/pipeline-core";
 
+// The workspaces of a project (TASK-WS): the folders the node made for runs and sessions, from its records.
+
+/** One workspace, as the project's settings list it. */
+export interface WorkspaceItemView {
+  /** The record's id: `ws:<id>` names it in the workspace routes. */
+  id: string;
+  status: "preparing" | "ready" | "failed" | "deleting";
+  /** The folder, as the node names it. */
+  path: string;
+  /** Who it was made for: `run:<id>` or `session:<wid>`. */
+  owner: string;
+  task?: string;
+  template?: string;
+  /** The branch kodel made for it, short (`kodel/r_…`). */
+  branch?: string;
+  created_at: string;
+  last_activity_at: string;
+  /** The runs that have not ended and the sessions that are not over working there: `run:<id>`, `session:<wid>`. */
+  in_use_by: string[];
+  /** Why it failed (a `post_setup`), redacted. */
+  error_message?: string;
+}
+
 // The runs: the list and the card of a run.
 
 /** `unreadable`: nothing can be decided about it, so it does not wait for anyone. */
