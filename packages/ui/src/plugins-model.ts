@@ -7,7 +7,9 @@ import type {
   PluginDoctorView,
   PluginOptionsSchema,
   PluginSummaryView,
+  PluginView,
   SourceAutostart,
+  TaskSourcePolicy,
 } from "@kodel-ai/node-client";
 
 /** Which tasks of a source the node starts on its own, in a few words. */
@@ -142,3 +144,83 @@ export function optionsFromInputs(
   }
   return out;
 }
+
+/** Where the GitHub plugin bundled with kodel comes from. */
+export const BUILTIN_GITHUB = "builtin:github";
+
+/** A source's name as a person reads it on its card. */
+export function sourceTitle(source: { name: string; kind: string }, plugin?: PluginView): string {
+  if (source.kind === "local") return "Kodel tasks";
+  if (plugin?.from === BUILTIN_GITHUB) return "GitHub issues";
+  return source.name;
+}
+
+/** The second line of a card: where the source is and what its keys look like. */
+export function sourceOrigin(source: { name: string; kind: string }, plugin?: PluginView): string {
+  if (source.kind === "local") return "Kept by kodel, with the project";
+  const prefix = plugin?.summary?.source.prefix;
+  const keys = typeof prefix === "string" ? ` · keys ${prefix}-12` : "";
+  if (plugin === undefined) return source.kind;
+  if (plugin.from === BUILTIN_GITHUB) return `Built into kodel${keys}`;
+  const version = plugin.summary?.version ? ` ${plugin.summary.version}` : "";
+  const git = /^git:(.+)#([0-9a-f]{7})[0-9a-f]*$/.exec(plugin.from);
+  // A folder inside the repository is written after `//`, which is not the `://` of a scheme.
+  const url = git ? (/^(.*?[^:/])\/\/[^/]/.exec(git[1] as string)?.[1] ?? git[1]) : undefined;
+  const from = git ? `${url} at ${git[2]}` : plugin.from;
+  return `Plugin ${plugin.id}${version} from ${from}${keys}`;
+}
+
+export type BadgeTone = "ok" | "wait" | "bad";
+
+/** Whether a source works, in a word or two and a color. */
+export function sourceBadge(
+  plugin: PluginView | undefined,
+  doctor: PluginDoctorEntryView | undefined,
+): { text: string; tone: BadgeTone } {
+  if (plugin === undefined) return { text: "Working", tone: "ok" };
+  if (plugin.state === "broken") return { text: "Cannot be used", tone: "bad" };
+  if (plugin.state === "untrusted") return { text: "Off · needs your review", tone: "wait" };
+  if (plugin.state === "changed") return { text: "Off · changed", tone: "wait" };
+  if (doctor !== undefined && !doctor.ok) return { text: "Needs attention", tone: "bad" };
+  return { text: "Working", tone: "ok" };
+}
+
+const WORDS: Record<string, string> = {
+  api: "API",
+  url: "URL",
+  id: "ID",
+  ssh: "SSH",
+  http: "HTTP",
+};
+
+/** An option's key as a field's label: `api_url` reads "API URL", `web_host` "Web host". */
+export function optionLabel(key: string): string {
+  const words = key
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[_\-\s]+/)
+    .filter((w) => w !== "")
+    .map((w) => WORDS[w.toLowerCase()] ?? w.toLowerCase());
+  const first = words[0];
+  if (first === undefined) return key;
+  words[0] = first === first.toUpperCase() ? first : first[0]?.toUpperCase() + first.slice(1);
+  return words.join(" ");
+}
+
+/** A problem of a source in the person's words, where kodel knows it; the engine's message otherwise. */
+export function problemText(message: string): string {
+  if (/sign-in is not accepted|Bad credentials/i.test(message))
+    return "GitHub no longer accepts the node's sign-in, so its issues cannot be read. Connect GitHub again.";
+  if (/needs the node's GitHub sign-in|no GitHub sign-in/i.test(message))
+    return "The node is not signed in to GitHub, so its issues cannot be read. Connect GitHub.";
+  return message;
+}
+
+/** Whether the agent may do what a policy covers: only `agent` lets it. */
+export const agentMay = (policy: TaskSourcePolicy): boolean => policy === "agent";
+
+/** The policy a switch "the agent may" sets: the agent too, or the person alone. */
+export const agentPolicy = (on: boolean): TaskSourcePolicy => (on ? "agent" : "person");
+
+/** Kodel only reads the tracker: nobody creates tasks there or moves their status through kodel. */
+export const readOnly = (create: TaskSourcePolicy, transition: TaskSourcePolicy): boolean =>
+  create === "off" && transition === "off";

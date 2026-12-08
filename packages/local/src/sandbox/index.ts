@@ -29,6 +29,7 @@ export * from "./disk";
 export * from "./docker";
 export * from "./engines";
 export * from "./git-paths";
+export * from "./leases";
 export * from "./policy";
 export * from "./programs";
 export * from "./seatbelt";

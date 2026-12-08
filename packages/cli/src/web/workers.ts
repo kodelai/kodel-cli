@@ -145,6 +145,8 @@ export interface WorkerWorkdir {
   branch: string;
   created: boolean;
   shared: boolean;
+  /** The node's record of the folder (TASK-WS). */
+  workspace?: string;
 }
 
 export interface WorkerSessionsDeps {
@@ -155,7 +157,11 @@ export interface WorkerSessionsDeps {
   /** The launcher's continuation of one that is over; absent: a message to it is refused. */
   continueSession?(input: ContinueSessionInput): Promise<{ id: string; name: string }>;
   worktrees: {
-    prepareSession(input: { wid: string; sharedWith?: string }): Promise<WorkerWorkdir | undefined>;
+    prepareSession(input: {
+      wid: string;
+      sharedWith?: string;
+      task?: string;
+    }): Promise<WorkerWorkdir | undefined>;
     discard(workdir: WorkerWorkdir): Promise<void>;
   };
   /** The open runs of a task, with the folder each works in (nothing for one that works in the root). */
@@ -470,6 +476,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         workdir = await deps.worktrees.prepareSession({
           wid,
           ...(sharedWith === undefined ? {} : { sharedWith }),
+          ...(input.task === undefined ? {} : { task: input.task }),
         });
       } catch (error) {
         return {

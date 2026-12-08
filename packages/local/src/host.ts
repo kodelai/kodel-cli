@@ -1093,13 +1093,16 @@ export class LocalHost {
       const provider =
         this.options.workdirs ??
         (options.worktree
-          ? new GitWorktreeProvider(this.options.root, options.worktree)
+          ? new GitWorktreeProvider(this.options.root, options.worktree, {
+              stateBase: this.nodeStateBase(),
+            })
           : undefined);
       let workdir: Workdir | undefined;
       try {
         workdir = await provider?.prepare({
           runId,
           ...(options.cwd === undefined ? {} : { callerCwd: options.cwd }),
+          ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
@@ -1204,6 +1207,18 @@ export class LocalHost {
   projectRel(): Promise<string> {
     this.rel ??= this.options.workdirs ? Promise.resolve("") : repoPrefix(this.options.root);
     return this.rel;
+  }
+
+  /**
+   * The node's state base, where the records of workspaces are kept (TASK-WS): this process's, as for the project's
+   * identity; `environment` only names one for a test.
+   */
+  nodeStateBase(): string {
+    const stateDir = this.options.environment?.KODEL_STATE_DIR;
+    return resolveBase({
+      ...process.env,
+      ...(stateDir === undefined ? {} : { KODEL_STATE_DIR: stateDir }),
+    });
   }
 
   /** Throws `WORKDIR_MISSING` or `WORKDIR_INVALID` unless `workdir` is still the run's own directory. */

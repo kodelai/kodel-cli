@@ -432,9 +432,9 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
     .description(
       "Add a tracker plugin as a task source: a git url (with --ref) or a folder on this machine; never trusts it",
     )
-    .requiredOption(
+    .option(
       "--prefix <PREFIX>",
-      "the part of the tracker's keys before the dash (ABC of ABC-12)",
+      "the part of the tracker's keys before the dash (ABC of ABC-12); GH for GitHub, else made from the plugin id",
     )
     .option(
       "--ref <ref>",
@@ -465,7 +465,7 @@ export function registerPluginCommands(program: Command, ctx: PluginContext): vo
                 ...(typeof opts.path === "string" ? { subdir: opts.path } : {}),
               },
             }),
-        prefix: String(opts.prefix),
+        ...(typeof opts.prefix === "string" ? { prefix: opts.prefix } : {}),
         ...(typeof opts.name === "string" ? { name: opts.name } : {}),
         ...(() => {
           const o = optionsOf(opts.option as string[] | undefined, fail);

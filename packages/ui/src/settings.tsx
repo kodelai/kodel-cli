@@ -13,14 +13,14 @@ import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
 import { SecretsSection } from "./secrets";
+import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
+import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
 import {
   agentsProblem,
   draftOf,
   draftProblem,
-  LOCAL_SOURCE,
   patchOf,
   pipelinesLeft,
-  policyText,
   type SettingsDraft,
   sameDraft,
 } from "./settings-model";
@@ -72,9 +72,13 @@ const LIMITS: { field: "max" | "maxRuns" | "maxParallel"; name: string; tip: str
   },
 ];
 
-export function ProjectSettingsScreen(props: { project: string }) {
+export function ProjectSettingsScreen(props: {
+  project: string;
+  section: ProjectSection;
+  projects: string[];
+}) {
   const api = useClient();
-  const { project } = props;
+  const { project, section } = props;
   const [view, setView] = useState<ProjectSettingsView | undefined>(undefined);
   const [draft, setDraft] = useState<SettingsDraft | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -134,224 +138,218 @@ export function ProjectSettingsScreen(props: { project: string }) {
   const storeMoved =
     view !== undefined && draft !== undefined && draft.store !== view.settings.tasks.store;
 
+  const form = FORM_SECTIONS.has(section);
+  const lead: Record<ProjectSection, string> = {
+    tasks: "Where the project's tasks are kept and what their keys look like.",
+    sources: "",
+    pipelines: "Where the project's pipelines are kept.",
+    agents: "How many agents of this project work at once.",
+    secrets: "",
+    connectors: "",
+    remove: "",
+  };
+  const title = PROJECT_SECTIONS.find((x) => x.id === section)?.label ?? "";
+
   return (
-    <div class="ws-view ws-set-place" id="ws-settings" data-project={project}>
-      {view === undefined || draft === undefined ? (
-        <div class="ws-set">
-          <SettingsHead project={project} />
-          {error === undefined ? (
-            <p class="ws-faint">Reading the settings…</p>
-          ) : (
-            <p class="ws-bad" id="ws-set-error">
-              {error}
-            </p>
-          )}
-        </div>
-      ) : (
-        <form
-          class="ws-set"
-          id="ws-set-tasks"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (changed && problem === undefined && !busy) void save();
-          }}
-        >
-          <SettingsHead project={project}>
-            <span class="ws-faint" id="ws-set-saved">
-              {saved ? "Saved. The node reads them at its next look." : ""}
-            </span>
-            <button
-              type="submit"
-              class="ws-btn primary"
-              id="ws-set-save"
-              disabled={!changed || problem !== undefined || busy}
-            >
-              {busy ? "Saving…" : "Save"}
-            </button>
-          </SettingsHead>
-          {error !== undefined ? (
-            <p class="ws-bad" id="ws-set-error">
-              {error}
-            </p>
-          ) : null}
-          <section class="ws-set-sec" id="ws-set-pipelines">
-            <h2 class="ws-set-h">Pipelines</h2>
-            <Row
-              name="Where they are kept"
-              tip={PIPELINE_STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
-            >
-              <fieldset class="ws-seg" aria-label="Where the pipelines are kept">
-                {PIPELINE_STORES.map((s) => (
-                  <button
-                    key={s.value}
-                    type="button"
-                    data-pipelines={s.value}
-                    aria-pressed={draft.pipelines === s.value}
-                    title={s.text}
-                    onClick={() => change({ pipelines: s.value })}
-                  >
-                    {s.title}
-                  </button>
-                ))}
-              </fieldset>
-              {view.pipelines ? (
-                <span class="ws-faint ws-set-note" id="ws-set-pipelines-folder">
-                  Now in <code>{view.pipelines.folder}</code>
-                  {view.settings.pipelines?.chosen === false
-                    ? " · found there, not chosen yet"
-                    : ""}
-                </span>
-              ) : null}
-              {left === undefined ? null : left.canBring ? (
-                <label class="ws-set-files" id="ws-set-pipelines-bring">
-                  <input
-                    type="checkbox"
-                    checked={draft.bringPipelines}
-                    onChange={(e) =>
-                      change({ bringPipelines: (e.target as HTMLInputElement).checked })
-                    }
-                  />
-                  <span>
-                    Bring {left.names.join(", ")} over: the node copies{" "}
-                    {left.names.length === 1 ? "it" : "them"} to the new place when you save
-                    {draft.pipelines === "project"
-                      ? ", in the working copy, left for you to commit"
-                      : ""}
-                    . The files where they are now stay.
-                  </span>
-                </label>
-              ) : (
-                <span class="ws-faint ws-set-note" id="ws-set-pipelines-moved">
-                  {left.names.join(", ")} stay where they are and are not used from there: the new
-                  place has pipelines of its own.
-                </span>
-              )}
-            </Row>
-          </section>
-          <section class="ws-set-sec">
-            <h2 class="ws-set-h">Tasks</h2>
-            <Row
-              name="Where they are kept"
-              tip={STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
-            >
-              <fieldset class="ws-seg" aria-label="Where the tasks are kept">
-                {STORES.map((s) => (
-                  <button
-                    key={s.value}
-                    type="button"
-                    data-store={s.value}
-                    aria-pressed={draft.store === s.value}
-                    title={s.text}
-                    onClick={() => change({ store: s.value })}
-                  >
-                    {s.title}
-                  </button>
-                ))}
-              </fieldset>
-              <span class="ws-faint ws-set-note" id="ws-set-folder">
-                Now in <code>{view.tasks_folder}</code>
+    <SettingsFrame scope="project" project={project} projects={props.projects} section={section}>
+      <div id="ws-settings" data-project={project} data-section={section}>
+        {!form ? null : view === undefined || draft === undefined ? (
+          <>
+            <SectionHead title={title} lead={lead[section]} />
+            {error === undefined ? (
+              <p class="ws-faint">Reading the settings…</p>
+            ) : (
+              <p class="ws-bad" id="ws-set-error">
+                {error}
+              </p>
+            )}
+          </>
+        ) : (
+          <form
+            id="ws-set-tasks"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (changed && problem === undefined && !busy) void save();
+            }}
+          >
+            <SectionHead title={title} lead={lead[section]}>
+              <span class="ws-faint" id="ws-set-saved">
+                {saved ? "Saved." : changed ? "Not saved yet" : ""}
               </span>
-              {storeMoved ? (
-                <span class="ws-faint ws-set-note" id="ws-set-moved">
-                  The tasks already kept in the other place are not moved.
-                </span>
-              ) : null}
-            </Row>
-            <Row
-              name="Sources"
-              tip="Where the project's tasks come from. The local tracker is always one; another tracker is added beside it in the settings file. A key goes to the source whose prefix it starts with. Who may create tasks in a source and move their status (nobody, only you, or the agent too) is set there as well."
-            >
-              <ul class="ws-set-sources" id="ws-set-sources">
-                {view.settings.tasks.sources.map((source) => (
-                  <li key={source.name} data-source={source.name}>
-                    <b>{source.name}</b>
-                    <span class="ws-faint">
-                      {" "}
-                      {source.kind}
-                      {source.kind === LOCAL_SOURCE
-                        ? ` · ${draft.prefix || "TASK"}-…`
-                        : source.prefix === undefined
-                          ? ""
-                          : ` · ${source.prefix}-…`}
-                      {` · ${policyText(source)}`}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </Row>
-            <Row
-              name="Prefix of the keys"
-              tip={`New local tasks get keys like ${draft.prefix || "TASK"}-7KQ2: 2 to 10 capital letters.`}
-            >
-              <input
-                id="ws-set-prefix"
-                class="ws-ap-input ws-set-short"
-                placeholder="TASK"
-                aria-label="Prefix of the keys"
-                value={draft.prefix}
-                {...PLAIN_TEXT}
-                onInput={(e) =>
-                  change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
-                }
-              />
-              {problem !== undefined && problem !== agentsProblem(draft) ? (
-                <span class="ws-bad ws-set-note">{problem}</span>
-              ) : null}
-            </Row>
-            {view.settings.tasks.sources.length > 1 ? (
-              <Row
-                name="New tasks go to"
-                tip="The source a new task is created in when it names none: the agent's task_create and New task."
+              <button
+                type="submit"
+                class="ws-btn primary"
+                id="ws-set-save"
+                disabled={!changed || problem !== undefined || busy}
+                title={!changed ? "Nothing changed" : (problem ?? "")}
               >
-                <Picker
-                  id="ws-set-default-create"
-                  label="New tasks go to"
-                  value={draft.defaultCreate}
-                  options={view.settings.tasks.sources
-                    .filter((source) => source.create !== "off")
-                    .map((source) => ({ value: source.name, label: source.name }))}
-                  onChange={(defaultCreate) => change({ defaultCreate })}
-                />
-              </Row>
-            ) : null}
-          </section>
-          <section class="ws-set-sec" id="ws-set-agents">
-            <h2 class="ws-set-h">Agents</h2>
-            {LIMITS.map((limit) => (
-              <Row key={limit.field} name={limit.name} tip={limit.tip}>
-                <input
-                  id={`ws-set-${limit.field}`}
-                  class="ws-ap-input ws-set-short"
-                  inputMode="numeric"
-                  placeholder={limit.field === "max" ? "none" : ""}
-                  aria-label={limit.name}
-                  value={draft[limit.field]}
-                  {...PLAIN_TEXT}
-                  onInput={(e) =>
-                    change({ [limit.field]: (e.target as HTMLInputElement).value.trim() })
-                  }
-                />
-              </Row>
-            ))}
-            {agentsProblem(draft) !== undefined ? (
-              <p class="ws-bad ws-set-note" id="ws-set-agents-problem">
-                {agentsProblem(draft)}
+                {busy ? "Saving…" : "Save"}
+              </button>
+            </SectionHead>
+            {error !== undefined ? (
+              <p class="ws-bad" id="ws-set-error">
+                {error}
               </p>
             ) : null}
-          </section>
-        </form>
-      )}
-      {view !== undefined ? (
-        <div class="ws-set">
-          <SecretsSection project={project} />
-          <PluginsSection project={project} />
-          <ProjectConnectorsSection project={project} />
-        </div>
-      ) : null}
-      <div class="ws-set">
-        <RemoveSection project={project} {...(view === undefined ? {} : { folder: view.folder })} />
+            {section === "pipelines" ? (
+              <section class="ws-set-sec" id="ws-set-pipelines">
+                <Row
+                  name="Where they are kept"
+                  tip={PIPELINE_STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
+                >
+                  <fieldset class="ws-seg" aria-label="Where the pipelines are kept">
+                    {PIPELINE_STORES.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        data-pipelines={s.value}
+                        aria-pressed={draft.pipelines === s.value}
+                        title={s.text}
+                        onClick={() => change({ pipelines: s.value })}
+                      >
+                        {s.title}
+                      </button>
+                    ))}
+                  </fieldset>
+                  {view.pipelines ? (
+                    <span class="ws-faint ws-set-note" id="ws-set-pipelines-folder">
+                      Now in <code>{view.pipelines.folder}</code>
+                      {view.settings.pipelines?.chosen === false
+                        ? " · found there, not chosen yet"
+                        : ""}
+                    </span>
+                  ) : null}
+                  {left === undefined ? null : left.canBring ? (
+                    <label class="ws-set-files" id="ws-set-pipelines-bring">
+                      <input
+                        type="checkbox"
+                        checked={draft.bringPipelines}
+                        onChange={(e) =>
+                          change({ bringPipelines: (e.target as HTMLInputElement).checked })
+                        }
+                      />
+                      <span>
+                        Bring {left.names.join(", ")} over: the node copies{" "}
+                        {left.names.length === 1 ? "it" : "them"} to the new place when you save
+                        {draft.pipelines === "project"
+                          ? ", in the working copy, left for you to commit"
+                          : ""}
+                        . The files where they are now stay.
+                      </span>
+                    </label>
+                  ) : (
+                    <span class="ws-faint ws-set-note" id="ws-set-pipelines-moved">
+                      {left.names.join(", ")} stay where they are and are not used from there: the
+                      new place has pipelines of its own.
+                    </span>
+                  )}
+                </Row>
+              </section>
+            ) : null}
+            {section === "tasks" ? (
+              <section class="ws-set-sec">
+                <Row
+                  name="Where they are kept"
+                  tip={STORES.map((s) => `${s.title}: ${s.text}`).join("\n")}
+                >
+                  <fieldset class="ws-seg" aria-label="Where the tasks are kept">
+                    {STORES.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        data-store={s.value}
+                        aria-pressed={draft.store === s.value}
+                        title={s.text}
+                        onClick={() => change({ store: s.value })}
+                      >
+                        {s.title}
+                      </button>
+                    ))}
+                  </fieldset>
+                  <span class="ws-faint ws-set-note" id="ws-set-folder">
+                    Now in <code>{view.tasks_folder}</code>
+                  </span>
+                  {storeMoved ? (
+                    <span class="ws-faint ws-set-note" id="ws-set-moved">
+                      The tasks already kept in the other place are not moved.
+                    </span>
+                  ) : null}
+                </Row>
+                <Row
+                  name="Prefix of the keys"
+                  tip={`New local tasks get keys like ${draft.prefix || "TASK"}-7KQ2: 2 to 10 capital letters.`}
+                >
+                  <input
+                    id="ws-set-prefix"
+                    class="ws-ap-input ws-set-short"
+                    placeholder="TASK"
+                    aria-label="Prefix of the keys"
+                    value={draft.prefix}
+                    {...PLAIN_TEXT}
+                    onInput={(e) =>
+                      change({ prefix: (e.target as HTMLInputElement).value.trim().toUpperCase() })
+                    }
+                  />
+                  {problem !== undefined && problem !== agentsProblem(draft) ? (
+                    <span class="ws-bad ws-set-note">{problem}</span>
+                  ) : null}
+                </Row>
+                {view.settings.tasks.sources.length > 1 ? (
+                  <Row
+                    name="New tasks go to"
+                    tip="The source a new task is created in when it names none: the agent's task_create and New task."
+                  >
+                    <Picker
+                      id="ws-set-default-create"
+                      label="New tasks go to"
+                      value={draft.defaultCreate}
+                      options={view.settings.tasks.sources
+                        .filter((source) => source.create !== "off")
+                        .map((source) => ({ value: source.name, label: source.name }))}
+                      onChange={(defaultCreate) => change({ defaultCreate })}
+                    />
+                  </Row>
+                ) : null}
+              </section>
+            ) : null}
+            {section === "agents" ? (
+              <section class="ws-set-sec" id="ws-set-agents">
+                {LIMITS.map((limit) => (
+                  <Row key={limit.field} name={limit.name} tip={limit.tip}>
+                    <input
+                      id={`ws-set-${limit.field}`}
+                      class="ws-ap-input ws-set-short"
+                      inputMode="numeric"
+                      placeholder={limit.field === "max" ? "none" : ""}
+                      aria-label={limit.name}
+                      value={draft[limit.field]}
+                      {...PLAIN_TEXT}
+                      onInput={(e) =>
+                        change({ [limit.field]: (e.target as HTMLInputElement).value.trim() })
+                      }
+                    />
+                  </Row>
+                ))}
+                {agentsProblem(draft) !== undefined ? (
+                  <p class="ws-bad ws-set-note" id="ws-set-agents-problem">
+                    {agentsProblem(draft)}
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
+          </form>
+        )}
+        {section === "sources" ? <PluginsSection project={project} /> : null}
+        {section === "secrets" ? <SecretsSection project={project} /> : null}
+        {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
+        {section === "remove" ? (
+          <RemoveSection
+            project={project}
+            {...(view === undefined ? {} : { folder: view.folder })}
+          />
+        ) : null}
       </div>
-    </div>
+    </SettingsFrame>
   );
 }
 
@@ -476,28 +474,13 @@ function RemoveSection(props: { project: string; folder?: string }) {
   );
 }
 
-function SettingsHead(props: { project: string; children?: ComponentChildren }) {
-  return (
-    <header class="ws-set-head">
-      <div>
-        <h1>Settings of {props.project}</h1>
-        <p class="ws-faint">Yours, kept by the node on its machine: not in the repository.</p>
-      </div>
-      {props.children ? <div class="ws-set-acts">{props.children}</div> : null}
-    </header>
-  );
-}
-
 /** One setting: its name and a hint behind (i) on the left, its value on the right. */
 function Row(props: { name: string; tip: string; children: ComponentChildren }) {
   return (
     <div class="ws-srow">
       <div class="ws-srow-name">
         <span>{props.name}</span>
-        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the hint opens on focus as well as on hover */}
-        <span class="ws-info" tabIndex={0} role="note" aria-label={props.tip} data-tip={props.tip}>
-          i
-        </span>
+        <InfoTip tip={props.tip} />
       </div>
       <div class="ws-srow-val">{props.children}</div>
     </div>

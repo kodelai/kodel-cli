@@ -42,7 +42,8 @@ import {
   ownerLabel,
 } from "./docker-policy";
 import { engineAccessFor, engineHomeOf, SANDBOX_ENGINES } from "./engines";
-import { gitAccessOf } from "./git-paths";
+import { gitAccessFor } from "./git-paths";
+import { type LeaseDeps, takeLease } from "./leases";
 import {
   AREA_MARKER,
   assertSafePath,
@@ -70,6 +71,8 @@ export interface DockerDeps {
   execPath?: string;
   /** The `docker` program. */
   docker?: string;
+  /** Who is alive, for the leases of an area (tests). */
+  lease?: LeaseDeps;
 }
 
 export interface DockerBackendOk {
@@ -235,7 +238,7 @@ class DockerSandbox implements ProcessSandbox {
 
   /** The folders of an area, as `disk` would open them (programs come from the image). */
   private policyOf(area: string): DiskPolicy {
-    const git = gitAccessOf(area);
+    const git = gitAccessFor(this.stateBase, area);
     return buildDiskPolicy({
       platform: "linux",
       stateBase: this.stateBase,
@@ -425,6 +428,18 @@ class DockerSandbox implements ProcessSandbox {
     const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
     this.ready.delete(name);
     this.run(["rm", "-f", name], 60_000);
+  }
+
+  async hold(area: string): Promise<{ release(): Promise<void> }> {
+    const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
+    const lease = await takeLease(this.stateBase, name, this.deps.lease);
+    return {
+      release: () =>
+        lease.end(() => {
+          this.ready.delete(name);
+          this.run(["rm", "-f", name], 60_000);
+        }),
+    };
   }
 }
 

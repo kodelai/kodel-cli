@@ -106,6 +106,13 @@ export interface EngineOptions {
    */
   engineSteps?: { start: boolean; owner?: string };
   /**
+   * The process (or replica) that carries out the work this decision issues. Written on the visit of
+   * every command, check and code-host operation the decision issues, so that a crash between the
+   * write of the decision and the start of its work is seen by the next tick at once (`deadOwners`),
+   * not only after `staleMs`: what a decision asked for can always be derived from the state.
+   */
+  workOwner?: string;
+  /**
    * The project the host writes for, the epoch it holds and the maker of record ids. Absent (a test host, the
    * engine in memory): the run names no project, holds the first epoch, and its records get ids derived from the
    * run and their place in it.
@@ -3736,6 +3743,21 @@ function emptyState(now: number): RunState {
  * Apply one event to a run. A repeat of something that already happened changes nothing and says
  * so (`noop`); a request that makes no sense is an error and also changes nothing.
  */
+/** Name the issuer as the owner of every piece of work a decision issues (`EngineOptions.workOwner`). */
+function claimIssuedWork(state: RunState, effects: Effect[], owner: string): void {
+  for (const effect of effects) {
+    if (
+      effect.type !== "run_command" &&
+      effect.type !== "run_check" &&
+      effect.type !== "run_host"
+    ) {
+      continue;
+    }
+    const visit = state.active.find((v) => v.node === effect.node && v.attempt === effect.attempt);
+    if (visit !== undefined && !visit.suspended) visit.owner = owner;
+  }
+}
+
 export function decide(
   spec: PipelineSpec,
   state: RunState | undefined,
@@ -3792,6 +3814,7 @@ export function decide(
   try {
     machine.apply(event);
     machine.settle();
+    if (options.workOwner !== undefined) claimIssuedWork(draft, machine.effects, options.workOwner);
   } catch (error) {
     if (error instanceof KodelError) return { ok: false, error };
     if (error instanceof Repeat && state) {

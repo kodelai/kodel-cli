@@ -14,8 +14,10 @@ export type WsRoute =
   | { kind: "manager"; id: string }
   | { kind: "worker"; project: string; wid: string }
   | { kind: "tasks" }
-  | { kind: "settings"; project: string }
-  | { kind: "readiness" }
+  /** A project's settings, at one section of their menu (`settings-menu.ts`); its first one without. */
+  | { kind: "settings"; project: string; section?: string }
+  /** The node's settings, at one section of the same menu. */
+  | { kind: "readiness"; section?: string }
   | { kind: "node-add" }
   | { kind: "task-new"; project?: string }
   | { kind: "onboarding" }
@@ -124,14 +126,22 @@ export function targetOf(hash: string): WsTarget {
       route: project === undefined ? { kind: "pipeline-new" } : { kind: "pipeline-new", project },
     };
   }
-  const settings = /^#\/settings\/([^/]+)$/.exec(hash);
+  const settings = /^#\/settings\/([^/]+)(?:\/([a-z-]+))?$/.exec(hash);
   if (settings?.[1]) {
     const project = decode(settings[1]);
-    if (project !== undefined) return { route: { kind: "settings", project } };
+    if (project !== undefined)
+      return {
+        route:
+          settings[2] === undefined
+            ? { kind: "settings", project }
+            : { kind: "settings", project, section: settings[2] },
+      };
   }
   if (hash === "#/tasks") return { route: { kind: "tasks" } };
   // The node's settings; `#/readiness` is its older address, still opened by links made before.
   if (hash === "#/node" || hash === "#/readiness") return { route: { kind: "readiness" } };
+  const node = /^#\/node\/([a-z-]+)$/.exec(hash);
+  if (node?.[1]) return { route: { kind: "readiness", section: node[1] } };
   if (hash === "#/node-add") return { route: { kind: "node-add" } };
   const made = /^#\/task-new(?:\/([^/]+))?$/.exec(hash);
   if (made) {
@@ -162,9 +172,9 @@ export function hashOf(route: WsRoute): string {
     case "tasks":
       return "#/tasks";
     case "settings":
-      return settingsHash(route.project);
+      return settingsHash(route.project, route.section);
     case "readiness":
-      return "#/node";
+      return route.section === undefined ? "#/node" : `#/node/${route.section}`;
     case "node-add":
       return "#/node-add";
     case "task-new":
@@ -584,8 +594,8 @@ export function systemCommentOf(c: { text: string; by?: string }): string | unde
 }
 
 /** The address of the settings of a project. */
-export const settingsHash = (project: string): string =>
-  `#/settings/${encodeURIComponent(project)}`;
+export const settingsHash = (project: string, section?: string): string =>
+  `#/settings/${encodeURIComponent(project)}${section === undefined ? "" : `/${section}`}`;
 
 /** Whether a run's title is a slug of its branch (`percent-coupons-lose-a-cent-on-multi-lin`), not words. */
 export const isSlugTitle = (title: string): boolean =>

@@ -54,7 +54,7 @@ export interface PolicyBody {
 export interface AddPluginBody {
   git?: { url: string; ref?: string; path?: string };
   folder?: string;
-  prefix: string;
+  prefix?: string;
   name?: string;
   options?: Record<string, unknown>;
   create?: TaskSourcePolicy;
@@ -263,7 +263,7 @@ export function nodePlugins(o: NodePluginsOptions): NodePlugins {
               }
             : {}),
           ...(body.folder !== undefined ? { folder: body.folder } : {}),
-          prefix: body.prefix,
+          ...(body.prefix ? { prefix: body.prefix } : {}),
           ...(body.name ? { name: body.name } : {}),
           ...(body.options ? { options: body.options } : {}),
           ...(body.create ? { create: body.create } : {}),

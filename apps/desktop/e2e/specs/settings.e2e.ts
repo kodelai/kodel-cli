@@ -51,6 +51,8 @@ describe("the settings of a project", () => {
   });
 
   it("sets the limits of the project's agents and reads them back", async () => {
+    // The agents are a section of their own in the menu of the settings.
+    await $('a[data-section="project:agents"]').click();
     await expect($("#ws-set-maxRuns")).toHaveValue("1");
     await expect($("#ws-set-max")).toHaveValue("");
     await $("#ws-set-max").setValue("65");
@@ -62,6 +64,7 @@ describe("the settings of a project", () => {
     await expect($("#ws-set-saved")).toHaveText(expect.stringContaining("Saved"));
     await go("#/");
     await openSettings("etude");
+    await $('a[data-section="project:agents"]').click();
     await expect($("#ws-set-max")).toHaveValue("3");
     await expect($("#ws-set-maxRuns")).toHaveValue("2");
   });

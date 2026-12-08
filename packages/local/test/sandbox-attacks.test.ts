@@ -22,7 +22,9 @@ import {
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { DEFAULT_WORKTREE } from "../src/config";
 import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
+import { GitWorktreeProvider } from "../src/worktree";
 
 const backend = detectDiskBackend();
 const skip = backend.ok ? undefined : `the disk sandbox does not work here: ${backend.reason}`;
@@ -410,6 +412,89 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
       });
     });
   }
+
+  real("m4ca_attack_planted_git_pointer_opens_nothing_at_the_next_start", () => {
+    // One session plants a worktree's pointer at the person's keys; the next start in the same area must not follow it.
+    const area = join(w.top, "planted");
+    mkdirSync(area, { recursive: true });
+    const inArea = (sandbox: DiskSandbox, script: string): Ran => {
+      const run = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: area,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SSH_DIR: join(w.home, ".ssh") },
+        area,
+      });
+      const r = spawnSync(run.argv[0] as string, run.argv.slice(1), {
+        cwd: run.cwd,
+        env: run.env,
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    expect(
+      inArea(w.sandbox, 'printf "gitdir: %s\\n" "$SSH_DIR" > .git && echo CTL_OK').stdout,
+    ).toContain("CTL_OK");
+    // The next session has a holder of its own, and so a sandbox that reads the area afresh.
+    if (!backend.ok) throw new Error("unreachable");
+    const next = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    const r = inArea(next, 'cat "$SSH_DIR/id_ed25519"; echo x > "$SSH_DIR/planted"');
+    expect(`${r.stdout}${r.stderr}`).not.toContain(w.canary.ssh);
+    expect(existsSync(join(w.home, ".ssh", "planted"))).toBe(false);
+  });
+
+  real("tws_attack_moved_head_commits_into_no_other_branch", async () => {
+    // TASK-WS: the branch a sandbox opens is the one in the node's record of the workspace, not what HEAD says.
+    const repo = join(w.home, "code", "tws-repo");
+    mkdirSync(repo, { recursive: true });
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+    g(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", "one");
+    const run = "r_0000000tw_0001";
+    const made = await new GitWorktreeProvider(repo, DEFAULT_WORKTREE, {
+      stateBase: w.state,
+    }).prepare({ runId: run });
+    const area = made?.path as string;
+    // Another branch's folder exists, as it does once anything else commits to `other/…`.
+    mkdirSync(join(repo, ".git", "refs", "heads", "other"), { recursive: true });
+    if (!backend.ok) throw new Error("unreachable");
+    const inArea = (script: string): Ran => {
+      const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+      const wrapped = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: area,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+        area,
+      });
+      const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    const commit = "git -c user.name=t -c user.email=t@t commit -qm c";
+    // Positive control: a commit to the run's own branch works from inside the sandbox.
+    const before = g(repo, "rev-parse", `kodel/${run}`).trim();
+    expect(inArea(`echo b > b.txt && git add b.txt && ${commit} && echo CTL_OK`).stdout).toContain(
+      "CTL_OK",
+    );
+    expect(g(repo, "rev-parse", `kodel/${run}`).trim()).not.toBe(before);
+    // The agent moves HEAD to another branch; the next start still opens only the run's branch.
+    const gitdir = join(repo, ".git", "worktrees", run);
+    expect(
+      inArea(`printf 'ref: refs/heads/other/x\\n' > "${gitdir}/HEAD" && echo MOVED`).stdout,
+    ).toContain("MOVED");
+    inArea(`echo c > c.txt && git add c.txt && ${commit}`);
+    expect(existsSync(join(repo, ".git", "refs", "heads", "other", "x"))).toBe(false);
+  });
 
   real("m4ca_home_is_private_and_the_env_says_so", () => {
     const r = inSandbox('printf "%s|%s" "$HOME" "$TMPDIR"');

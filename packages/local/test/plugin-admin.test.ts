@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addPluginSource,
+  defaultPrefix,
   type PluginPlace,
   pluginPlace,
   pluginStatuses,
@@ -194,5 +195,20 @@ describe("plugins from the window", () => {
       from: "builtin:github",
     });
     await removePluginSource(place, "github");
+  });
+
+  test("ui_rules_a_source_added_without_a_prefix_gets_one_from_the_node", async () => {
+    const status = await addPluginSource(place, { folder: "builtin:github" });
+    expect(status.id).toBe("github");
+    const settings = await readProjectSettings(place.home);
+    expect(settings.tasks.sources.find((s) => s.kind === "plugin:github")?.prefix).toBe("GH");
+    await removePluginSource(place, "github");
+  });
+
+  test("ui_rules_default_prefix_is_made_from_the_id_and_never_taken", () => {
+    expect(defaultPrefix("github", [])).toBe("GH");
+    expect(defaultPrefix("acme-tracker", [])).toBe("ACMETR");
+    expect(defaultPrefix("acme", ["ACME", "ACME2"])).toBe("ACME3");
+    expect(defaultPrefix("2do", [])).toBe("P2DO");
   });
 });

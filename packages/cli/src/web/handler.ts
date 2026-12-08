@@ -531,7 +531,10 @@ const addPluginBody = z
       .strict()
       .optional(),
     folder: z.string().min(1).max(2_000).optional(),
-    prefix: z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/),
+    prefix: z
+      .string()
+      .regex(/^[A-Z][A-Z0-9_]{0,31}$/)
+      .optional(),
     name: z
       .string()
       .regex(/^[a-z][a-z0-9_-]{0,31}$/)

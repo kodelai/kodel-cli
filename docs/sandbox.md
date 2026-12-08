@@ -35,8 +35,9 @@ machine and name it in the registry:
 docker build -t kodel/agent:1 images/agent
 ```
 
-The container of an area lives as long as the session that started it: the holder removes it when the session ends
-(its files are the mounted folders and stay).
+The container of an area lives as long as the last session that works in it (a run's agent and a session started in
+its worktree share one): each session's holder takes a lease of the area (`<state base>/sandbox/leases/`), and the
+container is removed with the last live lease. Its files are the mounted folders and stay.
 
 ## Leftovers
 
@@ -44,8 +45,8 @@ A holder or a node that dies leaves things behind. The node sweeps them every te
 and says in its log what it removed:
 
 - a private home whose area is gone (a home with no marker yet is left alone for an hour: it may be being made);
-- a container of this node that runs nothing but its sleep loop, or that stopped (a running one whose processes
-  cannot be read is kept);
+- a container of this node that no live session holds and that runs nothing but its sleep loop, or that stopped (a
+  running one whose processes cannot be read is kept; a lease of a holder that is gone does not count);
 - an env file of `docker exec` older than a minute (it holds the engine's tokens).
 
 ## The modes
@@ -82,6 +83,20 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 On macOS the profile also closes `lsopen` (starting an app through LaunchServices, which runs outside the sandbox), Apple
 Events, the pasteboard and the terminals of the person (`/dev/ttys*`). On Linux the sandbox holds only the system
 folders and the opened ones: the rest of the file system is not there at all.
+
+The folders of git are found from what an agent of the area can write (the area's `.git` file, the worktree's own
+folder in the main checkout), so none of it is trusted to name a folder: the worktree's folder must be
+`<checkout>/.git/worktrees/<name>` and point back at this area, its `commondir` is not read, the branch must be a plain
+name under `refs/heads`, and every folder opened stays inside the main checkout's `.git` once links are resolved.
+Anything else opens nothing of git. (Before this, a `.git` file the agent rewrote opened the folder it named at the
+next start, `~/.ssh` included.)
+
+A folder the node made for a run or a session has a record of the node (`docs/workspaces.md`), and then git is opened
+from the record, not from the folder: the worktree's folder and the branch the node wrote down when it made the
+folder. A `.git` file that no longer leads to the record's folder refuses the start, and an agent that moves `HEAD` to
+another branch still commits only to its own. A project in a subfolder of its repository works in that subfolder of
+the worktree and gets the git of the worktree it lies in (read from the folder, a subfolder has no `.git`, and a commit
+from it failed). The folder's own checks above stay for the main checkout and for folders made before records.
 
 A person's folder in `read_paths` or `write_paths` may not be `/`, the home folder, the state base or a folder that holds
 it; the registry with such a folder is refused when the agent starts.
@@ -163,8 +178,8 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
-project, writes outside, links, unix sockets; the loopback stays open by design); the docker argv and a real container
-(`packages/local/test/sandbox-docker.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
+project, writes outside, links, unix sockets, a planted `.git` pointer, a moved `HEAD` (`tws_*`); the loopback stays open by design); the docker argv and a real container
+(`packages/local/test/sandbox-docker.test.ts`); the leases of an area (`packages/local/test/sandbox-leases.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
 an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`); and the working folder of a plugin
 as an area, its policy and its attacks (`packages/local/test/plugin-dev-sandbox.test.ts`, TASK-YX58). The real backends skip with the

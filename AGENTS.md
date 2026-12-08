@@ -76,6 +76,9 @@ This repository adds these rules:
   command (`kodel plugin add`, `kodel plugin trust <id>`) or the Plugins section of the project's settings. A plugin
   of tools is yours to start and try (`kodel plugin new <id> --tools`, `kodel plugin test <folder> --tool <name>`,
   `docs/connectors.md`); turning it on (`kodel connector add --plugin`, `approve`, `grant`) is the person's.
+- The node's records of workspaces (`workspaces/` in the state base, `docs/workspaces.md`) are the node's: never write
+  one, and never edit or move a workspace's `.git` file or the worktree's own folder in `.git/worktrees/` (a pointer
+  that does not match the record refuses the next start). `kodel workspace ls` only reads and is yours.
 - A plugin developed on the node (`docs/plugins.md`, "Developing a plugin on the node") has a working folder,
   `plugins/dev/<id>` in the state base: the one folder of the state base a sandbox opens, and only to the session
   kodel starts to develop that plugin. Write there only in that session. Its repository (`plugins/repos/`), its
@@ -297,6 +300,7 @@ revisit the decision instead of bending the test.
 
 - TypeScript in strict mode (`noUncheckedIndexedAccess`), ESM only, no `any`. Validate external input with `zod` (v3, aligned with Kodel Server). Biome formats and lints.
 - The shipped artifact must run on plain Node, not only under Bun: CI runs `scripts/check-artifact.mjs` against the built file.
+- A change of the window (`packages/ui`, `apps/desktop/src`) follows `docs/ui.md`: read it before you start, and hand the screen over with a screenshot of it in a browser.
 - Errors: `KodelError` with a stable string code (see the error codes in the MCP contract); tools return `{ok:false, code, message}` rather than throwing.
 - Keep dependencies minimal and justify each new one in the PR description. Licenses must be compatible with Apache-2.0.
 - Keep comments rare and about *why*, not *what*. Match the style of the surrounding code.

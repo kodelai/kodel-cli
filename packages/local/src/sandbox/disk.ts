@@ -30,7 +30,7 @@ import {
 import { buildBwrapArgv } from "./bwrap";
 import type { DiskBackendOk } from "./detect";
 import { engineAccessFor } from "./engines";
-import { gitAccessOf } from "./git-paths";
+import { gitAccessFor } from "./git-paths";
 import {
   AREA_MARKER,
   assertSafePath,
@@ -121,7 +121,7 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   private policyInput(area: string, engine?: string) {
-    const git = gitAccessOf(area);
+    const git = gitAccessFor(this.stateBase, area);
     const ownGit = join(area, ".git");
     const mainCheckout = existsSync(ownGit) && !git.checkout && git.write.length === 0;
     return {

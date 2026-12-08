@@ -1,7 +1,15 @@
 // TASK-M4CA: the policy of the `disk` sandbox, its Seatbelt profile and bubblewrap argv, and the registry block.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRegistry, registryText, sandboxOf } from "@kodel-ai/pipeline-core/node";
@@ -114,6 +122,117 @@ describe("TASK-M4CA disk policy", () => {
     });
     expect(policy.allowRead).toContain(f.repo);
     expect(policy.allowReadWrite).toContain(wt);
+  });
+
+  // An agent writes its area's `.git` file and its worktree's own folder; none of it may name a folder to open.
+  const plantedWorktree = () => {
+    const f = fixture();
+    git(f.repo, "init", "-q", "-b", "main");
+    writeFileSync(join(f.repo, "a.txt"), "a");
+    git(f.repo, "add", ".");
+    git(f.repo, "commit", "-q", "-m", "a");
+    const wt = join(f.repo, ".kodel", "worktrees", "r1");
+    git(f.repo, "worktree", "add", "-q", "-b", "kodel/r1", wt);
+    const secret = join(f.home, ".ssh");
+    mkdirSync(secret, { recursive: true });
+    const gitdir = join(f.repo, ".git", "worktrees", "r1");
+    // As the policy opens them: links resolved.
+    const opened = (access: { checkout?: string; write: string[] }) =>
+      [...(access.checkout === undefined ? [] : [access.checkout]), ...access.write].map((p) =>
+        realpathSync(p),
+      );
+    return { ...f, wt, secret, gitdir, opened };
+  };
+
+  test("m4ca_attack_git_pointer_to_a_foreign_folder_opens_nothing", () => {
+    const f = plantedWorktree();
+    writeFileSync(join(f.wt, ".git"), `gitdir: ${f.secret}\n`);
+    expect(gitAccessOf(f.wt)).toEqual({ write: [] });
+    // Shaped like a worktree's folder, but nothing there points back at this area.
+    const fake = join(f.home, "other", ".git", "worktrees", "x");
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(f.wt, ".git"), `gitdir: ${fake}\n`);
+    expect(gitAccessOf(f.wt)).toEqual({ write: [] });
+  });
+
+  test("m4ca_attack_git_pointer_to_another_projects_worktree_opens_nothing", () => {
+    const f = plantedWorktree();
+    const other = join(f.home, "code", "other");
+    mkdirSync(other, { recursive: true });
+    git(other, "init", "-q", "-b", "main");
+    writeFileSync(join(other, "b.txt"), "b");
+    git(other, "add", ".");
+    git(other, "commit", "-q", "-m", "b");
+    const otherWt = join(other, ".kodel", "worktrees", "r9");
+    git(other, "worktree", "add", "-q", "-b", "kodel/r9", otherWt);
+    writeFileSync(join(f.wt, ".git"), `gitdir: ${join(other, ".git", "worktrees", "r9")}\n`);
+    expect(gitAccessOf(f.wt)).toEqual({ write: [] });
+  });
+
+  test("m4ca_attack_git_link_named_dot_git_opens_nothing", () => {
+    const f = plantedWorktree();
+    const target = join(f.root, "pointer");
+    writeFileSync(target, `gitdir: ${f.gitdir}\n`);
+    rmSync(join(f.wt, ".git"));
+    symlinkSync(target, join(f.wt, ".git"));
+    expect(gitAccessOf(f.wt)).toEqual({ write: [] });
+  });
+
+  test("m4ca_attack_git_commondir_is_not_read", () => {
+    const f = plantedWorktree();
+    writeFileSync(join(f.gitdir, "commondir"), `${f.secret}\n`);
+    const access = gitAccessOf(f.wt);
+    expect(access.checkout).toBe(f.repo);
+    for (const path of f.opened(access)) expect(path.startsWith(f.secret)).toBe(false);
+    expect(access.write).toContain(join(f.repo, ".git", "objects"));
+  });
+
+  test("m4ca_attack_git_head_cannot_climb_out_of_refs_heads", () => {
+    const f = plantedWorktree();
+    const dotGit = join(f.repo, ".git");
+    for (const ref of [
+      "refs/heads/../../hooks/x",
+      "refs/heads/kodel/../../../config/x",
+      "refs/heads/./x/y",
+      "refs/hooks/x",
+      "/etc/passwd",
+    ]) {
+      writeFileSync(join(f.gitdir, "HEAD"), `ref: ${ref}\n`);
+      const access = gitAccessOf(f.wt);
+      expect(access.write).not.toContain(join(dotGit, "hooks"));
+      expect(access.write).not.toContain(join(dotGit, "config"));
+      expect(access.write).not.toContain(dotGit);
+      expect(access.write.every((p) => p.startsWith(dotGit))).toBe(true);
+    }
+  });
+
+  test("m4ca_attack_git_link_inside_the_branch_folder_opens_nothing_outside", () => {
+    const f = plantedWorktree();
+    // Planted in a folder the last session could write, then named by HEAD.
+    symlinkSync(f.secret, join(f.repo, ".git", "refs", "heads", "kodel", "x"));
+    mkdirSync(join(f.repo, ".git", "logs", "refs", "heads", "kodel"), { recursive: true });
+    symlinkSync(f.secret, join(f.repo, ".git", "logs", "refs", "heads", "kodel", "y"));
+    for (const ref of ["refs/heads/kodel/x/b", "refs/heads/kodel/y/b"]) {
+      writeFileSync(join(f.gitdir, "HEAD"), `ref: ${ref}\n`);
+      const access = gitAccessOf(f.wt);
+      for (const path of f.opened(access)) expect(path.startsWith(f.secret)).toBe(false);
+    }
+    expect(readdirSync(f.secret)).toEqual([]);
+  });
+
+  test("m4ca_attack_planted_git_pointer_widens_no_sandbox", () => {
+    const f = plantedWorktree();
+    writeFileSync(join(f.wt, ".git"), `gitdir: ${f.secret}\n`);
+    const sandbox = new DiskSandbox({
+      stateBase: f.base,
+      homeDir: f.home,
+      backend: { ok: true, kind: "seatbelt", platform: "darwin" },
+      pathEnv: "",
+    });
+    const policy = sandbox.policyFor(f.wt);
+    const opened = [...policy.allowRead, ...policy.allowReadWrite];
+    expect(opened.some((p) => p.startsWith(f.secret))).toBe(false);
+    expect(buildSeatbeltProfile(policy).includes(f.secret)).toBe(false);
   });
 
   test("m4ca_main_checkout_keeps_its_hooks_and_config_read_only", () => {

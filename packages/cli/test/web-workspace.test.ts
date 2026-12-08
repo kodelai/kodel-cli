@@ -74,6 +74,16 @@ describe("ws the places of the workspace", () => {
     // The node's settings, at its address and at the older one links still carry.
     expect(hashOf({ kind: "readiness" })).toBe("#/node");
     expect(targetOf("#/readiness")).toEqual({ route: { kind: "readiness" } });
+    // ui_rules: each section of the settings has an address of its own.
+    expect(targetOf("#/node/github")).toEqual({ route: { kind: "readiness", section: "github" } });
+    expect(hashOf({ kind: "readiness", section: "github" })).toBe("#/node/github");
+    expect(targetOf("#/settings/shop/sources")).toEqual({
+      route: { kind: "settings", project: "shop", section: "sources" },
+    });
+    expect(hashOf({ kind: "settings", project: "shop", section: "sources" })).toBe(
+      "#/settings/shop/sources",
+    );
+    expect(targetOf("#/settings/shop")).toEqual({ route: { kind: "settings", project: "shop" } });
     expect(targetOf("")).toEqual({ route: { kind: "home" } });
     expect(targetOf("#/task/TASK-E63M")).toEqual({ task: "TASK-E63M" });
     expect(targetOf("#/task/T-1?project=my%20app")).toEqual({ task: "T-1", project: "my app" });
