@@ -7,11 +7,9 @@
  */
 import { createHash } from "node:crypto";
 import {
-  approvalFits,
   type ConnectorPlace,
   ConnectorStore,
   commandSandbox,
-  connectorConfigHash,
   connectorPlace,
   connectorStatuses,
   grantConnector,
@@ -172,7 +170,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
   };
   const viewOf = async (id: string, entry: CatalogEntry): Promise<NodeConnectorView> => {
     const approval = await store.readApproval(id).catch(() => undefined);
-    const names = secretRefsOf(entry);
+    const names = await store.secretNames(id, entry);
     const set = await nodeSecrets.status(names);
     const managerGrant = (await readRegistry(o.base).catch(() => undefined))?.manager?.connectors?.[
       id
@@ -181,7 +179,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
       id,
       entry,
       secrets: names.map((name) => ({ name, node: set[name] === true })),
-      config: connectorConfigHash(entry),
+      config: await store.configHash(id, entry).catch(() => ""),
       ...(managerGrant === undefined ? {} : { manager: managerGrant.tools ?? "all" }),
       ...(approval === undefined
         ? {}
@@ -189,7 +187,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
             approval: {
               at: approval.approved_at,
               by: byOf(approval.via),
-              fits: approvalFits(entry, approval),
+              fits: await store.fits(id, entry, approval),
               tools: approval.tools.length,
               served: servedTools(id, entry, approval).map((t) => t.name),
             },
@@ -220,7 +218,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     const tools = await at.source.probe(id, at.scope, timeout());
     const before = await store.readApproval(id).catch(() => undefined);
     return {
-      config: connectorConfigHash(entry),
+      config: await store.configHash(id, entry),
       tools: tools.map((t) => {
         const problem = engineToolNameProblem(id, t.name);
         return problem === undefined ? t : { ...t, problem };

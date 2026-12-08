@@ -3,5 +3,6 @@
 export * from "./admin";
 export * from "./client";
 export * from "./gateway";
+export * from "./plugin";
 export * from "./source";
 export * from "./store";

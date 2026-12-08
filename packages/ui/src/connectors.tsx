@@ -177,7 +177,9 @@ function ConnectorCard(props: {
         <div class="ws-cn-name">
           <b>{c.entry.title ?? c.id}</b>
           {c.entry.title ? <span class="ws-cn-id">{c.id}</span> : null}
-          <span class="ws-cn-kind">{stdio ? "Local" : "HTTP"}</span>
+          <span class="ws-cn-kind">
+            {c.entry.transport.kind === "plugin" ? "Own tools" : stdio ? "Local" : "HTTP"}
+          </span>
         </div>
         <Badge {...badge} />
         <div class="ws-cn-acts">
@@ -306,7 +308,7 @@ function ConnectorCard(props: {
         <ToolReview
           id={c.id}
           probe={probe}
-          stdio={stdio}
+          kind={c.entry.transport.kind}
           busy={props.busy}
           onCancel={() => setProbe(undefined)}
           onApprove={() => {
@@ -323,7 +325,7 @@ function ConnectorCard(props: {
 function ToolReview(props: {
   id: string;
   probe: ConnectorProbeView;
-  stdio: boolean;
+  kind: "http" | "stdio" | "plugin";
   busy: boolean;
   onCancel(): void;
   onApprove(): void;
@@ -371,9 +373,11 @@ function ToolReview(props: {
       ) : null}
       <div class="ws-cn-review-foot">
         <span class="ws-cn-note">
-          {props.stdio
-            ? "Its program runs on the node as the node's user."
-            : "The node sends it the headers in Details."}{" "}
+          {props.kind === "plugin"
+            ? "Its code runs on the node in a process of its own, with the variables its manifest names; a changed file needs a new approval."
+            : props.kind === "stdio"
+              ? "Its program runs on the node, in the node's sandbox."
+              : "The node sends it the headers in Details."}{" "}
           Agents of granted projects call these tools with what they choose.
         </span>
         <div class="ws-cn-acts">
@@ -710,7 +714,9 @@ function GrantCard(props: {
         <div class="ws-cn-name">
           <b>{c.title ?? c.id}</b>
           {c.title ? <span class="ws-cn-id">{c.id}</span> : null}
-          <span class="ws-cn-kind">{c.transport === "stdio" ? "Local" : "HTTP"}</span>
+          <span class="ws-cn-kind">
+            {c.transport === "plugin" ? "Own tools" : c.transport === "stdio" ? "Local" : "HTTP"}
+          </span>
         </div>
         <Badge {...badge} />
         <fieldset class="ws-seg ws-cn-acts" aria-label={`Tools of ${c.id} this project may call`}>

@@ -142,6 +142,15 @@ export function transportLines(entry: ConnectorEntryView): [string, string][] {
       ]),
     ];
   }
+  if (t.kind === "plugin") {
+    return [
+      ["Plugin", t.from],
+      ...Object.entries(t.options ?? {}).map(([k, v]): [string, string] => [
+        "Option",
+        `${k}=${JSON.stringify(v)}`,
+      ]),
+    ];
+  }
   return [
     ["Command", t.command.join(" ")],
     ...(t.cwd === undefined ? [] : ([["In", t.cwd]] as [string, string][])),
@@ -164,7 +173,7 @@ export function catalogBadge(c: NodeConnectorView): { tone: Tone; text: string }
 /** How a connector is reached, on one line: its url, or its command. */
 export function reachLine(c: NodeConnectorView): string {
   const t = c.entry.transport;
-  return t.kind === "http" ? t.url : t.command.join(" ");
+  return t.kind === "http" ? t.url : t.kind === "plugin" ? t.from : t.command.join(" ");
 }
 
 /** A connector as a project sees it, in a few words, with its tone. */

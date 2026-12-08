@@ -76,6 +76,8 @@ if (!entry) {
 
 const tasks = new Map<string, Handler>();
 const code = new Map<string, Handler>();
+const tools = new Map<string, Handler>();
+let declaredTools: string[] = [];
 let declaredEnv: string[] = [];
 let declaredCredentials: string[] = [];
 // Calls of the plugin to Kodel, by their string id; Kodel answers each on stdin.
@@ -116,6 +118,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     : declared;
   declaredEnv = Array.isArray(params.env) ? (params.env as string[]) : [];
   declaredCredentials = Array.isArray(params.credentials) ? (params.credentials as string[]) : [];
+  declaredTools = Array.isArray(params.tools) ? (params.tools as string[]) : [];
   const mod = (await import(pathToFileURL(entry as string).href)) as { default?: unknown };
   const plugin = mod.default as { setup?: (host: unknown) => unknown } | undefined;
   if (!plugin || typeof plugin.setup !== "function") {
@@ -179,6 +182,30 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
     storageDir,
     tasks: { provide: provider("tasks", TASK_METHODS, tasks, "a tracker") },
     code: { provide: provider("code", CODE_METHODS, code, "a code host") },
+    // One handler a declared tool (TASK-YX58): an undeclared name, or a name handled twice, is a mistake worth saying.
+    tools: {
+      handle(name: string, handler: unknown): void {
+        if (!declared.includes("tools") || !declaredTools.includes(name)) {
+          throw Object.assign(
+            new Error(`the manifest does not declare the tool ${JSON.stringify(name)}`),
+            {
+              code: "PLUGIN_INVALID",
+            },
+          );
+        }
+        if (typeof handler !== "function") {
+          throw Object.assign(new Error(`the handler of the tool ${name} is not a function`), {
+            code: "PLUGIN_INVALID",
+          });
+        }
+        if (tools.has(name)) {
+          throw Object.assign(new Error(`the tool ${name} is handled twice`), {
+            code: "PLUGIN_INVALID",
+          });
+        }
+        if (surfaces.includes("tools")) tools.set(name, handler as Handler);
+      },
+    },
   };
   await plugin.setup(host);
   if (surfaces.includes("tasks")) {
@@ -199,8 +226,17 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
       });
     }
   }
+  if (surfaces.includes("tools")) {
+    const missing = declaredTools.filter((t) => !tools.has(t));
+    if (missing.length > 0) {
+      throw Object.assign(new Error(`the plugin does not handle the tools ${missing.join(", ")}`), {
+        code: "PLUGIN_INVALID",
+      });
+    }
+  }
   initialized = true;
   const provides: Record<string, string[]> = {};
+  if (surfaces.includes("tools")) provides.tools = [...tools.keys()];
   if (surfaces.includes("tasks")) provides.tasks = [...tasks.keys()];
   if (surfaces.includes("code")) provides.code = [...code.keys()];
   send({ id, result: { api: API, provides } });
@@ -208,6 +244,7 @@ async function initialize(id: number, params: Record<string, unknown>): Promise<
 
 async function call(id: number, method: string, params: unknown): Promise<void> {
   if (!initialized) return failure(id, -32600, new Error("not initialized"));
+  if (method === "tools.call") return callTool(id, params);
   const fn = method.startsWith("tasks.")
     ? tasks.get(method.slice("tasks.".length))
     : method.startsWith("code.")
@@ -222,6 +259,43 @@ async function call(id: number, method: string, params: unknown): Promise<void> 
   try {
     const result = await fn(...args, { signal: controller.signal });
     send({ id, result: result === undefined ? null : result });
+  } catch (e) {
+    failure(id, -32000, e);
+  } finally {
+    calls.delete(id);
+  }
+}
+
+/** `tools.call { name, args }`: MCP's `{ content }` as the handler gives it, else its JSON as one text part. */
+async function callTool(id: number, params: unknown): Promise<void> {
+  const p = (params ?? {}) as { name?: unknown; args?: unknown };
+  const fn = typeof p.name === "string" ? tools.get(p.name) : undefined;
+  if (!fn)
+    return failure(
+      id,
+      -32601,
+      new Error(`the tool ${String(p.name)} is not provided by this plugin`),
+    );
+  const args =
+    p.args !== null && typeof p.args === "object" && !Array.isArray(p.args) ? p.args : {};
+  const controller = new AbortController();
+  calls.set(id, controller);
+  try {
+    const result = await fn(args, { signal: controller.signal });
+    const content =
+      result !== null &&
+      typeof result === "object" &&
+      Array.isArray((result as { content?: unknown }).content)
+        ? result
+        : {
+            content: [
+              {
+                type: "text",
+                text: typeof result === "string" ? result : safeJson(result ?? null),
+              },
+            ],
+          };
+    send({ id, result: content });
   } catch (e) {
     failure(id, -32000, e);
   } finally {

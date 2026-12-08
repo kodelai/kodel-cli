@@ -70,9 +70,28 @@ export const stdioTransportSchema = z
   })
   .strict();
 
+/**
+ * A plugin of the node whose `tools` surface is the connector (TASK-YX58, phase 8): its folder on the node (absolute,
+ * or `~/…`), and its options, checked against its manifest. Its code and its manifest are pinned by the approval.
+ */
+export const pluginTransportSchema = z
+  .object({
+    kind: z.literal("plugin"),
+    from: z
+      .string()
+      .min(1)
+      .max(4_000)
+      .refine((p) => p.startsWith("/") || p.startsWith("~/"), {
+        message: "a plugin's folder is absolute, or under ~/",
+      }),
+    options: z.record(z.unknown()).optional(),
+  })
+  .strict();
+
 export const connectorTransportSchema = z.discriminatedUnion("kind", [
   httpTransportSchema,
   stdioTransportSchema,
+  pluginTransportSchema,
 ]);
 export type ConnectorTransport = z.infer<typeof connectorTransportSchema>;
 
@@ -166,10 +185,13 @@ export function parseConnectorCatalog(raw: unknown): ConnectorCatalog {
 
 /** The names of the secrets an entry reads, sorted, each once. */
 export function secretRefsOf(entry: CatalogEntry): string[] {
+  // A plugin reads the variables its manifest names, from the secrets by those names (`pluginSecretNames`).
   const texts =
     entry.transport.kind === "http"
       ? Object.values(entry.transport.headers ?? {})
-      : Object.values(entry.transport.env ?? {});
+      : entry.transport.kind === "stdio"
+        ? Object.values(entry.transport.env ?? {})
+        : [];
   const names = new Set<string>();
   for (const text of texts) for (const m of text.matchAll(SECRET_REF)) if (m[1]) names.add(m[1]);
   return [...names].sort();

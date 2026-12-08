@@ -20,7 +20,7 @@ export const PLUGIN_SURFACES = ["tasks", "code", "tools", "events", "ui"] as con
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
 
 /** The surfaces this Kodel builds. The others are refused by name, never half-loaded. */
-export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks", "code"];
+export const BUILT_SURFACES: readonly PluginSurface[] = ["tasks", "code", "tools"];
 
 /**
  * The node's own sign-ins a plugin may ask for (`host.credentials.get`): read live at every call, so a person who
@@ -62,6 +62,91 @@ export interface PluginManifest {
   tasks?: { capabilities: TaskAdapterCapabilities };
   /** A code host (`CodeHost`): the host names of the remotes it serves (`github.com`). */
   code?: { hosts: string[] };
+  /**
+   * Tools an agent may call (TASK-YX58): served as a connector of the node's catalog (`docs/connectors.md`). Declared
+   * here, so the list and every schema are pinned by the person's approval; the process cannot add one.
+   */
+  tools?: PluginToolDecl[];
+}
+
+/** One tool of a plugin's `tools` surface. */
+export interface PluginToolDecl {
+  /** Lowercase letters, digits and `_`: the name an agent calls it by, after the connector's id. */
+  name: string;
+  description: string;
+  /** Its input: an object schema of the same subset as `options`. */
+  input: ObjectSchema;
+  /** It changes nothing: a hint the person reads at the approval, never trusted for a decision. */
+  read_only?: boolean;
+  /** How long one call may take; 60 s when absent. */
+  timeout_s?: number;
+}
+
+export const PLUGIN_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+export const PLUGIN_TOOL_LIMITS = { tools: 32, description: 1_000, timeoutS: 600 } as const;
+
+function checkTools(value: unknown, issues: string[]): PluginToolDecl[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    issues.push("tools must be a list of at least one tool");
+    return undefined;
+  }
+  if (value.length > PLUGIN_TOOL_LIMITS.tools)
+    issues.push(`tools: at most ${PLUGIN_TOOL_LIMITS.tools}`);
+  const out: PluginToolDecl[] = [];
+  const seen = new Set<string>();
+  value.forEach((raw, i) => {
+    const at = `tools[${i}]`;
+    if (!isRecord(raw)) {
+      issues.push(`${at} must be an object`);
+      return;
+    }
+    for (const key of Object.keys(raw)) {
+      if (!["name", "description", "input", "read_only", "timeout_s"].includes(key)) {
+        issues.push(`${at}.${key} is not a key of a tool`);
+      }
+    }
+    const name = raw.name;
+    if (typeof name !== "string" || !PLUGIN_TOOL_NAME.test(name)) {
+      issues.push(`${at}.name must be lowercase letters, digits and _, starting with a letter`);
+      return;
+    }
+    if (seen.has(name)) issues.push(`${at}.name: "${name}" is declared twice`);
+    seen.add(name);
+    const description = raw.description;
+    if (
+      typeof description !== "string" ||
+      description === "" ||
+      description.length > PLUGIN_TOOL_LIMITS.description
+    ) {
+      issues.push(
+        `${at}.description must be text of at most ${PLUGIN_TOOL_LIMITS.description} characters`,
+      );
+    }
+    const problems = checkOptionsSchema(raw.input).map((p) => p.replace(/^options/, `${at}.input`));
+    issues.push(...problems);
+    if (raw.read_only !== undefined && typeof raw.read_only !== "boolean") {
+      issues.push(`${at}.read_only must be true or false`);
+    }
+    const timeout = raw.timeout_s;
+    if (
+      timeout !== undefined &&
+      (typeof timeout !== "number" ||
+        !Number.isInteger(timeout) ||
+        timeout < 1 ||
+        timeout > PLUGIN_TOOL_LIMITS.timeoutS)
+    ) {
+      issues.push(`${at}.timeout_s must be whole seconds, 1 to ${PLUGIN_TOOL_LIMITS.timeoutS}`);
+    }
+    if (problems.length > 0 || typeof description !== "string") return;
+    out.push({
+      name,
+      description,
+      input: raw.input as unknown as ObjectSchema,
+      ...(typeof raw.read_only === "boolean" ? { read_only: raw.read_only } : {}),
+      ...(typeof timeout === "number" ? { timeout_s: timeout } : {}),
+    });
+  });
+  return out;
 }
 
 const KNOWN_KEYS = new Set([
@@ -242,7 +327,7 @@ export function parseManifest(text: string): PluginManifest {
     issues,
   ) as PluginCredential[];
   if (raw.fs !== undefined && !(Array.isArray(raw.fs) && raw.fs.length === 0)) {
-    issues.push("fs is for the tools surface, which this kodel does not support yet");
+    issues.push("fs (reading a run's working copy from a tool) is not supported by this kodel yet");
   }
   let options: ObjectSchema | undefined;
   if (raw.options !== undefined) {
@@ -280,6 +365,8 @@ export function parseManifest(text: string): PluginManifest {
       else code = { hosts };
     }
   }
+  let tools: PluginToolDecl[] | undefined;
+  if (raw.tools !== undefined) tools = checkTools(raw.tools, issues);
   if (issues.length > 0) throw invalid(id, issues);
   const manifest: PluginManifest = {
     id: id as string,
@@ -294,6 +381,7 @@ export function parseManifest(text: string): PluginManifest {
   if (options) manifest.options = options;
   if (tasks) manifest.tasks = tasks;
   if (code) manifest.code = code;
+  if (tools) manifest.tools = tools;
   return manifest;
 }
 

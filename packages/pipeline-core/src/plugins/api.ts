@@ -61,9 +61,20 @@ export interface PluginHost {
   tasks: { provide(tracker: PluginTracker): void };
   /** The code host surface (`code` in the manifest). */
   code: { provide(host: PluginCodeHost): void };
+  /**
+   * The tools surface (`tools` in the manifest, TASK-YX58): one handler for each declared tool, and only those. A
+   * handler gets the agent's arguments (checked against the declared input) and returns JSON, or MCP's
+   * `{ content: [...] }`; a thrown error is the tool's error, its `message` shown to the agent.
+   */
+  tools: { handle(name: string, handler: PluginToolHandler): void };
   /** The project the plugin works for: the git remotes of its checkout (`origin` first when there is one). */
   readonly project: { readonly repos: readonly { remote: string; url: string }[] };
 }
+
+export type PluginToolHandler = (
+  args: Record<string, unknown>,
+  o: { signal: AbortSignal },
+) => Promise<unknown> | unknown;
 
 export interface KodelPlugin {
   setup(host: PluginHost): void | Promise<void>;

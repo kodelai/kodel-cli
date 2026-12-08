@@ -129,7 +129,7 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
         if (/\b40[13]\b/.test(reason(error))) throw error;
         client = await open(new SSEClientTransport(url, { requestInit: { headers } }));
       }
-    } else {
+    } else if (t.kind === "stdio") {
       const base = input.env ?? process.env;
       const env: Record<string, string> = {};
       for (const name of PASSED_ENV) {
@@ -162,6 +162,8 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
         stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_KEPT);
       });
       client = await open(transport);
+    } else {
+      throw new Error("a plugin's tools are reached through its process, not over MCP");
     }
   } catch (error) {
     await release().catch(() => undefined);

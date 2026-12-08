@@ -78,6 +78,8 @@ export interface InitializeParams {
   surfaces: string[];
   /** The surfaces this process serves, of those; all of them when absent. */
   serve?: string[];
+  /** The names of the tools the manifest declares (`tools` surface): the process serves these and no other. */
+  tools?: string[];
   /** The project the plugin works for: its repositories, so a plugin needs no option to name them. */
   project?: { repos: ProjectRepo[] };
 }
@@ -90,8 +92,8 @@ export interface ProjectRepo {
 
 export interface InitializeResult {
   api: number;
-  /** What the plugin registered in `setup`: each surface with its methods. */
-  provides: { tasks?: string[]; code?: string[] };
+  /** What the plugin registered in `setup`: each surface with its methods (for `tools`, the tools' names). */
+  provides: { tasks?: string[]; code?: string[]; tools?: string[] };
 }
 
 /** JSON-RPC's own codes; the plugin's failures use -32000. */

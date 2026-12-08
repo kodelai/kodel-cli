@@ -99,6 +99,8 @@ export interface PluginProcessOptions {
   surfaces: string[];
   /** The surfaces this process serves, of those; all of them when absent. */
   serve?: string[];
+  /** The tools the manifest declares (`tools` surface): the process serves these and no other (TASK-YX58). */
+  tools?: string[];
   /** The git remotes of the project's checkout, given to the plugin as `host.project.repos`. */
   repos?: ProjectRepo[];
   /** The prefix of the task source the plugin serves (`ABC` of `ABC-12`), which its keys must carry. */
@@ -208,6 +210,7 @@ export class PluginProcess {
         options: o.options,
         surfaces: o.surfaces,
         ...(o.serve === undefined ? {} : { serve: o.serve }),
+        ...(o.tools === undefined ? {} : { tools: o.tools }),
         project: { repos: o.repos ?? [] },
         env: Object.keys(o.env),
         credentials: [...(o.credentials ?? [])],
