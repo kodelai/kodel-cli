@@ -61,6 +61,7 @@ const ARGS: Record<string, string[]> = {
   "plugin accept": ["plugin", "accept", "none"],
   "plugin dev new": ["plugin", "dev", "new", "none"],
   "plugin dev restore": ["plugin", "dev", "restore", "none", "--to", "v1"],
+  "workspace rm": ["workspace", "rm", "ws_none"],
   "connector add": ["connector", "add", "none", "--url", "https://example.com/mcp"],
   "connector rm": ["connector", "rm", "none"],
   "connector approve": ["connector", "approve", "none"],

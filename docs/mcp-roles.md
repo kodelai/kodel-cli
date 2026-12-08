@@ -230,6 +230,13 @@ with a tool, and only under `decisions.agent` (the acting session tools above); 
 them. A narrower role for it is not made here; the `mcp.roles.worker` block applies to it as to any
 worker, and is read when the session starts.
 
+## The session that develops a plugin
+
+`kodel mcp --role plugin-dev --plugin <id>` is the server of a session that develops a plugin on the node (TASK-YX58,
+`docs/plugins.md`, "The session that develops it"): three tools, `plugin_check`, `plugin_try_tool` and
+`plugin_versions`, about that plugin only. Its holder runs it outside the sandbox. It serves no pipeline, task or
+manager tool, and nothing that accepts a version.
+
 ## `kodel init`
 
 `kodel init` writes the server of the person's own agent with no role. When it rewrites a kodel daemonr entry

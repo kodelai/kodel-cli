@@ -94,6 +94,7 @@ import {
   CONNECTOR_ROUTES,
   isMcpRoute,
   matchRoute,
+  PLUGIN_DEV_ROUTES,
   PLUGIN_ROUTES,
   type RouteKey,
   routeKey,
@@ -586,6 +587,27 @@ const ownToolTryBody = z
     tool: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
     args: z.record(z.unknown()),
     env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/), z.string().max(16_384)).optional(),
+  })
+  .strict();
+const devPluginCreateBody = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/),
+    description: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+const devPluginAcceptBody = z
+  .object({
+    shown: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/),
+    note: z.string().min(1).max(500).optional(),
+  })
+  .strict();
+const devPluginRestoreBody = z.object({ version: z.number().int().min(1).max(999_999) }).strict();
+const devSessionStartBody = z
+  .object({
+    text: z
+      .string()
+      .min(1)
+      .max(AGENT_TEXT_LIMIT * 4),
   })
   .strict();
 const nodeSecretBody = z
@@ -2676,6 +2698,124 @@ export function createHandler(options: HandlerOptions): Handler {
    * Listing a stdio connector's tools starts its program; the approval records the device and only what was shown.
    * A secret's value is never echoed and never in the audit.
    */
+  /**
+   * The plugins developed on the node (TASK-YX58): what `kodel plugin dev|diff|accept|versions` do, and the
+   * conversations with the agent that develops one. The person's: an acceptance names the device.
+   */
+  const pluginDevRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const dev = source.pluginDev?.();
+    if (!dev) return fail(404, "not_found", "This node develops no plugin.");
+    const plugin = params.plugin ?? "";
+    const session = params.session ?? "";
+    if (params.plugin !== undefined && !PLUGIN_ID_PATTERN.test(plugin)) {
+      return fail(404, "plugin_not_found", "No such plugin.");
+    }
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(
+          `${who} was refused: ${r.code} (${plugin ? `plugin ${plugin}` : "the plugins"})`,
+        );
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...redactAll(view, redactText) });
+    };
+    const clean = <T>(value: T): T => redactAll(value, redactText);
+    try {
+      switch (key) {
+        case "GET /v1/node/plugins/dev":
+          return answer(await dev.list());
+        case "POST /v1/node/plugins/dev": {
+          const body = parseStrict(devPluginCreateBody, request.body);
+          if (!body) return bad();
+          return answer(await dev.create(body), `started plugin ${body.id} on the node`);
+        }
+        case "GET /v1/node/plugins/dev/{plugin}":
+          return answer(await dev.check(plugin));
+        case "POST /v1/node/plugins/dev/{plugin}/accept": {
+          const body = parseStrict(devPluginAcceptBody, request.body);
+          if (!body) return bad();
+          const via = isLocal(device)
+            ? ({ kind: "local" } as const)
+            : ({ kind: "device", device: device.id } as const);
+          const r = await dev.accept(plugin, body, via);
+          return answer(
+            r,
+            r.ok
+              ? `accepted plugin ${plugin} v${r.version.version} (${r.version.commit.slice(0, 12)})`
+              : undefined,
+          );
+        }
+        case "GET /v1/node/plugins/dev/{plugin}/versions":
+          return answer(await dev.versions(plugin));
+        case "POST /v1/node/plugins/dev/{plugin}/restore": {
+          const body = parseStrict(devPluginRestoreBody, request.body);
+          if (!body) return bad();
+          return answer(
+            await dev.restore(plugin, body.version),
+            `put v${body.version} of plugin ${plugin} back into its working folder`,
+          );
+        }
+        case "GET /v1/node/plugins/dev/{plugin}/sessions":
+          return json(200, {
+            ok: true,
+            sessions: clean(await (await dev.sessions(plugin)).list()),
+          });
+        case "POST /v1/node/plugins/dev/{plugin}/sessions": {
+          const body = parseStrict(devSessionStartBody, request.body);
+          if (!body) return bad();
+          const started = await (await dev.sessions(plugin)).start({ text: body.text });
+          options.audit(
+            `${who} started a session on plugin ${plugin} (${body.text.length} characters)`,
+          );
+          return json(200, { ok: true, session: clean(started) });
+        }
+        case "GET /v1/node/plugins/dev/{plugin}/sessions/{session}":
+          return json(200, {
+            ok: true,
+            session: clean(await (await dev.sessions(plugin)).get(session)),
+          });
+        case "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send": {
+          const body = parseStrict(devSessionStartBody, request.body);
+          if (!body) return bad();
+          await (await dev.sessions(plugin)).send(session, { text: body.text });
+          options.audit(
+            `${who} sent a message to the session ${session} of plugin ${plugin} (${body.text.length} characters)`,
+          );
+          return json(200, { ok: true });
+        }
+        case "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt":
+          await (await dev.sessions(plugin)).interrupt(session);
+          options.audit(`${who} interrupted the session ${session} of plugin ${plugin}`);
+          return json(200, { ok: true });
+        case "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop":
+          await (await dev.sessions(plugin)).stop(session);
+          options.audit(`${who} stopped the session ${session} of plugin ${plugin}`);
+          return json(200, { ok: true });
+        default:
+          return fail(404, "not_found", "No such thing.");
+      }
+    } catch (error) {
+      if (error instanceof ManagerError) {
+        return fail(error.status, error.code, redactText(error.message));
+      }
+      throw error;
+    }
+  };
+
   const connectorRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -2900,6 +3040,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
+      if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;
       return await routesOf(project)(key, request, device, params);
