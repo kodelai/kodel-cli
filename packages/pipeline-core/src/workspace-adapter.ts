@@ -59,7 +59,7 @@ export interface WorkspaceRepo {
 
 /** Where a run or a session works. */
 export interface WorkspacePlace {
-  /** `run:<id>`, `session:<wid>` or `main`. */
+  /** `run:<id>`, `session:<wid>` or `main` (a `ws:<id>` asked for answers as the copy it names). */
   id: string;
   kind: WorkspaceRef["kind"];
   machine: WorkspaceMachine;
@@ -70,6 +70,8 @@ export interface WorkspacePlace {
   shared?: string;
   /** The task of its run or session. */
   task?: string;
+  /** The node's record of the folder (`ws:<id>`), when the node made it. */
+  workspace?: string;
   /** The status of its run, or the state of its session. */
   state?: string;
   capabilities: WorkspaceCapabilities;

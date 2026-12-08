@@ -70,6 +70,8 @@ export interface WorkspaceLocation {
   path: string;
   task?: string;
   state?: string;
+  /** The node's record of the folder (TASK-WS): `ws:<id>` is another name of this copy. */
+  workspace?: string;
 }
 
 export interface LocalWorkspacesDeps {
@@ -262,7 +264,9 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     if (ref.kind === "main") path = deps.root;
     else {
       const id = workspaceIdOf(ref);
-      location = (await deps.others()).find((other) => workspaceIdOf(other.ref) === id);
+      location = (await deps.others()).find((other) =>
+        ref.kind === "ws" ? other.workspace === ref.id : workspaceIdOf(other.ref) === id,
+      );
       if (location === undefined) {
         throw new KodelError(
           "UNKNOWN_WORKSPACE",
@@ -399,7 +403,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   const files: WorkspaceFiles = {
     async workspaces(): Promise<WorkspaceRow[]> {
       const rows: WorkspaceRow[] = [];
-      const all: { ref: WorkspaceRef; path: string; task?: string; state?: string }[] = [
+      const all: WorkspaceLocation[] = [
         { ref: { kind: "main" }, path: deps.root },
         ...(await deps.others()),
       ];
@@ -408,6 +412,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           id: workspaceIdOf(location.ref),
           kind: location.ref.kind,
           ...(location.task === undefined ? {} : { task: location.task }),
+          ...(location.workspace === undefined ? {} : { workspace: location.workspace }),
           ...(location.state === undefined ? {} : { state: location.state }),
         };
         let cwd: string;
@@ -1227,8 +1232,10 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
   };
 
-  async function place(ref: WorkspaceRef): Promise<WorkspacePlace> {
-    const { path: cwd, location } = await folderOf(ref);
+  async function place(asked: WorkspaceRef): Promise<WorkspacePlace> {
+    const { path: cwd, location } = await folderOf(asked);
+    // `ws:<id>` names the copy of a run or a session: the place is that copy's.
+    const ref = asked.kind === "ws" && location !== undefined ? location.ref : asked;
     const repo = await repoAt(ref, cwd);
     const kind =
       repo.problem !== undefined
@@ -1260,6 +1267,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       repos: [repo],
       ...(shared === undefined ? {} : { shared }),
       ...(location?.task === undefined ? {} : { task: location.task }),
+      ...(location?.workspace === undefined ? {} : { workspace: location.workspace }),
       ...(location?.state === undefined ? {} : { state: location.state }),
       // Its files and its history, to read; editing and a terminal come later.
       capabilities: { files: "read", git: repo.problem === undefined, terminal: false },

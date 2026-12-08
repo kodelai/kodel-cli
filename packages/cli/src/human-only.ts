@@ -34,6 +34,7 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "project rm",
   "project pause",
   "project resume",
+  "workspace rm",
   ...PLUGIN_HUMAN_COMMANDS,
   ...CONNECTOR_HUMAN_COMMANDS,
   ...AGENT_HUMAN_COMMANDS,

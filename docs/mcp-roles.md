@@ -52,7 +52,8 @@ the tools that act for the person, served only under their keys of `decisions.ag
 
 **The workspace tools** (TASK-WSPC) read the project's working copies and run its named commands. A workspace is
 `main` (the main checkout), `run:<run id>` (the worktree a run recorded in its state) or `session:<wid>` (the folder a
-session started by hand or by a manager recorded, `kx-<wid>`). They stand on three adapters of `@kodel-ai/pipeline-core`
+session started by hand or by a manager recorded, `kx-<wid>`); `ws:<id>` names the same copy by the node's record of it
+(`docs/workspaces.md`). They stand on three adapters of `@kodel-ai/pipeline-core`
 (files, git, commands; `workspaces.ts`) with local ones in `@kodel-ai/local`, so a server can put its own runners behind
 them. The reads are always served; `manager_run_command` too, and it answers `ran: false` with `why: no_commands` where
 the project names none.
