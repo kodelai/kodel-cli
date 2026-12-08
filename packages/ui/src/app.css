@@ -3400,9 +3400,13 @@ body:has(.ws) {
 .ws-ns-row {
   margin: 8px 0 4px;
 }
-/* The code waits for the person: one card in the middle of the space, the code large in it. */
 .ws-gh-flow {
   display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+/* In the node's settings the code is what the person waits on: one card in the middle, the code large in it. */
+.ws-cfg-main .ws-gh-flow {
   gap: 14px;
   justify-items: center;
   width: min(100%, 440px);
@@ -3412,6 +3416,10 @@ body:has(.ws) {
   border-radius: 10px;
   background: var(--ws-bg);
   text-align: center;
+}
+.ws-cfg-main .ws-gh-coderow,
+.ws-cfg-main .ws-gh-acts {
+  justify-content: center;
 }
 .ws-gh-code {
   padding: 8px 18px;
@@ -3423,7 +3431,6 @@ body:has(.ws) {
 }
 .ws-gh-acts {
   display: flex;
-  justify-content: center;
   gap: 8px;
 }
 .ws-gh-sign {
@@ -3436,7 +3443,6 @@ body:has(.ws) {
 .ws-gh-coderow {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
   align-items: center;
   gap: 8px;
 }
