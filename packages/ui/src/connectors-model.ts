@@ -196,3 +196,38 @@ export const missingSecrets = (c: ProjectConnectorView): string[] =>
         .split(/,\s*/)
         .filter((n) => n !== "")
     : [];
+
+/** Arguments to start a try from: each property of the tool's input with an empty value of its type. */
+export function sampleArgs(manifest: string, tool: string): string {
+  try {
+    const parsed = JSON.parse(manifest) as {
+      tools?: { name: string; input?: { properties?: Record<string, { type?: string }> } }[];
+    };
+    const props = parsed.tools?.find((t) => t.name === tool)?.input?.properties ?? {};
+    const sample: Record<string, unknown> = {};
+    for (const [name, p] of Object.entries(props)) {
+      sample[name] =
+        p.type === "number" || p.type === "integer"
+          ? 0
+          : p.type === "boolean"
+            ? false
+            : p.type === "array"
+              ? []
+              : "";
+    }
+    return JSON.stringify(sample, null, 2);
+  } catch {
+    return "{}";
+  }
+}
+
+/** `NAME=value` lines as variables; a line that is not one is skipped. */
+export function envOfLines(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const at = line.indexOf("=");
+    const name = line.slice(0, at).trim();
+    if (at > 0 && /^[A-Z_][A-Z0-9_]{0,127}$/.test(name)) out[name] = line.slice(at + 1).trim();
+  }
+  return out;
+}
