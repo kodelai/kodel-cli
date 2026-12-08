@@ -12,6 +12,7 @@
     "./groups": "./src/groups.ts",
     "./projects": "./src/projects.ts",
     "./workspace-model": "./src/workspace-model.ts",
+    "./panels-model": "./src/panels-model.ts",
     "./board-model": "./src/board-model.ts",
     "./readiness-model": "./src/readiness-model.ts",
     "./draft-store": "./src/draft-store.ts",

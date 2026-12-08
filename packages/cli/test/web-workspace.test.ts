@@ -1,6 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import type { NodeReadiness, ReadinessState, Session } from "@kodel-ai/node-client";
 import {
+  back,
+  CENTER_ROOM,
+  closeRef,
+  closeTab,
+  EMPTY,
+  fit,
+  hereOf,
+  type Layout,
+  movePanel,
+  openFromMain,
+  openInside,
+  PANEL_MIN,
+  PANEL_WIDTH,
+  panelsOf,
+  ROW_MIN,
+  resizeColumn,
+  resizeRows,
+  roomForPanel,
+  shownAnywhere,
+} from "@kodel-ai/ui/panels-model";
+import {
   checkingText,
   type GroupSlot,
   gaveUpText,
@@ -12,29 +33,20 @@ import {
   slotsSummary,
 } from "@kodel-ai/ui/readiness-model";
 import {
-  CENTER_ROOM,
-  closeWindow,
   dotOf,
   fileName,
   fileRefOf,
   fileWinId,
-  flipWindow,
   hashOf,
   leftColumnOf,
   leftCurrentOf,
-  OPEN_WINDOWS,
-  openWindow,
   projectOfRun,
-  roomForWindow,
   slugTaskProjects,
   systemCommentOf,
   targetOf,
   taskHash,
   taskRunsOf,
-  toggleWindow,
-  type Win,
   type WsRoute,
-  windowState,
   workTitle,
 } from "@kodel-ai/ui/workspace-model";
 
@@ -222,104 +234,170 @@ describe("ws the sessions of the left column", () => {
   });
 });
 
-describe("ws the windows of the right column", () => {
-  const task = (id: string) => ({ kind: "task" as const, id });
-  const ids = (wins: Win[]) => wins.map((w) => `${w.id}${w.folded ? "-" : ""}`);
+describe("ws the panels right of the centre", () => {
+  const task = (id: string, project = "etude") => ({ kind: "task" as const, id, project });
+  const runOf = (id: string, project = "etude") => ({ kind: "run" as const, id, project });
+  const file = (f: { run: string; path: string; since?: { node: string; attempt: number } }) => ({
+    kind: "file" as const,
+    id: fileWinId(f),
+    project: "etude",
+  });
+  /** Columns as `[task:A | run:r1, …]`: each column's panels, each panel what it shows and its tab count. */
+  const shape = (l: Layout) =>
+    l.cols.map((c) =>
+      c.panels
+        .map((p) => {
+          const here = hereOf(p);
+          return `${here.kind}:${here.id}${p.tabs.length > 1 ? `+${p.tabs.length - 1}` : ""}`;
+        })
+        .join(" | "),
+    );
+  const wide = 1600 - 256 - 340;
 
-  test("ws_a_window_opens_on_top_and_never_twice", () => {
-    let wins = openWindow([], task("A"));
-    wins = openWindow(wins, task("B"));
-    expect(ids(wins)).toEqual(["B", "A"]);
-    wins = openWindow(wins, task("A"));
-    expect(ids(wins)).toEqual(["A", "B"]);
+  test("ui_rules_another_task_replaces_the_task_in_its_panel", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, task("B"), {}, wide);
+    expect(shape(l)).toEqual(["task:B"]);
+    // Tasks of two projects with one key are two tasks.
+    l = openFromMain(l, task("B", "other"), { shift: true }, wide);
+    expect(panelsOf(l)[0]?.tabs).toHaveLength(2);
   });
 
-  test("ws_tasks_of_two_projects_with_one_key_are_two_windows", () => {
-    let wins = openWindow([], { kind: "task", id: "T-1", project: "a" });
-    wins = openWindow(wins, { kind: "task", id: "T-1", project: "b" });
-    expect(wins.map((w) => w.project)).toEqual(["b", "a"]);
-    wins = closeWindow(wins, { kind: "task", id: "T-1", project: "a" });
-    expect(wins.map((w) => w.project)).toEqual(["b"]);
+  test("ui_rules_shift_opens_a_task_in_a_new_tab_and_a_tab_opens_once", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, task("B"), { shift: true }, wide);
+    expect(shape(l)).toEqual(["task:B+1"]);
+    l = openFromMain(l, task("A"), {}, wide);
+    expect(shape(l)).toEqual(["task:A+1"]);
+    l = closeTab(l, panelsOf(l)[0]?.id ?? 0, 0);
+    expect(shape(l)).toEqual(["task:B"]);
+    l = closeTab(l, panelsOf(l)[0]?.id ?? 0, 0);
+    expect(l.cols).toEqual([]);
   });
 
-  test("ws_older_windows_fold_past_the_open_limit", () => {
-    let wins: Win[] = [];
-    for (const id of ["1", "2", "3", "4", "5"]) wins = openWindow(wins, task(id));
-    expect(OPEN_WINDOWS).toBe(4);
-    expect(ids(wins)).toEqual(["5", "4", "3", "2", "1-"]);
+  test("ui_rules_a_run_from_the_centre_opens_its_own_panel_right_of_the_task", () => {
+    let l = openFromMain(EMPTY, runOf("r1"), {}, wide);
+    l = openFromMain(l, task("A"), {}, wide);
+    // The task panel is the first column, beside the centre.
+    expect(shape(l)).toEqual(["task:A", "run:r1"]);
+    l = openFromMain(l, runOf("r2"), {}, wide);
+    expect(shape(l)).toEqual(["task:A", "run:r2"]);
+    expect(l.cols.every((c) => c.w >= PANEL_MIN && c.w <= PANEL_WIDTH)).toBe(true);
   });
 
-  test("ws_fold_unfold_and_close", () => {
-    let wins = openWindow(openWindow([], task("A")), task("B"));
-    wins = toggleWindow(wins, task("A"));
-    expect(ids(wins)).toEqual(["B", "A-"]);
-    wins = toggleWindow(wins, task("A"));
-    expect(ids(wins)).toEqual(["A", "B"]);
-    wins = closeWindow(wins, task("A"));
-    expect(ids(wins)).toEqual(["B"]);
-    expect(ids(toggleWindow(wins, task("nope")))).toEqual(["B"]);
+  test("ui_rules_a_click_inside_a_panel_goes_deeper_and_back_returns", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    const id = panelsOf(l)[0]?.id ?? 0;
+    l = openInside(l, id, runOf("r1"), {}, wide);
+    l = openInside(l, id, file({ run: "r1", path: "src/a.ts" }), {}, wide);
+    expect(shape(l)).toEqual([`file:${fileWinId({ run: "r1", path: "src/a.ts" })}`]);
+    expect(shownAnywhere(l, runOf("r1"))).toBe(false);
+    l = back(l, id);
+    expect(shape(l)).toEqual(["run:r1"]);
+    l = back(back(l, id), id);
+    expect(shape(l)).toEqual(["task:A"]);
   });
 
-  const runWin = (id: string, project = "etude") => ({ kind: "run" as const, id, project });
-
-  test("run_feed_a_run_and_a_task_are_windows_of_one_column_and_a_run_opens_once", () => {
-    let wins = openWindow([], task("T-1"));
-    wins = openWindow(wins, runWin("r1"));
-    expect(wins.map((w) => `${w.kind}:${w.id}`)).toEqual(["run:r1", "task:T-1"]);
-    wins = openWindow(wins, runWin("r1"));
-    expect(wins.filter((w) => w.kind === "run")).toHaveLength(1);
-    // A task and a run of the same id are two windows.
-    wins = openWindow(wins, { kind: "task", id: "r1", project: "etude" });
-    expect(wins).toHaveLength(3);
+  test("ui_rules_cmd_inside_a_panel_opens_a_new_panel_after_it", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, runOf("r9"), {}, wide);
+    const id = panelsOf(l)[0]?.id ?? 0;
+    l = openInside(l, id, runOf("r1"), { cmd: true }, wide);
+    // No room for a third column: it goes under the panel it was opened from.
+    expect(shape(l)).toEqual(["task:A | run:r1", "run:r9"]);
+    // A panel opened with ⌘ is free: a run from the centre still goes to the run panel.
+    l = openFromMain(l, runOf("r2"), {}, wide);
+    expect(shape(l)).toEqual(["task:A | run:r1", "run:r2"]);
   });
 
-  test("run_feed_the_run_button_opens_folds_and_closes_the_last_window", () => {
-    let wins = flipWindow([], runWin("r1"));
-    expect(windowState(wins, runWin("r1"))).toBe("open");
-    // The only window closes, so the feed takes the width back.
-    wins = flipWindow(wins, runWin("r1"));
-    expect(wins).toEqual([]);
-    // Beside another window it folds to its bar, and opens again.
-    wins = flipWindow(openWindow([], task("T-1")), runWin("r1"));
-    wins = flipWindow(wins, runWin("r1"));
-    expect(windowState(wins, runWin("r1"))).toBe("folded");
-    wins = flipWindow(wins, runWin("r1"));
-    expect(windowState(wins, runWin("r1"))).toBe("open");
-    expect(windowState(wins, runWin("r1", "other"))).toBe("closed");
+  test("ui_rules_panels_stack_when_the_width_runs_out_and_a_column_of_three_switches", () => {
+    const narrow = 1280 - 256 - 340;
+    let l = openFromMain(EMPTY, task("A"), {}, narrow);
+    l = openFromMain(l, runOf("r1"), {}, narrow);
+    expect(shape(l)).toEqual(["task:A | run:r1"]);
+    l = openInside(l, panelsOf(l)[0]?.id ?? 0, runOf("r2"), { cmd: true }, narrow);
+    expect(l.cols).toHaveLength(1);
+    expect(l.cols[0]?.panels).toHaveLength(3);
+    // The switcher shows the panel that opened last.
+    expect(l.cols[0]?.shown).toBe(panelsOf(l).find((p) => hereOf(p).id === "r2")?.id);
+  });
+
+  test("ui_rules_a_narrower_window_shrinks_the_columns_then_stacks_them", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, runOf("r1"), {}, wide);
+    const used = (x: Layout) => x.cols.reduce((n, c) => n + c.w, 0);
+    l = fit(l, 700);
+    expect(l.cols).toHaveLength(2);
+    expect(used(l)).toBeLessThanOrEqual(700);
+    expect(l.cols.every((c) => c.w >= PANEL_MIN)).toBe(true);
+    l = fit(l, 500);
+    expect(shape(l)).toEqual(["task:A | run:r1"]);
+    // It never splits again by itself.
+    expect(fit(l, 2000)).toBe(l);
+  });
+
+  test("ui_rules_resizing_trades_width_with_the_neighbour_and_height_within_the_column", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, runOf("r1"), {}, wide);
+    const [a, b] = l.cols.map((c) => c.w);
+    l = resizeColumn(l, 1, (b ?? 0) + 50, wide);
+    expect(l.cols.map((c) => c.w)).toEqual([(a ?? 0) - 50, (b ?? 0) + 50]);
+    l = resizeColumn(l, 1, 10_000, wide);
+    expect(l.cols[0]?.w).toBe(PANEL_MIN);
+    // The first column trades with the centre, never past its room.
+    l = resizeColumn(l, 0, 10_000, wide);
+    expect(l.cols.reduce((n, c) => n + c.w, 0)).toBe(wide);
+    l = fit(l, 500);
+    l = resizeRows(l, 0, 1, 50, 800);
+    const [top, bottom] = l.cols[0]?.panels.map((p) => p.h) ?? [];
+    expect((top ?? 0) / ((top ?? 0) + (bottom ?? 0))).toBeCloseTo(ROW_MIN / 800);
+  });
+
+  test("ui_rules_a_dragged_panel_lands_as_a_column_or_above_or_below_another", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openFromMain(l, runOf("r1"), {}, wide);
+    const [t, r] = panelsOf(l).map((p) => p.id);
+    l = movePanel(l, r ?? 0, { kind: "stack", panel: t ?? 0, above: false }, wide);
+    expect(shape(l)).toEqual(["task:A | run:r1"]);
+    l = movePanel(l, r ?? 0, { kind: "stack", panel: t ?? 0, above: true }, wide);
+    expect(shape(l)).toEqual(["run:r1 | task:A"]);
+    // Out of the stack into a column of its own, left of the task.
+    l = movePanel(l, r ?? 0, { kind: "col", at: 0 }, wide);
+    expect(shape(l)).toEqual(["run:r1", "task:A"]);
+    expect(l.cols[0]?.w).toBeGreaterThanOrEqual(PANEL_MIN);
+  });
+
+  test("ui_rules_the_run_button_closes_what_shows_the_run", () => {
+    let l = openFromMain(EMPTY, task("A"), {}, wide);
+    l = openInside(l, panelsOf(l)[0]?.id ?? 0, runOf("r1"), {}, wide);
+    expect(shownAnywhere(l, runOf("r1"))).toBe(true);
+    l = closeRef(l, runOf("r1"));
+    expect(shape(l)).toEqual(["task:A"]);
+    l = openFromMain(l, runOf("r2"), {}, wide);
+    l = closeRef(l, runOf("r2"));
+    expect(shape(l)).toEqual(["task:A"]);
   });
 
   test("run_feed_a_file_window_is_one_per_file_and_window_of_changes", () => {
     const plan = { run: "r1", path: "docs/plans/a b.md", since: { node: "plan:gate", attempt: 2 } };
-    const id = fileWinId(plan);
-    expect(fileRefOf(id)).toEqual(plan);
+    expect(fileRefOf(fileWinId(plan))).toEqual(plan);
     expect(fileRefOf(fileWinId({ run: "r1", path: "/attachment:plan.md@3" }))).toEqual({
       run: "r1",
       path: "/attachment:plan.md@3",
     });
     expect(fileRefOf("r1")).toBeUndefined();
-    const file = (f: typeof plan | { run: string; path: string }) => ({
-      kind: "file" as const,
-      id: fileWinId(f),
-      project: "etude",
-    });
-    let wins = openWindow([], runWin("r1"));
-    wins = openWindow(wins, file(plan));
-    // The same file again comes to the top instead of opening twice; over another window of changes it is another.
-    wins = openWindow(wins, task("T-1"));
-    wins = openWindow(wins, file(plan));
-    expect(wins.map((w) => w.kind)).toEqual(["file", "task", "run"]);
-    wins = openWindow(wins, file({ run: "r1", path: plan.path }));
-    expect(wins.filter((w) => w.kind === "file")).toHaveLength(2);
+    let l = openFromMain(EMPTY, file(plan), {}, wide);
+    l = openFromMain(l, file(plan), {}, wide);
+    expect(panelsOf(l)).toHaveLength(1);
     expect(fileName(plan.path)).toBe("a b.md");
     expect(fileName("/attachment:plan.md@3")).toBe("plan.md");
   });
 
-  test("run_feed_the_feed_opens_its_run_window_only_where_the_centre_keeps_room", () => {
-    const widths = { left: 256, right: 380 };
-    expect(roomForWindow([], 256 + 380 + CENTER_ROOM, widths)).toBe(true);
-    expect(roomForWindow([], 256 + 380 + CENTER_ROOM - 1, widths)).toBe(false);
-    // The column is there already: the window stacks with the others.
-    expect(roomForWindow(openWindow([], task("T-1")), 800, widths)).toBe(true);
+  test("run_feed_the_feed_opens_its_run_panel_only_where_the_centre_keeps_room", () => {
+    expect(roomForPanel(EMPTY, CENTER_ROOM + PANEL_MIN)).toBe(true);
+    expect(roomForPanel(EMPTY, CENTER_ROOM + PANEL_MIN - 1)).toBe(false);
+    // There are panels already: the run panel takes it.
+    expect(roomForPanel(openFromMain(EMPTY, task("T-1"), {}, wide), 600)).toBe(true);
   });
 });
 

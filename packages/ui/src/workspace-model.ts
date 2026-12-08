@@ -415,22 +415,13 @@ export function runStateText(s: Session): string {
 }
 
 /**
- * A window of the right column: a task (its card, runs, sessions and comments), a run's panel (its steps, changes,
- * time and actions), whose id is the run's, a file a run changed or kept, whose id is `fileWinId`, or a step of a
- * pipeline, whose id is `stepWinId`, or where a run or a session works (its Workspace), whose id is `run:<id>` or
- * `session:<wid>`.
+ * What a panel right of the centre shows (panels-model.ts): a task (its card, runs, sessions and comments), a run's
+ * panel (its steps, changes, time and actions), whose id is the run's, a file a run changed or kept, whose id is
+ * `fileWinId`, or a step of a pipeline, whose id is `stepWinId`, or where a run or a session works (its Workspace),
+ * whose id is `run:<id>` or `session:<wid>`. With its project: two projects may each have a task of the same key.
  */
-export interface Win {
-  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
-  id: string;
-  /** The project of the task or run; absent for a task link that named none (it is the open project's). */
-  project?: string;
-  folded: boolean;
-}
-
-/** Which window: two projects may each have a task of the same key. */
 export interface WinRef {
-  kind: Win["kind"];
+  kind: "task" | "run" | "file" | "step" | "workspace" | "files" | "history" | "wfile";
   id: string;
   project?: string;
 }
@@ -505,46 +496,6 @@ export function olderVersionOf(
   return { shown, latest, latestPath };
 }
 
-/** How many windows stay unfolded; an older one folds to its bar when a new one opens. */
-export const OPEN_WINDOWS = 4;
-
-const same = (a: WinRef, b: WinRef) =>
-  a.kind === b.kind && a.id === b.id && a.project === b.project;
-
-/** Fold every window past the newest `OPEN_WINDOWS` unfolded ones. */
-function foldOld(wins: Win[]): Win[] {
-  let open = 0;
-  return wins.map((w) => {
-    if (w.folded) return w;
-    open += 1;
-    return open > OPEN_WINDOWS ? { ...w, folded: true } : w;
-  });
-}
-
-/** Opens a window on top, unfolded; one already open moves to the top instead of opening twice. */
-export function openWindow(wins: readonly Win[], win: WinRef): Win[] {
-  const rest = wins.filter((w) => !same(w, win));
-  const opened: Win = {
-    kind: win.kind,
-    id: win.id,
-    ...(win.project === undefined ? {} : { project: win.project }),
-    folded: false,
-  };
-  return foldOld([opened, ...rest]);
-}
-
-export function closeWindow(wins: readonly Win[], win: WinRef): Win[] {
-  return wins.filter((w) => !same(w, win));
-}
-
-/** Folds an open window, or unfolds a folded one (which may fold the oldest open one). */
-export function toggleWindow(wins: readonly Win[], win: WinRef): Win[] {
-  const at = wins.find((w) => same(w, win));
-  if (at === undefined) return [...wins];
-  if (!at.folded) return wins.map((w) => (same(w, win) ? { ...w, folded: true } : w));
-  return openWindow(wins, win);
-}
-
 /** The window an address opens beside the place, or none for an address of a place. */
 export function windowOf(target: WsTarget): WinRef | undefined {
   if ("task" in target) {
@@ -556,41 +507,6 @@ export function windowOf(target: WsTarget): WinRef | undefined {
   }
   if ("run" in target) return { kind: "run", id: target.run, project: target.project };
   return undefined;
-}
-
-/** Whether a window is in the column, and folded to its bar or open. */
-export function windowState(wins: readonly Win[], win: WinRef): "closed" | "folded" | "open" {
-  const at = wins.find((w) => same(w, win));
-  return at === undefined ? "closed" : at.folded ? "folded" : "open";
-}
-
-/**
- * The toggle of a window from the place it belongs to (the Run button of the task screen): a closed or folded window
- * opens; an open one folds, or closes when it is the only one, so the column goes and the place takes its width.
- */
-export function flipWindow(wins: readonly Win[], win: WinRef): Win[] {
-  switch (windowState(wins, win)) {
-    case "closed":
-    case "folded":
-      return openWindow(wins, win);
-    case "open":
-      return wins.length === 1 ? closeWindow(wins, win) : toggleWindow(wins, win);
-  }
-}
-
-/** The width the centre keeps at least when a window opens on its own beside it (the task screen's run). */
-export const CENTER_ROOM = 560;
-
-/**
- * Whether opening a place adds its window by itself: always when the column is there already (the window stacks with
- * the others), otherwise only when the centre keeps `CENTER_ROOM` beside a new column.
- */
-export function roomForWindow(
-  wins: readonly Win[],
-  screen: number,
-  widths: { left: number; right: number },
-): boolean {
-  return wins.length > 0 || screen - widths.left - widths.right >= CENTER_ROOM;
 }
 
 /**
