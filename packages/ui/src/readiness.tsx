@@ -9,6 +9,7 @@ import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/no
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { NodeSettingsSection } from "./node-settings";
+import { NodeUpdateSection } from "./node-update";
 import {
   checkingText,
   GaveUp,
@@ -56,6 +57,7 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
         {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
+        {section === "kodel" ? <NodeUpdateSection /> : null}
         {section === "app" ? platform.nodeSettings : null}
       </div>
     </SettingsFrame>

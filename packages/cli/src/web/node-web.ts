@@ -151,6 +151,8 @@ export interface NodeWebOptions {
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
   autostart?: HandlerOptions["autostart"];
+  /** The node's update of its own kodel (`kodel daemon run --self-update`). */
+  selfUpdate?: HandlerOptions["selfUpdate"];
 }
 
 const NOT_YET: AdminFailure = {
@@ -279,6 +281,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
+    ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
     remoteUrl: options.url !== undefined,
   });
   const tokens = new TokenStore(dir);

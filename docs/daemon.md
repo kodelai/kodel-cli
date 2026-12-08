@@ -576,6 +576,41 @@ launchd (macOS):
 On Windows the node runs without agents: it serves the web UI, the API and MCP, and the status of each
 project says `no agents run on Windows`.
 
+## Updating the node
+
+A node watches its own program file: a new kodel on disk (an `npm install -g`, a copy) stops it with 75 once the
+calls in hand are done, its agents go on, and its service manager starts the new kodel, which picks the runs it
+drives up where they were. A node started by the desktop app is updated with the app (`docs/desktop.md`).
+
+A node on a server can also update itself when the person asks from a window. It is off unless its person starts it
+with `--self-update <channel>` (`alpha`, `beta` or `stable`, npm's dist-tags `alpha`, `beta` and `latest`):
+
+```ini
+ExecStart=/usr/bin/env kodel daemon run --host 0.0.0.0 --self-update alpha
+```
+
+Only then does `GET /v1/node` carry `self_update`, and the window lists the node's section **Kodel** (Settings → the
+node): what it runs, what the channel has, and "Update to …". The button calls `POST /v1/node/update` with the
+version the window was shown; the node asks npm's registry again, refuses (`update_moved`) when the channel has moved
+on, downloads `@kodel-ai/kodel` at that version from the registry's own address for it, checks it against the sha512
+integrity npm gives, checks that the package is that package at that version, and writes `dist/kodel-hook.js`,
+`dist/kodel-plugin-host.js` and then `dist/kodel.js` beside its own and renames them over them. Within the next look
+(5 s) it stops with 75 as above. Nothing in the request chooses what is taken: no address, no package, no file.
+
+What it needs:
+
+- **A service manager that starts it again after 75** (the units above do). A node run by hand just stops.
+- **A built kodel it can write**: the node runs `dist/kodel.js` of an install whose files its user owns (an
+  `npm install -g` with a prefix in the home folder, or a copy). A node run from source, or from files it cannot
+  write, says why in the section and offers nothing.
+- **The same native module**: `@lydell/node-pty` stays the one installed; a release that changes it is installed
+  with npm.
+
+It is a person's call, like the node's settings (`docs/web.md`, "Projects of this machine"): every paired device and
+the local socket may make it, it is written in the audit log (`<base>/web/audit.log`), and no agent tool offers it.
+A channel the node was moved to may name an older release than the one it runs; the section then offers "Switch to
+…".
+
 ## On a server
 
 A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each

@@ -1,11 +1,14 @@
 // The desktop's part of a release (`.github/workflows/release.yml`, `docs/desktop.md`, "Releases and updates").
 //
-//   bun scripts/release.ts config --channel beta|latest [--no-updater] --out <file>
+//   bun scripts/release.ts config --channel alpha|beta|stable [--no-updater] --out <file>
 //       the Tauri configuration a release build adds: the dmg, and (unless --no-updater) the updater's public key,
 //       the address of its channel's manifest and the signed update artifacts
 //   bun scripts/release.ts check --version <v> --channel <c>     the version may go to that channel
 //   bun scripts/release.ts channels --channel <c>                 the channels whose manifest the release replaces
-//   bun scripts/release.ts manifest --version <v> --repo <owner/name> --dir <assets> [--notes <file>] --out <file>
+//   bun scripts/release.ts npm-tag --channel <c>                  the npm dist-tag of the channel
+//   bun scripts/release.ts alpha-version --base <v> --run <n>     the version of an alpha build
+//   bun scripts/release.ts manifest --version <v> --repo <owner/name> --dir <assets> [--platforms <k,k>]
+//       [--notes <file>] --out <file>
 //       latest.json for the updater, from the assets of the release
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +21,11 @@ export const PUBKEY_FILE = join(here, "updater-key.pub");
 /** Where the app looks for updates: a domain of our own, so where the files live can change without a new app. */
 export const MANIFEST_BASE = "https://releases.kodel.ai/desktop";
 
-export const CHANNELS = ["beta", "latest"] as const;
+/**
+ * The update channels, from the least to the most tried: an alpha build of every change that lands in the working
+ * branch, a beta and a stable release.
+ */
+export const CHANNELS = ["alpha", "beta", "stable"] as const;
 export type Channel = (typeof CHANNELS)[number];
 
 export function isChannel(value: string): value is Channel {
@@ -30,21 +37,46 @@ export function isVersion(value: string): boolean {
   return /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(value);
 }
 
-/** The channel a version goes to: a prerelease to `beta` only, a stable one to `latest`. */
+/** The channel a version goes to: `1.2.3-alpha.N` to alpha, any other prerelease to beta, `1.2.3` to stable. */
 export function checkChannel(version: string, channel: Channel): string | undefined {
   if (!isVersion(version)) return `not a semantic version: ${version}`;
-  const pre = version.includes("-");
-  if (channel === "latest" && pre) return "a prerelease must not go to the latest channel";
-  if (channel === "beta" && !pre) return "a stable version must go to the latest channel";
+  const dash = version.indexOf("-");
+  const pre = dash === -1 ? undefined : version.slice(dash + 1);
+  const alpha = pre !== undefined && /^alpha\.\d+$/.test(pre);
+  if (channel === "stable" && pre !== undefined)
+    return "a prerelease must not go to the stable channel";
+  if (channel === "alpha" && !alpha) return "an alpha build is versioned <x.y.z>-alpha.<n>";
+  if (channel === "beta" && pre === undefined)
+    return "a stable version must go to the stable channel";
+  if (channel === "beta" && alpha) return "an alpha build must go to the alpha channel";
   return undefined;
 }
 
 /**
- * The manifests a release writes: a beta to the beta channel; a stable release to both, so an app on the beta
- * channel moves on to it too.
+ * The manifests a release writes: a stable release to the stable and the beta channel, so an app on the beta channel
+ * moves on to it too; a beta to beta, an alpha build to alpha. The alpha channel takes only alpha builds: they are
+ * built from the working branch, which has everything a release has, and their versions grow with each build, while
+ * a beta of the same version would count as newer than every alpha of it and stop the channel there.
  */
 export function manifestChannels(channel: Channel): Channel[] {
-  return channel === "latest" ? ["latest", "beta"] : ["beta"];
+  if (channel === "stable") return ["stable", "beta"];
+  return [channel];
+}
+
+/** npm's dist-tag of a channel: npm calls the stable one `latest`. */
+export function npmTag(channel: Channel): string {
+  return channel === "stable" ? "latest" : channel;
+}
+
+/**
+ * The version of an alpha build: the version in the working branch's package.json without its prerelease, and the
+ * number of the build, which only grows.
+ */
+export function alphaVersion(base: string, run: number): string {
+  if (!isVersion(base)) throw new Error(`not a semantic version: ${base}`);
+  if (!Number.isSafeInteger(run) || run < 1) throw new Error(`not a build number: ${run}`);
+  const dash = base.indexOf("-");
+  return `${dash === -1 ? base : base.slice(0, dash)}-alpha.${run}`;
 }
 
 export function releaseConfig(
@@ -92,9 +124,9 @@ export function updaterAssets(version: string): Record<string, string> {
 }
 
 /**
- * latest.json from the files in `dir`. Every platform must be there with its `.sig`, except the deb: the app never
- * installs one (the person installs the package), so its entry only tells it the version, and a missing signature is
- * written as `unsigned`.
+ * latest.json from the files in `dir`. Every platform built (all of them unless `platforms` names some: an alpha
+ * build makes fewer) must be there with its `.sig`, except the deb: the app never installs one (the person installs
+ * the package), so its entry only tells it the version, and a missing signature is written as `unsigned`.
  */
 export function buildManifest(input: {
   version: string;
@@ -103,11 +135,17 @@ export function buildManifest(input: {
   read: (name: string) => string;
   notes: string;
   now: Date;
+  platforms?: string[];
 }): Manifest {
   const tag = `v${input.version}`;
+  const assets = updaterAssets(input.version);
+  const wanted = input.platforms ?? Object.keys(assets);
+  const unknown = wanted.filter((key) => !(key in assets));
+  if (unknown.length > 0) throw new Error(`no platform ${unknown.join(", ")}`);
   const platforms: Record<string, PlatformEntry> = {};
   const missing: string[] = [];
-  for (const [key, name] of Object.entries(updaterAssets(input.version))) {
+  for (const [key, name] of Object.entries(assets)) {
+    if (!wanted.includes(key)) continue;
     const sig = `${name}.sig`;
     const deb = key.endsWith("-deb");
     if (!input.files.includes(name) || (!deb && !input.files.includes(sig))) {
@@ -159,7 +197,9 @@ function main(argv: string[]): void {
   if (command === "manifest") {
     const dir = required(args, "--dir");
     const notesFile = option(args, "--notes");
+    const only = option(args, "--platforms");
     const manifest = buildManifest({
+      ...(only ? { platforms: only.split(",").filter((p) => p !== "") } : {}),
       version: required(args, "--version"),
       repo: required(args, "--repo"),
       files: readdirSync(dir),
@@ -170,18 +210,26 @@ function main(argv: string[]): void {
     writeFileSync(required(args, "--out"), `${JSON.stringify(manifest, null, 2)}\n`);
     return;
   }
-  if (command === "check" || command === "channels") {
+  if (command === "alpha-version") {
+    console.log(alphaVersion(required(args, "--base"), Number(required(args, "--run"))));
+    return;
+  }
+  if (command === "check" || command === "channels" || command === "npm-tag") {
     const channel = required(args, "--channel");
     if (!isChannel(channel)) throw new Error(`no channel ${channel}: ${CHANNELS.join(" or ")}`);
     if (command === "channels") {
       console.log(manifestChannels(channel).join("\n"));
       return;
     }
+    if (command === "npm-tag") {
+      console.log(npmTag(channel));
+      return;
+    }
     const problem = checkChannel(required(args, "--version"), channel);
     if (problem) throw new Error(problem);
     return;
   }
-  throw new Error("usage: release.ts config|manifest|check|channels ...");
+  throw new Error("usage: release.ts config|manifest|check|channels|npm-tag|alpha-version ...");
 }
 
 if (import.meta.main) {

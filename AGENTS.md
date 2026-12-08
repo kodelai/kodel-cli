@@ -114,8 +114,9 @@ This repository adds these rules:
   `POST /v1/pair/code`, which makes a pairing code for another device; the socket and these calls are
   not for the agent: never make one, over `curl`, a script or any client, and never use a device's credential. They can clone a repository, create `.git`
   and `.kodel/config.yaml` in a folder, register it, and change where its tasks are kept, which is the person's
-  to decide. The calls of the node's own settings and of its sign-in to GitHub (`/v1/node/settings`,
-  `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) are the person's in the same way: never make one.
+  to decide. The calls of the node's own settings, of its sign-in to GitHub (`/v1/node/settings`,
+  `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
+  (`/v1/node/update`, `docs/daemon.md`, "Updating the node") are the person's in the same way: never make one.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it
   in the background (Claude Code: the Bash tool with `run_in_background`) when an answer offers it (a
   `waiting` answer, or a `node` or `running` answer whose text names it because a decision waits besides),
