@@ -8,13 +8,14 @@
  * under a small shim on the host (`SHIM_MARKER`): the callers keep stopping a process group, and the shim passes the
  * signal into the container (`KILL_SCRIPT`). A SIGKILL cannot be passed on; what it leaves ends with the container.
  *
- * The engine must be in the image (a program of the host does not run in a Linux container). Engines that serve
- * their own protocol on a loopback port inside the process (codex's app-server, opencode's server) cannot be reached
- * from the host there yet: they are refused with a reason (`docs/sandbox.md`).
+ * The engine must be in the image (a program of the host does not run in a Linux container). An engine that serves its
+ * own protocol on a port of the container's loopback (codex's app-server, opencode's server) is reached through
+ * `reach`: a port of the host's loopback, relayed into the container by the image's node.
  */
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -77,8 +78,14 @@ export interface DockerBackendOk {
   warnings: string[];
 }
 
-/** The engines that cannot run in a container yet (their protocol is a loopback port inside it). */
-export const DOCKER_REFUSED_ENGINES = ["codex", "opencode"] as const;
+/**
+ * The relay of a port: run by the image's node inside the container, it joins its stdin and stdout to a port of the
+ * container's loopback. One `docker exec` per connection.
+ */
+export const RELAY_SCRIPT =
+  'const s=require("node:net").connect(Number(process.argv[1]),"127.0.0.1");' +
+  "process.stdin.pipe(s);s.pipe(process.stdout);" +
+  's.on("error",()=>process.exit(1));s.on("close",()=>process.exit(0));process.stdin.on("end",()=>s.end());';
 
 /** The variables the `docker` client needs to find its daemon, and nothing else of the node's environment. */
 export function dockerClientEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
@@ -295,14 +302,6 @@ class DockerSandbox implements ProcessSandbox {
   }
 
   wrap(spec: SandboxSpawn): SandboxedSpawn {
-    if (
-      spec.engine !== undefined &&
-      (DOCKER_REFUSED_ENGINES as readonly string[]).includes(spec.engine)
-    ) {
-      throw new Error(
-        `sandbox docker: ${spec.engine} cannot run in a container yet (its protocol is a loopback port inside it); use the disk mode for it`,
-      );
-    }
     const area = canonicalPath(assertSafePath(spec.area, "sandbox area"));
     const policy = this.policyOf(area);
     const cwd = canonicalPath(assertSafePath(spec.cwd, "cwd"));
@@ -353,6 +352,42 @@ class DockerSandbox implements ProcessSandbox {
       renameSync(tmp, file);
     }
     return file;
+  }
+
+  /** A port of the container's loopback, reached through a port of the host's: one `docker exec` relay per connection. */
+  async reach(area: string, port: number): Promise<{ port: number; close(): void }> {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`not a port: ${port}`);
+    const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
+    const docker = this.deps.docker ?? "docker";
+    const children = new Set<ChildProcess>();
+    const server = createServer((socket) => {
+      const relay = spawn(docker, ["exec", "-i", name, "node", "-e", RELAY_SCRIPT, String(port)], {
+        env: dockerClientEnv(process.env),
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      children.add(relay);
+      relay.on("exit", () => {
+        children.delete(relay);
+        socket.destroy();
+      });
+      relay.on("error", () => socket.destroy());
+      socket.on("error", () => relay.kill());
+      socket.on("close", () => relay.stdin?.end());
+      relay.stdin?.on("error", () => {});
+      if (relay.stdin) socket.pipe(relay.stdin);
+      relay.stdout?.pipe(socket);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    return {
+      port: (server.address() as AddressInfo).port,
+      close: () => {
+        server.close();
+        for (const child of children) child.kill();
+      },
+    };
   }
 
   endpoint(): { listen: string; connect: string } {

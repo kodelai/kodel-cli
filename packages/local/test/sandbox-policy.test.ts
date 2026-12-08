@@ -205,6 +205,9 @@ describe("TASK-M4CA Seatbelt and bubblewrap", () => {
     expect(profile).toContain("(deny lsopen)");
     expect(profile).toContain('(deny mach-lookup (global-name "com.apple.pasteboard.1"))');
     expect(profile).not.toContain("/dev/ttys");
+    // The one folder of the user's cache folder the system's TLS stack writes (codex), not the cache folder itself.
+    expect(profile).toContain('(regex #"^/private/var/folders/[^/]+/[^/]+/C/mds/")');
+    expect(profile).not.toMatch(/C\/"\)|C\/\[\^\/\]\+\/"/);
     // The deny of reading comes before the allows that reopen the area.
     expect(profile.indexOf("(deny file-read*")).toBeLessThan(
       profile.indexOf("(allow file-read* file-write*"),

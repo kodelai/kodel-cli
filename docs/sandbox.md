@@ -25,6 +25,19 @@ executor:
 `KODEL_SANDBOX=none|disk|docker` in the node's environment overrides the mode for that process (a test, a person trying a
 mode once); `kodel agent doctor` says when it does.
 
+## The image of `docker`
+
+`images/agent/Dockerfile` is the reference image: Node 22 on Debian, git, ripgrep, and the three engines at the
+versions kodel was checked with. A project adds its own toolchain on top of it (`FROM`). Build it on the node's
+machine and name it in the registry:
+
+```bash
+docker build -t kodel/agent:1 images/agent
+```
+
+The container of an area lives as long as the session that started it: the holder removes it when the session ends
+(its files are the mounted folders and stay).
+
 ## The modes
 
 | | `none` | `disk` | `docker` |
@@ -33,7 +46,7 @@ mode once); `kodel agent doctor` says when it does.
 | File system | the node's rights | isolated (below) | isolated, root read-only |
 | Network | open | open | open |
 | Processes and resources | not isolated | not isolated | `--pids-limit`, `--memory`, `--cpus`, no capability |
-| Engines | all | claude, codex, opencode | claude (codex and opencode serve their protocol on a loopback port inside the container, which the holder cannot reach yet) |
+| Engines | all | claude, codex, opencode | claude, codex, opencode (the image's; codex's and opencode's own port inside the container is reached through a relay of the image's node) |
 
 **Fail closed.** A mode whose backend does not work on the machine (macOS inside another sandbox, Linux without
 bubblewrap or without user namespaces, Docker that does not answer, an image that is not there) is never replaced by

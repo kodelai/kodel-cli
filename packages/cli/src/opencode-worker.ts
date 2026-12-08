@@ -1305,7 +1305,11 @@ export class OpencodeSdkAdapter implements EngineAdapter {
         if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
           throw new Error("opencode listens somewhere other than a port of 127.0.0.1");
         }
-        const client = new OpencodeHttp(url, password, this.options.requestMs);
+        // Inside a container its port is the container's: the sandbox gives the host's port that leads there.
+        const inside = Number(url.slice(url.lastIndexOf(":") + 1));
+        const reached =
+          request.reach === undefined ? url : `http://127.0.0.1:${await request.reach(inside)}`;
+        const client = new OpencodeHttp(reached, password, this.options.requestMs);
         http = client;
         // The stream first: every event of the session from its first one on. A stream the server ends while it runs
         // is opened again (a few times in a row at most), and what ended in the gap is asked of the server.

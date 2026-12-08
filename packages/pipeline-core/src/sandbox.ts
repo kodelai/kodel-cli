@@ -70,6 +70,12 @@ export interface ProcessSandbox {
   endpoint(area: string): { listen: string; connect: string };
   /** Releases what the sandbox keeps for an area (a container, a private home). */
   release(area: string): Promise<void>;
+  /**
+   * A port of the loopback INSIDE the sandbox, reached from the host (an engine that serves its protocol there:
+   * codex's app-server, opencode's server): the port on the host's loopback that leads to it. Absent: the sandbox
+   * shares the host's loopback (`none`, `disk`) and the port is the same.
+   */
+  reach?(area: string, port: number): Promise<{ port: number; close(): void }>;
 }
 
 /** The person's settings of the sandbox, as the registry keeps them (`executor.sandbox`). */
