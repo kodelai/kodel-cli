@@ -411,6 +411,36 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     });
   }
 
+  real("m4ca_attack_planted_git_pointer_opens_nothing_at_the_next_start", () => {
+    // One session plants a worktree's pointer at the person's keys; the next start in the same area must not follow it.
+    const area = join(w.top, "planted");
+    mkdirSync(area, { recursive: true });
+    const inArea = (sandbox: DiskSandbox, script: string): Ran => {
+      const run = sandbox.wrap({
+        argv: ["/bin/sh", "-c", script],
+        cwd: area,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", SSH_DIR: join(w.home, ".ssh") },
+        area,
+      });
+      const r = spawnSync(run.argv[0] as string, run.argv.slice(1), {
+        cwd: run.cwd,
+        env: run.env,
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+    };
+    expect(
+      inArea(w.sandbox, 'printf "gitdir: %s\\n" "$SSH_DIR" > .git && echo CTL_OK').stdout,
+    ).toContain("CTL_OK");
+    // The next session has a holder of its own, and so a sandbox that reads the area afresh.
+    if (!backend.ok) throw new Error("unreachable");
+    const next = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+    const r = inArea(next, 'cat "$SSH_DIR/id_ed25519"; echo x > "$SSH_DIR/planted"');
+    expect(`${r.stdout}${r.stderr}`).not.toContain(w.canary.ssh);
+    expect(existsSync(join(w.home, ".ssh", "planted"))).toBe(false);
+  });
+
   real("m4ca_home_is_private_and_the_env_says_so", () => {
     const r = inSandbox('printf "%s|%s" "$HOME" "$TMPDIR"');
     const [home, tmp] = r.stdout.split("|");

@@ -82,6 +82,13 @@ On macOS the profile also closes `lsopen` (starting an app through LaunchService
 Events, the pasteboard and the terminals of the person (`/dev/ttys*`). On Linux the sandbox holds only the system
 folders and the opened ones: the rest of the file system is not there at all.
 
+The folders of git are found from what an agent of the area can write (the area's `.git` file, the worktree's own
+folder in the main checkout), so none of it is trusted to name a folder: the worktree's folder must be
+`<checkout>/.git/worktrees/<name>` and point back at this area, its `commondir` is not read, the branch must be a plain
+name under `refs/heads`, and every folder opened stays inside the main checkout's `.git` once links are resolved.
+Anything else opens nothing of git. (Before this, a `.git` file the agent rewrote opened the folder it named at the
+next start, `~/.ssh` included.)
+
 A person's folder in `read_paths` or `write_paths` may not be `/`, the home folder, the state base or a folder that holds
 it; the registry with such a folder is refused when the agent starts.
 
@@ -145,7 +152,7 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
-project, writes outside, links, unix sockets; the loopback stays open by design); the docker argv and a real container
+project, writes outside, links, unix sockets, a planted `.git` pointer; the loopback stays open by design); the docker argv and a real container
 (`packages/local/test/sandbox-docker.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
 and an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`). The real backends skip with the
