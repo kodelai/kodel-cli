@@ -997,6 +997,27 @@ export function Workspace(props: {
   // A phone shows one thing at a time: the left column is a menu over the screen, a panel covers the centre.
   const phone = !useWide();
   const [menu, setMenu] = useState(false);
+  // The screen of a phone is what the keyboard leaves: iOS would scroll the page up under it instead, out of reach.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!phone || !vv) return;
+    const root = document.documentElement;
+    const fit = () => {
+      root.style.setProperty("--ws-vv-h", `${vv.height}px`);
+      root.style.setProperty("--ws-vv-top", `${vv.offsetTop}px`);
+      root.classList.toggle("ws-kb", window.innerHeight - vv.height > 120);
+    };
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+      root.style.removeProperty("--ws-vv-h");
+      root.style.removeProperty("--ws-vv-top");
+      root.classList.remove("ws-kb");
+    };
+  }, [phone]);
   useEffect(() => {
     const close = () => setMenu(false);
     window.addEventListener("hashchange", close);

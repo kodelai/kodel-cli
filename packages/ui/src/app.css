@@ -8746,11 +8746,23 @@ a.ws-btn {
 
 /* A phone, below 760 px (docs/ui.md, "Phone"): one screen at a time. The bar on top opens the left column as a menu
    over the whole screen; a panel covers the centre; nothing is dragged or resized. */
+/* Fixed to the visible part of the screen: on iOS 100dvh misses the status bar's height in an app added to the home
+   screen, and the keyboard would push the page up; workspace.tsx keeps --ws-vv-h and --ws-vv-top to what is seen. */
 .ws.phone,
 .ws.phone.no-right {
-  height: 100dvh;
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--ws-vv-top, 0);
+  height: var(--ws-vv-h, 100%);
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+}
+.ws.phone .ws-composer {
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+}
+:root.ws-kb .ws.phone .ws-composer {
+  padding-bottom: 8px;
 }
 .ws-phonebar {
   position: relative;
@@ -8758,8 +8770,8 @@ a.ws-btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: calc(52px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 12px 0 6px;
+  height: calc(58px + env(safe-area-inset-top));
+  padding: calc(6px + env(safe-area-inset-top)) 12px 0 6px;
   border-bottom: 1px solid var(--ws-line);
   background: var(--ws-bg);
 }
@@ -8806,19 +8818,20 @@ a.ws-btn {
   font-size: 12px;
 }
 .ws.phone .ws-left {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 31;
-  padding: calc(60px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
+  padding: calc(66px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
   border-right: 0;
   overflow-y: auto;
 }
 .ws.phone:not(.menu) .ws-left {
   display: none;
 }
+/* The menu and the panels lie over the phone's screen, which is their containing block. */
 .ws.phone .ws-right {
-  position: fixed;
-  top: calc(52px + env(safe-area-inset-top));
+  position: absolute;
+  top: calc(58px + env(safe-area-inset-top));
   left: 0;
   right: 0;
   bottom: 0;
