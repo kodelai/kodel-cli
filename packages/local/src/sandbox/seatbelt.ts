@@ -66,7 +66,11 @@ export function buildSeatbeltProfile(policy: DiskPolicy): string {
     // Apple's shims (`/usr/bin/git`, `clang`) go through `xcrun`, which writes its cache into
     // `confstr(_CS_DARWIN_USER_TEMP_DIR)`, past `TMPDIR`. Without this `git` does not run under `disk` on macOS.
     // Only the `xcrun_db*` files are opened, not the user's temporary folder.
-    '  (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db(-[A-Za-z0-9]+)?$"))',
+    '  (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db(-[A-Za-z0-9]+)?$")',
+    // The system's network stack, as a program that verifies TLS through it uses it (codex 0.165 on macOS 15), opens
+    // Spotlight's directory cache of the user's cache folder to write; without it every HTTPS request fails ("workspace
+    // routing discovery failed"). Only that folder, not the cache folder of every app.
+    '  (regex #"^/private/var/folders/[^/]+/[^/]+/C/mds/"))',
   );
   // Ways out through services that act for the user outside the sandbox (Kodel Server's security audit):
   // - `lsopen`: `open -g -j -n Evil.app` started an app from the area through launchd WITHOUT the sandbox, which
