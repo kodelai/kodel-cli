@@ -5,7 +5,8 @@
  * `Authorization: Bearer` on every call and stream, through `@kodel-ai/node-client`'s `bearer` auth. The person at
  * that machine adds the project over its socket (as `kodel project add` does); from afar a task is created, its
  * pipeline started, a session opened on it and its stream read, the node's stream read; the person's local commands
- * answer it too (TASK-PSBC), an MCP token opens nothing, and a revoked device is refused at its next call. Skipped
+ * answer it too (TASK-PSBC), the answers hold to the contract of `/v1` (`checkContract`), an MCP token opens nothing,
+ * and a revoked device is refused at its next call. Skipped
  * with its reason where a socket or a port cannot be bound or inside a kodel agent session; `KODEL_REQUIRE_NODE=1`
  * makes a skip a failure.
  */
@@ -15,6 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { ApiError, createNodeClient } from "@kodel-ai/node-client";
+import { checkContract } from "@kodel-ai/node-client/contract-check";
 import { DeviceStore } from "../src/web/devices";
 import { daemonRunRefused } from "./web-source";
 
@@ -236,6 +238,17 @@ describe("the desktop window's path against a remote node", () => {
 
         // The manager sessions of the node answer (none here: no manager engine is set up).
         expect(Array.isArray(await node.managers())).toBe(true);
+
+        // The contract of `/v1` holds here, for this device, with the run and the session the scenario made: the same
+        // check Kodel Server is held to once it serves this API (`@kodel-ai/node-client/contract-check`).
+        const run =
+          started.step === "done" && started.result.status === "started"
+            ? started.result.run_id
+            : undefined;
+        expect(run).toBeDefined();
+        expect(
+          await checkContract({ baseUrl: address, token: credential, project: "app", run }),
+        ).toEqual([]);
         await until("the node's stream speaks", async () => (events.length > 0 ? true : undefined));
       } finally {
         stream.close();
