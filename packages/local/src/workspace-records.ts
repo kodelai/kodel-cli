@@ -103,6 +103,8 @@ export interface NewWorkspace {
   task?: string;
   template?: string;
   sandbox_layer?: TemplateSandboxLayer;
+  /** `worktree` by default. */
+  isolation?: WorkspaceRecord["isolation"];
   /** `preparing` while `post_setup` runs; `ready` by default. */
   status?: "preparing" | "ready";
   repos: WorkspaceRecordRepo[];
@@ -120,7 +122,7 @@ export function createWorkspaceRecord(
     project: input.project,
     status: input.status ?? "ready",
     path: input.path,
-    isolation: "worktree",
+    isolation: input.isolation ?? "worktree",
     owner: input.owner,
     ...(input.task === undefined ? {} : { task: input.task }),
     ...(input.template === undefined ? {} : { template: input.template }),

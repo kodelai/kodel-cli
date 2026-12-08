@@ -14,6 +14,26 @@ registry (`~/…` or absolute), and a project keeps them in a folder of its own 
 (relative to the repository, as `.kodel/worktrees` was the default before). The hook, the CLI and the history find the
 project from a workspace through git, whatever folder it is in.
 
+## Several repositories: clones
+
+A project made of several repositories gets a workspace of clones (`isolation: "clone"`): one clone of its own per
+repository, `<workspace>/<name>/`, on the run's branch from the repository's base. The node keeps a mirror of each
+repository in `<state base>/repos/<project>/<name>.git`, which no sandbox opens, and only fetches into it and clones out
+of it, with git hardened:
+- no system or global configuration (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`);
+- no hooks and no templates;
+- no `ext::` transport, no submodules, no LFS smudge, no password prompt;
+- a timeout.
+
+The files are checked out in the workspace's sandbox, never by the node. A clone has its own objects (no hard links, no
+alternates) and names no remote, so nothing an agent does in one workspace reaches another or the mirror. Its `config`,
+`hooks`, `info` and `objects/info` are made by the node and kept read-only to the sandbox, because the node later runs
+git there. A `.git` that is not the record's folder refuses the start. Removing such a workspace takes its clones away,
+with their commits that were never published.
+
+Today the node can make such a workspace; runs and sessions still start in worktrees. Starting them in clones, the
+changes and the gate by repository, and a pull request per repository come next (the plan of step 3).
+
 ## The node's record
 
 When the node makes the folder it writes a record of it, `<state base>/workspaces/<id>.json` (the id is a UUID):
@@ -187,5 +207,6 @@ taking a workspace away, the sweep and `ws:<id>` (`packages/local/test/workspace
 narrowing (a property test over the axes), the registry's refusals and `post_setup`
 (`packages/local/test/workspace-templates.test.ts`), where a run works and
 an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), where the folders are
-(`packages/local/test/workspace-folders.test.ts`), `post_setup` on the real sandbox,
+(`packages/local/test/workspace-folders.test.ts`), the workspace of clones and the person's git config that cannot steer
+the node's fetch (`packages/local/test/workspace-clones.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

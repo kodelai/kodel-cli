@@ -135,7 +135,10 @@ export class DiskSandbox implements ProcessSandbox {
       writePaths: this.opts.writePaths ?? [],
       programPaths: this.programs,
       // A main checkout's hooks and config would run the agent's code later as the person: kept read-only.
-      readOnly: mainCheckout ? [join(ownGit, "hooks"), join(ownGit, "config")] : [],
+      readOnly: [
+        ...(mainCheckout ? [join(ownGit, "hooks"), join(ownGit, "config")] : []),
+        ...(git.readOnly ?? []),
+      ],
       engine: engineAccessFor(engine, { stateBase: this.stateBase }),
     };
   }

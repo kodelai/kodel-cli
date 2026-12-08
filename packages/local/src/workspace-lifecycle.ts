@@ -70,7 +70,15 @@ export async function removeWorkspace(
   }
   await updateWorkspaceRecord(stateBase, id, (r) => ({ ...r, status: "deleting" }));
   try {
-    for (const repo of record.repos) {
+    if (record.isolation === "clone") {
+      // The clones are the workspace's own: they go with the folder, and so do their commits that were never
+      // published (the node's mirror has only what it fetched). A record naming a folder that holds the state base or
+      // the project's checkout is refused, never followed.
+      if (inside(record.path, stateBase) || inside(record.path, record.project)) {
+        throw new Error(`${record.path} holds the node's or the project's folders`);
+      }
+    }
+    for (const repo of record.isolation === "clone" ? [] : record.repos) {
       const checkout = dirname(repo.common_dir);
       // The record names the folders; one that is the checkout itself or holds it is never removed.
       if (inside(record.path, checkout))

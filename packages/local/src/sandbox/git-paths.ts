@@ -21,6 +21,8 @@ export interface GitAccess {
   checkout?: string;
   /** The folders of the main checkout's `.git` a commit writes. */
   write: string[];
+  /** Inside the area, kept read-only: the parts of a clone's `.git` the node made and later trusts. */
+  readOnly?: string[];
 }
 
 const NONE: GitAccess = { write: [] };
@@ -104,6 +106,7 @@ export class GitPointerRefused extends Error {}
  * must still lead to the folder of the record; a pointer that was changed refuses the start.
  */
 export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
+  if (record.isolation === "clone") return cloneAccessOf(record);
   const write: (string | undefined)[] = [];
   let checkout: string | undefined;
   for (const repo of record.repos) {
@@ -147,6 +150,32 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
     ...(checkout === undefined ? {} : { checkout }),
     write: [...new Set(write.filter((p): p is string => p !== undefined && existsSync(p)))],
   };
+}
+
+/**
+ * A workspace of clones: each clone's `.git` is a folder inside the workspace, so nothing outside it is opened. The
+ * `.git` must still be the real folder of the record (not a link, not a pointer file), and what the node made in it
+ * and trusts later is kept read-only.
+ */
+function cloneAccessOf(record: WorkspaceRecord): GitAccess {
+  const readOnly: string[] = [];
+  for (const repo of record.repos) {
+    const dir = join(record.path, repo.clone_path);
+    const dotGit = join(dir, ".git");
+    const refuse = (why: string): never => {
+      throw new GitPointerRefused(
+        `the git folder of ${dir} is not the one kodel made for workspace ${record.id}: ${why}`,
+      );
+    };
+    if (!lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory())
+      refuse(".git is not a folder");
+    if (real(dotGit) !== repo.gitdir || repo.gitdir !== repo.common_dir) refuse("it moved");
+    for (const sub of ["config", "hooks", "info", join("objects", "info")]) {
+      const path = join(dotGit, sub);
+      if (existsSync(path)) readOnly.push(canonicalPath(path));
+    }
+  }
+  return { write: [], readOnly };
 }
 
 /**

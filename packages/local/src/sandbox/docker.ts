@@ -246,6 +246,7 @@ class DockerSandbox implements ProcessSandbox {
       area,
       ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
       gitWrite: git.write,
+      readOnly: git.readOnly ?? [],
       engine: {
         readPaths: [],
         writePaths: SANDBOX_ENGINES.map((e) => engineHomeOf(this.stateBase, e)),
