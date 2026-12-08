@@ -1,31 +1,29 @@
 /**
- * The reference host: runs the core state machine with everything in memory. Effects are carried
- * out from the scenario's own data (changed files, exit codes, reports), so a scenario can be
+ * The reference host: runs the core's run loop (`RunLoop`) with everything in memory. Effects are
+ * carried out from the scenario's own data (changed files, exit codes, reports), so a scenario can be
  * replayed without git, processes or a clock. Real hosts differ in how they gather these facts,
- * never in the rules, which live in `decide`.
+ * never in the rules (`decide`, the `evaluate*` checks) nor in the loop.
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
   type ChangeSet,
+  type CommandOutput,
   checkIdOf,
   DEFAULT_AGENTS,
   DEFAULT_CLAIM_TTL_S,
   DEFAULT_STALE_MS,
   type Decision,
-  decide,
-  type Effect,
+  type EffectExecutor,
   type EngineOptions,
-  evaluateCommand,
-  evaluateDiff,
-  evaluateResult,
   KodelError,
   liveClaim,
   nextStep,
   type PipelineSpec,
   type RunEvent,
+  RunLoop,
   type RunState,
+  type RunStore,
   readRunState,
-  validateReport,
 } from "@kodel-ai/pipeline-core";
 
 /** The host's part of a claim: the token is hashed before the core sees it. */
@@ -291,43 +289,99 @@ export class MemoryEngine implements ScenarioEngine {
     };
   }
 
-  // ── the host loop ─────────────────────────────────────────────────────────
+  // ── the host: the core's run loop over memory ─────────────────────────────
 
-  /** Apply an event, then carry out the effects until the run comes to rest. */
+  private loop!: RunLoop;
+
+  private makeLoop(): RunLoop {
+    const engine = this;
+    const store: RunStore = {
+      withLock: (fn) => fn(),
+      load: async () => ({ ok: true, state: engine.state }),
+      read: async () => engine.state,
+      async commit(decision) {
+        // Held the way a store holds it: what the codec of the run's format produced, read back.
+        engine.state = readRunState(JSON.stringify(decision.encoded.state), decision.state.runId);
+        for (const record of decision.journal) engine.journal.push(record.event);
+      },
+    };
+    const executor: EffectExecutor = {
+      async snapshot(keys) {
+        for (const { key, gate } of keys)
+          if (!gate) engine.snapshots.set(key, new Map(engine.tree));
+      },
+      agent(effect) {
+        engine.applyProduction(effect.node, effect.attempt);
+        return engine.context.agentMode === "auto"
+          ? { type: "agent_completed", node: effect.node, attempt: effect.attempt }
+          : undefined;
+      },
+      async command(effect) {
+        engine.applyProduction(effect.node, effect.attempt);
+        const key = `${effect.node}#${effect.attempt}`;
+        const production = engine.production(effect.node, effect.attempt);
+        engine.tasks = engine.tasks.filter(
+          (t) => !(t.node === effect.node && t.attempt === effect.attempt),
+        );
+        if (production.hangs && !effect.restart && !engine.hangsUsed.has(key)) {
+          // The process running it is still there and never answers: no result to give.
+          engine.hangsUsed.add(key);
+          engine.tasks.push({ node: effect.node, attempt: effect.attempt, alive: true });
+          return undefined;
+        }
+        return exited(production.exit ?? 0);
+      },
+      async check(effect) {
+        const production = engine.production(effect.node, effect.attempt);
+        const checks = engine.spec.nodes.find((n) => n.slug === effect.node)?.checks ?? [];
+        const ordinal = checks.slice(0, effect.index).filter((c) => c.kind === effect.kind).length;
+        switch (effect.kind) {
+          case "diff":
+            return { kind: "changes", changes: engine.changesSince(effect.baseline) };
+          case "command":
+            return {
+              kind: "command",
+              command: String(effect.params.command),
+              output: exited(production.checkExits?.[ordinal] ?? 0),
+            };
+          case "result":
+            return { kind: "report", report: production.result };
+          default:
+            return { kind: "verdict", verdict: { passed: true, reason: "" } };
+        }
+      },
+    };
+    return new RunLoop({
+      runId: "run-1",
+      store,
+      executor,
+      clock: {
+        now: () => engine.clock,
+        stopwatch: () => () => 0,
+        sleep: async () => undefined,
+        every: () => () => undefined,
+      },
+      owners: { self: "memory", isAlive: () => true },
+      redactor: { rules: [] },
+      pipeline: async () => engine.spec,
+      engine: async () => engine.options,
+      hooks: {
+        followUpRefused({ event, error, afterEnd }) {
+          // A follow-up built from an effect can be refused once the run has moved on (a branch that
+          // died ended the run before a sibling's result came in): kept for the test to look at.
+          engine.refused.push({ event, code: error.code, message: error.message, afterEnd });
+          engine.journal.push(`refused:${error.code}`);
+        },
+      },
+    });
+  }
+
+  /** Apply an event, then let the loop carry out the work until the run comes to rest. */
   private async process(first: RunEvent): Promise<Decision> {
-    const queue: RunEvent[] = [first];
-    let firstResult: Decision | undefined;
-    while (queue.length > 0) {
-      const event = queue.shift() as RunEvent;
-      const result = decide(this.spec, this.state, event, this.clock, this.options);
-      firstResult ??= result;
-      if (!result.ok) {
-        if (event === first) return result;
-        // A follow-up the host built from an effect can be refused once the run has moved on (a
-        // branch that died ended the run before a sibling's result came in). It is a decision like
-        // any other: kept for the test to look at, and the rest of the queue goes on.
-        const status = this.state?.status;
-        this.refused.push({
-          event,
-          code: result.error.code,
-          message: result.error.message,
-          afterEnd: status !== "running" && status !== "paused",
-        });
-        this.journal.push(`refused:${result.error.code}`);
-        continue;
-      }
-      // Held the way a store holds it: what the codec of the run's format produced, read back.
-      this.state =
-        result.encoded === undefined
-          ? result.state
-          : readRunState(JSON.stringify(result.encoded.state), result.state.runId);
-      for (const record of result.journal) this.journal.push(record.event);
-      for (const effect of result.effects) {
-        const next = this.execute(effect);
-        if (next) queue.push(next);
-      }
-    }
-    return firstResult as Decision;
+    this.loop ??= this.makeLoop();
+    const decision = await this.loop.apply(first);
+    await this.loop.settle();
+    return decision;
   }
 
   private production(node: string, attempt: number): Production {
@@ -357,72 +411,14 @@ export class MemoryEngine implements ScenarioEngine {
     }
     return changes;
   }
-
-  private execute(effect: Effect): RunEvent | undefined {
-    switch (effect.type) {
-      case "take_snapshot":
-        this.snapshots.set(effect.key, new Map(this.tree));
-        return undefined;
-
-      case "need_agent":
-        this.applyProduction(effect.node, effect.attempt);
-        return this.context.agentMode === "auto"
-          ? { type: "agent_completed", node: effect.node, attempt: effect.attempt }
-          : undefined;
-
-      case "run_command": {
-        this.applyProduction(effect.node, effect.attempt);
-        const key = `${effect.node}#${effect.attempt}`;
-        const production = this.production(effect.node, effect.attempt);
-        this.tasks = this.tasks.filter(
-          (t) => !(t.node === effect.node && t.attempt === effect.attempt),
-        );
-        if (production.hangs && !effect.restart && !this.hangsUsed.has(key)) {
-          this.hangsUsed.add(key);
-          this.tasks.push({ node: effect.node, attempt: effect.attempt, alive: true });
-          return undefined;
-        }
-        const verdict = evaluateCommand(production.exit ?? 0, { expect: effect.expect });
-        return {
-          type: "work_finished",
-          node: effect.node,
-          attempt: effect.attempt,
-          passed: verdict.passed,
-          reason: verdict.reason,
-        };
-      }
-
-      case "run_check": {
-        const production = this.production(effect.node, effect.attempt);
-        const checks = this.spec.nodes.find((n) => n.slug === effect.node)?.checks ?? [];
-        const ordinal = checks.slice(0, effect.index).filter((c) => c.kind === effect.kind).length;
-        let verdict: { passed: boolean; reason: string };
-        if (effect.kind === "diff") {
-          verdict = evaluateDiff(this.changesSince(effect.baseline), effect.params);
-        } else if (effect.kind === "command") {
-          verdict = evaluateCommand(production.checkExits?.[ordinal] ?? 0, effect.params);
-        } else if (effect.kind === "result") {
-          const sent = production.result;
-          const valid = sent === undefined ? undefined : validateReport(sent, effect.params);
-          verdict =
-            valid && !valid.ok
-              ? { passed: false, reason: valid.message }
-              : evaluateResult(valid?.ok ? valid.report : undefined, effect.params);
-        } else {
-          verdict = { passed: true, reason: "" };
-        }
-        return {
-          type: "check_finished",
-          node: effect.node,
-          attempt: effect.attempt,
-          index: effect.index,
-          passed: verdict.passed,
-          reason: verdict.reason,
-        };
-      }
-
-      case "await_human":
-        return undefined;
-    }
-  }
 }
+
+/** A command that ran and exited with `exit`, printing nothing. */
+const exited = (exit: number): CommandOutput => ({
+  exit,
+  timedOut: false,
+  aborted: false,
+  tail: "",
+  truncated: false,
+  durationMs: 0,
+});
