@@ -20,6 +20,7 @@ import { type RedactRule, redactText, validateSpec } from "@kodel-ai/pipeline-co
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
+import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
 import { plain } from "./plain";
 import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
@@ -71,6 +72,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
   ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 
@@ -179,6 +181,8 @@ export interface McpConfigInput {
   waitCommand?: string;
   /** The node drives the agent one step at a time (`--host-drives`, decision V13). */
   hostDrives?: boolean;
+  /** The run the agent works (`--run`): its server serves the connectors of that run's steps (TASK-YX58). */
+  run?: string;
   /**
    * A session a person started by hand, with no run (`--manual-session`, TS4), and the task it was started on
    * (`--session-task`): its agent is told the key, or offered once to create or link a task.
@@ -207,6 +211,7 @@ export function workerMcpConfig(input: McpConfigInput): string {
           "--no-decisions",
           ...wait,
           ...(input.hostDrives === true ? ["--host-drives"] : []),
+          ...(input.run === undefined ? [] : ["--run", input.run]),
           ...(input.manual === undefined
             ? []
             : [

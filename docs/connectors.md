@@ -46,9 +46,9 @@ nodes:
     letter; never `kodel`.
   - `tools` are tool names or masks. `*` stands for any run of characters; nothing else is special, and case
     matters. Absent: every tool the grant allows.
-  - `optional: true`: the step goes on without the connector when it is not available, and is told so. A required
-    connector that is not available refuses the start of the run, or pauses the run at that step (**later**: the start
-    and the pause come with the node's catalog).
+  - `optional: true`: the step goes on without the connector when it is not available (its tools are not served). A
+    required connector that is not available refuses the start of a new run (below); a pause of a run that is going,
+    when a connector goes away under it, is **later**: until then its calls are refused.
 - A step's set: the pipeline's set (unless `inherit: false`); a step's entry with the name of a pipeline's entry
   **replaces it whole**, so a step can narrow or widen the masks of a connector; new names are added after the
   pipeline's; `remove` drops names of the pipeline's set. A step never gets more than the grant.
@@ -105,8 +105,8 @@ reached, starts it (a stdio one only after a yes) and lists its tools, and on a 
   says which.
 
 `tools.allow`, `timeout_s` and `log` are the person's narrowing, not part of what is approved: changing them needs no
-new approval. A tool whose full name for an engine (`mcp__<id>__<tool>`) would be longer than 64 characters, or has
-characters an engine does not take, is never served (`approve` says so).
+new approval. A tool whose full name for an engine (`mcp__kodel__<id>__<tool>`) would be longer than 64 characters, or has
+characters an engine does not take, is never served (`approve` says so); kodel's prefix counts.
 
 ## A project's grant
 
@@ -182,27 +182,43 @@ there":
 | `no_tools_match` | no approved and granted tool matches the masks |
 
 With the `local` source, `untrusted` is a connector not approved as it stands, `needs_secret` one whose
-`${secret:…}` is set neither for the project nor for the node; `needs_auth` and `unavailable` come with sign-ins and
-the gateway (**later**). A required connector that is not `available` is `CONNECTOR_UNAVAILABLE`, with each one's status in `details`.
+`${secret:…}` is set neither for the project nor for the node; `needs_auth` comes with sign-ins (**later**); a connector
+that does not answer is `CONNECTOR_UNAVAILABLE` at the call. A required connector that is not `available` is `CONNECTOR_UNAVAILABLE`, with each one's status in `details`.
 
-## How the agent reaches them (later)
+## How the agent reaches them
 
-The engine never talks to a connector itself. Its session holder, outside the agent's sandbox, serves each connector
-at `/mcp/c/<id>` beside kodel's own server, over the same local HTTP channel and the same session token. The holder
-puts in the credential, checks every call, writes it down and redacts it:
+The engine never talks to a connector itself. **kodel's own MCP server serves the connectors' tools** to the agent of a
+background run, beside the pipeline tools: each as `<connector>__<tool>` (`github__get_issue`; in claude
+`mcp__kodel__github__get_issue`). That server runs in the session's holder, outside the agent's sandbox
+(`docs/sandbox.md`), so it is there that the secret is put in, the call checked, recorded and redacted; the agent
+sees neither the connector's address nor its credential.
 
-- An agent works a whole run in one engine process, so its tools are fixed for the session: the union of what the
-  run's steps ask for (`sessionConnectors`). Each call is checked against the step it is made in
-  (`checkConnectorCall`); a tool outside it is `CONNECTOR_NOT_IN_STEP`, which names the step. Fork workers of one
-  session are checked against the union of the steps the session holds.
-- claude gets each connector in `--mcp-config` and each tool by its full name in `--allowedTools`; codex in
-  `mcp_servers.<id>` with `enabled_tools`; opencode as a `remote` server. A tool whose full name
-  (`mcp__<id>__<tool>`) is longer than 64 characters is refused when it is approved, not cut.
+- **Which tools.** The launcher tells the run's server its run (`kodel mcp --run <id>`). The server lists, for the
+  life of the session, the tools of the connectors the run's agent steps ask for (the union of the steps,
+  `sessionConnectors`), as far as they are approved and granted now; nothing is started to list them (the schemas are
+  the approved ones). A session a person started by hand (no run) gets the connectors granted to the project.
+- **Each call is checked** against the steps an agent works now, read from the run's state at that call (`running`,
+  or `rework` after a failed check): a step at a gate, a finished step or one not entered yet lends nothing. A tool
+  outside them is refused with `CONNECTOR_NOT_IN_STEP`, which names the step and what it may call; with no step being
+  worked, every call is refused. Fork workers of one session are checked against the union of the steps being worked.
+  The grant, the approval and the secrets are read again too, so a change reaches the next call.
+- **A changed tool** (its server describes it otherwise than at the approval) is not called; the connection is made
+  at the first call and the tools are compared then.
+- **Answers** are given as the server gives them, with the connector's secret values taken out (in the text and in
+  JSON) and the redaction rules applied. A refusal or a failure is the tool's error, with kodel's code.
+- **claude** gets each served name in its `--allowedTools`; codex and opencode take every tool of kodel's server.
+- **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
+  connector a step requires (not `optional`) is not available; a run that goes on is not stopped.
+- Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel; the
+  node's manager (**later**); `pipeline_next_step` naming a step's connectors (**later**); a stdio connector started
+  under the node's sandbox (**later**: it runs as the node's user).
 
 ## The record of a call
 
 Every call is recorded with the run, the step, the attempt, the session, the status (`ok`, `error`, `denied`,
-`unavailable`), the code and the time, as a record of format 1 (`connectorCallSchema`). Its arguments are kept as
+`unavailable`), the code and the time, as a record of format 1 (`connectorCallSchema`), one line each in
+`connector-calls/<run>.jsonl` (`sessions.jsonl` without a run) of the project's folder under the state base: never in
+the repository, never where an agent's sandbox reaches. Its arguments are kept as
 JSON text of at most 16 KB, after:
 
 - every value under a key that names a credential (`token`, `secret`, `password`, `authorization`, `api_key`,

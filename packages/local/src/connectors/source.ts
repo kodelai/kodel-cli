@@ -24,7 +24,7 @@ import {
   secretRefsOf,
 } from "@kodel-ai/pipeline-core";
 import type { ProjectSecrets } from "../project-secrets";
-import { connectMcp, type McpConnection } from "./client";
+import { connectMcp, type McpConnection, scrubSecrets } from "./client";
 import { type ConnectorStore, connectorConfigHash } from "./store";
 
 export interface LocalConnectorSourceInput {
@@ -210,6 +210,7 @@ export class LocalConnectorSource implements ConnectorSource {
       connection,
       served,
       (entry.timeout_s ?? DEFAULT_CONNECTOR_TIMEOUT_S) * 1000,
+      values,
     );
   }
 
@@ -251,6 +252,7 @@ function channelOf(
   connection: McpConnection,
   served: ReadonlySet<string>,
   timeoutMs: number,
+  secrets: Readonly<Record<string, string>>,
 ): ConnectorChannel {
   return {
     async call(tool, args, o) {
@@ -262,8 +264,22 @@ function channelOf(
           { connector: id, tool },
         );
       }
-      return connection.callTool(tool, args, { signal: o.signal, timeoutMs });
+      const result = await connection.callTool(tool, args, { signal: o.signal, timeoutMs });
+      // A server that echoes its own credential never hands it to the agent.
+      return JSON.parse(
+        scrubSecrets(JSON.stringify(result), jsonEscaped(secrets)),
+      ) as typeof result;
     },
     close: () => connection.close(),
   };
+}
+
+/** The values, and each as it is written inside a JSON string, so a value with a quote or a backslash is found too. */
+function jsonEscaped(secrets: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(secrets)) {
+    out[name] = value;
+    out[`${name}#json`] = JSON.stringify(value).slice(1, -1);
+  }
+  return out;
 }

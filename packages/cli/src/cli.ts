@@ -47,6 +47,7 @@ import {
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
+  connectorsOfStep,
   type Decision,
   deadBranchNote,
   HostQueue,
@@ -57,6 +58,8 @@ import {
   type NewTask,
   NO_MANAGER_RIGHTS,
   needsApproval,
+  openAgentSteps,
+  type PipelineHost,
   RECORD_VERSION,
   type RunState,
   type RunTaskLink,
@@ -95,6 +98,7 @@ import {
 } from "./cancel-run";
 import { monitorCommand } from "./claude-worker";
 import { registerConnectorCommands } from "./connector-commands";
+import type { ServedConnectors } from "./connector-tools";
 import { attachmentLine, describePendingChange } from "./decide-text";
 import { engineHostOptions } from "./engine-steps";
 import {
@@ -236,6 +240,8 @@ interface McpFlags {
   readOnly?: boolean;
   /** The manager server of the node (stage 4): every project of the registry, one manager session. */
   node?: boolean;
+  /** `--run <id>`: the run this server's agent works; its connectors are served and checked by its steps. */
+  run?: string;
   sessionRequired?: boolean;
 }
 
@@ -1062,6 +1068,68 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    * role and `--read-only`. The stdio server takes one; the web server's MCP endpoint takes one per kind
    * of token (T-44).
    */
+  /**
+   * The connectors a worker's server serves (TASK-YX58): of its run's steps, or of the project's grants. A catalog or a
+   * run that cannot be read leaves the server without them, said on stderr; the rest of the server is served.
+   */
+  async function serverConnectors(
+    resolved: ProjectRoot,
+    host: PipelineHost,
+    runId: string | undefined,
+  ): Promise<ServedConnectors | undefined> {
+    try {
+      const { connectorPlace, ConnectorGateway } = await import("@kodel-ai/local");
+      const environment = env.environment ?? process.env;
+      const place = await connectorPlace(resolved.root, environment);
+      const opened = runId === undefined ? undefined : await host.open(runId);
+      if (runId !== undefined && opened === undefined) {
+        env.err(`kodel: no run ${plain(runId)}: no connector is served\n`);
+        return undefined;
+      }
+      const registry = host.registry;
+      const gateway = new ConnectorGateway({
+        source: place.source,
+        scope: place.scope,
+        ...(opened === undefined
+          ? {}
+          : {
+              run: {
+                id: opened.runId,
+                steps: async () => {
+                  const { spec } = await opened.pinnedPipeline();
+                  return spec.nodes.map((n) => ({
+                    slug: n.slug,
+                    refs: connectorsOfStep(spec, n.slug, registry),
+                  }));
+                },
+                open: async () => {
+                  const [{ spec }, state] = await Promise.all([
+                    opened.pinnedPipeline(),
+                    opened.state(),
+                  ]);
+                  return openAgentSteps(spec, state.nodes, registry).map((slug) => ({
+                    slug,
+                    attempt: state.nodes[slug]?.attempt ?? 0,
+                  }));
+                },
+              },
+            }),
+        granted: async () =>
+          (await place.source.list(place.scope, { signal: AbortSignal.timeout(30_000) }))
+            .filter((c) => c.facts.grant !== undefined)
+            .map((c) => c.id),
+        journalDir: join(place.home.folder, "connector-calls"),
+      });
+      const tools = await gateway.tools(AbortSignal.timeout(30_000));
+      return { gateway, tools };
+    } catch (error) {
+      env.err(
+        `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
+      );
+      return undefined;
+    }
+  }
+
   async function projectMcp(
     resolved: ProjectRoot,
     input: {
@@ -1796,6 +1864,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "with --manual-session: the task the session was started on; its agent is told the key and offered nothing",
     )
     .option(
+      "--run <id>",
+      "the run this server's agent works: the connectors its pipeline's steps ask for are served, each call checked against the step being worked (docs/connectors.md)",
+    )
+    .option(
       "--monitor-command <text>",
       "how a manager's instructions spell the monitor, without its flags, in place of this build's own command line (where `kodel` on the PATH is the build to run)",
     )
@@ -1912,7 +1984,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         ...(spelled === undefined ? {} : { monitorCommand: spelled }),
         toolSet,
       });
-      await serveStdio(parts.host, pkg.version, parts.tasks, parts.runLink, parts.options);
+      // TASK-YX58: a worker's server serves the connectors of its run, or those granted to a session with no run.
+      const connectors =
+        role === "worker" && !readOnly && (opts.run !== undefined || opts.manualSession === true)
+          ? await serverConnectors(resolved, parts.host, opts.run)
+          : undefined;
+      await serveStdio(parts.host, pkg.version, parts.tasks, parts.runLink, {
+        ...parts.options,
+        ...(connectors === undefined ? {} : { connectors }),
+      });
     });
 
   program

@@ -1,18 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import {
+  allowanceOf,
   CONNECTOR_ARGS_LIMIT,
   type ConnectorFacts,
   checkConnectorCall,
   connectorPlan,
   connectorsOfStep,
   connectorsUnavailableError,
+  connectorToolName,
   cutConnectorText,
   describeAccess,
   engineToolNameProblem,
   evaluateConnectorAccess,
   KodelError,
   matchesMask,
+  openAgentSteps,
   parseConnectorCall,
+  parseConnectorToolName,
   parsePipeline,
   redactArgsByKey,
   sessionConnectors,
@@ -173,7 +177,8 @@ describe("yx58 masks", () => {
 
   test("yx58_engine_name_limit_is_checked_not_cut", () => {
     expect(engineToolNameProblem("github", "get_issue")).toBeUndefined();
-    expect(engineToolNameProblem("github", "x".repeat(60))).toContain("at most 64");
+    expect(engineToolNameProblem("github", "x".repeat(45))).toContain("at most 64");
+    expect(engineToolNameProblem("github", "x".repeat(44))).toBeUndefined();
     expect(engineToolNameProblem("github", "get.issue")).toContain("characters");
   });
 });
@@ -327,5 +332,48 @@ describe("yx58 the record of a call", () => {
     expect(cut.truncated).toBe(true);
     expect(cut.text.endsWith("…[truncated 5 chars]")).toBe(true);
     expect(cutConnectorText("short", 10)).toEqual({ text: "short", truncated: false });
+  });
+});
+
+describe("yx58 serving through kodel's server", () => {
+  test("yx58_names_split_back_at_the_first_separator", () => {
+    expect(connectorToolName("github", "get__weird")).toBe("github__get__weird");
+    expect(parseConnectorToolName("github__get__weird")).toEqual({
+      connector: "github",
+      tool: "get__weird",
+    });
+    expect(parseConnectorToolName("pipeline_next_step")).toBeUndefined();
+    expect(parseConnectorToolName("Bad__x")).toBeUndefined();
+  });
+
+  test("yx58_open_steps_are_the_agent_steps_being_worked", () => {
+    const spec = parsePipeline(PIPELINE);
+    const nodes = {
+      plan: { status: "passed" },
+      impl: { status: "rework" },
+      review: { status: "running" },
+      build: { status: "running" },
+    };
+    expect(openAgentSteps(spec, nodes)).toEqual(["impl", "review"]);
+    expect(openAgentSteps(spec, { plan: { status: "waiting" } })).toEqual([]);
+  });
+
+  test("yx58_allowance_never_lends_one_steps_masks_to_another", () => {
+    const facts = [
+      {
+        id: "github",
+        state: "ready" as const,
+        tools: ["get_issue", "create_pull_request"],
+        grant: "all" as const,
+      },
+    ];
+    const allowed = allowanceOf(
+      [[{ name: "github", tools: ["get_*"] }], [{ name: "github", tools: ["create_*"] }], []],
+      facts,
+    );
+    expect(allowed.get("github")).toEqual(["get_issue", "create_pull_request"]);
+    expect(allowanceOf([[{ name: "github", tools: ["get_*"] }]], facts).get("github")).toEqual([
+      "get_issue",
+    ]);
   });
 });

@@ -235,12 +235,14 @@ describe("fhxb the launcher starts an sdk worker", () => {
       mcpServers: { kodel: { command: string; args: string[]; env?: Record<string, string> } };
     };
     const server = config.mcpServers.kodel;
-    expect(server.args.slice(-5)).toEqual([
+    expect(server.args.slice(-7)).toEqual([
       "mcp",
       "--role",
       "worker",
       "--no-decisions",
       "--no-wait-hint",
+      "--run",
+      RUN,
     ]);
     // The worker may not run `kodel wait` itself: its holder watches the run for it.
     const denied = argv[argv.indexOf("--disallowedTools") + 1] ?? "";
