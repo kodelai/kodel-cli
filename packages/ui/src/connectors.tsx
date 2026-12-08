@@ -212,6 +212,31 @@ function ConnectorCard(props: {
           every project, or in a project's Secrets for that one.
         </div>
       ) : null}
+      <div class="ws-cn-manager">
+        <span class="ws-cn-quiet-line">The node's manager</span>
+        <fieldset class="ws-seg" aria-label={`Whether the node's manager may call ${c.id}`}>
+          <button
+            type="button"
+            aria-pressed={c.manager === undefined}
+            disabled={props.busy}
+            onClick={() => {
+              if (c.manager !== undefined) void props.act(() => api.revokeManagerConnector(c.id));
+            }}
+          >
+            Off
+          </button>
+          <button
+            type="button"
+            aria-pressed={c.manager !== undefined}
+            disabled={props.busy}
+            onClick={() => {
+              if (c.manager === undefined) void props.act(() => api.grantManagerConnector(c.id));
+            }}
+          >
+            {Array.isArray(c.manager) ? c.manager.join(", ") : "All tools"}
+          </button>
+        </fieldset>
+      </div>
       {open ? (
         <div class="ws-cn-details">
           <dl class="ws-cn-dl">

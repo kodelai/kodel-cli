@@ -126,6 +126,17 @@ describe("yx58 kodel connector", () => {
     expect(doctor.code, doctor.out).toBe(0);
     expect(doctor.out).toContain("echo  answers; 3 tools served");
 
+    const manager = await cli(["connector", "grant", "echo", "--manager", "--tools", "echo"], {
+      interactive: true,
+    });
+    expect(manager.code, manager.err).toBe(0);
+    expect(manager.out).toContain("granted echo to the node's manager: echo");
+    expect(await readFile(join(state, "projects.yaml"), "utf8")).toContain("connectors:");
+    const unmanaged = await cli(["connector", "revoke", "echo", "--manager"], {
+      interactive: true,
+    });
+    expect(unmanaged.out).toContain("revoked echo from the node's manager");
+
     const revoke = await cli(["connector", "revoke", "echo"], { interactive: true });
     expect(revoke.out).toContain("revoked echo");
     const rm = await cli(["connector", "rm", "echo"], { interactive: true });

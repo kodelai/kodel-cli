@@ -4,6 +4,7 @@ import { KodelError } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { workerMcpConfig } from "../src/claude-worker";
+import { claudeManagerArgv, claudeManagerArgvProblem } from "../src/manager-claude";
 import { createServer, noProjectHost } from "../src/mcp-server";
 
 const SCHEMA: Record<string, unknown> = {
@@ -86,5 +87,17 @@ describe("yx58 the connectors on kodel's server", () => {
     expect(
       JSON.parse(workerMcpConfig({ exec: "node", args: [], root: "/p" })).mcpServers.kodel.args,
     ).not.toContain("--run");
+  });
+
+  test("yx58_the_managers_allow_list_names_its_connectors_and_nothing_else", () => {
+    const served = ["manager_inbox", "echo__echo"];
+    const argv = claudeManagerArgv({ mcpConfig: "{}", served });
+    const allowed = argv[argv.indexOf("--allowedTools") + 1] ?? "";
+    expect(allowed.split(",")).toContain("mcp__kodel__echo__echo");
+    expect(claudeManagerArgvProblem(argv, { program: "claude", served })).toBeUndefined();
+    // A name the server would not serve is refused before the start.
+    expect(
+      claudeManagerArgvProblem(argv, { program: "claude", served: ["manager_inbox"] }),
+    ).toContain("mcp__kodel__echo__echo");
   });
 });

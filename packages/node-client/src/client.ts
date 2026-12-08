@@ -580,6 +580,18 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/node/connectors/${encodeURIComponent(id)}/unapprove`,
         {},
       ).then((r) => r.removed),
+    /** Grant a connector to the node's manager sessions (every approved tool, or the masks), or take it away. */
+    grantManagerConnector: (id: string, tools?: string[]) =>
+      call<{ connector: NodeConnectorView }>(
+        "POST",
+        `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
+        tools === undefined ? {} : { tools },
+      ).then((r) => r.connector),
+    revokeManagerConnector: (id: string) =>
+      call<{ connector: NodeConnectorView }>(
+        "DELETE",
+        `/v1/node/connectors/${encodeURIComponent(id)}/manager`,
+      ).then((r) => r.connector),
     /** The node's own secrets (for connectors of every project); never a value. */
     nodeSecrets: () =>
       call<{ secrets: NodeSecretView[] }>("GET", "/v1/node/secrets").then((r) => r.secrets),

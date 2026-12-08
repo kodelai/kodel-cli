@@ -119,7 +119,21 @@ connectors:
   playwright: {}                           # every approved tool
 ```
 
-(**Later**: the grants of the node's manager, in the `manager:` block of the registry.)
+**The node's manager** has a grant of its own, in the `manager:` block of the registry (`projects.yaml` in the state
+base, the person's; `kodel connector grant <id> --manager [--tools <mask>…]`, `revoke <id> --manager`, or the
+connector's **The node's manager** switch in the window):
+
+```yaml
+manager:
+  connectors:
+    github: { tools: ["get_*", "list_*"] }
+```
+
+A manager session's server serves those connectors' tools as `<connector>__<tool>`, beside the manager tools and
+without `project`: a manager has no step, so each call is checked against that grant, the approval and the secrets
+as they stand. It reads the node's secrets only (never a project's). Its calls are recorded in
+`<state base>/connectors/calls/manager/sessions.jsonl`, with the session. claude's allow list of a manager names
+them; a name its server would not serve refuses the start.
 
 ## Commands
 
@@ -131,7 +145,7 @@ connectors:
 | `kodel connector add <id> --url <url> [--header 'Name: value']…` | person | an HTTP connector |
 | `kodel connector add <id> [--env NAME=value]… -- <command…>` | person | a stdio connector |
 | `kodel connector approve <id>` / `unapprove <id>` | person | approve what is shown / withdraw it |
-| `kodel connector grant <id> [--tools <mask>]…` / `revoke <id>` | person | this project's grant |
+| `kodel connector grant <id> [--tools <mask>]…` / `revoke <id>` | person | this project's grant (`--manager`: the node's manager's) |
 | `kodel connector rm <id>` | person | out of the catalog, with its approval |
 | `kodel secret set <NAME> --node` | person | a secret of the node (`ls` and `rm` take `--node` too) |
 
@@ -155,6 +169,7 @@ device and audited, and an approval names the device:
 | `POST /v1/node/connectors/{connector}/probe` `{project?}` | reach it and list its tools now, with the hashes the approval sends back |
 | `POST /v1/node/connectors/{connector}/approve` `{config, tools_hash, project?}` | the node lists the tools again and records them only if they are what was shown (`409 connector_changed` otherwise) |
 | `POST /v1/node/connectors/{connector}/unapprove` | withdraw the approval |
+| `POST`, `DELETE /v1/node/connectors/{connector}/manager` `{tools?}` | the grant to the node's manager |
 | `GET`, `POST /v1/node/secrets`, `DELETE /v1/node/secrets/{name}` | the node's secrets, never a value back |
 | `GET /v1/projects/{id}/connectors` | the catalog as the project sees it, with its grants |
 | `POST /v1/projects/{id}/connectors/{connector}/grant` `{tools?}`, `DELETE …/grant` | the project's grant |
@@ -209,8 +224,8 @@ sees neither the connector's address nor its credential.
 - **claude** gets each served name in its `--allowedTools`; codex and opencode take every tool of kodel's server.
 - **The start of a run** is refused (`CONNECTOR_UNAVAILABLE`, with each connector's status in `details`) when a
   connector a step requires (not `optional`) is not available; a run that goes on is not stopped.
-- Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel; the
-  node's manager (**later**); `pipeline_next_step` naming a step's connectors (**later**); a stdio connector started
+- Not yet: an agent the person runs themselves (Claude Code with `.mcp.json`) gets no connector from kodel;
+  `pipeline_next_step` naming a step's connectors (**later**); a stdio connector started
   under the node's sandbox (**later**: it runs as the node's user).
 
 ## The record of a call

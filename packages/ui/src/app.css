@@ -7575,3 +7575,9 @@ a.uc-item:hover {
 .ws-cn-secret-form .ws-ap-input {
   margin: 0;
 }
+.ws-cn-manager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}

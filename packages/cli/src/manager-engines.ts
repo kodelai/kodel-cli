@@ -10,7 +10,7 @@ import {
   type PipesSessionAdapter,
   startManagerSession,
 } from "@kodel-ai/local";
-import { redactText } from "@kodel-ai/pipeline-core";
+import { connectorToolName, redactText } from "@kodel-ai/pipeline-core";
 import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { AgentProfile } from "./agent-profiles";
 import { agentProfile } from "./agent-profiles";
@@ -107,16 +107,21 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
         args: deps.self.args,
         env: passedEnv(deps.environment, deps.base),
       });
+      // The connectors granted to the manager (TASK-YX58): its server serves them, so its allow list names them.
+      const served = [
+        ...MANAGER_NODE_TOOL_NAMES,
+        ...(await managerConnectorTools(deps.base, deps.environment)),
+      ];
       const argv = claudeManagerArgv({
         mcpConfig,
-        served: MANAGER_NODE_TOOL_NAMES,
+        served,
         ...(model === undefined ? {} : { model }),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.resume === undefined ? {} : { resume: input.resume }),
       });
       const problem = claudeManagerArgvProblem(argv, {
         program: "claude",
-        served: MANAGER_NODE_TOOL_NAMES,
+        served,
       });
       // read back before anything is started, as a worker's is
       if (problem !== undefined)
@@ -176,4 +181,25 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
     redact: (text) => redactText(text),
     uuid: deps.uuid,
   });
+}
+
+/** The connectors' tools of the node's manager (`<connector>__<tool>`), approved and granted now; none on a fault. */
+export async function managerConnectorTools(
+  base: string,
+  environment: Record<string, string | undefined>,
+): Promise<string[]> {
+  try {
+    const { managerConnectorSource } = await import("@kodel-ai/local");
+    const { source, scope } = managerConnectorSource(base, environment);
+    const o = { signal: AbortSignal.timeout(30_000) };
+    const names: string[] = [];
+    for (const c of await source.list(scope, o)) {
+      if (c.facts.grant === undefined) continue;
+      for (const t of await source.tools(c.id, scope, o))
+        names.push(connectorToolName(c.id, t.name));
+    }
+    return names;
+  } catch {
+    return [];
+  }
 }

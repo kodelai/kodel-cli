@@ -94,6 +94,12 @@ describe("yx58 the connectors routes of the node", () => {
     expect(revoked[0]?.facts.grant).toBeUndefined();
     expect(await c.ofProject("nope")).toMatchObject({ ok: false, code: "unknown_project" });
 
+    // The node's manager: granted from the window, shown on the connector, taken away again.
+    expect(ok(await c.setManager("echo", ["echo"])).connector.manager).toEqual(["echo"]);
+    expect(ok(await c.setManager("echo", undefined)).connector.manager).toBe("all");
+    expect(ok(await c.setManager("echo", null)).connector.manager).toBeUndefined();
+    expect(await c.setManager("nope", undefined)).toMatchObject({ ok: false });
+
     ok(await c.unapprove("echo"));
     expect(ok(await c.list()).connectors[0]?.approval).toBeUndefined();
     expect(ok(await c.removeSecret("ECHO_TOKEN")).removed).toBe(true);

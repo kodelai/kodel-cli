@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { type ConnectorGrant, KodelError } from "@kodel-ai/pipeline-core";
 import {
   type AutostartPause,
   defaultProjectId,
@@ -405,5 +405,36 @@ export async function setProjectsFolder(
   return updateRegistry(base, (registry) => {
     const { projects_folder: _was, ...rest } = registry;
     return folder === undefined ? rest : { ...rest, projects_folder: folder };
+  });
+}
+
+/**
+ * Grant a connector of the node's catalog to the node's manager sessions, or take the grant away (`undefined`):
+ * `manager.connectors` of the registry, the person's (TASK-YX58). A `manager:` block that cannot be read is not
+ * written over: the refusal says why.
+ */
+export async function setManagerConnectorGrant(
+  base: string,
+  id: string,
+  grant: ConnectorGrant | undefined,
+): Promise<Registry> {
+  return updateRegistry(base, (registry) => {
+    if (registry.managerProblem !== undefined) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `the manager: block of projects.yaml is not used (${registry.managerProblem}); fix it first`,
+      );
+    }
+    const raw =
+      typeof registry.managerRaw === "object" && registry.managerRaw !== null
+        ? (registry.managerRaw as Record<string, unknown>)
+        : {};
+    const grants = { ...(registry.manager?.connectors ?? {}) };
+    if (grant === undefined) delete grants[id];
+    else grants[id] = grant;
+    const { connectors: _was, ...rest } = raw;
+    const next = Object.keys(grants).length === 0 ? rest : { ...rest, connectors: grants };
+    const { managerRaw: _raw, manager: _manager, ...others } = registry;
+    return Object.keys(next).length === 0 ? others : { ...others, managerRaw: next };
   });
 }

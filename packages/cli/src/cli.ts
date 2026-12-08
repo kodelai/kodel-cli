@@ -1794,7 +1794,31 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       }
       return found;
     };
+    // TASK-YX58: the connectors granted to the node's manager, called through the same gateway as a worker's.
+    let connectors: ServedConnectors | undefined;
+    // Finds the session this server serves, for the records of its calls.
+    refusal();
+    try {
+      const { managerConnectorSource, ConnectorGateway } = await import("@kodel-ai/local");
+      const manager = managerConnectorSource(base, environment);
+      const gateway = new ConnectorGateway({
+        source: manager.source,
+        scope: manager.scope,
+        granted: async () =>
+          (await manager.source.list(manager.scope, { signal: AbortSignal.timeout(30_000) }))
+            .filter((c) => c.facts.grant !== undefined)
+            .map((c) => c.id),
+        journalDir: join(base, "connectors", "calls", "manager"),
+        ...(own?.ok ? { session: own.session.id } : {}),
+      });
+      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
+    } catch (error) {
+      env.err(
+        `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
+      );
+    }
     const server = createManagerNodeServer({
+      ...(connectors === undefined ? {} : { connectors }),
       version: pkg.version,
       projects: async () =>
         (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
