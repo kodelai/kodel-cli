@@ -65,7 +65,7 @@ export async function removeWorkspace(
       ok: false,
       code: "in_use",
       users,
-      message: `workspace ${id} is in use by ${users.map(label).join(", ")}: end them first, or --force`,
+      message: `workspace ${id} is in use by ${users.map(label).join(", ")}: end them first, or remove it anyway`,
     };
   }
   await updateWorkspaceRecord(stateBase, id, (r) => ({ ...r, status: "deleting" }));

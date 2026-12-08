@@ -139,6 +139,9 @@ export const SCOPE = [
   { method: "POST", path: `${R}/agent/question`, auth: "device" },
   // Where a run or a session works (RWSP): the machine, the folder, the branch. Reading only; `{ws}` is `run:<id>`,
   // `session:<wid>`, `ws:<id>` (the node's record of the folder) or `main`, as the manager's workspace tools name them.
+  // The workspaces of the project from the node's records (TASK-WS), and taking one away: a person's action.
+  { method: "GET", path: `${P}/workspaces`, auth: "device" },
+  { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/tree`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}/view`, auth: "device" },

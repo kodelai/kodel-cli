@@ -147,7 +147,19 @@ Server) is taken away, its branch kept. A workspace someone works in is marked a
 counts from the last time anyone worked there. When the runs or the sessions of a project cannot be read, nothing of it
 is swept.
 
-## In the manager's tools and the window
+## In the window
+
+The project's settings have a **Workspaces** section: one card per workspace. A card shows:
+- its state as a badge: Free, In use, Preparing, Setup failed;
+- who works there, who it was made for, its branch, template and folder, and when it was last used;
+- the end of the failed `post_setup`, when the setup failed.
+
+Its actions are **Open files** (the workspace's files and history) and **Remove…**. Remove asks first and says what
+happens: the folder goes, the branch stays unless the person switches on "Delete the branch too". While someone works
+there it warns, names them, and offers "Remove anyway". The node keeps a line of its audit for every removal and every
+refusal. The routes are `GET` and `DELETE /v1/projects/{id}/workspaces` (`docs/web.md`).
+
+## In the manager's tools
 
 `ws:<id>` names the copy of the run or the session the workspace was made for, wherever a workspace id is taken
 (`manager_files`, `manager_git_*`, `manager_run_command`, the routes `/v1/projects/{id}/workspaces/{ws}`).
@@ -155,8 +167,7 @@ is swept.
 
 ## Not yet
 
-Folders outside the checkout (today they are under `worktree.dir`), the list of workspaces in the window, a person
-naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
+Folders outside the checkout (today they are under `worktree.dir`), a person naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
 several repositories in one workspace.
 
 ## Tests

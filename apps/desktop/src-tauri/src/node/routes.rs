@@ -138,6 +138,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/agent/interrupt"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/send"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/question"),
+    json("GET", "/v1/projects/{id}/workspaces"),
+    json("DELETE", "/v1/projects/{id}/workspaces/{ws}"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/tree"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}/view"),

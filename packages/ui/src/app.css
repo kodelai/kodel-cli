@@ -7757,6 +7757,12 @@ a.uc-item:hover {
 .ws-src-notice.t-wait {
   border-left-color: var(--ws-wait);
 }
+/* Workspaces of a project (workspaces.tsx): the line that says what a removal does. */
+.ws-wsp-say {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-ink);
+}
 .ws-src-review {
   display: grid;
   gap: 10px;

@@ -504,6 +504,8 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
       "POST /v1/projects/{id}/runs/{run}/agent/question device",
+      "GET /v1/projects/{id}/workspaces device",
+      "DELETE /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workspaces/{ws}/tree device",
       "GET /v1/projects/{id}/workspaces/{ws}/view device",
@@ -943,6 +945,60 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
     // The folder's name went through the project's rules, as every answer does.
     expect(body.workspace.root).toContain("[A]");
     expect(String(answer.body)).not.toContain(A_SECRET);
+  });
+
+  test("tws_a_paired_device_lists_and_removes_workspaces_and_the_node_audits_it", async () => {
+    const ID = "3f2a9c1e-5b7d-4e2a-9c1e-5b7d4e2a9c1e";
+    const removed: string[] = [];
+    const api = {
+      ...(await wordyApi("a", "words")),
+      workspaces: {
+        ...(await withWorkspace([])).workspaces,
+        list: async () => [
+          {
+            id: ID,
+            status: "ready" as const,
+            path: `/x/${A_SECRET}/wt`,
+            owner: "run:r_0my3k2abc_7f1q",
+            created_at: "2026-12-08T10:00:00.000Z",
+            last_activity_at: "2026-12-08T10:00:00.000Z",
+            in_use_by: ["run:r_0my3k2abc_7f1q"],
+          },
+        ],
+        remove: async (id: string, options: { force?: boolean; deleteBranch?: boolean }) => {
+          if (options.force !== true) {
+            return { ok: false as const, code: "in_use" as const, message: `${id} is in use` };
+          }
+          removed.push(`${id} ${options.deleteBranch === true ? "branch" : "keep"}`);
+          return { ok: true as const };
+        },
+      },
+    };
+    const { handler, cookie, audit } = await paired([{ id: "a", api, redact: ruleA }]);
+    const listed = await handler.handle(request("GET", at("a", "/workspaces"), { cookie }));
+    expect(listed.status).toBe(200);
+    expect(String(listed.body)).not.toContain(A_SECRET);
+    expect((bodyOf(listed).workspaces as { id: string }[])[0]?.id).toBe(ID);
+    const busy = await handler.handle(
+      request("DELETE", at("a", `/workspaces/ws%3A${ID}`), { cookie }),
+    );
+    expect(busy.status).toBe(409);
+    expect(bodyOf(busy).code).toBe("in_use");
+    const bad = await handler.handle(
+      request("DELETE", at("a", "/workspaces/run%3Ar_0my3k2abc_7f1q"), { cookie }),
+    );
+    expect(bad.status).toBe(400);
+    const done = await handler.handle(
+      request("DELETE", at("a", `/workspaces/ws%3A${ID}?force=1&delete_branch=1`), { cookie }),
+    );
+    expect(done.status).toBe(200);
+    expect(removed).toEqual([`${ID} branch`]);
+    const lines = audit.map((a) => a.line).join("\n");
+    expect(lines).toContain(`tried to remove workspace ${ID}: refused (in_use)`);
+    expect(lines).toContain(`removed workspace ${ID} (force) with its branch`);
+    // Without a cookie nothing is listed.
+    const anonymous = await handler.handle(request("GET", at("a", "/workspaces"), {}));
+    expect(anonymous.status).toBe(401);
   });
 
   test("rwsp_an_unknown_or_malformed_workspace_is_refused_by_its_code", async () => {
