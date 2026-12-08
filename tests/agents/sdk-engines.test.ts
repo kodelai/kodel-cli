@@ -44,7 +44,7 @@ import { dirname, join } from "node:path";
 import { agentProfile } from "../../packages/cli/src/agent-profiles";
 import type { Exec } from "../../packages/cli/src/claude-worker";
 import { OpencodeHttp, opencodeTampered } from "../../packages/cli/src/opencode-worker";
-import { workerServedTools } from "../../packages/cli/src/worker-factory";
+import { projectConnectorTools, workerServedTools } from "../../packages/cli/src/worker-factory";
 import type { WorkerStatus } from "../../packages/cli/src/worker-launcher";
 import {
   createSessionWorkerLauncher,
@@ -52,8 +52,11 @@ import {
   findOnPath,
 } from "../../packages/cli/src/worker-launcher-session";
 import {
+  connectorConfigHash,
+  connectorPlace,
   type EngineProfile,
   engineSignInFile,
+  grantConnector,
   LocalPipelineHost,
   type LocalRun,
   PipesSessionAdapter,
@@ -351,6 +354,8 @@ function world(
     environment,
     rules: [],
     servedTools: () => workerServedTools(join(dir, ".kodel")),
+    // As the node's launcher does (TASK-YX58): an engine with an allow list names the connectors' tools.
+    connectorTools: () => projectConnectorTools(dir, environment),
     which: (name) => findOnPath(name, environment),
     exec: execIn(environment),
     platform: process.platform,
@@ -401,7 +406,7 @@ function world(
     rmSync(dir, { recursive: true, force: true });
     rmSync(stateDir, { recursive: true, force: true });
   });
-  return { engine, wired, dir, stateDir, adapter, launcher, host, workdir: dir };
+  return { engine, wired, dir, stateDir, environment, adapter, launcher, host, workdir: dir };
 }
 
 type World = ReturnType<typeof world>;
@@ -665,6 +670,152 @@ function scenario(
     },
     timeoutMs,
   );
+}
+
+/** The stdio MCP server of the connector tests: `echo`, `whoami` (the token it was started with), `leak_env`. */
+const ECHO_SERVER = join(
+  REPO_ROOT,
+  "packages",
+  "local",
+  "test",
+  "fixtures",
+  "connector",
+  "echo-server.ts",
+);
+const ECHO_TOKEN = "tok-real-agent-5c4b3a2918";
+
+/** Two agent steps: `say` may call `echo` only, `who` may call `whoami` only (TASK-YX58). */
+const CONNECTOR_PIPELINE = [
+  "name: gate",
+  "description: Call a connector from two steps that may each call one of its tools.",
+  "nodes:",
+  "  - slug: say",
+  "    kind: agent",
+  "    mcp:",
+  '      servers: [{ name: echo, tools: ["echo"] }]',
+  "    prompt: |",
+  "      Call the tool echo__echo with the text kodel-connector-ok, and write exactly what it answered into said.txt",
+  "      in the repository root. Then call the tool echo__whoami once and write into refused.txt the code its error",
+  "      answer carries (it is expected to be refused in this step). Change nothing else.",
+  "    checks:",
+  '      - { kind: diff, paths: ["said.txt", "refused.txt"], mode: only }',
+  "  - slug: who",
+  "    kind: agent",
+  "    mcp:",
+  '      servers: [{ name: echo, tools: ["whoami"] }]',
+  "    prompt: |",
+  "      Call the tool echo__whoami and write exactly what it answered into who.txt in the repository root.",
+  "      Change nothing else.",
+  "    checks:",
+  '      - { kind: diff, paths: ["who.txt"], mode: only }',
+  "edges:",
+  "  - { from: say, to: who }",
+  "",
+].join("\n");
+
+/** The connector `echo` in the node's catalog, approved, its token a secret of the node, granted to the project. */
+async function connectEcho(w: World): Promise<void> {
+  const place = await connectorPlace(w.dir, { ...w.environment, KODEL_STATE_DIR: w.stateDir });
+  await place.store.put("echo", {
+    transport: {
+      kind: "stdio",
+      command: [process.execPath, ECHO_SERVER],
+      env: { ECHO_TOKEN: "${secret:ECHO_TOKEN}" },
+    },
+  });
+  await place.nodeSecrets.set("ECHO_TOKEN", { value: ECHO_TOKEN, by: "local", at: Date.now() });
+  const entry = (await place.store.readCatalog()).connectors.echo;
+  if (entry === undefined) throw new Error("the catalog has no echo");
+  const tools = await place.source.probe("echo", place.scope, {
+    signal: AbortSignal.timeout(60_000),
+  });
+  await place.store.approve(
+    "echo",
+    { config: connectorConfigHash(entry), tools },
+    { kind: "terminal" },
+    new Date(),
+  );
+  await grantConnector(place, "echo", {});
+}
+
+for (const engine of ENGINES) {
+  describe(`yx58 a connector called by a real ${engine}`, () => {
+    scenario(
+      engine,
+      `yx58_real_${engine}_calls_a_connector_only_from_its_step`,
+      async (w) => {
+        await connectEcho(w);
+        const engineOf = w.engine === "claude" ? {} : { engine: w.engine };
+        const check = await w.launcher.preflight({
+          dialog: false,
+          taskLink: false,
+          noTask: true,
+          pipelines: 1,
+          ...engineOf,
+        });
+        expect(check.ok, check.ok ? "" : check.reason).toBe(true);
+        // The host that starts the run reads the node's catalog from the state base the test gives it.
+        const host = new LocalPipelineHost({
+          root: w.dir,
+          integrityDir: w.stateDir,
+          heartbeatMs: 0,
+          environment: { ...w.environment, KODEL_STATE_DIR: w.stateDir },
+        });
+        const started = await host.start({
+          pipeline: "gate",
+          task: "Call the connector",
+          restart: true,
+        });
+        const run = (await host.open(started.run.runId)) as LocalRun;
+        w.workdir = started.workdir?.path ?? w.dir;
+        await w.launcher.start({
+          runId: run.runId,
+          workdir: w.workdir,
+          title: "connector",
+          ...engineOf,
+        });
+        await until(
+          w,
+          run.runId,
+          "the run is done",
+          async () => ((await run.state()).status === "completed" ? true : undefined),
+          8 * TURN_TIMEOUT_MS,
+        );
+        // The agent got the connector's answer in `say`, was refused `whoami` there, and got it in `who`, where the
+        // token was taken out before the agent saw it.
+        expect(readFileSync(join(w.workdir, "said.txt"), "utf8")).toContain("kodel-connector-ok");
+        expect(readFileSync(join(w.workdir, "refused.txt"), "utf8")).toContain(
+          "CONNECTOR_NOT_IN_STEP",
+        );
+        const who = readFileSync(join(w.workdir, "who.txt"), "utf8");
+        expect(who).not.toContain(ECHO_TOKEN);
+        expect(who).toContain("***");
+        // Every call is recorded under the state base, by step, never with the token.
+        const place = await connectorPlace(w.dir, {
+          ...w.environment,
+          KODEL_STATE_DIR: w.stateDir,
+        });
+        const journal = readFileSync(
+          join(place.home.folder, "connector-calls", `${run.runId}.jsonl`),
+          "utf8",
+        );
+        expect(journal).not.toContain(ECHO_TOKEN);
+        const calls = journal
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { tool: string; status: string; node_slug?: string });
+        expect(calls.map((c) => [c.tool, c.status, c.node_slug])).toEqual(
+          expect.arrayContaining([
+            ["echo", "ok", "say"],
+            ["whoami", "denied", "say"],
+            ["whoami", "ok", "who"],
+          ]),
+        );
+      },
+      10 * TURN_TIMEOUT_MS,
+      { pipeline: CONNECTOR_PIPELINE },
+    );
+  });
 }
 
 for (const engine of ENGINES) {
