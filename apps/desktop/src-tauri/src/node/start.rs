@@ -134,6 +134,61 @@ pub fn log_paths(base: &Path) -> (PathBuf, PathBuf) {
     (dir.join("node.log"), dir.join("node.err"))
 }
 
+/// Where the app notes the pid of the node it started: `<base>/desktop/node.pid`. An update restarts only that node
+/// ([`started_by_app`]); one the person runs (by hand, as a service) is theirs.
+pub fn mark_path(base: &Path) -> PathBuf {
+    base.join("desktop").join("node.pid")
+}
+
+fn mark_started(base: &Path, pid: u32) -> std::io::Result<()> {
+    let path = mark_path(base);
+    if let Some(dir) = path.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    std::io::Write::write_all(&mut file, format!("{pid}\n").as_bytes())
+}
+
+/// The pid of the live node of `base` when the app started it: the record names a live process, and it is the one
+/// the app noted when it started it.
+pub fn started_by_app(base: &Path) -> Option<u32> {
+    let pid = recorded_pid(base)?;
+    let marked: u32 = std::fs::read_to_string(mark_path(base))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (marked == pid).then_some(pid)
+}
+
+/// Asks the node `pid` to stop (`SIGTERM`: it finishes the calls in hand, its agents go on, `docs/daemon.md`) and waits
+/// until it is gone, at most `within`. Whether it is gone.
+pub async fn stop_node(pid: u32, within: Duration) -> bool {
+    let Ok(raw) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if raw <= 0 {
+        return false;
+    }
+    // SAFETY: a signal to one process of this user, which the record names; nothing else is touched.
+    if unsafe { libc::kill(raw, libc::SIGTERM) } != 0 {
+        return !alive(pid);
+    }
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if !alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    !alive(pid)
+}
+
 /// Makes sure a node answers on `socket`; starts `command daemon run` when none runs. See the module's comment.
 pub async fn start(
     base: &Path,
@@ -215,6 +270,11 @@ pub async fn start(
         )
     })?;
     let pid = child.id();
+    if let Err(e) = mark_started(base, pid) {
+        eprintln!(
+            "kodel-desktop: the node's mark is not written ({e}): an update will not restart it"
+        );
+    }
     let shown_log = Some(log.display().to_string());
     let mut exited = wait_in_background(child);
     let deadline = tokio::time::Instant::now() + timeout;
@@ -351,6 +411,44 @@ mod tests {
             assert_eq!(recorded_pid(&base), None, "{bad:?}");
         }
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_the_node_the_app_marked_counts_as_its_own() {
+        let base = temp("mark");
+        std::fs::create_dir_all(base.join("daemon")).unwrap();
+        let me = std::process::id();
+        assert_eq!(started_by_app(&base), None, "no record, no mark");
+        std::fs::write(record_path(&base), format!(r#"{{"v":1,"pid":{me}}}"#)).unwrap();
+        assert_eq!(started_by_app(&base), None, "a node the person started");
+        mark_started(&base, me + 1).unwrap();
+        assert_eq!(started_by_app(&base), None, "the app started another one");
+        mark_started(&base, me).unwrap();
+        assert_eq!(started_by_app(&base), Some(me));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(mark_path(&base))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::write(mark_path(&base), "not a pid").unwrap();
+        assert_eq!(started_by_app(&base), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_node_asked_to_stop_is_waited_for() {
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Reaped as the app reaps the node it started, so a stopped one is gone and not a zombie.
+        let _reaped = wait_in_background(child);
+        assert!(alive(pid));
+        assert!(stop_node(pid, Duration::from_secs(5)).await);
+        assert!(!alive(pid));
+        assert!(!stop_node(0, Duration::from_secs(1)).await, "no such pid");
     }
 
     #[test]

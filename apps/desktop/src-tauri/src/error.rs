@@ -75,3 +75,11 @@ pub const PICK_FAILED: &str = "PICK_FAILED";
 pub const OPEN_INVALID: &str = "OPEN_INVALID";
 /// The system could not open the address in a browser.
 pub const OPEN_FAILED: &str = "OPEN_FAILED";
+/// This build installs no update itself (no updater, or a deb).
+pub const UPDATE_UNAVAILABLE: &str = "UPDATE_UNAVAILABLE";
+/// No update was found by the last check.
+pub const UPDATE_NONE: &str = "UPDATE_NONE";
+/// An update is already being installed.
+pub const UPDATE_BUSY: &str = "UPDATE_BUSY";
+/// The check, the download, its signature or the install failed.
+pub const UPDATE_FAILED: &str = "UPDATE_FAILED";

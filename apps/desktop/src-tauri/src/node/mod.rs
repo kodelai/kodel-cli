@@ -167,6 +167,11 @@ impl Node {
         matches!(&self.place, Ok(Place { base: Some(_), .. }))
     }
 
+    /// The state base of a node the app may start ([`Self::can_start`]).
+    pub fn base(&self) -> Option<&Path> {
+        self.place.as_ref().ok().and_then(|p| p.base.as_deref())
+    }
+
     /// Makes sure a node answers on the socket, starting `kodel daemon run` with `command` when none runs
     /// ([`start::start`]).
     pub async fn start(&self, command: Option<DaemonCommand>) -> Result<Started, CommandError> {

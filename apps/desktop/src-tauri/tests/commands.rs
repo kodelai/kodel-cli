@@ -407,3 +407,29 @@ fn open_external_refuses_what_is_not_a_web_address() {
         assert_eq!(err["code"], "OPEN_INVALID", "{url}: {err}");
     }
 }
+
+#[test]
+fn a_build_without_the_updater_finds_no_update_and_installs_none() {
+    let app = app(kodel("kodel-ok"));
+    let check = invoke(&app, "main", "update_check").expect("it answers");
+    assert_eq!(check["install"], "none", "{check}");
+    assert_eq!(check["available"], Value::Null);
+    assert_eq!(check["node"], "none", "no node answers at the socket");
+    assert_eq!(check["current"], app.package_info().version.to_string());
+    assert_eq!(
+        code(invoke_with(
+            &app,
+            "main",
+            "update_install",
+            json!({ "onProgress": "__CHANNEL__:7" })
+        )),
+        "UPDATE_UNAVAILABLE"
+    );
+}
+
+#[test]
+fn a_window_without_the_grant_cannot_install_an_update() {
+    let app = app(kodel("kodel-ok"));
+    assert!(invoke(&app, "other", "update_check").is_err());
+    assert!(invoke(&app, "other", "update_install").is_err());
+}

@@ -47,6 +47,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The keychain (src/secrets.rs): the platform-neutral API of the keyring ecosystem; each platform's store is
 # named below. (`keyring` 4 itself is a sample wrapper that its authors tell applications not to link.)
 keyring-core = "1.1"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "zip"] }
 
 # Whether the session has a tray (a StatusNotifierWatcher on D-Bus) before the window is hidden to it. Already
 # in the tree through the notification plugin.
