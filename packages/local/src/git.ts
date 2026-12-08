@@ -14,11 +14,13 @@
  * `update-index --index-info`), and the diff is told to use neither text conversion nor an external
  * program. The price is that files are read again for every snapshot.
  */
+
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, readlink, rm } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChangeSet } from "@kodel-ai/pipeline-core";
+import { type PatchOptions, type PatchOutput, patchBetween as patchTrees } from "./patch";
 
 interface GitResult {
   stdout: string;
@@ -244,7 +246,7 @@ export async function readRunCommits(
 }
 
 /** The most of a file's diff that is read for display; a larger one is cut and says so. */
-const MAX_PATCH_BYTES = 512 * 1024;
+export const MAX_PATCH_BYTES = 512 * 1024;
 
 /** Context lines that make a diff hold the whole file: every line, changed or not, in one hunk. */
 export const FULL_CONTEXT = 1_000_000;
@@ -265,7 +267,37 @@ export interface SnapshotterOptions {
 /** A path that `hash-object --stdin-paths` could misread: it takes one path a line, and unquotes. */
 const awkwardPath = (path: string) => /[\n\r]/.test(path) || path.startsWith('"');
 
-export class GitSnapshotter {
+/**
+ * What a run's changes are read with (TASK-WS): one repository (`GitSnapshotter`) or the repositories of a workspace of
+ * several (`MultiSnapshotter`, whose paths start with the repository's folder). A snapshot is an id the store keeps.
+ */
+export interface Snapshotter {
+  /** The folder the run works in. */
+  readonly root: string;
+  isRepo(timeoutMs?: number): Promise<boolean>;
+  snapshot(deadline?: Deadline): Promise<string>;
+  changes(from: string, to: string): Promise<ChangeSet>;
+  numstat(from: string, to: string): Promise<FileStat[]>;
+  changesSince(baseline: string): Promise<ChangeSet>;
+  patch(
+    from: string,
+    to: string,
+    path: string,
+    maxBytes?: number,
+    redact?: (text: string) => string,
+    context?: number,
+  ): Promise<{ text: string; truncated: boolean }>;
+  patchSince(
+    baseline: string,
+    path: string,
+    redact?: (text: string) => string,
+    context?: number,
+  ): Promise<{ text: string; truncated: boolean }>;
+  /** The whole patch between two snapshots, computed without the repository's own config (`patch.ts`). */
+  patchBetween(from: string, to: string, options: PatchOptions): Promise<PatchOutput>;
+}
+
+export class GitSnapshotter implements Snapshotter {
   private readonly exclude: string[];
 
   constructor(
@@ -473,6 +505,10 @@ export class GitSnapshotter {
     return text.length > maxBytes
       ? { text: text.slice(0, maxBytes), truncated: true }
       : { text, truncated: false };
+  }
+
+  patchBetween(from: string, to: string, options: PatchOptions): Promise<PatchOutput> {
+    return patchTrees(this.root, from, to, options);
   }
 
   /** The diff of one path from the snapshot `baseline` to the working tree as it is now. */

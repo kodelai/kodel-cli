@@ -65,7 +65,8 @@ export async function patchBetween(
             // Outside the project folder the diff leaves it out anyway (`--relative`).
             if (prefix !== "" && !path.startsWith(`${prefix}/`)) return false;
             const inside = prefix === "" ? path : path.slice(prefix.length + 1);
-            return exclude.some((glob) => minimatch(inside, glob, { dot: true }));
+            const named = `${options.pathPrefix ?? ""}${inside}`;
+            return exclude.some((glob) => minimatch(named, glob, { dot: true }));
           }),
       );
       if (drop.size > 0) {
@@ -82,8 +83,8 @@ export async function patchBetween(
         "--no-textconv",
         "--no-color",
         "--no-renames",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
+        `--src-prefix=a/${options.pathPrefix ?? ""}`,
+        `--dst-prefix=b/${options.pathPrefix ?? ""}`,
         ...(prefix === "" ? [] : [`--relative=${prefix}/`]),
         "--end-of-options",
         a,
@@ -101,6 +102,11 @@ export interface PatchOptions {
   /** Read at most this many bytes of the diff. */
   maxBytes: number;
   deadline?: Deadline;
+  /**
+   * Put before every path of the patch (`api/`): the repository's folder in a workspace of several (TASK-WS). The
+   * globs of `exclude` are matched against the path with it.
+   */
+  pathPrefix?: string;
 }
 
 export interface PatchOutput {
