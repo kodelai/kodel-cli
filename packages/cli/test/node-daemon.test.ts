@@ -760,3 +760,51 @@ describe("an add and a remove wait for the node", () => {
     await stop();
   });
 });
+
+describe("TASK-M4CA the node sweeps the sandbox's leftovers", () => {
+  test("m4ca_node_sweeps_at_most_every_ten_minutes_and_says_what_it_removed", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const node = createNodeDaemon({
+      ...w.deps,
+      sweepSandbox: () => {
+        calls++;
+        return calls === 1
+          ? { homes: 2, containers: 1, envFiles: 0 }
+          : { homes: 0, containers: 0, envFiles: 0 };
+      },
+    });
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    expect(w.log.join("\n")).toContain(
+      "the sandbox's leftovers removed: 2 private home(s), 1 container(s), 0 env file(s)",
+    );
+    w.advance(5 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    w.advance(6 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(2);
+    // A sweep that removed nothing says nothing.
+    expect(w.log.filter((l) => l.includes("leftovers")).length).toBe(1);
+  });
+
+  test("m4ca_node_goes_on_when_the_sweep_fails", async () => {
+    const w = world([entry("etude")]);
+    const node = createNodeDaemon({
+      ...w.deps,
+      sweepSandbox: () => {
+        throw new Error("docker hangs");
+      },
+    });
+    await node.tick();
+    await settle();
+    expect(w.log.join("\n")).toContain(
+      "the sandbox's leftovers could not be removed (docker hangs)",
+    );
+    expect(w.cycles).toEqual(["etude"]);
+  });
+});

@@ -44,6 +44,7 @@ import {
 import { engineAccessFor, engineHomeOf, SANDBOX_ENGINES } from "./engines";
 import { gitAccessOf } from "./git-paths";
 import {
+  AREA_MARKER,
   assertSafePath,
   buildDiskPolicy,
   canonicalPath,
@@ -264,6 +265,15 @@ class DockerSandbox implements ProcessSandbox {
     if (this.ready.has(name)) return name;
     for (const m of [...policy.allowReadWrite]) mkdirSync(m, { recursive: true, mode: 0o700 });
     mkdirSync(policy.privateTmp, { recursive: true, mode: 0o700 });
+    // The sweep keeps a private home whose area is there (`sweep.ts`): say which area this one is.
+    try {
+      writeFileSync(join(policy.privateHome, AREA_MARKER), `${policy.area}\n`, {
+        mode: 0o600,
+        flag: "wx",
+      });
+    } catch {
+      // there already
+    }
     const uid = this.deps.uid ?? process.getuid?.() ?? 1000;
     const gid = this.deps.gid ?? process.getgid?.() ?? 1000;
     const mounts = this.mounts(policy);
@@ -415,32 +425,6 @@ class DockerSandbox implements ProcessSandbox {
     const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
     this.ready.delete(name);
     this.run(["rm", "-f", name], 60_000);
-  }
-
-  /** Removes the containers of this node whose area is gone; returns how many. */
-  sweep(isAlive: (name: string) => boolean): number {
-    const r = this.run(
-      [
-        "ps",
-        "-a",
-        "-q",
-        "--filter",
-        `label=${LABEL_OWNER}=${this.owner}`,
-        "--format",
-        "{{.Names}}",
-      ],
-      30_000,
-    );
-    let removed = 0;
-    for (const name of r.stdout
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)) {
-      if (isAlive(name)) continue;
-      this.ready.delete(name);
-      if (this.run(["rm", "-f", name], 60_000).code === 0) removed++;
-    }
-    return removed;
   }
 }
 

@@ -32,6 +32,7 @@ export * from "./git-paths";
 export * from "./policy";
 export * from "./programs";
 export * from "./seatbelt";
+export * from "./sweep";
 
 /** `none`: the spec as it is. */
 export class NoneSandbox implements ProcessSandbox {
