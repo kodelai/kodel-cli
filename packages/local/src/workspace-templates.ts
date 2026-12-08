@@ -15,6 +15,7 @@ import {
   TEMPLATE_SLUG,
   type TemplateFacts,
   type TemplateSandboxLayer,
+  type WorkspacePlacement,
 } from "@kodel-ai/pipeline-core";
 import { sandboxOf } from "@kodel-ai/pipeline-core/node";
 import { parse } from "yaml";
@@ -27,6 +28,7 @@ export const TEMPLATES_FOLDER = "workspace-templates";
 /** A template as a workspace is made with it. */
 export interface ChosenTemplate {
   slug: string;
+  workspace?: WorkspacePlacement;
   post_setup: string[];
   /** The node's layer of it, when the registry has one. */
   layer?: TemplateSandboxLayer;
@@ -78,6 +80,7 @@ export function chooseWorkspaceTemplate(
   const layer = sandboxOf(readRegistrySync(stateBase)).templates?.[template.slug];
   return {
     slug: template.slug,
+    ...(template.workspace === undefined ? {} : { workspace: template.workspace }),
     post_setup: [...template.post_setup],
     ...(layer === undefined ? {} : { layer }),
   };

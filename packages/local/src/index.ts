@@ -57,5 +57,6 @@ export * from "./tool-calls";
 export * from "./usage";
 export * from "./workspace-lifecycle";
 export * from "./workspace-records";
+export * from "./workspace-templates";
 export * from "./workspaces";
 export * from "./worktree";

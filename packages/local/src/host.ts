@@ -123,6 +123,7 @@ import {
   type SessionStatus,
   type SnapshotKey,
   START_ERROR_OUTCOME,
+  type StartWorkspace,
   type StepResult,
   type SubagentsDeclaration,
   standingOf,
@@ -138,6 +139,7 @@ import {
   visitStartSeq,
   type WaitScope,
   type WorkerGoneReason,
+  type WorkspaceRecord,
   withAttachmentKinds,
 } from "@kodel-ai/pipeline-core";
 import { type AgentLogRun, AgentLogWriter } from "./agent-log";
@@ -971,6 +973,8 @@ export class LocalHost {
       taskKey?: string;
       /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
       taskFacts?: { labels?: string[]; type?: string };
+      /** The task's own workspace (`task`, the default for a run of a task) or a new one (`new`). */
+      workspace?: StartWorkspace;
       /** Who the transport says is calling. */
       caller?: Caller;
       /** What the agent was given when it connected, for the `engine` record. */
@@ -1058,11 +1062,16 @@ export class LocalHost {
                 ...options.taskFacts,
                 pipeline: this.spec.name,
               });
+        // A run of a task works in the task's workspace when it is free, unless the start or the template says new.
+        const placement = options.workspace ?? (template?.workspace === "per_run" ? "new" : "task");
         workdir = await provider?.prepare({
           runId,
           ...(options.cwd === undefined ? {} : { callerCwd: options.cwd }),
           ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
           ...(template === undefined ? {} : { template }),
+          ...(placement === "task"
+            ? { reuse: { busy: (record) => this.workspaceBusy(record) } }
+            : {}),
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
@@ -1167,6 +1176,23 @@ export class LocalHost {
   projectRel(): Promise<string> {
     this.rel ??= this.options.workdirs ? Promise.resolve("") : repoPrefix(this.options.root);
     return this.rel;
+  }
+
+  /** Whether a run that has not ended works in a workspace (TASK-WS): it is then not the task's to reuse. */
+  private async workspaceBusy(record: WorkspaceRecord): Promise<boolean> {
+    for (const user of record.users) {
+      if (user.kind !== "run") continue;
+      let status: string;
+      try {
+        status = (await this.open(user.runId).state()).status;
+      } catch (error) {
+        // A run that is not there (its start failed) holds nothing; one that cannot be read may still be working.
+        if (error instanceof KodelError && error.code === "UNKNOWN_RUN") continue;
+        return true;
+      }
+      if (!["completed", "failed", "canceled"].includes(status)) return true;
+    }
+    return false;
   }
 
   /**

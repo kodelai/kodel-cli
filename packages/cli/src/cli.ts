@@ -11,6 +11,7 @@ import {
   type AddedProject,
   addProject,
   canonicalRoot,
+  chooseWorkspaceTemplate,
   committedAgentRights,
   createManagerReads,
   enginesAgainstHead,
@@ -992,6 +993,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const worktrees = async () =>
       new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
         stateBase: resolveBase(environment),
+        env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
       });
     return workerSessions({
       adapter: pipesAdapter({
@@ -1017,7 +1019,22 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         return ready.continueSession(next);
       },
       worktrees: {
-        prepareSession: async (prepare) => (await worktrees()).prepareSession(prepare),
+        prepareSession: async (prepare) => {
+          // A session in a folder of its own gets the template of its task, as a run would (TASK-WS).
+          let facts: { labels?: string[]; type?: string } = {};
+          if (prepare.task !== undefined && tasks !== undefined) {
+            const task = await tasks.taskForRun(prepare.task).catch(() => undefined);
+            facts = {
+              ...(task?.labels === undefined ? {} : { labels: task.labels }),
+              ...(task?.type === undefined ? {} : { type: task.type }),
+            };
+          }
+          const template = chooseWorkspaceTemplate(resolveBase(environment), dataDir, facts);
+          return (await worktrees()).prepareSession({
+            ...prepare,
+            ...(template === undefined ? {} : { template }),
+          });
+        },
         discard: async (workdir) => (await worktrees()).discard(workdir),
       },
       openRuns: async (task) => {
@@ -4323,6 +4340,27 @@ Examples:
         env.out(`${plain(shown.key)} does not wait for an approval\n`);
         return;
       }
+      // What it would be started in (TASK-WS): the template its labels and type choose now. An agent's later change
+      // of them waits for a new approval, so what is approved here is what starts.
+      const { dataDir } = await project();
+      let where: string;
+      try {
+        const chosen = chooseWorkspaceTemplate(
+          resolveBase(env.environment ?? process.env),
+          dataDir,
+          {
+            ...(shown.labels === undefined ? {} : { labels: shown.labels }),
+            ...(shown.type === undefined ? {} : { type: shown.type }),
+          },
+        );
+        where =
+          chosen === undefined
+            ? "no workspace template"
+            : `workspace template ${plain(chosen.slug)}${chosen.post_setup.length > 0 ? ` (post_setup: ${chosen.post_setup.length} command(s))` : ""}${chosen.layer?.mode === undefined ? "" : `, sandbox ${chosen.layer.mode}`}${chosen.layer?.docker?.image === undefined ? "" : `, image ${plain(chosen.layer.docker.image)}`}`;
+      } catch (error) {
+        where = `the workspace template cannot be chosen: ${plain(error instanceof Error ? error.message : String(error))}`;
+      }
+      env.out(`${where}\n`);
       await mustConfirm(`Approve ${plain(shown.key)} as shown, so that kodel daemon may start it?`);
       const answer = answered(await service.approve({ key: shown.key, seen: shown.updated_at }));
       env.out(`approved ${plain((answer.task as Task).key)}\n`);

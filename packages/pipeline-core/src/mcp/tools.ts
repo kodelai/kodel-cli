@@ -15,6 +15,7 @@ import { DEFAULT_WAIT_COMMAND, MAX_WAIT_S, spellWaitCommand } from "../next-step
 import { RUN_ID_PATTERN } from "../run-id";
 import type { PipelineService, ToolResult } from "../service";
 import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
+import { START_WORKSPACES } from "../workspace-template";
 
 /**
  * Bump when a tool is renamed, its arguments change or an answer gains a code a client must handle;
@@ -35,8 +36,9 @@ import { MANAGER_TOOL_NAMES, type ServerRole } from "../tool-roles";
  * on the person's word; served where runs can be tied to tasks.
  * 12: `pipeline_ci_logs` and `pipeline_ci_rerun`: what an agent reads of and asks of the checks of its run on the
  * code host, served by a host whose runs reach one.
+ * 13: `workspace` of `pipeline_start` (TASK-WS): a run of a task works in the task's workspace or a new one.
  */
-export const CONTRACT_VERSION = 12;
+export const CONTRACT_VERSION = 13;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -1043,6 +1045,12 @@ export function toolsFor(
           .optional()
           .describe(
             "Only if the answer was TASK_ALREADY_DONE and the person said to start the task again. Never set it on your own: ask first.",
+          ),
+        workspace: z
+          .enum(START_WORKSPACES)
+          .optional()
+          .describe(
+            "Where the run of a task works: `task`, the task's own workspace when no other run holds it (the default), or `new`, a workspace of its own. Only when the person asks for one.",
           ),
       },
     };

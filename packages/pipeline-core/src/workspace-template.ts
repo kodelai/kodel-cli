@@ -20,6 +20,17 @@ export const TEMPLATE_SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 /** The template a project falls back to when no other one is chosen for a task. */
 export const DEFAULT_TEMPLATE_SLUG = "default";
 
+/**
+ * Where a run of a task works: in the task's workspace when one is free (`per_task`, the default, as on Kodel Server),
+ * or always in a new one (`per_run`). A run without a task always gets a new one.
+ */
+export const WORKSPACE_PLACEMENTS = ["per_task", "per_run"] as const;
+export type WorkspacePlacement = (typeof WORKSPACE_PLACEMENTS)[number];
+
+/** What a start asks for: the task's workspace, or a new one. */
+export const START_WORKSPACES = ["task", "new"] as const;
+export type StartWorkspace = (typeof START_WORKSPACES)[number];
+
 /** A command of `post_setup` may run this long, as on Kodel Server. */
 export const POST_SETUP_TIMEOUT_MS = 30 * 60_000;
 
@@ -38,6 +49,8 @@ export interface WorkspaceTemplate {
   version: typeof WORKSPACE_TEMPLATE_VERSION;
   slug: string;
   name: string;
+  /** The default placement of the runs of a task; `per_task` when absent. */
+  workspace?: WorkspacePlacement;
   /** Run in order in the new workspace, in its sandbox, before anyone works there; the first failure stops them. */
   post_setup: string[];
   select?: TemplateSelect;
@@ -50,6 +63,7 @@ const templateSchema = z
     version: z.literal(WORKSPACE_TEMPLATE_VERSION),
     slug: z.string().regex(TEMPLATE_SLUG),
     name: z.string().min(1).max(200),
+    workspace: z.enum(WORKSPACE_PLACEMENTS).optional(),
     post_setup: z.array(z.string().min(1).max(4_000)).max(20).default([]),
     select: z
       .object({
