@@ -8746,17 +8746,28 @@ a.ws-btn {
 
 /* A phone, below 760 px (docs/ui.md, "Phone"): one screen at a time. The bar on top opens the left column as a menu
    over the whole screen; a panel covers the centre; nothing is dragged or resized. */
-/* Fixed to the visible part of the screen: on iOS 100dvh misses the status bar's height in an app added to the home
-   screen, and the keyboard would push the page up; workspace.tsx keeps --ws-vv-h and --ws-vv-top to what is seen. */
+/* Fixed to the edges of the screen: on iOS 100dvh misses the status bar's height in an app added to the home screen.
+   With the keyboard open it keeps to what the keyboard leaves (workspace.tsx sets --ws-vv-h and --ws-vv-top), as iOS
+   would push the page up under it instead. */
 .ws.phone,
 .ws.phone.no-right {
   position: fixed;
-  left: 0;
-  right: 0;
-  top: var(--ws-vv-top, 0);
-  height: var(--ws-vv-h, 100%);
+  inset: 0;
+  height: auto;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+}
+:root.ws-kb .ws.phone {
+  top: var(--ws-vv-top, 0);
+  bottom: auto;
+  height: var(--ws-vv-h, 100%);
+}
+/* Whatever iOS shows past the workspace (the edges of a home-screen app) is the workspace's colour, not black. */
+body:has(.ws.phone) {
+  background: #ffffff;
+}
+:root[data-theme="dark"] body:has(.ws.phone) {
+  background: #1a1b1e;
 }
 .ws.phone .ws-composer {
   padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
