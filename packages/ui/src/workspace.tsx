@@ -30,6 +30,7 @@ import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
 import { ProjectSettingsScreen } from "./settings";
+import { projectSection } from "./settings-menu";
 import {
   FILE_WINDOW_EVENT,
   type FileWindowDetail,
@@ -699,7 +700,14 @@ function Center(props: {
         </div>
       );
     case "settings":
-      return <ProjectSettingsScreen key={route.project} project={route.project} />;
+      return (
+        <ProjectSettingsScreen
+          key={route.project}
+          project={route.project}
+          section={projectSection(route.section)}
+          projects={data.projects.map((p) => p.id)}
+        />
+      );
     case "pipelines":
       return <PipelinesScreen data={data} filter={props.filter} />;
     case "pipeline":
@@ -729,8 +737,17 @@ function Center(props: {
           {...(route.project === undefined ? {} : { project: route.project })}
         />
       );
-    case "readiness":
-      return <ReadinessScreen />;
+    case "readiness": {
+      const open = props.filter.all ? undefined : props.filter.project;
+      const project = open ?? data.projects[0]?.id;
+      return (
+        <ReadinessScreen
+          projects={data.projects.map((p) => p.id)}
+          {...(route.section === undefined ? {} : { section: route.section })}
+          {...(project === undefined ? {} : { project })}
+        />
+      );
+    }
     case "task-new":
       return (
         <NewTaskScreen

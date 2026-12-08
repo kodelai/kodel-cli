@@ -13,11 +13,13 @@ import { PLAIN_TEXT } from "./prompt";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function NodeSettingsSections() {
+/** One section of the node's own settings: the folder clones go into, the GitHub sign-in, or its connectors. */
+export function NodeSettingsSection(props: { part: "folder" | "github" | "connectors" }) {
   const api = useClient();
   const [settings, setSettings] = useState<NodeSettingsView | undefined>(undefined);
   const [missing, setMissing] = useState(false);
   useEffect(() => {
+    if (props.part === "connectors") return;
     let live = true;
     api.nodeSettings().then(
       (s) => live && setSettings(s),
@@ -26,18 +28,20 @@ export function NodeSettingsSections() {
     return () => {
       live = false;
     };
-  }, []);
-  // A node that does not have these settings (an older kodel) shows nothing of them.
-  if (missing || settings === undefined) return null;
-  return (
-    <>
-      <ProjectsFolder settings={settings} onChange={setSettings} />
-      <GitHubSection
-        github={settings.github}
-        onChange={(github) => setSettings({ ...settings, github })}
-      />
-      <NodeConnectorsSection />
-    </>
+  }, [props.part]);
+  if (props.part === "connectors") return <NodeConnectorsSection />;
+  if (missing)
+    return (
+      <p class="ws-faint">This node does not have these settings: update kodel on its machine.</p>
+    );
+  if (settings === undefined) return <p class="ws-faint">Reading the node's settings…</p>;
+  return props.part === "folder" ? (
+    <ProjectsFolder settings={settings} onChange={setSettings} />
+  ) : (
+    <GitHubSection
+      github={settings.github}
+      onChange={(github) => setSettings({ ...settings, github })}
+    />
   );
 }
 

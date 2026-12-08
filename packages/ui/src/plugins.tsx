@@ -35,6 +35,8 @@ import {
   summaryLines,
 } from "./plugins-model";
 import { PLAIN_TEXT } from "./prompt";
+import { SectionHead } from "./settings-frame";
+import { settingsHash } from "./workspace-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -58,6 +60,7 @@ export function PluginsSection(props: { project: string }) {
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState<string | undefined>(undefined);
 
   const load = () => {
     api.pluginDoctor(project).then(setDoctor, () => setDoctor(undefined));
@@ -73,6 +76,7 @@ export function PluginsSection(props: { project: string }) {
     setView(undefined);
     setDoctor(undefined);
     setAdding(false);
+    setPicked(undefined);
     void load();
   }, [project]);
 
@@ -91,27 +95,45 @@ export function PluginsSection(props: { project: string }) {
   };
 
   const sources = view?.sources ?? [];
-  const local = sources.filter((s) => s.kind === "local");
   const hasGithub = (view?.plugins ?? []).some((p) => p.from === BUILTIN_GITHUB);
+  /** Every source in the list, the local one first, each with what its card needs. */
+  const entries: SourceEntry[] = [
+    ...sources
+      .filter((s) => s.kind === "local")
+      .map((s) => ({ key: s.name, source: s, badge: sourceBadge(undefined, undefined) })),
+    ...(view?.plugins ?? []).map((p) => {
+      const d = doctor?.plugins.find((x) => x.id === p.id);
+      return {
+        key: p.id,
+        plugin: p,
+        ...(d === undefined ? {} : { doctor: d }),
+        badge: sourceBadge(p, d),
+        source: sources.find((s) => s.kind === `plugin:${p.id}`) ?? {
+          name: p.source,
+          kind: `plugin:${p.id}`,
+          policies: p.policies ?? {
+            create: "off" as const,
+            transition: "off" as const,
+            autostart: "off" as const,
+            from: "node" as const,
+          },
+        },
+      };
+    }),
+  ];
+  // The one the person picked; else the first that needs them; else the first.
+  const open = adding
+    ? undefined
+    : (entries.find((e) => e.key === picked) ??
+      entries.find((e) => e.badge.tone !== "ok") ??
+      entries[0]);
 
   return (
     <section class="ws-set-sec ws-src" id="ws-set-plugins">
-      <div class="ws-src-head">
-        <div>
-          <h2 class="ws-set-h">Task sources</h2>
-          <p class="ws-src-lead">Where the project's tasks come from, and what each may do.</p>
-        </div>
-        {view !== undefined && !adding ? (
-          <button
-            type="button"
-            class="ws-btn"
-            id="ws-source-add-open"
-            onClick={() => setAdding(true)}
-          >
-            Add a source
-          </button>
-        ) : null}
-      </div>
+      <SectionHead
+        title="Task sources"
+        lead="Where the project's tasks come from, and what each may do."
+      />
       {error !== undefined ? (
         <p class="ws-bad" id="ws-plugins-error">
           {error}
@@ -122,80 +144,121 @@ export function PluginsSection(props: { project: string }) {
           <p class="ws-faint">Reading the task sources…</p>
         ) : null
       ) : (
-        <div class="ws-src-list" id="ws-plugins">
-          {adding ? (
-            <AddSource
-              busy={busy}
-              hasGithub={hasGithub}
-              onCancel={() => setAdding(false)}
-              onAdd={async (input, autostart) => {
-                const failed = await act(async () => {
-                  const added = await api.addPlugin(project, input);
-                  if (autostart !== "off")
-                    await api.setSourcePolicies(project, input.name ?? added.source, { autostart });
-                });
-                if (failed === undefined) setAdding(false);
-                return failed;
-              }}
-            />
-          ) : null}
-          {local.map((s) => (
-            <SourceCard
-              key={s.name}
-              source={s}
-              labels={true}
-              busy={busy}
-              onSave={(input) =>
-                input === undefined
-                  ? Promise.resolve(undefined)
-                  : act(() => api.setSourcePolicies(project, s.name, input))
-              }
-            />
-          ))}
-          {view.plugins.map((p) => (
-            <SourceCard
-              key={p.id}
-              source={
-                sources.find((s) => s.kind === `plugin:${p.id}`) ?? {
-                  name: p.source,
-                  kind: `plugin:${p.id}`,
-                  policies: p.policies ?? {
-                    create: "off",
-                    transition: "off",
-                    autostart: "off",
-                    from: "node",
-                  },
+        <div class="ws-src-split" id="ws-plugins">
+          <nav class="ws-src-nav" aria-label="Task sources">
+            {entries.map((e) => (
+              <button
+                key={e.key}
+                type="button"
+                class="ws-src-pickrow"
+                data-source={e.source.name}
+                aria-current={open?.key === e.key ? "true" : undefined}
+                onClick={() => {
+                  setAdding(false);
+                  setPicked(e.key);
+                }}
+              >
+                <span class={`ws-src-dot t-${e.badge.tone}`} title={e.badge.text} />
+                <span class="ws-src-pickname">{sourceTitle(e.source, e.plugin)}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              class="ws-src-pickrow add"
+              id="ws-source-add-open"
+              aria-current={adding ? "true" : undefined}
+              onClick={() => setAdding(true)}
+            >
+              <span class="ws-src-plus" aria-hidden="true">
+                +
+              </span>
+              <span class="ws-src-pickname">Add a source</span>
+            </button>
+          </nav>
+          <div class="ws-src-detail">
+            {adding ? (
+              <AddSource
+                busy={busy}
+                hasGithub={hasGithub}
+                onCancel={() => setAdding(false)}
+                onAdd={async (input, autostart) => {
+                  let id: string | undefined;
+                  const failed = await act(async () => {
+                    const added = await api.addPlugin(project, input);
+                    id = added.id;
+                    if (autostart !== "off")
+                      await api.setSourcePolicies(project, input.name ?? added.source, {
+                        autostart,
+                      });
+                  });
+                  if (failed === undefined) {
+                    setAdding(false);
+                    if (id !== undefined) setPicked(id);
+                  }
+                  return failed;
+                }}
+              />
+            ) : open === undefined ? null : open.plugin === undefined ? (
+              <SourceCard
+                key={open.key}
+                project={project}
+                source={open.source}
+                labels={true}
+                busy={busy}
+                onSave={(input) =>
+                  input === undefined
+                    ? Promise.resolve(undefined)
+                    : act(() => api.setSourcePolicies(project, open.source.name, input))
                 }
-              }
-              plugin={p}
-              doctor={doctor?.plugins.find((d) => d.id === p.id)}
-              labels={p.labels === true}
-              busy={busy}
-              onSave={async (input, options) => {
-                if (options !== undefined) {
-                  const failed = await act(() => api.setPluginOptions(project, p.id, options));
-                  if (failed !== undefined) return failed;
-                }
-                return input === undefined
-                  ? undefined
-                  : act(() => api.setSourcePolicies(project, p.source, input));
-              }}
-              onTrust={(hashes) => act(() => api.trustPlugin(project, p.id, hashes))}
-              onUntrust={() => act(() => api.untrustPlugin(project, p.id))}
-              onUpdate={() => act(() => api.updatePlugin(project, p.id))}
-              onRemove={() => act(() => api.removePlugin(project, p.id))}
-            />
-          ))}
-          {view.plugins.length === 0 && !adding ? (
-            <p class="ws-src-empty" id="ws-plugins-none">
-              Tasks are kept by kodel only. Add GitHub, or another tracker, to work on its issues
-              too.
-            </p>
-          ) : null}
+              />
+            ) : (
+              <SourceCard
+                key={open.key}
+                project={project}
+                source={open.source}
+                plugin={open.plugin}
+                {...(open.doctor === undefined ? {} : { doctor: open.doctor })}
+                labels={open.plugin.labels === true}
+                busy={busy}
+                onSave={async (input, options) => {
+                  const p = open.plugin as PluginView;
+                  if (options !== undefined) {
+                    const failed = await act(() => api.setPluginOptions(project, p.id, options));
+                    if (failed !== undefined) return failed;
+                  }
+                  return input === undefined
+                    ? undefined
+                    : act(() => api.setSourcePolicies(project, p.source, input));
+                }}
+                onTrust={(hashes) => act(() => api.trustPlugin(project, open.key, hashes))}
+                onUntrust={() => act(() => api.untrustPlugin(project, open.key))}
+                onUpdate={() => act(() => api.updatePlugin(project, open.key))}
+                onRemove={async () => {
+                  const failed = await act(() => api.removePlugin(project, open.key));
+                  if (failed === undefined) setPicked(undefined);
+                  return failed;
+                }}
+              />
+            )}
+            {view.plugins.length === 0 && !adding ? (
+              <p class="ws-src-empty" id="ws-plugins-none">
+                Tasks are kept by kodel only. Add GitHub, or another tracker, to work on its issues
+                too.
+              </p>
+            ) : null}
+          </div>
         </div>
       )}
     </section>
   );
+}
+
+interface SourceEntry {
+  key: string;
+  source: SourcePolicyView;
+  plugin?: PluginView;
+  doctor?: PluginDoctorEntryView;
+  badge: { text: string; tone: string };
 }
 
 type Starts = "off" | "all" | "labels";
@@ -213,6 +276,7 @@ function startsOf(a: SourceAutostart): {
 }
 
 function SourceCard(props: {
+  project: string;
   source: SourcePolicyView;
   plugin?: PluginView;
   doctor?: PluginDoctorEntryView;
@@ -313,19 +377,13 @@ function SourceCard(props: {
         <Notice key={`${x.kind}:${x.message}`} tone="bad">
           <span title={x.message}>{problemText(x.message)}</span>
           {x.kind === "sign_in" || /sign-in|sign in/i.test(x.message) ? (
-            <a class="ws-btn" href="#/node">
+            <a class="ws-btn" href="#/node/github">
               Open the node's GitHub sign-in
             </a>
           ) : x.kind === "secrets" ? (
-            <button
-              type="button"
-              class="ws-btn"
-              onClick={() =>
-                globalThis.document?.getElementById("ws-set-secrets")?.scrollIntoView()
-              }
-            >
+            <a class="ws-btn" href={settingsHash(props.project, "secrets")}>
               Set them in Secrets
-            </button>
+            </a>
           ) : null}
         </Notice>
       ))}

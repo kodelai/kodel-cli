@@ -798,18 +798,7 @@ function PluginBanners(props: { projects: readonly string[] }) {
             {props.projects.length > 1 ? `${project}: ` : ""}
             {b.text}
           </span>
-          <a
-            href={settingsHash(project)}
-            onClick={() =>
-              // The settings draw their sections once read: the plugins are brought into view then.
-              setTimeout(
-                () => globalThis.document?.getElementById("ws-set-plugins")?.scrollIntoView(),
-                400,
-              )
-            }
-          >
-            Plugin settings
-          </a>
+          <a href={settingsHash(project, "sources")}>Open its task sources</a>
         </p>
       ))}
     </div>

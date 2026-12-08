@@ -8,7 +8,7 @@
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
-import { NodeSettingsSections } from "./node-settings";
+import { NodeSettingsSection } from "./node-settings";
 import {
   checkingText,
   GaveUp,
@@ -20,6 +20,8 @@ import {
   slotsOf,
   slotsSummary,
 } from "./readiness-model";
+import { SectionHead, SettingsFrame } from "./settings-frame";
+import { type NodeSection, nodeSection } from "./settings-menu";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -37,7 +39,30 @@ const SAID: Record<ReadinessState, string> = {
   off: "not set up",
 };
 
-export function ReadinessScreen() {
+/** The node's settings: one section of them in the frame of the settings. */
+export function ReadinessScreen(props: { section?: string; project?: string; projects: string[] }) {
+  const platform = usePlatform();
+  const section: NodeSection = nodeSection(props.section, platform.nodeSettings !== undefined);
+  return (
+    <SettingsFrame
+      scope="node"
+      section={section}
+      projects={props.projects}
+      {...(props.project === undefined ? {} : { project: props.project })}
+    >
+      <div id="ws-readiness" data-section={section}>
+        {section === "readiness" ? <ReadinessSection /> : null}
+        {section === "github" ? <NodeSettingsSection part="github" /> : null}
+        {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
+        {section === "devices" ? <PairDevice /> : null}
+        {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
+        {section === "app" ? platform.nodeSettings : null}
+      </div>
+    </SettingsFrame>
+  );
+}
+
+function ReadinessSection() {
   const api = useClient();
   const platform = usePlatform();
   // The machine's groups once in; then each project's group as it comes in, side by side.
@@ -125,76 +150,62 @@ export function ReadinessScreen() {
   const name = platform.nodeName ?? "This node";
   const where = platform.remoteNode === undefined ? "this computer" : platform.remoteNode;
   return (
-    <div class="ws-view ws-set-place" id="ws-readiness">
-      <div class="ws-set">
-        <header class="ws-set-head">
-          <div>
-            <h1>{name}</h1>
-            <p class="ws-faint">Settings of the node on {where}</p>
-          </div>
-          <div class="ws-set-acts">
-            {summary !== undefined ? (
-              <span
-                class={summary.ready ? "ws-rd-ok" : busy ? "ws-faint" : "ws-bad"}
-                id="ws-rd-verdict"
-                data-ready={summary.ready}
-              >
-                {summary.text}
-              </span>
-            ) : null}
-            <button
-              type="button"
-              class="ws-btn"
-              id="ws-rd-again"
-              disabled={busy}
-              onClick={() => setRound((n) => n + 1)}
-            >
-              {busy ? "Checking…" : "Check again"}
-            </button>
-          </div>
-        </header>
-        <h2 class="ws-set-h ws-rd-title">Readiness</h2>
-        <p class="ws-faint ws-rd-lead">
-          Can it run tasks on its own, with nobody at its machine? What to do is done there.
+    <>
+      <SectionHead
+        title="Readiness"
+        lead={`Can ${name === "This node" ? "the node" : name} on ${where} run tasks on its own, with nobody at its machine? What to do is done there.`}
+      >
+        {summary !== undefined ? (
+          <span
+            class={summary.ready ? "ws-rd-ok" : busy ? "ws-faint" : "ws-bad"}
+            id="ws-rd-verdict"
+            data-ready={summary.ready}
+          >
+            {summary.text}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          class="ws-btn"
+          id="ws-rd-again"
+          disabled={busy}
+          onClick={() => setRound((n) => n + 1)}
+        >
+          {busy ? "Checking…" : "Check again"}
+        </button>
+      </SectionHead>
+      {error !== undefined ? (
+        <p class="ws-bad" id="ws-rd-error">
+          {error}
         </p>
-        {error !== undefined ? (
-          <p class="ws-bad" id="ws-rd-error">
-            {error}
-          </p>
-        ) : machine === undefined ? (
-          <p class="ws-faint" id="ws-rd-checking">
-            {checkingText(now - started)}
-          </p>
-        ) : (
-          slots.map((slot) => (
-            <section
-              key={slot.key}
-              class="ws-set-sec"
-              data-group={
-                slot.state === "done" ? (slot.group.project ?? slot.group.title) : slot.key
-              }
-              data-state={slot.state}
-            >
-              <h2 class="ws-set-h">
-                {slot.state === "done" && slot.group.project === undefined
-                  ? slot.title
-                  : `Project ${slot.title}`}
-              </h2>
-              {slot.state === "done" ? (
-                slot.group.items.map((it) => <Item key={it.id} item={it} />)
-              ) : slot.state === "checking" ? (
-                <p class="ws-faint">{groupCheckingText(now - slot.from)}</p>
-              ) : (
-                <p class="ws-bad">{slot.message}</p>
-              )}
-            </section>
-          ))
-        )}
-        <PairDevice />
-        <NodeSettingsSections />
-        {platform.nodeSettings}
-      </div>
-    </div>
+      ) : machine === undefined ? (
+        <p class="ws-faint" id="ws-rd-checking">
+          {checkingText(now - started)}
+        </p>
+      ) : (
+        slots.map((slot) => (
+          <section
+            key={slot.key}
+            class="ws-set-sec ws-rd-group"
+            data-group={slot.state === "done" ? (slot.group.project ?? slot.group.title) : slot.key}
+            data-state={slot.state}
+          >
+            <h3 class="ws-rd-gh">
+              {slot.state === "done" && slot.group.project === undefined
+                ? slot.title
+                : `Project ${slot.title}`}
+            </h3>
+            {slot.state === "done" ? (
+              slot.group.items.map((it) => <Item key={it.id} item={it} />)
+            ) : slot.state === "checking" ? (
+              <p class="ws-faint">{groupCheckingText(now - slot.from)}</p>
+            ) : (
+              <p class="ws-bad">{slot.message}</p>
+            )}
+          </section>
+        ))
+      )}
+    </>
   );
 }
 
@@ -216,12 +227,11 @@ function PairDevice() {
     }
   };
   return (
-    <section class="ws-set-sec" id="ws-pair-device">
-      <h2 class="ws-set-h">Another device</h2>
-      <p class="ws-faint">
-        A code pairs one more device with this node: the desktop app (Connect a remote node) or a
-        browser at the node's address. It works once, for five minutes.
-      </p>
+    <section id="ws-pair-device">
+      <SectionHead
+        title="Devices"
+        lead="A code pairs one more device with this node: the desktop app (Connect a remote node) or a browser at the node's address. It works once, for five minutes."
+      />
       {code !== undefined ? (
         <p>
           <code id="ws-pair-code" class="ws-mono">

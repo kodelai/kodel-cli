@@ -7941,3 +7941,294 @@ a.ws-btn {
     gap: 6px;
   }
 }
+
+/* The frame of the settings (settings-frame.tsx): the menu of a project's sections and the node's on the left,
+   one section beside it. Narrow (a phone, a thin window), the menu is a strip of sections above. */
+.ws-cfg-box {
+  container: ws-cfg / inline-size;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.ws-cfg {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.ws-cfg-nav {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 22px 10px 22px 16px;
+  border-right: 1px solid var(--ws-line);
+  overflow: auto;
+}
+.ws-cfg-group {
+  display: grid;
+  gap: 2px;
+}
+.ws-cfg-gh {
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-faint);
+}
+.ws-cfg-short {
+  display: none;
+}
+.ws-cfg-name {
+  padding: 2px 8px 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.ws-cfg-pick {
+  margin: 2px 0 6px;
+}
+.ws-cfg-pick .ws-picker-btn {
+  width: 100%;
+}
+.ws-cfg-items {
+  display: grid;
+  gap: 1px;
+}
+.ws-cfg-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--ws-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ws-cfg-item:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-cfg-item[aria-current="page"] {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-cfg-item.danger {
+  color: var(--ws-fail);
+}
+.ws-cfg-flag {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-fail);
+}
+.ws-cfg-main {
+  min-width: 0;
+  overflow: auto;
+}
+.ws-cfg-main .ws-set {
+  max-width: 880px;
+}
+.ws-cfg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 6px;
+}
+.ws-cfg-main .ws-set-h,
+.ws-cfg-head .ws-set-h {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ws-ink);
+}
+.ws-cfg-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.ws-rd-group {
+  margin-top: 10px;
+}
+.ws-rd-gh {
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-muted);
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-cfg-nav {
+    grid-auto-flow: row;
+    gap: 6px;
+    padding: 10px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--ws-line);
+  }
+  .ws-cfg-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ws-cfg-gh {
+    flex: none;
+    display: grid;
+    width: 84px;
+    padding: 0;
+    font-size: 10px;
+  }
+  .ws-cfg-short {
+    display: block;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ws-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-cfg-name,
+  .ws-cfg-pick {
+    display: none;
+  }
+  .ws-cfg-items {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-right: 24px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .ws-cfg-item {
+    flex: none;
+    padding: 5px 10px;
+    border: 1px solid var(--ws-line-2);
+    border-radius: 999px;
+  }
+  .ws-cfg-main .ws-set {
+    padding: 16px 14px 32px;
+  }
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-cfg {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}
+
+/* Task sources: the list of them on the left, the one picked beside it. */
+.ws-src-split {
+  container: ws-src / inline-size;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ws-src-nav {
+  display: grid;
+  gap: 2px;
+}
+.ws-src-pickrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ws-ink);
+  cursor: pointer;
+}
+.ws-src-pickrow:hover {
+  background: var(--ws-hover);
+}
+.ws-src-pickrow[aria-current="true"] {
+  border-color: var(--ws-line-2);
+  background: var(--ws-sunk);
+  font-weight: 600;
+}
+.ws-src-pickrow.add {
+  color: var(--ws-muted);
+}
+.ws-src-pickname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-src-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+}
+.ws-src-dot.t-ok {
+  background: var(--ws-done);
+}
+.ws-src-dot.t-wait {
+  background: var(--ws-wait);
+}
+.ws-src-dot.t-bad {
+  background: var(--ws-fail);
+}
+.ws-src-plus {
+  width: 8px;
+  text-align: center;
+}
+.ws-src-detail {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-src-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-src-nav {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ws-src-pickrow {
+    flex: none;
+    border-color: var(--ws-line-2);
+    border-radius: 999px;
+    padding: 5px 12px;
+  }
+  .ws-src-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .ws-src-pick,
+  .ws-src-input {
+    width: 100%;
+    max-width: none;
+  }
+  .ws-src-card {
+    padding: 12px;
+  }
+  .ws-srow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
