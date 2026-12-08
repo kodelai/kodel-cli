@@ -190,7 +190,14 @@ test("t40_local_engine_keeps_refused_follow_ups", async () => {
     });
     expect(engine.refusedFollowUps()).toEqual([]);
     const run = (engine as unknown as { run: LocalRun }).run;
-    await run.apply({ type: "work_finished", node: "plan", attempt: 1, passed: true, reason: "" });
+    // As the run's loop saves the result of a piece of work it ran.
+    await run.loop.applyWithRetry({
+      type: "work_finished",
+      node: "plan",
+      attempt: 1,
+      passed: true,
+      reason: "",
+    });
     expect(engine.refusedFollowUps()).toEqual([
       expect.objectContaining({ event: "work_finished", afterEnd: false }),
     ]);

@@ -22,6 +22,7 @@ import {
   updateWorkspaceRecord,
   workspaceOfFolder,
 } from "./workspace-records";
+import { type ChosenTemplate, runPostSetup } from "./workspace-templates";
 
 export interface Workdir {
   /** Absolute, as the file system names it (symbolic links resolved). */
@@ -41,6 +42,10 @@ export interface Workdir {
 /** Where a provider keeps the node's records of the folders it makes (TASK-WS). */
 export interface WorkspaceRecordsPlace {
   stateBase: string;
+  /** The node's environment: `KODEL_SANDBOX` and `PATH` for `post_setup`. */
+  env?: Record<string, string | undefined>;
+  /** The project's redaction, for the output of `post_setup`. */
+  redact?: (text: string) => string;
 }
 
 export interface WorkdirProvider {
@@ -53,11 +58,21 @@ export interface WorkdirProvider {
     runId: string;
     callerCwd?: string;
     task?: string;
+    template?: ChosenTemplate;
   }): Promise<Workdir | undefined>;
   /** Throws `WORKDIR_MISSING` or `WORKDIR_INVALID`; called before every command and snapshot. */
   verify(workdir: string): Promise<void>;
   /** Take away what `prepare` made, after a start that did not complete. */
   discard(workdir: Workdir): Promise<void>;
+}
+
+class SetupFailed extends Error {
+  constructor(
+    message: string,
+    readonly workspace: string,
+  ) {
+    super(message);
+  }
 }
 
 const FOLDS_CASE = process.platform === "win32" || process.platform === "darwin";
@@ -141,6 +156,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     runId: string;
     callerCwd?: string;
     task?: string;
+    template?: ChosenTemplate;
   }): Promise<Workdir | undefined> {
     if (this.config.mode === "off") return undefined;
     // Nothing to isolate in a directory without git; a pipeline without diff checks may well run there.
@@ -150,7 +166,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
       const reused = await this.reusable(input.callerCwd);
       if (reused) return this.joined(reused, user);
     }
-    return this.create(input.runId, user, input.task);
+    return this.create(input.runId, user, input.task, input.template);
   }
 
   /** A folder that is reused gets its new user in the record. */
@@ -169,6 +185,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     owner: WorkspaceUser,
     task: string | undefined,
     base: string | undefined,
+    template: ChosenTemplate | undefined,
   ): Promise<string | undefined> {
     if (this.records === undefined) return undefined;
     const { stdout } = await git(["rev-parse", "--path-format=absolute", "--git-dir"], path);
@@ -177,6 +194,13 @@ export class GitWorktreeProvider implements WorkdirProvider {
       path,
       owner,
       ...(task === undefined ? {} : { task }),
+      ...(template === undefined
+        ? {}
+        : {
+            template: template.slug,
+            ...(template.layer === undefined ? {} : { sandbox_layer: template.layer }),
+          }),
+      status: template !== undefined && template.post_setup.length > 0 ? "preparing" : "ready",
       repos: [
         {
           clone_path: ".",
@@ -232,7 +256,12 @@ export class GitWorktreeProvider implements WorkdirProvider {
     return dir;
   }
 
-  private async create(runId: string, owner: WorkspaceUser, task?: string): Promise<Workdir> {
+  private async create(
+    runId: string,
+    owner: WorkspaceUser,
+    task?: string,
+    template?: ChosenTemplate,
+  ): Promise<Workdir> {
     const dir = await this.resolveDir();
     const path = join(dir, runId);
     const branch = `kodel/${runId}`;
@@ -251,7 +280,10 @@ export class GitWorktreeProvider implements WorkdirProvider {
       });
       made = true;
       const real = await realPath(path);
-      const workspace = await this.record(real, branch, owner, task, base);
+      const workspace = await this.record(real, branch, owner, task, base, template);
+      if (workspace !== undefined && template !== undefined && template.post_setup.length > 0) {
+        await this.setUp(workspace, real, template);
+      }
       const workdir: Workdir = {
         path: real,
         branch,
@@ -265,8 +297,14 @@ export class GitWorktreeProvider implements WorkdirProvider {
       }
       return workdir;
     } catch (error) {
-      // What this call made is taken away again: `prepare` throwing means nobody else knows of it.
+      // What this call made is taken away again: `prepare` throwing means nobody else knows of it. A record
+      // whose setup failed stays `failed`, to be read.
       if (made) await this.discard({ path, branch, created: true });
+      if (error instanceof SetupFailed) {
+        throw new KodelError("WORKSPACE_SETUP_FAILED", error.message, undefined, {
+          workspace: error.workspace,
+        });
+      }
       throw new KodelError(
         "WORKDIR_CREATE_FAILED",
         `could not make a worktree for run ${runId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -287,6 +325,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
     /** The workdir of the single open run of the task, when there is one. */
     sharedWith?: string;
     task?: string;
+    template?: ChosenTemplate;
   }): Promise<(Workdir & { shared: boolean; branch: string }) | undefined> {
     if (this.config.mode === "off") return undefined;
     if (!(await isRepo(this.root))) return undefined;
@@ -298,7 +337,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
         return { ...joined, shared: true, branch: await branchOf(reused.path) };
       }
     }
-    const made = await this.create(input.wid, user, input.task);
+    const made = await this.create(input.wid, user, input.task, input.template);
     return { ...made, shared: false, branch: made.branch ?? `kodel/${input.wid}` };
   }
 
@@ -353,6 +392,37 @@ export class GitWorktreeProvider implements WorkdirProvider {
         `${workdir} is not a worktree of this repository (git does not list it, or it belongs to another repository)`,
       );
     }
+  }
+
+  /**
+   * `post_setup` of the template, in the workspace's sandbox. A failure leaves the record `failed` with the end of the
+   * output and takes the folder away; the start is refused (`WORKSPACE_SETUP_FAILED`).
+   */
+  private async setUp(id: string, path: string, template: ChosenTemplate): Promise<void> {
+    const records = this.records;
+    if (records === undefined) return;
+    let failure: string | undefined;
+    try {
+      failure = await runPostSetup({
+        commands: template.post_setup,
+        path,
+        stateBase: records.stateBase,
+        env: records.env ?? process.env,
+        ...(records.redact === undefined ? {} : { redact: records.redact }),
+      });
+    } catch (error) {
+      failure = `post_setup could not run: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (failure === undefined) {
+      await updateWorkspaceRecord(records.stateBase, id, (r) => ({ ...r, status: "ready" }));
+      return;
+    }
+    await updateWorkspaceRecord(records.stateBase, id, (r) => ({
+      ...r,
+      status: "failed",
+      error_message: failure,
+    }));
+    throw new SetupFailed(`workspace ${id} (template ${template.slug}): ${failure}`, id);
   }
 
   async discard(workdir: Workdir): Promise<void> {

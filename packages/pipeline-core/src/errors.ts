@@ -65,6 +65,8 @@ export const ERROR_CODES = [
   "CODE_RATE_LIMITED",
   "CODE_NOT_FOUND",
   "CODE_ADAPTER_FAILED",
+  "TEMPLATE_AMBIGUOUS",
+  "WORKSPACE_SETUP_FAILED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

@@ -40,18 +40,20 @@ import {
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
-  claimedStepsOpen,
   cleanExecutorText,
   clientOf,
   countLines,
   DEFAULT_AGENTS,
+  DEFAULT_COMMAND_TIMEOUT_S,
   type DecidedVia,
   type Decision,
+  type DecisionToWrite,
   decide,
   defaultRegistry,
   describeEffects,
   diffPipelines,
   type Effect,
+  type EffectExecutor,
   ENGINE_RESULT_READ_BYTES,
   ENGINE_STEPS_OFF,
   type EngineOptions,
@@ -61,11 +63,7 @@ import {
   effectsOf,
   engineOutcome,
   evaluateAttachment,
-  evaluateCommand,
-  evaluateDiff,
-  evaluateResult,
   foldSessionName,
-  GATE_COMMENTS_HEADING,
   type GateAttachments,
   type HistoryConfig,
   hasEngineSteps,
@@ -76,6 +74,8 @@ import {
   isTreeId,
   type JournalRecord,
   KodelError,
+  type CheckFacts as LoopCheckFacts,
+  type Clock as LoopClock,
   labelsOf,
   latestAttachments,
   liveClaim,
@@ -98,14 +98,17 @@ import {
   type RecordStamp,
   type RecordVersion,
   type RedactRule,
+  type RefusedFollowUp,
   type Registry,
   type ResultReport,
   type RunEvent,
   type RunFacts,
   type RunHostEffect,
+  RunLoop,
   type RunOrigin,
   type RunReport,
   type RunState,
+  type RunStore,
   type RunTaskLink,
   redactDeep,
   redactText,
@@ -113,12 +116,12 @@ import {
   renderDeep,
   requestedModelOf,
   resolveMode,
-  rowsToCsv,
   runSlug,
   type ServedSurface,
   type SessionAdapter,
   SessionError,
   type SessionStatus,
+  type SnapshotKey,
   START_ERROR_OUTCOME,
   type StepResult,
   type SubagentsDeclaration,
@@ -189,6 +192,7 @@ import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
+import { chooseWorkspaceTemplate } from "./workspace-templates";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
 
 export interface CommandContext {
@@ -524,7 +528,7 @@ export function processIsAlive(owner: string): boolean {
   }
 }
 
-export const DEFAULT_COMMAND_TIMEOUT_S = 3_600;
+export { DEFAULT_COMMAND_TIMEOUT_S };
 
 /**
  * How long recording the changes of a hand-in may take (snapshot and patch together). The agent waits
@@ -570,63 +574,6 @@ async function within<T>(work: Promise<T>, ms: number, late: () => Error): Promi
 export const SHARED_TREE_NOTE =
   "other branches of the fork were active meanwhile: the files are one tree, so this may include their writes";
 
-/**
- * The refusal of an approval that does not say what becomes of the comments recorded at the gate.
- * Every client asks the person instead of choosing for them.
- */
-function commentsUndecided(node: string, count: number): KodelError {
-  return new KodelError(
-    "GATE_COMMENTS_UNDECIDED",
-    `${count} comment(s) were recorded at "${node}": say whether the approval carries them on to the next step or drops them`,
-    undefined,
-    { count },
-  );
-}
-
-/** The text fields an event carries from outside; the rest is structure and is left alone. */
-const FREE_TEXT_FIELDS = [
-  "reason",
-  // The comments an approval carries on (`human_decided`).
-  "carried",
-  "summary",
-  "message",
-  "suggestion",
-  "note",
-  "changesError",
-  "changesNote",
-  // The words an agent gave a stop (`agent_stopped`).
-  "instruction",
-] as const;
-
-function redactEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
-  const copy = { ...event } as Record<string, unknown>;
-  for (const field of FREE_TEXT_FIELDS) {
-    const value = copy[field];
-    if (typeof value === "string") copy[field] = redactText(value, rules);
-  }
-  // The command line a manager ran; only that event's: a check's `command` is the pipeline's own text.
-  if (copy["type"] === "manager_command" && typeof copy["command"] === "string") {
-    copy["command"] = redactText(copy["command"], rules);
-  }
-  // The words the agent says the person gave it are the agent's input like any other text.
-  const by = copy["byAgent"];
-  if (typeof by === "object" && by !== null && "instruction" in by) {
-    const { instruction } = by as { instruction: unknown };
-    if (typeof instruction === "string") {
-      copy["byAgent"] = { ...by, instruction: redactText(instruction, rules) };
-    }
-  }
-  // The words the agent says the person gave it when it started the run through a manager.
-  const origin = copy["origin"];
-  if (typeof origin === "object" && origin !== null && "agent_instruction" in origin) {
-    const { agent_instruction } = origin as { agent_instruction: unknown };
-    if (typeof agent_instruction === "string") {
-      copy["origin"] = { ...origin, agent_instruction: redactText(agent_instruction, rules) };
-    }
-  }
-  return copy as unknown as RunEvent;
-}
-
 /** The real path of a folder, or the same text when it cannot be told. */
 const realpathOrSame = (path: string): string => {
   try {
@@ -643,9 +590,6 @@ const describeError = (error: unknown): string =>
     : error instanceof Error
       ? error.message
       : String(error);
-
-const REASON_TAIL = 2_000;
-const lastChars = (text: string, n: number) => (text.length > n ? `...${text.slice(-n)}` : text);
 
 /**
  * What changed in the files, as far as it can be told. `no_repo`: there is no git here, so there is
@@ -920,15 +864,15 @@ export class LocalHost {
     // engine) run in the node's sandbox (TASK-M4CA); a person's own server runs them as before.
     const environment = options.environment ?? process.env;
     // Made at the first command: a state base that cannot be resolved refuses the command, not the server.
-    let made: (() => ProcessSandbox) | undefined;
+    let made: ((area?: string) => ProcessSandbox) | undefined;
     const sandboxed =
       environment.KODEL_ENGINE === "1"
-        ? () => {
+        ? (area: string) => {
             made ??= commandSandbox({
               stateBase: resolveBase(environment),
               env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
             });
-            return made();
+            return made(area);
           }
         : undefined;
     this.runner =
@@ -938,14 +882,14 @@ export class LocalHost {
           command,
           sandboxed === undefined
             ? opts
-            : { ...opts, sandbox: () => ({ sandbox: sandboxed(), area: opts.cwd }) },
+            : { ...opts, sandbox: () => ({ sandbox: sandboxed(opts.cwd), area: opts.cwd }) },
         ));
     this.heartbeatMs =
       options.heartbeatMs ?? Math.max(1_000, (options.engine?.staleMs ?? 30_000) / 3);
     this.agentLogStepWaitMs = options.agentLogStepWaitMs ?? 5_000;
     this.maxTailBytes = options.maxTailBytes;
     this.isOwnerAlive = options.isOwnerAlive ?? processIsAlive;
-    this.checkRunners = { ...builtinCheckRunners(this), ...options.checkRunners };
+    this.checkRunners = { ...builtinCheckRunners(), ...options.checkRunners };
   }
 
   /**
@@ -1025,6 +969,8 @@ export class LocalHost {
       pipelineCopy?: { path: string; text: string };
       /** The key of the task the run is for, already resolved by the tracker. */
       taskKey?: string;
+      /** The task's labels and type, which choose the template of a new workspace (TASK-WS). */
+      taskFacts?: { labels?: string[]; type?: string };
       /** Who the transport says is calling. */
       caller?: Caller;
       /** What the agent was given when it connected, for the `engine` record. */
@@ -1095,14 +1041,28 @@ export class LocalHost {
         (options.worktree
           ? new GitWorktreeProvider(this.options.root, options.worktree, {
               stateBase: this.nodeStateBase(),
+              env: {
+                KODEL_SANDBOX: process.env.KODEL_SANDBOX,
+                ...(this.options.environment ?? process.env),
+              },
+              redact: (text) => redactText(text, this.rules),
             })
           : undefined);
       let workdir: Workdir | undefined;
       try {
+        // The template of a new workspace: chosen by the task and the pipeline; a project of the node only.
+        const template =
+          provider === undefined || this.options.storeRoot === undefined
+            ? undefined
+            : chooseWorkspaceTemplate(this.nodeStateBase(), this.options.storeRoot, {
+                ...options.taskFacts,
+                pipeline: this.spec.name,
+              });
         workdir = await provider?.prepare({
           runId,
           ...(options.cwd === undefined ? {} : { callerCwd: options.cwd }),
           ...(options.taskKey === undefined ? {} : { task: options.taskKey }),
+          ...(template === undefined ? {} : { template }),
         });
       } catch (error) {
         await this.store.removeRun(runId).catch(() => undefined);
@@ -1257,6 +1217,33 @@ export class LocalHost {
  * A task as it is kept and compared: spaces at the ends or doubled are not a different task, and
  * what redaction takes out is gone before anything is compared or stored.
  */
+/** The time of this process for the loop of a run: `now` is the host's clock, the waits are real. */
+function systemClock(now: () => number): LoopClock {
+  return {
+    now,
+    stopwatch: () => {
+      const started = Date.now();
+      return () => Date.now() - started;
+    },
+    sleep: (ms, signal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) return resolve();
+        const timer = setTimeout(done, ms);
+        function done() {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", done);
+          resolve();
+        }
+        signal?.addEventListener("abort", done, { once: true });
+      }),
+    every: (ms, fn) => {
+      const timer = setInterval(fn, ms);
+      timer.unref();
+      return () => clearInterval(timer);
+    },
+  };
+}
+
 export function normalizeTask(task: string, rules: RedactRule[]): string {
   return redactText(task.trim().replace(/\s+/g, " "), rules);
 }
@@ -1273,13 +1260,9 @@ export interface PendingFound {
 }
 
 export class LocalRun {
-  private queue: Promise<unknown> = Promise.resolve();
-  private readonly tasks = new Map<
-    string,
-    { controller: AbortController; node: string; attempt: number }
-  >();
-  /** The jobs of this process, each with the node whose work it is (none for a job of the whole run). */
-  private readonly pending = new Map<Promise<void>, string | undefined>();
+  /** The loop of the core this run is driven by: the same for every host. */
+  readonly loop: RunLoop;
+  private readonly refusedListeners: ((refused: RefusedFollowUp) => void)[] = [];
   /** Engine sessions this process waits for, by task key; what a person is told to stop when it leaves. */
   private readonly waitedSessions = new Map<
     string,
@@ -1297,7 +1280,36 @@ export class LocalRun {
   constructor(
     private readonly host: LocalHost,
     readonly runId: string,
-  ) {}
+  ) {
+    this.loop = new RunLoop({
+      runId,
+      store: this.runStore(),
+      executor: this.executor(),
+      clock: systemClock(host.clock),
+      owners: { self: host.ownerId, isAlive: (owner) => host.isOwnerAlive(owner) },
+      redactor: { rules: host.rules },
+      pipeline: (state, event) => this.pipelineFor(state, event),
+      engine: () => host.engineFor(),
+      facts: (state) => this.runFacts(state),
+      registry: host.engine.registry ?? defaultRegistry(),
+      heartbeatMs: host.heartbeatMs,
+      startsSessions: host.engine.engineSteps?.start === true,
+      describeError: (error) => scrubHome(describeError(error), host.options.storage),
+      hooks: {
+        // After the lock is let go: the tracker may be slow, and it must not hold up the run's files.
+        // The end job is started before the tracker is asked, so the end tree is not taken after a
+        // slow call, and not awaited: nobody who ends a run waits for a whole-tree snapshot.
+        afterApply: async (decision) => {
+          this.startEndJob(decision);
+          await this.tieEnd(decision);
+        },
+        beforeTick: () => this.engineTick(),
+        followUpRefused: (refused) => {
+          for (const listener of this.refusedListeners) listener(refused);
+        },
+      },
+    });
+  }
 
   /** The kinds this host knows: every pipeline text of the run is read with them. */
   private get registry(): Registry {
@@ -1930,18 +1942,7 @@ export class LocalRun {
       guard?: () => Promise<KodelError | undefined>;
     } = {},
   ): Promise<Decision> {
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() => this.applyLocked(event, options.trust === true, options.guard));
-    this.queue = step;
-    // After the lock is let go: the tracker may be slow, and it must not hold up the run's files.
-    return step.then(async (decision) => {
-      // Started before the tracker is asked, so the end tree is not taken after a slow call, and
-      // not awaited: nobody who ends a run waits for a whole-tree snapshot.
-      this.startEndJob(decision);
-      await this.tieEnd(decision);
-      return decision;
-    });
+    return this.loop.apply(event, options);
   }
 
   /**
@@ -1968,38 +1969,31 @@ export class LocalRun {
         ),
       );
     }
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() =>
-        this.locked(async () => {
-          const journal = await this.host.store.readJournal(this.runId);
-          const repeat = journal.some(
-            (r) =>
-              r.event === "worker_note" &&
-              (input.id !== undefined
-                ? r.session_id === input.id
-                : r.session_id === undefined &&
-                  r.worker === input.worker &&
-                  r.reason === input.reason),
-          );
-          if (repeat) return { written: false };
-          const decision = await this.decideAndWrite(
-            {
-              type: "worker_note",
-              what: "gone",
-              worker: input.worker,
-              ...(input.id === undefined ? {} : { id: input.id }),
-              reason: input.reason,
-              ...(input.exit_code === undefined ? {} : { exit_code: input.exit_code }),
-              ...(input.at === undefined ? {} : { at: input.at }),
-            },
-            false,
-          );
-          if (!decision.ok) throw decision.error;
-          return decision.noop ? { written: false, dropped: true as const } : { written: true };
-        }),
+    const step = this.loop.serial(async () => {
+      const journal = await this.host.store.readJournal(this.runId);
+      const repeat = journal.some(
+        (r) =>
+          r.event === "worker_note" &&
+          (input.id !== undefined
+            ? r.session_id === input.id
+            : r.session_id === undefined && r.worker === input.worker && r.reason === input.reason),
       );
-    this.queue = step;
+      if (repeat) return { written: false };
+      const decision = await this.loop.decideHeld(
+        {
+          type: "worker_note",
+          what: "gone",
+          worker: input.worker,
+          ...(input.id === undefined ? {} : { id: input.id }),
+          reason: input.reason,
+          ...(input.exit_code === undefined ? {} : { exit_code: input.exit_code }),
+          ...(input.at === undefined ? {} : { at: input.at }),
+        },
+        false,
+      );
+      if (!decision.ok) throw decision.error;
+      return decision.noop ? { written: false, dropped: true as const } : { written: true };
+    });
     return step;
   }
 
@@ -2010,22 +2004,17 @@ export class LocalRun {
    * says so in its answer instead.
    */
   noteAgentStopped(input: { instruction?: string } = {}): Promise<{ written: boolean }> {
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() =>
-        this.locked(async () => {
-          const decision = await this.decideAndWrite(
-            {
-              type: "agent_stopped",
-              ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
-            },
-            false,
-          );
-          if (!decision.ok) throw decision.error;
-          return { written: !decision.noop };
-        }),
+    const step = this.loop.serial(async () => {
+      const decision = await this.loop.decideHeld(
+        {
+          type: "agent_stopped",
+          ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+        },
+        false,
       );
-    this.queue = step;
+      if (!decision.ok) throw decision.error;
+      return { written: !decision.noop };
+    });
     return step;
   }
 
@@ -2041,27 +2030,22 @@ export class LocalRun {
     timedOut: boolean;
     durationMs: number;
   }): Promise<{ written: boolean }> {
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() =>
-        this.locked(async () => {
-          const decision = await this.decideAndWrite(
-            {
-              type: "manager_command",
-              kind: input.kind,
-              ...(input.name === undefined ? {} : { name: input.name }),
-              command: input.command,
-              exit: input.exit,
-              timed_out: input.timedOut,
-              duration_ms: input.durationMs,
-            },
-            false,
-          );
-          if (!decision.ok) throw decision.error;
-          return { written: !decision.noop };
-        }),
+    const step = this.loop.serial(async () => {
+      const decision = await this.loop.decideHeld(
+        {
+          type: "manager_command",
+          kind: input.kind,
+          ...(input.name === undefined ? {} : { name: input.name }),
+          command: input.command,
+          exit: input.exit,
+          timed_out: input.timedOut,
+          duration_ms: input.durationMs,
+        },
+        false,
       );
-    this.queue = step;
+      if (!decision.ok) throw decision.error;
+      return { written: !decision.noop };
+    });
     return step;
   }
 
@@ -2136,12 +2120,9 @@ export class LocalRun {
     // A state a person accepted after editing may have no `changes`: not a reason to fail the call.
     if (decision.state.history?.changes?.enabled !== true) return;
     const job = this.recordRunPatch().catch(() => undefined);
-    this.pending.set(job, undefined);
+    this.loop.track(job);
     this.endJobs.add(job);
-    void job.finally(() => {
-      this.pending.delete(job);
-      this.endJobs.delete(job);
-    });
+    void job.finally(() => this.endJobs.delete(job));
   }
 
   /** The patch of the run, start tree to now, and the note in the journal that says what came of it. */
@@ -2317,135 +2298,134 @@ export class LocalRun {
     }
   }
 
-  private applyLocked(
-    incoming: RunEvent,
-    trust: boolean,
-    guard?: () => Promise<KodelError | undefined>,
-  ): Promise<Decision> {
-    return this.locked(async () => {
-      const error = await guard?.();
-      if (error !== undefined) return { ok: false, error } satisfies Decision;
-      return this.decideAndWrite(incoming, trust);
-    });
+  /** The pipeline `event` is decided with: the run's own version, or the one it moves the run to. */
+  private pipelineFor(state: RunState | undefined, event: RunEvent): Promise<PipelineSpec> {
+    if (!state) return Promise.resolve(this.host.spec);
+    return event.type === "pipeline_accepted"
+      ? this.specFor(event.to, true)
+      : this.specFor(state.specHash);
+  }
+
+  /** The run's files as the loop of the core keeps them (`RunStore`). */
+  private runStore(): RunStore {
+    const { store } = this.host;
+    return {
+      withLock: (fn) => this.locked(fn),
+      read: () => store.readState(this.runId),
+      load: (event, trust) => this.loadFor(event, trust),
+      commit: (decision) => this.commit(decision),
+      keepOutput: (step, output) =>
+        this.host.keepOutput(this.runId, step.node, step.attempt, step.part, output),
+      readReport: (node, attempt) => store.readReport(this.runId, node, attempt),
+      writeServed: async (ref, record) => {
+        try {
+          await store.writeServed(this.runId, ref, fitServed(record));
+        } catch (error) {
+          // Short and without the folder, like `output_error`: the journal is read by people and tools.
+          throw new Error(
+            scrubHome(
+              describeError(error).replaceAll(this.host.options.root, "."),
+              this.host.options.storage,
+            ),
+          );
+        }
+      },
+    };
   }
 
   /**
-   * Decide one event and write what it decided: the body of `apply`, for a caller that already holds
-   * the run's lock (an engine step's start, which must not let the lock go between its look at the
-   * record and the write of the session's id).
+   * The state an event is decided over, read under the lock: refused when it is not as kodel last
+   * wrote it (unless a person accepts it, `trust`), and for the notes that seal a finished run again,
+   * when its files are not as the run left them.
    */
-  private decideAndWrite(incoming: RunEvent, trust: boolean): Promise<Decision> {
-    const { store, clock, integrity, rules } = this.host;
-    // Whatever text came with the event (a reason, a message) reaches state and journal redacted.
-    const event = redactEvent(incoming, rules);
-    return (async () => {
-      let engine: EngineOptions;
+  private async loadFor(
+    event: RunEvent,
+    trust: boolean,
+  ): Promise<{ ok: true; state: RunState | undefined } | { ok: false; error: KodelError }> {
+    const { store, integrity } = this.host;
+    let state: RunState | undefined;
+    if (event.type !== "start") {
+      let raw: Awaited<ReturnType<typeof store.readStateRaw>>;
       try {
-        engine = await this.host.engineFor();
+        raw = await store.readStateRaw(this.runId);
       } catch (error) {
-        if (error instanceof KodelError) return { ok: false, error } satisfies Decision;
+        // A state this kodel cannot read, or one that is not as it was written: the event is
+        // refused with that, so a caller (a cancel, a decision) gets the reason and not a crash.
+        if (
+          error instanceof KodelError &&
+          (error.code === "STATE_MODIFIED_EXTERNALLY" || error.code === "UNSUPPORTED_FORMAT")
+        ) {
+          return { ok: false, error };
+        }
         throw error;
       }
-      let state: RunState | undefined;
-      if (event.type !== "start") {
-        let raw: Awaited<ReturnType<typeof store.readStateRaw>>;
-        try {
-          raw = await store.readStateRaw(this.runId);
-        } catch (error) {
-          // A state this kodel cannot read, or one that is not as it was written: the event is
-          // refused with that, so a caller (a cancel, a decision) gets the reason and not a crash.
-          if (
-            error instanceof KodelError &&
-            (error.code === "STATE_MODIFIED_EXTERNALLY" || error.code === "UNSUPPORTED_FORMAT")
-          ) {
-            return { ok: false, error } satisfies Decision;
-          }
-          throw error;
-        }
-        state = raw?.state;
-        if (raw && !trust) {
-          const trusted = await integrity.trusts(this.runId, raw.hash);
-          if (trusted === undefined) {
-            // First time this machine sees the run (a fresh clone, say): take it as it is.
-            await integrity.set(this.runId, raw.hash);
-          } else if (!trusted) {
-            const error = new KodelError(
-              "STATE_MODIFIED_EXTERNALLY",
-              `the state of run ${this.runId} was changed outside kodel; look at what changed, then accept it with "kodel ack ${this.runId}"`,
-            );
-            return { ok: false, error } satisfies Decision;
-          }
+      state = raw?.state;
+      if (raw && !trust) {
+        const trusted = await integrity.trusts(this.runId, raw.hash);
+        if (trusted === undefined) {
+          // First time this machine sees the run (a fresh clone, say): take it as it is.
+          await integrity.set(this.runId, raw.hash);
+        } else if (!trusted) {
+          const error = new KodelError(
+            "STATE_MODIFIED_EXTERNALLY",
+            `the state of run ${this.runId} was changed outside kodel; look at what changed, then accept it with "kodel ack ${this.runId}"`,
+          );
+          return { ok: false, error };
         }
       }
-      // The note of the run's patch is written long after the run was sealed, and writing it seals the
-      // run again over whatever the files are by then: it must not make a change of the journal look
-      // like the run's own. Under the lock, so nothing is written between the look and the write.
-      // A link to a task seals a finished run again as well: refused over files that are not as the run left them.
-      if (event.type === "task_linked" && !trust && (await this.sealStatus()) === "modified") {
-        const error = new KodelError(
-          "STATE_MODIFIED_EXTERNALLY",
-          `the files of run ${this.runId} are not as the run left them; look at what changed, then accept it with "kodel seal ${this.runId}" before you link it`,
-        );
-        return { ok: false, error } satisfies Decision;
-      }
-      if (event.type === "changes_recorded" && !trust && (await this.sealStatus()) !== "sealed") {
-        const error = new KodelError(
-          "STATE_MODIFIED_EXTERNALLY",
-          `the files of run ${this.runId} are not as the run left them; the patch was not recorded`,
-        );
-        return { ok: false, error } satisfies Decision;
-      }
-      // An event is decided with the pipeline the run is on; the one that moves it to another version,
-      // with that other.
-      const spec = !state
-        ? this.host.spec
-        : event.type === "pipeline_accepted"
-          ? await this.specFor(event.to, true)
-          : await this.specFor(state.specHash);
-      const now = clock();
-      let decision = decide(spec, state, event, now, engine);
-      // The core reads no git; when this event ends the run, what git says is read here and the same
-      // decision is made again with it. Nothing was written yet, and `decide` is pure.
-      if (
-        decision.ok &&
-        !decision.noop &&
-        state &&
-        decision.journal.some((r) => r.event === "run_finished")
-      ) {
-        decision = decide(spec, state, event, now, engine, await this.runFacts(state));
-      }
-      if (!decision.ok || decision.noop) return decision;
-      // A tick that found nothing to do changes nothing, so it writes nothing.
-      const changed =
-        event.type !== "tick" || decision.journal.length > 0 || decision.effects.length > 0;
-      if (changed) {
-        // The expected hash is recorded before the file changes and confirmed after, so a crash
-        // between the two leaves a state that is still accepted, not one that looks tampered with.
-        // What is written is what the codec of the run's format produced, never the model: a state
-        // the format cannot hold was refused by `decide` before this point, with nothing written.
-        const { encoded } = decision;
-        if (encoded === undefined) throw new Error("a decision to write carries nothing encoded");
-        const hash = await store.writeState(this.runId, encoded.state, (next) =>
-          integrity.stage(this.runId, next),
-        );
-        await integrity.set(this.runId, hash);
-        await store.appendJournal(this.runId, encoded.journal);
-        const finished = ["completed", "failed", "canceled"].includes(decision.state.status);
-        if (finished) {
-          this.host.options.agentLogTickers?.stop(this.runId);
-          this.host.agentLog.forget(this.runId);
-          this.host.usage.forget(this.runId);
-          this.host.toolCalls.forget(this.runId);
-          this.host.runStarts.forget(this.runId);
-        }
-        if (finished) {
-          const sealHash = await store.writeSeal(this.runId, clock());
-          await integrity.set(`${this.runId}.seal`, sealHash);
-        }
-      }
-      await this.dispatchAll(decision.effects);
-      return decision;
-    })();
+    }
+    // The note of the run's patch is written long after the run was sealed, and writing it seals the
+    // run again over whatever the files are by then: it must not make a change of the journal look
+    // like the run's own. Under the lock, so nothing is written between the look and the write.
+    // A link to a task seals a finished run again as well: refused over files that are not as the run left them.
+    if (event.type === "task_linked" && !trust && (await this.sealStatus()) === "modified") {
+      const error = new KodelError(
+        "STATE_MODIFIED_EXTERNALLY",
+        `the files of run ${this.runId} are not as the run left them; look at what changed, then accept it with "kodel seal ${this.runId}" before you link it`,
+      );
+      return { ok: false, error };
+    }
+    if (event.type === "changes_recorded" && !trust && (await this.sealStatus()) !== "sealed") {
+      const error = new KodelError(
+        "STATE_MODIFIED_EXTERNALLY",
+        `the files of run ${this.runId} are not as the run left them; the patch was not recorded`,
+      );
+      return { ok: false, error };
+    }
+    return { ok: true, state };
+  }
+
+  /** Write a decision: the state with its expected hash, the journal, and the seal of a run that ended. */
+  private async commit(decision: DecisionToWrite): Promise<void> {
+    const { store, clock, integrity } = this.host;
+    // The expected hash is recorded before the file changes and confirmed after, so a crash
+    // between the two leaves a state that is still accepted, not one that looks tampered with.
+    const { encoded } = decision;
+    const hash = await store.writeState(this.runId, encoded.state, (next) =>
+      integrity.stage(this.runId, next),
+    );
+    await integrity.set(this.runId, hash);
+    await store.appendJournal(this.runId, encoded.journal);
+    if (["completed", "failed", "canceled"].includes(decision.state.status)) {
+      this.host.options.agentLogTickers?.stop(this.runId);
+      this.host.agentLog.forget(this.runId);
+      this.host.usage.forget(this.runId);
+      this.host.toolCalls.forget(this.runId);
+      this.host.runStarts.forget(this.runId);
+      const sealHash = await store.writeSeal(this.runId, clock());
+      await integrity.set(`${this.runId}.seal`, sealHash);
+    }
+  }
+
+  /** How the work of the run is done here: git snapshots, processes, the code host, sessions. */
+  private executor(): EffectExecutor {
+    return {
+      snapshot: (keys) => this.snapshotKeys(keys),
+      command: (effect, context) => this.runNodeCommand(effect, context.signal),
+      check: (effect, context) => this.checkFacts(effect, context.signal),
+      host: (effect, context) => this.runHostWork(effect, context.signal),
+      engineStep: (effect, context) => this.engineStep(effect, context.signal),
+    };
   }
 
   /** The run's lock, with the hooks a test watches it through. */
@@ -2735,115 +2715,77 @@ export class LocalRun {
   }
 
   /**
-   * The effects of one decision. The snapshots (a `diff` baseline per branch, the tree at a gate)
-   * are taken first, under the lock, and only then is the engine work started (and not waited for):
-   * a command of this very decision must not write into the baseline its own `diff` check is judged
-   * against. One snapshot of the tree serves every key the decision asks for (a fork asks once per
-   * branch), each snapshot has a deadline and the whole set a bound, and a snapshot that fails or
-   * does not fit is recorded as missing under its key instead of failing the decision (a `diff`
-   * check against a missing baseline fails its branch and says so; a gate says it cannot tell what
-   * changed).
+   * The snapshots of one decision, taken under the lock before its work starts (`RunLoop`). One
+   * snapshot of the tree serves every key the decision asks for (a fork asks once per branch), each
+   * snapshot has a deadline and the whole set a bound, and a snapshot that fails or does not fit is
+   * recorded as missing under its key instead of failing the decision (a `diff` check against a
+   * missing baseline fails its branch and says so; a gate says it cannot tell what changed).
    */
-  private async dispatchAll(effects: Effect[]): Promise<void> {
+  private async snapshotKeys(keys: SnapshotKey[]): Promise<void> {
     const { options, store } = this.host;
     const total = deadlineIn(options.dispatchDeadlineMs ?? DISPATCH_DEADLINE_MS);
     const each = options.snapshotDeadlineMs ?? SNAPSHOT_DEADLINE_MS;
-    const keys: { key: string; gate: boolean }[] = [];
-    const work: Extract<Effect, { type: "run_command" | "run_check" | "run_host" }>[] = [];
-    const sessions: Extract<Effect, { type: "run_engine_step" }>[] = [];
-    for (const effect of effects) {
-      switch (effect.type) {
-        case "run_engine_step":
-          sessions.push(effect);
-          break;
-        case "take_snapshot":
-          keys.push({ key: effect.key, gate: false });
-          break;
-        case "await_human":
-          keys.push({ key: `gate:${effect.node}:${effect.attempt}`, gate: true });
-          break;
-        case "run_command":
-        case "run_check":
-        case "run_host":
-          work.push(effect);
-          break;
-        default:
-          break; // need_agent waits for the agent
-      }
-    }
-    if (keys.length > 0) {
-      let tree: string | undefined;
-      let failure: string | undefined;
-      // Where the files stood when the person was asked, or where a check starts from: a gate in a
-      // directory without git has nothing to record and nothing to say, a check has. A gate beside
-      // a check is still asked about git on its own: a tree is only the gate's when it has one.
-      let repo: boolean | undefined;
-      try {
-        // Finding the directory (and the worktree check behind it) is under the bound too: a hung
-        // git must not hold the lock past it, whatever it was asked.
-        const ranOut = () => new Error("the time for recording the files of this decision ran out");
+    let tree: string | undefined;
+    let failure: string | undefined;
+    // Where the files stood when the person was asked, or where a check starts from: a gate in a
+    // directory without git has nothing to record and nothing to say, a check has. A gate beside
+    // a check is still asked about git on its own: a tree is only the gate's when it has one.
+    let repo: boolean | undefined;
+    try {
+      // Finding the directory (and the worktree check behind it) is under the bound too: a hung
+      // git must not hold the lock past it, whatever it was asked.
+      const ranOut = () => new Error("the time for recording the files of this decision ran out");
+      if (total.remainingMs() <= 0) throw ranOut();
+      const snapshotter = await within(this.snapshotter(), total.remainingMs(), ranOut);
+      if (keys.some((k) => k.gate)) {
         if (total.remainingMs() <= 0) throw ranOut();
-        const snapshotter = await within(this.snapshotter(), total.remainingMs(), ranOut);
-        if (keys.some((k) => k.gate)) {
-          if (total.remainingMs() <= 0) throw ranOut();
-          repo = await snapshotter.isRepo(Math.max(total.remainingMs(), 1));
-        }
-        if (keys.some((k) => !k.gate) || repo === true) {
-          const left = total.remainingMs();
-          if (left <= 0) throw ranOut();
-          tree = await snapshotter.snapshot(deadlineIn(Math.min(each, left)));
-        }
-      } catch (error) {
-        // Kept in snapshots.json and shown at the gate: git's text is history, so it is redacted.
-        failure = this.changesErrorText(error);
+        repo = await snapshotter.isRepo(Math.max(total.remainingMs(), 1));
       }
-      for (const { key, gate } of keys) {
-        // A gate in a directory without git keeps nothing: it says so (`no_repo`), not "unavailable".
-        if (gate && repo === false) continue;
-        if (tree !== undefined) {
-          await store.writeSnapshot(this.runId, key, tree).catch(() => undefined);
-        } else if (failure !== undefined) {
-          await store.writeSnapshot(this.runId, `${key}!`, failure).catch(() => undefined);
-        }
+      if (keys.some((k) => !k.gate) || repo === true) {
+        const left = total.remainingMs();
+        if (left <= 0) throw ranOut();
+        tree = await snapshotter.snapshot(deadlineIn(Math.min(each, left)));
+      }
+    } catch (error) {
+      // Kept in snapshots.json and shown at the gate: git's text is history, so it is redacted.
+      failure = this.changesErrorText(error);
+    }
+    for (const { key, gate } of keys) {
+      // A gate in a directory without git keeps nothing: it says so (`no_repo`), not "unavailable".
+      if (gate && repo === false) continue;
+      if (tree !== undefined) {
+        await store.writeSnapshot(this.runId, key, tree).catch(() => undefined);
+      } else if (failure !== undefined) {
+        await store.writeSnapshot(this.runId, `${key}!`, failure).catch(() => undefined);
       }
     }
-    for (const effect of work) this.spawn(effect);
-    for (const effect of sessions) this.spawnSession(effect);
   }
 
   // engine steps (sessions, T-42)
 
   /**
-   * Start or join the session of an engine step in a job of this process. Nothing is waited for here:
-   * the job takes the run's lock itself (after the decision that issued it has let it go), and what it
-   * learns comes back as an event.
+   * The session of an engine step, as the loop starts or joins it in a job of this process. The job
+   * takes the run's lock itself (after the decision that issued it has let it go). A start whose job
+   * ended before it read the record under the lock is issued again by this process's next tick.
    */
-  private spawnSession(effect: Extract<Effect, { type: "run_engine_step" }>) {
+  private async engineStep(
+    effect: Extract<Effect, { type: "run_engine_step" }>,
+    signal: AbortSignal,
+  ): Promise<RunEvent | undefined> {
     const key = `${effect.node}#${effect.attempt}#session`;
-    if (this.tasks.has(key)) return;
-    const controller = new AbortController();
-    this.tasks.set(key, { controller, node: effect.node, attempt: effect.attempt });
     this.retryStarts.delete(key);
     this.waitedSessions.set(key, { node: effect.node, attempt: effect.attempt, name: effect.name });
-    const job = (async () => {
-      let reached = false;
-      try {
-        const event = await this.runEngineStep(effect, controller.signal, () => {
-          reached = true;
-        });
-        if (event !== undefined && !controller.signal.aborted) await this.applyWithRetry(event);
-      } catch {
-        // The result could not be saved; the session stays what it is, and the next tick of a host that
-        // starts sessions joins it again (by id) and reads the same outcome. A start that never got as
-        // far as `start()` (the state could not be read) is issued again by this process's next tick.
-        if (effect.mode === "start" && !reached) this.retryStarts.set(key, effect);
-      } finally {
-        this.tasks.delete(key);
-        if (!controller.signal.aborted) this.waitedSessions.delete(key);
-      }
-    })();
-    this.pending.set(job, effect.node);
-    void job.finally(() => this.pending.delete(job));
+    let reached = false;
+    try {
+      return await this.runEngineStep(effect, signal, () => {
+        reached = true;
+      });
+    } catch (error) {
+      if (effect.mode === "start" && !reached) this.retryStarts.set(key, effect);
+      throw error;
+    } finally {
+      if (!signal.aborted) this.waitedSessions.delete(key);
+    }
   }
 
   /** The state, read again under the lock; a read that fails is tried twice more, then thrown. */
@@ -2919,7 +2861,7 @@ export class LocalRun {
     const key = `${effect.node}#${effect.attempt}#session`;
     const written: Decision[] = [];
     const write = async (event: RunEvent): Promise<Decision> => {
-      const decision = await this.decideAndWrite(event, false);
+      const decision = await this.loop.decideHeld(event, false);
       written.push(decision);
       return decision;
     };
@@ -3141,90 +3083,6 @@ export class LocalRun {
 
   // engine work
 
-  private spawn(effect: Extract<Effect, { type: "run_command" | "run_check" | "run_host" }>) {
-    // One task per piece of work: the node's command, or one numbered check. The work after this
-    // piece (the next check) is started while this task is still being wound up.
-    const key =
-      effect.type === "run_check"
-        ? `${effect.node}#${effect.attempt}#check${effect.index}`
-        : `${effect.node}#${effect.attempt}#command`;
-    if (this.tasks.has(key)) return;
-    const controller = new AbortController();
-    const heartbeat = () =>
-      this.apply({
-        type: "heartbeat",
-        node: effect.node,
-        attempt: effect.attempt,
-        owner: this.host.ownerId,
-      }).catch(() => undefined);
-    const beat =
-      this.host.heartbeatMs > 0
-        ? setInterval(() => void heartbeat(), this.host.heartbeatMs)
-        : undefined;
-    beat?.unref();
-    this.tasks.set(key, { controller, node: effect.node, attempt: effect.attempt });
-    // Say who is running it right away: if this process goes, the next session sees at once that
-    // the owner is gone and starts the work again, without waiting for the heartbeat to go stale.
-    void heartbeat();
-
-    const job = (async () => {
-      try {
-        let event: RunEvent;
-        try {
-          event =
-            effect.type === "run_command"
-              ? await this.runNodeCommand(effect, controller.signal)
-              : effect.type === "run_host"
-                ? await this.runHostWork(effect, controller.signal)
-                : await this.runCheck(effect, controller.signal);
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          const reason = `the host could not finish this: ${scrubHome(describeError(error), this.host.options.storage)}`;
-          event =
-            effect.type !== "run_check"
-              ? {
-                  type: "work_finished",
-                  node: effect.node,
-                  attempt: effect.attempt,
-                  passed: false,
-                  reason,
-                }
-              : {
-                  type: "check_finished",
-                  node: effect.node,
-                  attempt: effect.attempt,
-                  index: effect.index,
-                  passed: false,
-                  reason,
-                };
-        }
-        if (!controller.signal.aborted) await this.applyWithRetry(event);
-      } catch {
-        // The result could not be saved (a lock that stayed taken, a full disk). That is the
-        // store's failure, not the node's, so the node is not marked failed: without a heartbeat
-        // the work looks stale and the next tick runs it again.
-      } finally {
-        if (beat) clearInterval(beat);
-        this.tasks.delete(key);
-      }
-    })();
-    this.pending.set(job, effect.node);
-    void job.finally(() => this.pending.delete(job));
-  }
-
-  /** Save a result, trying again a few times: the usual cause is another process holding the lock. */
-  private async applyWithRetry(event: RunEvent): Promise<void> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this.apply(event);
-        return;
-      } catch (error) {
-        if (attempt >= 3) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
-      }
-    }
-  }
-
   private commandOptions(
     signal: AbortSignal,
     timeout: number | undefined,
@@ -3253,12 +3111,9 @@ export class LocalRun {
   private async runNodeCommand(
     effect: Extract<Effect, { type: "run_command" }>,
     signal: AbortSignal,
-  ): Promise<RunEvent> {
+  ): Promise<CommandResult> {
     const cwd = await this.cwd();
-    // The version the work was issued under, not one read now: a change accepted meanwhile that
-    // leaves the node as it is must not make its result look stale.
-    const specHash = effect.spec ?? (await this.state()).specHash;
-    const result = await this.host.runner(
+    return this.host.runner(
       effect.command,
       this.commandOptions(
         signal,
@@ -3275,29 +3130,6 @@ export class LocalRun {
         restart: effect.restart,
       },
     );
-    const verdict = commandVerdict(
-      result,
-      effect.expect,
-      effect.timeout ?? DEFAULT_COMMAND_TIMEOUT_S,
-    );
-    const kept = await this.host.keepOutput(
-      this.runId,
-      effect.node,
-      effect.attempt,
-      "command",
-      result,
-    );
-    return {
-      type: "work_finished",
-      node: effect.node,
-      attempt: effect.attempt,
-      passed: verdict.passed,
-      reason: verdict.reason,
-      exit: result.exit,
-      duration_ms: result.durationMs,
-      ...kept,
-      specHash,
-    };
   }
 
   /** The commit the run's worktree is at: what a person approves at a gate. None without a repository or a commit. */
@@ -3460,31 +3292,60 @@ export class LocalRun {
     }
   }
 
-  private async runCheck(effect: RunCheckEffect, signal: AbortSignal): Promise<RunEvent> {
-    const runner = this.host.checkRunners[effect.kind];
-    const started = Date.now();
+  /**
+   * What a check finds, for the core to judge. A `diff`, `command` or `result` check gathers facts;
+   * any other kind (an attachment, a plugin's) and a kind a test replaced judge themselves.
+   */
+  private async checkFacts(effect: RunCheckEffect, signal: AbortSignal): Promise<LoopCheckFacts> {
+    const { store, options } = this.host;
     const cwd = await this.cwd();
-    const specHash = effect.spec ?? (await this.state()).specHash;
-    const verdict: CheckVerdict & KeptOutput = runner
-      ? await runner(effect, {
+    const gathered = options.checkRunners?.[effect.kind] === undefined;
+    if (gathered && effect.kind === "diff") {
+      const tree = effect.baseline
+        ? (await store.readSnapshots(this.runId))[effect.baseline]
+        : undefined;
+      if (!tree) return { kind: "no_baseline" };
+      return { kind: "changes", changes: await (await this.snapshotter()).changesSince(tree) };
+    }
+    if (gathered && effect.kind === "command") {
+      const command = String(effect.params.command);
+      const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
+      const output = await this.host.runner(
+        command,
+        this.commandOptions(signal, timeout, effect, cwd, await this.host.tailLimit(this.runId)),
+        {
           runId: this.runId,
-          signal,
-          store: this.host.store,
-          snapshotter: await this.snapshotter(),
-          cwd,
-        })
-      : { passed: false, reason: `no runner for the check kind "${effect.kind}"` };
+          node: effect.node,
+          attempt: effect.attempt,
+          source: "check",
+          checkIndex: effect.index,
+          restart: effect.restart,
+        },
+      );
+      return { kind: "command", command, output };
+    }
+    if (gathered && effect.kind === "result") {
+      return {
+        kind: "report",
+        report: await store.readReport(this.runId, effect.node, effect.attempt),
+      };
+    }
+    const runner = this.host.checkRunners[effect.kind];
+    if (!runner) {
+      return {
+        kind: "verdict",
+        verdict: { passed: false, reason: `no runner for the check kind "${effect.kind}"` },
+      };
+    }
     return {
-      type: "check_finished",
-      node: effect.node,
-      attempt: effect.attempt,
-      index: effect.index,
-      passed: verdict.passed,
-      reason: verdict.reason,
-      ...(verdict.exit === undefined ? {} : { exit: verdict.exit }),
-      duration_ms: Date.now() - started,
-      ...keptFields(verdict, this.host.rules),
-      specHash,
+      kind: "verdict",
+      verdict: await runner(effect, {
+        runId: this.runId,
+        signal,
+        store,
+        snapshotter: await this.snapshotter(),
+        cwd,
+      }),
     };
   }
 
@@ -3511,138 +3372,36 @@ export class LocalRun {
 
   /** The nodes whose engine work is running in this process. */
   activeWork(): { node: string; attempt: number }[] {
-    return [...this.tasks.values()].map(({ node, attempt }) => ({ node, attempt }));
+    return this.loop.activeWork();
   }
 
   /**
-   * Wait until the work running in this process has finished and its results are applied.
-   * `parked` says how many tasks are known to be stuck on purpose (tests), so they are not waited for;
-   * it counts tasks of the whole run, so it is only meant for a wait without `node`.
+   * Wait until the work running in this process has finished and its results are applied, but no
+   * longer than `deadline` (ms since the epoch). `parked` says how many jobs are known to be stuck on
+   * purpose (tests). With `node`, only the jobs that are the caller's (`WaitScope`), and the jobs that
+   * record the end of the run, which are everyone's.
    */
-  async settle(
+  settle(
     parked: () => number = () => 0,
     deadline = Number.POSITIVE_INFINITY,
     node?: string,
     scope: WaitScope = "chain",
   ): Promise<void> {
-    // With a node, only the jobs that are the caller's (`ownWork`): the node's own, or the chain its
-    // branch leads into, but never a sibling's command that may run for an hour. The jobs that record
-    // the end of the run are everyone's: a decision that ended the run waits for its patch, or a
-    // command that exits right after would lose it.
-    const mine = async () => {
-      if (node === undefined) return [...this.pending.keys()];
-      const own = await this.ownWork(node, scope);
-      return [...this.pending]
-        .filter(([job, of]) => (of !== undefined && own(of)) || this.endJobs.has(job))
-        .map(([job]) => job);
-    };
-    // The queue too is waited for no longer than the deadline: it may stand behind another process's lock.
-    const queued = async () => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const left = deadline - Date.now();
-      const late = new Promise<void>((resolve) => {
-        timer = Number.isFinite(left) ? setTimeout(resolve, Math.max(left, 0)) : undefined;
-      });
-      try {
-        await Promise.race([this.queue.catch(() => undefined), late]);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-    for (;;) {
-      await queued();
-      let jobs = await mine();
-      if (jobs.length <= parked()) {
-        await queued();
-        jobs = await mine();
-        if (jobs.length <= parked()) return;
-      }
-      const left = deadline - Date.now();
-      if (left <= 0) return;
-      // Wake up for the deadline too, so a wait that runs out does not leave a loop behind that
-      // goes on until the work is done.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const wake = new Promise<void>((resolve) => {
-        timer = Number.isFinite(left) ? setTimeout(resolve, left) : undefined;
-      });
-      try {
-        await Promise.race([...jobs, wake]);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-  }
-
-  /**
-   * Which nodes' work is the caller's to wait for, having decided or completed `node`. `step`: the
-   * node's own. `chain`: the nodes of its branch and the nodes outside every branch (`inOwnBranch`),
-   * read from the state as it stands, since the chain the decision led into grows while it is waited
-   * for; only another branch of an open fork is left to whoever asks next.
-   */
-  private async ownWork(node: string, scope: WaitScope): Promise<(of: string) => boolean> {
-    const state = scope === "chain" ? await this.state().catch(() => undefined) : undefined;
-    if (!state) return (of) => of === node;
-    return (of) => inOwnBranch(state, node, of);
+    return this.loop.settle({
+      parked,
+      remaining: () => deadline - Date.now(),
+      ...(node === undefined ? {} : { node }),
+      scope,
+    });
   }
 
   /**
    * Wait for the engine's work on this run to come to rest, but no longer than `ms`: the work this
-   * process runs, and also work another process owns (a session still going), which is watched in
-   * the state on disk. With `node`, only the work that is the caller's (`WaitScope`): the node's
-   * own, or the chain its branch leads into; a sibling branch goes on without the caller, who
-   * decided or completed that one node.
+   * process runs, and work another process owns (a session still going), watched in the state on
+   * disk. With `node`, only the work that is the caller's (`WaitScope`).
    */
-  async waitForRest(ms: number, node?: string, scope: WaitScope = "chain"): Promise<void> {
-    if (ms <= 0) return;
-    const deadline = Date.now() + ms;
-    await this.settle(() => 0, deadline, node, scope);
-    // What is left is work another process owns. It is watched in the state on disk, and looked at
-    // with a tick now and then, so work that has gone silent or lost its owner is started again
-    // during the wait instead of after it.
-    let rounds = 0;
-    while (Date.now() < deadline && (await this.engineBusy(node, scope))) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(300, deadline - Date.now())));
-      // Only the caller's own work is taken over: a sibling's command started here would be left
-      // out of the wait, and lost when the process that waits exits right after.
-      if (++rounds % 4 === 0) await this.tick(node, scope).catch(() => undefined);
-      // a tick may have started work in this process
-      await this.settle(() => 0, deadline, node, scope);
-    }
-  }
-
-  /**
-   * Engine work is going, or every open agent step is in a worker's hands: either way the caller
-   * that waits has nothing to do until something hands in. With `node`, only the engine work that
-   * is the caller's counts (`WaitScope`: the node's own, or its branch's chain by `inOwnBranch`); a
-   * sibling branch, and a claimed sibling's step, are not the caller's to wait for.
-   */
-  private async engineBusy(node?: string, scope: WaitScope = "chain"): Promise<boolean> {
-    const state = await this.state().catch(() => undefined);
-    if (!state) return false;
-    // A person's command does not wait for an engine step's session: it may run for an hour, and the
-    // server that starts sessions is the one that waits for it.
-    const spec = await this.currentSpec(state).catch(() => undefined);
-    const registry = this.host.engine.registry ?? defaultRegistry();
-    // Without the pipeline a session visit is told by what only it lacks: engine work with no heartbeat
-    // (a command's has one from its start). Either way a person's command never waits on a session.
-    const session = (v: RunState["active"][number]) =>
-      spec === undefined
-        ? v.phase === "engine" && v.heartbeatAt === undefined
-        : isSessionVisit(spec, v, registry);
-    // The host that starts sessions waits for one as for a command, whoever waits for it (it only
-    // watches the state; a session owned by a live process is never joined from here). A person's
-    // command never waits on a session.
-    const starts = this.host.engine.engineSteps?.start === true;
-    const own = state.active.filter(
-      (v) =>
-        (starts || !session(v)) &&
-        (node === undefined ||
-          (scope === "chain" ? inOwnBranch(state, node, v.node) : v.node === node)),
-    );
-    return (
-      own.some((v) => v.phase === "engine" || v.phase === "checks") ||
-      (node === undefined && claimedStepsOpen(state, this.host.clock()))
-    );
+  waitForRest(ms: number, node?: string, scope: WaitScope = "chain"): Promise<void> {
+    return this.loop.waitForRest(ms, node, scope);
   }
 
   /**
@@ -3651,9 +3410,12 @@ export class LocalRun {
    * them the moment they need to die (see `KILL_GRACE_MS`).
    */
   stop(): number {
-    const running = [...this.tasks.values()];
-    for (const { controller } of running) controller.abort();
-    return running.length;
+    return this.loop.stop();
+  }
+
+  /** Be told of each result of work the run refused (it had moved on); a test keeps them. */
+  onRefusedFollowUp(listener: (refused: RefusedFollowUp) => void): void {
+    this.refusedListeners.push(listener);
   }
 
   // what callers do
@@ -3785,67 +3547,31 @@ export class LocalRun {
     const wait = input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand };
     const token = input.token ?? randomBytes(16).toString("hex");
     const hash = hashSource(token);
-    // Which step is free is decided by the machine under the lock, with the claim itself.
-    const decision = await this.apply({
-      type: "step_claimed",
+    const claim = await this.loop.claim({
       ...(input.node === undefined ? {} : { node: input.node }),
-      token: hash,
+      tokenHash: hash,
       ttlMs: hints.agents.claim_ttl_s * 1000,
       maxParallel: hints.agents.max_parallel,
     });
     // The caller is a worker: when there is nothing to take (the step was handed in by another
     // worker, the run finished or stopped) it is told so and to report back, never the coordinator's
     // advice to call pipeline_next_step.
-    const none = async (): Promise<TakeOutcome> => ({
-      status: "none",
-      next: await this.nextStep({ serve, worker: true, ...wait }),
-    });
-    if (!decision.ok) {
-      await this.recordRefusal("take_step", input.node, undefined, decision.error);
-      if (decision.error.code === "NODE_NOT_RUNNING") return none();
-      throw decision.error;
+    if (claim.status === "refused") throw claim.error;
+    if (claim.status === "none") {
+      return { status: "none", next: await this.nextStep({ serve, worker: true, ...wait }) };
     }
-    const after = decision.state;
-    const now = this.host.clock();
-    // What was claimed, and whether it was a renewal, is the machine's word under the lock: a state
-    // read around it may be another take's.
-    let claimed = decision.noop ? undefined : decision.claimed;
-    if (claimed === undefined) {
-      const node = input.node;
-      if (node === undefined) return none();
-      const visit = after.active.find((v) => v.node === node && v.phase === "agent");
-      if (!visit) return none();
-      const live = liveClaim(after.nodes[node], now);
-      if (live === undefined) {
-        // Held back by the cap, not by a holder: the machine left the step as it was.
-        const held = after.active.filter(
-          (v) => v.phase === "agent" && liveClaim(after.nodes[v.node], now) !== undefined,
-        ).length;
-        return {
-          status: "queued",
-          node_slug: node,
-          attempt: visit.attempt,
-          held,
-          max_parallel: hints.agents.max_parallel,
-        };
-      }
-      // The caller's own live claim is never "taken" from itself: it is a renewal.
-      if (live.tokenHash !== hash) {
-        return { status: "taken", node_slug: node, attempt: visit.attempt, taken_by: live.by };
-      }
-      claimed = { node, renewed: true };
-    }
+    if (claim.status !== "held") return claim;
     // Only the step taken is recorded as served to this caller, not the siblings the answer lists.
     const answer = await this.nextStep(
-      { nodeSlug: claimed.node, serve, worker: true, ...wait },
-      claimed.node,
+      { nodeSlug: claim.node, serve, worker: true, ...wait },
+      claim.node,
     );
     if (!("node" in answer)) {
       // The step was taken and is gone already (a sibling died and ended the run, say): say what is.
       return { status: "none", next: answer };
     }
     return {
-      status: claimed.renewed ? "renewed" : "claimed",
+      status: claim.renewed ? "renewed" : "claimed",
       step: servedPart(answer.node, answer.node.pipeline_change),
       claim_token: token,
     };
@@ -3863,10 +3589,9 @@ export class LocalRun {
     state: RunState,
   ): Promise<void> {
     try {
-      const served = state.served;
-      if (served === undefined) return;
+      if (state.served === undefined) return;
       // The answer as it will be stored; the hash, the key and the file all come from this one value.
-      const answer = this.host.store.redactAnswer(node);
+      const answer = this.host.store.redactAnswer(node) as unknown as Record<string, unknown>;
       const promptHash = promptHashOf(answer);
       const recordsExecutor = state.history?.executor.enabled === true;
       // The session counts only when the environment gives it: the hook index only knows which session
@@ -3874,48 +3599,16 @@ export class LocalRun {
       const env = this.host.options.environment ?? process.env;
       const client = recordsExecutor ? clientOf(caller)?.value : undefined;
       const session = recordsExecutor ? cleanExecutorText(env[SESSION_ENV]) : undefined;
-      const key = servedKeyOf(promptHash, client, session);
-      if (served[`${node.slug}:${node.attempt}`]?.includes(key)) return;
-      const executor = recordsExecutor
-        ? await observeExecutor(caller, await this.executorContext(state))
-        : undefined;
-      const decision = await this.apply({
-        type: "step_served",
+      await this.loop.serve(state, {
         node: node.slug,
         attempt: node.attempt,
-        key,
+        answer,
         promptHash,
-        ...(executor === undefined ? {} : { executor }),
+        key: servedKeyOf(promptHash, client, session),
+        ...(recordsExecutor
+          ? { executor: async () => observeExecutor(caller, await this.executorContext(state)) }
+          : {}),
       });
-      if (!decision.ok || decision.noop) return;
-      const record = decision.journal.find((r) => r.event === "step_served");
-      if (typeof record?.ref !== "string" || typeof record.n !== "number") return;
-      try {
-        await this.host.store.writeServed(
-          this.runId,
-          record.ref,
-          fitServed({
-            v: 1,
-            node: node.slug,
-            attempt: node.attempt,
-            n: record.n,
-            prompt_hash: promptHash,
-            answer: answer as unknown as Record<string, unknown>,
-          }),
-        );
-      } catch (error) {
-        // Short and without the folder, like `output_error`: the journal is read by people and tools.
-        await this.apply({
-          type: "served_write_failed",
-          node: node.slug,
-          attempt: node.attempt,
-          n: record.n,
-          message: scrubHome(
-            describeError(error).replaceAll(this.host.options.root, "."),
-            this.host.options.storage,
-          ),
-        });
-      }
     } catch {
       // The answer is what the agent needs; a record that could not be made is not worth failing it.
     }
@@ -4125,16 +3818,6 @@ export class LocalRun {
     }
   }
 
-  /** Owners of engine work that are gone (their process is dead), so their work can restart at once. */
-  private async deadOwners(): Promise<string[]> {
-    const state = await this.state().catch(() => undefined);
-    const owners = new Set<string>();
-    for (const visit of state?.active ?? []) {
-      if (visit.owner !== undefined && visit.owner !== this.host.ownerId) owners.add(visit.owner);
-    }
-    return [...owners].filter((owner) => !this.host.isOwnerAlive(owner));
-  }
-
   /**
    * In the host that starts sessions: issue the start of an engine step that waits without a record
    * (a person's command entered it), and join a session whose waiter is gone. Never a second start:
@@ -4149,7 +3832,7 @@ export class LocalRun {
     const registry = this.host.engine.registry ?? defaultRegistry();
     for (const visit of state.active) {
       if (!isSessionVisit(spec, visit, registry)) continue;
-      if (this.tasks.has(`${visit.node}#${visit.attempt}#session`)) continue;
+      if (this.loop.runsSession(visit.node, visit.attempt)) continue;
       const record = state.engineSession;
       const step = { node: visit.node, attempt: visit.attempt };
       if (record === undefined) {
@@ -4161,7 +3844,7 @@ export class LocalRun {
       if (retry !== undefined && record.id === undefined && visit.owner === this.host.ownerId) {
         // This process issued the start and its job could not read the state: it is issued again,
         // and `start()` is still called only under the lock after the record is read once more.
-        this.spawnSession(retry);
+        this.loop.spawnSession(retry);
         continue;
       }
       const owner = visit.owner;
@@ -4186,20 +3869,8 @@ export class LocalRun {
   }
 
   /** Restart stale or orphaned engine work; with `node`, only the work that is the caller's (`WaitScope`). */
-  async tick(node?: string, scope: WaitScope = "chain") {
-    await this.engineTick().catch(() => undefined);
-    const deadOwners = await this.deadOwners();
-    let nodes: string[] | undefined;
-    if (node !== undefined) {
-      const own = await this.ownWork(node, scope);
-      const state = await this.state().catch(() => undefined);
-      nodes = (state?.active ?? []).map((v) => v.node).filter(own);
-    }
-    return this.apply({
-      type: "tick",
-      ...(deadOwners.length > 0 ? { deadOwners } : {}),
-      ...(nodes === undefined ? {} : { nodes }),
-    });
+  tick(node?: string, scope: WaitScope = "chain"): Promise<Decision> {
+    return this.loop.tick(node, scope);
   }
 
   async completeStep(
@@ -4378,27 +4049,13 @@ export class LocalRun {
    * it), when the lock cannot be had, and for a run that has finished (its seal must stay true); and
    * a failure to write it down never replaces the refusal itself.
    */
-  private async recordRefusal(
+  private recordRefusal(
     about: string,
     node: string | undefined,
     attempt: number | undefined,
     error: { code: string; message: string },
   ): Promise<void> {
-    if (error.code === "STATE_MODIFIED_EXTERNALLY" || error.code === "STATE_LOCKED") return;
-    try {
-      const state = await this.state();
-      if (state.status !== "running" && state.status !== "paused") return;
-      await this.apply({
-        type: "call_refused",
-        about,
-        ...(node === undefined ? {} : { node }),
-        ...(attempt === undefined ? {} : { attempt }),
-        code: error.code,
-        message: error.message,
-      });
-    } catch {
-      // nothing more to do about it
-    }
+    return this.loop.recordRefusal(about, node, attempt, error);
   }
 
   /** What an attempt reported as results (a review's findings, a person's comments); read-only. */
@@ -4410,20 +4067,8 @@ export class LocalRun {
    * The comments recorded at a human step while the person talked to the agent, as CSV, or
    * nothing when the step takes none or none were made.
    */
-  async gateResults(node: string): Promise<{ csv: string; count: number } | undefined> {
-    const { engine, store } = this.host;
-    const spec = await this.currentSpec();
-    const nodeSpec = spec.nodes.find((n) => n.slug === node);
-    const columns = (
-      (engine.registry ?? defaultRegistry())
-        .node(nodeSpec?.kind ?? "")
-        ?.resultsSpec?.(nodeSpec?.params ?? {}) as { columns?: Record<string, unknown> } | undefined
-    )?.columns;
-    const visit = (await this.state()).active.find((v) => v.node === node && v.phase === "human");
-    if (!columns || !visit) return undefined;
-    const report = await store.readReport(this.runId, node, visit.attempt);
-    if (!report || report.rows.length === 0) return undefined;
-    return { csv: rowsToCsv(Object.keys(columns), report.rows), count: report.rows.length };
+  gateResults(node: string): Promise<{ csv: string; count: number } | undefined> {
+    return this.loop.gateComments(node);
   }
 
   /**
@@ -4451,55 +4096,24 @@ export class LocalRun {
     /** The commit the person was shown (40 hex digits); an approval keeps it for a `merge` that names the gate. */
     head?: string,
   ): Promise<Decision> {
-    const recorded = await this.gateResults(node);
-    const approved = decision === "approved";
-    if (approved && recorded !== undefined && comments === undefined) {
-      return { ok: false, error: commentsUndecided(node, recorded.count) };
-    }
-    const sendBack = decision === "rejected" ? recorded : undefined;
-    const parts = [
-      reason,
-      sendBack ? `${GATE_COMMENTS_HEADING}\n${sendBack.csv}` : undefined,
-    ].filter((part): part is string => part !== undefined && part !== "");
-    const full = parts.length > 0 ? parts.join("\n\n") : undefined;
-    const choice = approved && recorded !== undefined ? comments : undefined;
-    // What was decided on is what is carried or dropped: a comment recorded meanwhile refuses it.
-    const guard = async (): Promise<KodelError | undefined> => {
-      if (seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments) {
-        return new KodelError(
-          "INVALID_ARGUMENTS",
-          "an attachment was written while you were reading; look again",
-        );
-      }
-      if (!approved) return undefined;
-      const now = await this.gateResults(node);
-      if (now?.csv === recorded?.csv) return undefined;
-      return recorded === undefined && now !== undefined
-        ? commentsUndecided(node, now.count)
-        : new KodelError(
-            "INVALID_ARGUMENTS",
-            "the comments recorded at this step changed while you were deciding; look again",
-          );
-    };
-    return this.apply(
-      {
-        type: "human_decided",
-        node,
-        decision,
-        ...(full === undefined ? {} : { reason: full }),
-        ...(byAgent === undefined ? {} : { byAgent }),
-        ...(source === undefined ? {} : { source }),
-        ...(head === undefined ? {} : { head }),
-        ...(choice === undefined || recorded === undefined
-          ? {}
-          : {
-              comments: choice,
-              commentCount: recorded.count,
-              ...(choice === "carry" ? { carried: recorded.csv } : {}),
-            }),
-      },
-      { guard },
-    );
+    return this.loop.decideGate({
+      node,
+      decision,
+      ...(reason === undefined ? {} : { reason }),
+      ...(byAgent === undefined ? {} : { byAgent }),
+      ...(source === undefined ? {} : { source }),
+      ...(comments === undefined ? {} : { comments }),
+      ...(head === undefined ? {} : { head }),
+      // What the person was shown of the attachments: a version written since refuses the decision,
+      // so nothing is approved unseen between the caller's look and the write.
+      guard: async () =>
+        seen !== undefined && (await this.attachmentsFingerprint()) !== seen.attachments
+          ? new KodelError(
+              "INVALID_ARGUMENTS",
+              "an attachment was written while you were reading; look again",
+            )
+          : undefined,
+    });
   }
 
   /**
@@ -4991,96 +4605,89 @@ export class LocalRun {
       ...(redacted ? { redacted: true } : {}),
       ...(input.claimToken === undefined ? {} : { claimToken: hashSource(input.claimToken) }),
     });
-    const step = this.queue
-      .catch(() => undefined)
-      .then(() =>
-        this.locked(async (): Promise<AttachmentWritten> => {
-          const journal = await store.readJournal(this.runId);
-          const records = attachmentRecords(journal);
-          const history = attachmentHistory(records, name);
-          const version = (history.at(-1)?.version ?? 0) + 1;
-          // The step and the format, decided on the state as it is under the lock, before any file:
-          // `decide` is pure, and nothing is written for a refusal.
-          const state = await this.state();
-          const dry = decide(
-            await this.specFor(state.specHash),
-            state,
-            event(version, attachmentRef(sha, name)),
-            clock(),
-            await this.host.engineFor(),
-          );
-          if (!dry.ok) throw dry.error;
-          await store.sweepAttachments(this.runId);
-          // The file a verified record of these bytes already points to is used again.
-          let reuse: AttachmentRecord | undefined;
-          for (const record of records) {
-            if (record.name !== name || record.sha256 !== sha || record.ref === reuse?.ref)
-              continue;
-            if ((await store.readAttachmentFile(this.runId, record)).state === "ok") reuse = record;
-          }
-          // The same bytes again are nothing new only inside one visit of one step: a step entered
-          // again, another step, and a rewrite after the file was changed outside kodel get a record.
-          // Nor is a write nothing new when it stands otherwise to the step's claim than the latest
-          // record does: a version written across the claim does not count for the check, and the
-          // holder's write of the same bytes with its token must get a record that does.
-          const live = liveClaim(state.nodes[input.node], clock());
-          const claim =
-            live === undefined
-              ? "none"
-              : input.claimToken !== undefined && live.tokenHash === hashSource(input.claimToken)
-                ? "matched"
-                : "foreign";
-          const latest = history.at(-1);
-          if (
-            reuse !== undefined &&
-            latest !== undefined &&
-            latest.ref === reuse.ref &&
-            latest.sha256 === sha &&
-            latest.node === input.node &&
-            (latest.claim ?? "none") === claim &&
-            latest.seq > visitStartSeq(journal, input.node)
-          ) {
-            return { attachment: attachmentInfoOf(latest, "ok"), unchanged: true };
-          }
-          const limit = attachmentLimitProblem(records, {
-            name,
-            type,
-            bytes: stored.length,
-            stored: reuse === undefined,
-          });
-          if (limit !== undefined) throw refuse(limit);
-          let ref = reuse?.ref;
-          let created = false;
-          for (let n = 0; ref === undefined; n += 1) {
-            if (n > 50) throw refuse(`too many files of "${name}" were changed outside kodel`);
-            const candidate = attachmentRef(sha, name, n);
-            // A file a record points to is never replaced: one changed outside kodel is written beside.
-            if (await store.createAttachment(this.runId, candidate, stored)) {
-              ref = candidate;
-              created = true;
-            }
-          }
-          let decision: Decision;
-          try {
-            await hooks?.afterFile?.(ref);
-            decision = await this.decideAndWrite(event(version, ref), false);
-          } catch (error) {
-            if (created) await store.removeAttachment(this.runId, ref);
-            throw error;
-          }
-          if (!decision.ok || decision.noop) {
-            if (created) await store.removeAttachment(this.runId, ref);
-            throw decision.ok
-              ? new KodelError("NODE_NOT_RUNNING", "the attachment was not recorded")
-              : decision.error;
-          }
-          const written = attachmentRecords(decision.journal).at(-1);
-          if (written === undefined)
-            throw new Error("an attachment was journaled without a record");
-          return { attachment: attachmentInfoOf(written, "ok") };
-        }),
+    const step = this.loop.serial(async (): Promise<AttachmentWritten> => {
+      const journal = await store.readJournal(this.runId);
+      const records = attachmentRecords(journal);
+      const history = attachmentHistory(records, name);
+      const version = (history.at(-1)?.version ?? 0) + 1;
+      // The step and the format, decided on the state as it is under the lock, before any file:
+      // `decide` is pure, and nothing is written for a refusal.
+      const state = await this.state();
+      const dry = decide(
+        await this.specFor(state.specHash),
+        state,
+        event(version, attachmentRef(sha, name)),
+        clock(),
+        await this.host.engineFor(),
       );
-    this.queue = step;
+      if (!dry.ok) throw dry.error;
+      await store.sweepAttachments(this.runId);
+      // The file a verified record of these bytes already points to is used again.
+      let reuse: AttachmentRecord | undefined;
+      for (const record of records) {
+        if (record.name !== name || record.sha256 !== sha || record.ref === reuse?.ref) continue;
+        if ((await store.readAttachmentFile(this.runId, record)).state === "ok") reuse = record;
+      }
+      // The same bytes again are nothing new only inside one visit of one step: a step entered
+      // again, another step, and a rewrite after the file was changed outside kodel get a record.
+      // Nor is a write nothing new when it stands otherwise to the step's claim than the latest
+      // record does: a version written across the claim does not count for the check, and the
+      // holder's write of the same bytes with its token must get a record that does.
+      const live = liveClaim(state.nodes[input.node], clock());
+      const claim =
+        live === undefined
+          ? "none"
+          : input.claimToken !== undefined && live.tokenHash === hashSource(input.claimToken)
+            ? "matched"
+            : "foreign";
+      const latest = history.at(-1);
+      if (
+        reuse !== undefined &&
+        latest !== undefined &&
+        latest.ref === reuse.ref &&
+        latest.sha256 === sha &&
+        latest.node === input.node &&
+        (latest.claim ?? "none") === claim &&
+        latest.seq > visitStartSeq(journal, input.node)
+      ) {
+        return { attachment: attachmentInfoOf(latest, "ok"), unchanged: true };
+      }
+      const limit = attachmentLimitProblem(records, {
+        name,
+        type,
+        bytes: stored.length,
+        stored: reuse === undefined,
+      });
+      if (limit !== undefined) throw refuse(limit);
+      let ref = reuse?.ref;
+      let created = false;
+      for (let n = 0; ref === undefined; n += 1) {
+        if (n > 50) throw refuse(`too many files of "${name}" were changed outside kodel`);
+        const candidate = attachmentRef(sha, name, n);
+        // A file a record points to is never replaced: one changed outside kodel is written beside.
+        if (await store.createAttachment(this.runId, candidate, stored)) {
+          ref = candidate;
+          created = true;
+        }
+      }
+      let decision: Decision;
+      try {
+        await hooks?.afterFile?.(ref);
+        decision = await this.loop.decideHeld(event(version, ref), false);
+      } catch (error) {
+        if (created) await store.removeAttachment(this.runId, ref);
+        throw error;
+      }
+      if (!decision.ok || decision.noop) {
+        if (created) await store.removeAttachment(this.runId, ref);
+        throw decision.ok
+          ? new KodelError("NODE_NOT_RUNNING", "the attachment was not recorded")
+          : decision.error;
+      }
+      const written = attachmentRecords(decision.journal).at(-1);
+      if (written === undefined) throw new Error("an attachment was journaled without a record");
+      return { attachment: attachmentInfoOf(written, "ok") };
+    });
     return step;
   }
 
@@ -5199,115 +4806,9 @@ export function doneHint(root: string, workdir: string, branch: string): string 
   ].join("\n");
 }
 
-/** A file name `writeArtifact` could have made: one level under artifacts/, no dot segments. */
-const ARTIFACT_REF = /^artifacts\/[A-Za-z0-9._-]+\.txt$/;
-const KEPT_TEXT_MAX = 2000;
-
-/**
- * Only the shapes the journal expects from a check runner, whoever wrote the runner: texts are
- * redacted and bounded, and a `ref` that does not name a file under artifacts/ is dropped.
- */
-function keptFields(kept: KeptOutput, rules: RedactRule[]): KeptOutput {
-  const out = kept.output;
-  const text = (value: string) => redactText(value, rules).slice(0, KEPT_TEXT_MAX);
+/** The kinds of check that judge themselves here; `diff`, `command` and `result` the core judges on facts. */
+function builtinCheckRunners(): Record<string, CheckRunner> {
   return {
-    ...(typeof kept.command === "string" ? { command: text(kept.command) } : {}),
-    ...(out &&
-    typeof out.ref === "string" &&
-    ARTIFACT_REF.test(out.ref) &&
-    !out.ref.includes("..") &&
-    Number.isInteger(out.bytes) &&
-    out.bytes >= 0 &&
-    typeof out.truncated === "boolean"
-      ? { output: { ref: out.ref, bytes: out.bytes, truncated: out.truncated } }
-      : {}),
-    ...(typeof kept.output_error === "string"
-      ? { output_error: text(kept.output_error).slice(0, 200) }
-      : {}),
-  };
-}
-
-function commandVerdict(
-  result: CommandResult,
-  expect: { exit: number },
-  timeout: number | undefined,
-): CheckVerdict {
-  const tail = result.tail.trim() ? `\n${lastChars(result.tail.trim(), REASON_TAIL)}` : "";
-  if (result.timedOut)
-    return {
-      passed: false,
-      reason: `timed out after ${timeout ?? "?"} s${tail}`,
-      exit: result.exit,
-    };
-  if (result.aborted)
-    return { passed: false, reason: `the command was stopped${tail}`, exit: result.exit };
-  const verdict = evaluateCommand(result.exit, { expect });
-  return verdict.passed
-    ? { ...verdict, exit: result.exit }
-    : { ...verdict, reason: `${verdict.reason}${tail}`, exit: result.exit };
-}
-
-function builtinCheckRunners(host: LocalHost): Record<string, CheckRunner> {
-  return {
-    async diff(effect, context) {
-      const tree = effect.baseline
-        ? (await context.store.readSnapshots(context.runId))[effect.baseline]
-        : undefined;
-      if (!tree)
-        return {
-          passed: false,
-          reason: `there is no snapshot "${effect.baseline}" to compare with`,
-        };
-      return evaluateDiff(await context.snapshotter.changesSince(tree), effect.params);
-    },
-
-    async command(effect, context) {
-      const command = String(effect.params.command);
-      const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
-      const maxTailBytes = await host.tailLimit(context.runId);
-      const result = await host.runner(
-        command,
-        {
-          cwd: context.cwd,
-          env: engineEnv({
-            runId: context.runId,
-            node: effect.node,
-            attempt: effect.attempt,
-            ...(context.cwd === host.options.root ? {} : { workdir: context.cwd }),
-          }),
-          inheritEnv: false,
-          signal: context.signal,
-          redact: (text) => redactText(text, host.rules),
-          timeoutMs: timeout * 1000,
-          ...(maxTailBytes === undefined ? {} : { maxTailBytes }),
-        },
-        {
-          runId: context.runId,
-          node: effect.node,
-          attempt: effect.attempt,
-          source: "check",
-          checkIndex: effect.index,
-          restart: effect.restart,
-        },
-      );
-      const verdict = commandVerdict(
-        result,
-        (effect.params.expect as { exit: number } | undefined) ?? { exit: 0 },
-        timeout,
-      );
-      // Only a failed check keeps its output: a passing one has nothing to explain.
-      const kept = verdict.passed
-        ? {}
-        : await host.keepOutput(
-            context.runId,
-            effect.node,
-            effect.attempt,
-            `check${effect.index}`,
-            result,
-          );
-      return { ...verdict, command: redactText(command, host.rules), ...kept };
-    },
-
     // Judged on the journal and the stored file as they are now, never on the agent's word: the
     // version this step kept in its current visit, whose file still hashes to what was recorded.
     async attachment(effect, context) {
@@ -5336,15 +4837,6 @@ function builtinCheckRunners(host: LocalHost): Record<string, CheckRunner> {
         },
         effect.params,
       );
-    },
-
-    async result(effect, context) {
-      const report = await context.store.readReport(context.runId, effect.node, effect.attempt);
-      if (!report) return evaluateResult(undefined, effect.params);
-      const valid = validateReport(report, effect.params);
-      return valid.ok
-        ? evaluateResult(valid.report, effect.params)
-        : { passed: false, reason: valid.message };
     },
   };
 }

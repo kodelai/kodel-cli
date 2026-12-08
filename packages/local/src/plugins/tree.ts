@@ -104,11 +104,13 @@ export async function hashTree(root: string, plugin?: string): Promise<PluginTre
 const TYPE_ONLY =
   /\b(?:import|export)\s+type\s+(?:(?!\b(?:import|export|from)\b)[\w\s{},*$])*\bfrom\s*["'][^"']+["']/g;
 
+// A specifier never spans a line: without that, the text of a string such as `"...made from");` up to the
+// next quote on a later line would read as an import.
 const SPECIFIERS = [
-  /\bfrom\s*["']([^"']+)["']/g,
-  /\bimport\s*["']([^"']+)["']/g,
-  /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-  /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
+  /\bfrom\s*["']([^"'\n]+)["']/g,
+  /\bimport\s*["']([^"'\n]+)["']/g,
+  /\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
+  /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
 ];
 
 /**

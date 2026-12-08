@@ -7,6 +7,7 @@
 import type { ChangeSet, CheckVerdict } from "./checks";
 import type { KodelError } from "./errors";
 import type { RedactRule } from "./redact";
+import type { ResultReport } from "./result";
 import type { Decision, Effect, OutputRef, RunEvent, RunHostEffect, RunState } from "./run";
 
 /** A decision that is to be written: accepted, not a repeat, and encoded by the run's format. */
@@ -66,6 +67,24 @@ export interface RunStore {
     step: { node: string; attempt: number; part: string },
     output: Pick<CommandOutput, "tail" | "truncated">,
   ): Promise<{ output?: OutputRef; output_error?: string }>;
+  /** What an attempt reported as results (a review's findings, a person's comments at a gate). */
+  readReport?(node: string, attempt: number): Promise<ResultReport | undefined>;
+  /**
+   * Keep what the agent was shown at a step (`step_served` names the record). A store that keeps
+   * nothing leaves it out; one that fails throws, and the loop journals the failure.
+   */
+  writeServed?(ref: string, record: ServedRecord): Promise<void>;
+}
+
+/** What the agent was shown at a step, as a store keeps it: the answer is already redacted. */
+export interface ServedRecord {
+  v: 1;
+  node: string;
+  attempt: number;
+  /** The number of this record among the step's, as `step_served` gave it. */
+  n: number;
+  prompt_hash: string;
+  answer: Record<string, unknown>;
 }
 
 /** Where a piece of work is done; aborted when the work is stopped (`RunLoop.stop`). */

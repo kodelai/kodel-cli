@@ -11,6 +11,11 @@ import { KodelError } from "./errors";
 import { SESSION_WID_PATTERN } from "./manager-view";
 import { UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
+import {
+  TEMPLATE_SLUG,
+  type TemplateSandboxLayer,
+  templateLayerSchema,
+} from "./workspace-template";
 
 export const WORKSPACE_RECORD_VERSION = 1;
 
@@ -47,6 +52,13 @@ export interface WorkspaceRecord {
   isolation: "worktree";
   owner: WorkspaceUser;
   task?: string;
+  /** The template it was prepared with. */
+  template?: string;
+  /**
+   * The node's layer of that template as it was when the folder was made: its sandbox is the node's narrowed by this
+   * one, so a later edit of the template does not change a workspace that exists.
+   */
+  sandbox_layer?: TemplateSandboxLayer;
   repos: WorkspaceRecordRepo[];
   /** Everyone who works or worked in it; the owner first. */
   users: WorkspaceUser[];
@@ -89,6 +101,8 @@ const record = z
     isolation: z.literal("worktree"),
     owner: user,
     task: z.string().min(1).max(200).optional(),
+    template: z.string().regex(TEMPLATE_SLUG).optional(),
+    sandbox_layer: templateLayerSchema.optional(),
     repos: z.array(repo).max(64),
     users: z.array(user).max(1_000),
     created_at: z.string().datetime(),

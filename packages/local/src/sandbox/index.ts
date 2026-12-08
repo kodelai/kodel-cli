@@ -8,6 +8,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  narrowSandbox,
   type ProcessSandbox,
   SANDBOX_CAPABILITIES,
   SANDBOX_ENV,
@@ -22,6 +23,7 @@ import { readRegistry, readRegistrySync } from "../node/registry-file";
 import { type BackendMissing, type DetectDeps, detectDiskBackend } from "./detect";
 import { DiskSandbox } from "./disk";
 import { createDockerSandbox, type DockerDeps, detectDockerBackend } from "./docker";
+import { workspaceSandboxSettings } from "./workspace-settings";
 
 export * from "./bwrap";
 export * from "./detect";
@@ -34,6 +36,7 @@ export * from "./policy";
 export * from "./programs";
 export * from "./seatbelt";
 export * from "./sweep";
+export * from "./workspace-settings";
 
 /** `none`: the spec as it is. */
 export class NoneSandbox implements ProcessSandbox {
@@ -186,25 +189,32 @@ export function commandSandbox(input: {
   stateBase: string;
   env: Record<string, string | undefined>;
   homeDir?: string;
-}): () => ProcessSandbox {
-  let read: { at: number; key: string; settings: SandboxSettings } | undefined;
-  let made: { key: string; sandbox: ProcessSandbox } | undefined;
-  return () => {
+}): (area?: string) => ProcessSandbox {
+  let read: { at: number; settings: SandboxSettings } | undefined;
+  const made = new Map<string, ProcessSandbox>();
+  return (area?: string) => {
     const now = Date.now();
     if (read === undefined || now - read.at > SETTINGS_TTL_MS) {
       const raw = sandboxOf(readRegistrySync(input.stateBase));
-      const settings = { ...raw, mode: effectiveMode({ settings: raw, env: input.env }) };
-      read = { at: now, key: JSON.stringify(settings), settings };
-    }
-    if (made?.key !== read.key) {
-      made = {
-        key: read.key,
-        sandbox: createSandbox(
-          { settings: read.settings, stateBase: input.stateBase, env: {} },
-          input.homeDir === undefined ? {} : { homeDir: input.homeDir },
-        ),
+      read = {
+        at: now,
+        settings: { ...raw, mode: effectiveMode({ settings: raw, env: input.env }) },
       };
     }
-    return made.sandbox;
+    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    const settings =
+      area === undefined
+        ? narrowSandbox(read.settings, undefined)
+        : workspaceSandboxSettings(input.stateBase, area, read.settings);
+    const key = JSON.stringify(settings);
+    let sandbox = made.get(key);
+    if (sandbox === undefined) {
+      sandbox = createSandbox(
+        { settings, stateBase: input.stateBase, env: {} },
+        input.homeDir === undefined ? {} : { homeDir: input.homeDir },
+      );
+      made.set(key, sandbox);
+    }
+    return sandbox;
   };
 }

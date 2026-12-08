@@ -768,16 +768,16 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   };
 
   // Made at the first command: a state base that cannot be resolved refuses the command, not the server.
-  let made: (() => ProcessSandbox) | undefined;
-  const sandboxOfNode =
+  let made: ((area?: string) => ProcessSandbox) | undefined;
+  const sandboxOfNode: (area: string) => ProcessSandbox =
     deps.sandbox ??
-    (() => {
+    ((area: string) => {
       made ??= commandSandbox({
         stateBase: resolveBase(deps.environment ?? process.env),
         // The node's own override (`KODEL_SANDBOX`) holds unless the environment given names another.
         env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...(deps.environment ?? process.env) },
       });
-      return made();
+      return made(area);
     });
   const exec: WorkspaceExec = {
     async run(ref, input: ExecInput): Promise<ExecData> {
@@ -790,7 +790,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         inheritEnv: false,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
         ...(deps.redact === undefined ? {} : { redact: deps.redact }),
-        sandbox: () => ({ sandbox: sandboxOfNode(), area: cwd }),
+        sandbox: () => ({ sandbox: sandboxOfNode(cwd), area: cwd }),
       });
       return {
         exit: result.exit,
