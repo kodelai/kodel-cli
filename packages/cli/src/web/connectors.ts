@@ -10,6 +10,7 @@ import {
   approvalFits,
   type ConnectorPlace,
   ConnectorStore,
+  commandSandbox,
   connectorConfigHash,
   connectorPlace,
   connectorStatuses,
@@ -153,6 +154,7 @@ export function nodeConnectors(o: NodeConnectorsOptions): NodeConnectors {
     grants: async () => ({}),
     secrets: () => [nodeSecrets],
     env: o.env,
+    sandbox: commandSandbox({ stateBase: o.base, env: o.env }),
   });
   const unknownProject = {
     ok: false as const,

@@ -13,6 +13,7 @@ import {
   fillSecrets,
   KodelError,
   MAX_CONNECTOR_TOOLS,
+  type ProcessSandbox,
 } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -41,8 +42,16 @@ export interface ConnectInput {
   entry: CatalogEntry;
   /** The values of the secrets the entry names, by name. */
   secrets: Readonly<Record<string, string>>;
-  /** The folder a stdio connector starts in when its entry names none. */
+  /**
+   * The folder a stdio connector starts in when its entry names none: its area, which the sandbox lets it write. It is
+   * outside the state base (a sandboxed process never reaches that).
+   */
   runDir: string;
+  /**
+   * The node's sandbox (TASK-M4CA) a stdio connector starts in: the person's `executor.sandbox`. A sandbox that cannot
+   * be made refuses the connector (`CONNECTOR_UNAVAILABLE`), never starts it without one. Absent: no sandbox.
+   */
+  sandbox?: () => ProcessSandbox;
   /** The environment the stdio connector's `PATH`, `HOME`, `LANG` and `TMPDIR` come from. */
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
@@ -93,6 +102,8 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
   const timeoutMs = input.timeoutMs ?? CONNECT_TIMEOUT_MS;
   const fill = (template: string) => fillSecrets(template, secrets);
   let stderr = "";
+  /** What the sandbox keeps for the connector's area, given back when the connection ends. */
+  let release: () => Promise<void> = async () => {};
   const open = async (transport: Transport): Promise<Client> => {
     const client = new Client({ name: "kodel", version: "1" });
     try {
@@ -128,14 +139,32 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
       for (const [k, v] of Object.entries(t.env ?? {})) env[k] = fill(v);
       const cwd = t.cwd ?? input.runDir;
       if (t.cwd === undefined) await mkdir(cwd, { recursive: true, mode: 0o700 });
-      const [command = "", ...args] = t.command;
-      const transport = new StdioClientTransport({ command, args, env, cwd, stderr: "pipe" });
+      let spawn = { argv: [...t.command], cwd, env };
+      if (input.sandbox !== undefined) {
+        let sandbox: ProcessSandbox;
+        try {
+          sandbox = input.sandbox();
+        } catch (error) {
+          throw new Error(`the node's sandbox cannot start it: ${reason(error)}`);
+        }
+        spawn = sandbox.wrap({ ...spawn, area: cwd });
+        release = () => sandbox.release(cwd);
+      }
+      const [command = "", ...args] = spawn.argv;
+      const transport = new StdioClientTransport({
+        command,
+        args,
+        env: spawn.env,
+        cwd: spawn.cwd,
+        stderr: "pipe",
+      });
       transport.stderr?.on("data", (chunk: Buffer) => {
         stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_KEPT);
       });
       client = await open(transport);
     }
   } catch (error) {
+    await release().catch(() => undefined);
     if (error instanceof KodelError && error.code === "CONFIG_INVALID") {
       throw failure(id, `cannot be reached: ${error.message}`, secrets);
     }
@@ -193,6 +222,7 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
     },
     async close() {
       await client.close().catch(() => undefined);
+      await release().catch(() => undefined);
     },
   };
 }

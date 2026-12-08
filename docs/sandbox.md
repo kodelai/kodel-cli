@@ -1,8 +1,8 @@
 # The sandbox of the agents
 
 A node (`kodel daemon`) starts agents and runs commands for them. Since TASK-M4CA it starts them in a **sandbox**: an
-agent's engine, the commands and checks of a run that a background agent works, and every command a manager runs in a
-working copy. The sandbox was ported from the runner of Kodel Server.
+agent's engine, the commands and checks of a run that a background agent works, every command a manager runs in a
+working copy, and the program of a stdio connector (TASK-YX58, `docs/connectors.md`), in a folder of its own. The sandbox was ported from the runner of Kodel Server.
 
 What the sandbox does is the person's choice, on the machine that runs the agents: the `executor.sandbox` block of the
 node's registry (`<state base>/projects.yaml`, `docs/daemon.md`). An agent never chooses it, and nothing in a project or a

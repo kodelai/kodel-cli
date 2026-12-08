@@ -14,6 +14,7 @@ import {
 import { readRegistry } from "../node/registry-file";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
+import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
 import { LocalConnectorSource } from "./source";
 import { ConnectorStore, NodeSecrets } from "./store";
@@ -46,6 +47,7 @@ export async function connectorPlace(
       scope.kind === "project" ? ((await readProjectSettings(home)).connectors ?? {}) : {},
     secrets: (scope) => (scope.kind === "project" ? [projectSecrets, nodeSecrets] : [nodeSecrets]),
     env,
+    sandbox: commandSandbox({ stateBase: base, env }),
   });
   return {
     base,
@@ -117,6 +119,7 @@ export function managerConnectorSource(
         : {},
     secrets: () => [nodeSecrets],
     env,
+    sandbox: commandSandbox({ stateBase: base, env }),
   });
   return { source, scope: { kind: "manager" }, store };
 }

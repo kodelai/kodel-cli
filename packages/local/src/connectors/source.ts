@@ -21,6 +21,7 @@ import {
   engineToolNameProblem,
   filterTools,
   KodelError,
+  type ProcessSandbox,
   secretRefsOf,
 } from "@kodel-ai/pipeline-core";
 import type { ProjectSecrets } from "../project-secrets";
@@ -37,6 +38,8 @@ export interface LocalConnectorSourceInput {
   env?: Record<string, string | undefined>;
   /** Opens a connection; the MCP SDK's client by default (tests give a fake). */
   connect?: typeof connectMcp;
+  /** The node's sandbox a stdio connector starts in (TASK-M4CA); absent: none. */
+  sandbox?: () => ProcessSandbox;
 }
 
 /** The tools of an approval the entry's own masks let through and an engine can name. */
@@ -189,6 +192,7 @@ export class LocalConnectorSource implements ConnectorSource {
       entry,
       secrets: values,
       runDir: this.input.store.runDir(id),
+      ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
       ...(this.input.env === undefined ? {} : { env: this.input.env }),
     });
     let served: Set<string>;
@@ -237,6 +241,7 @@ export class LocalConnectorSource implements ConnectorSource {
       entry,
       secrets: values,
       runDir: this.input.store.runDir(id),
+      ...(this.input.sandbox === undefined ? {} : { sandbox: this.input.sandbox }),
       ...(this.input.env === undefined ? {} : { env: this.input.env }),
     });
     try {
