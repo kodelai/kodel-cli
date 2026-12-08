@@ -33,7 +33,7 @@ project:                 # who the project is: made by kodel the first time it i
   epoch: 1               # the epoch of the host that holds the project (1 until it moves to another host)
   repositories:          # one today: the checkout, by its origin (without a user or a token in it)
     - name: etude
-      clone_url: https://github.com/kodelai/kodel-cli.git   # absent for a checkout with no origin
+      clone_url: https://github.com/kodelai/kodel.git   # absent for a checkout with no origin
       default_branch: main
       primary: true      # the one that holds .kodel/; exactly one is
 tasks:

@@ -7,7 +7,7 @@ release is supported; fixes ship as a new release.
 
 Please do not open a public issue for a vulnerability.
 
-- Use [private vulnerability reporting](https://github.com/kodelai/kodel-cli/security/advisories/new)
+- Use [private vulnerability reporting](https://github.com/kodelai/kodel/security/advisories/new)
   on GitHub, or
 - write to dev@kodel.ai.
 
