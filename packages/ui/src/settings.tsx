@@ -7,6 +7,7 @@
 import type { PipelineStore, ProjectSettingsView, TaskStore } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { ProjectConnectorsSection } from "./connectors";
 import { useClient } from "./context";
 import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
@@ -344,6 +345,7 @@ export function ProjectSettingsScreen(props: { project: string }) {
         <div class="ws-set">
           <SecretsSection project={project} />
           <PluginsSection project={project} />
+          <ProjectConnectorsSection project={project} />
         </div>
       ) : null}
       <div class="ws-set">

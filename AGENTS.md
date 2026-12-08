@@ -63,8 +63,9 @@ This repository adds these rules:
   approved.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
-  the `connectors` grants of a project's settings. A pipeline's `mcp` block only asks for connectors; a step gets
-  only what the person granted the project.
+  the `connectors` grants of a project's settings, and never make a call of the node's API for them
+  (`/v1/node/connectors…`, `/v1/node/secrets…`, `/v1/projects/{id}/connectors…`): they are the person's, like the
+  commands. A pipeline's `mcp` block only asks for connectors; a step gets only what the person granted the project.
 - The sandbox of the agents (`docs/sandbox.md`) is the person's: the `executor` block of the node's registry, the
   engines' sign-in folders (`engines/` in the state base, written by `kodel agent login`) and the private homes
   (`sandbox/`). Never write them, and never ask for a looser mode to get a task done: say what the sandbox refused.

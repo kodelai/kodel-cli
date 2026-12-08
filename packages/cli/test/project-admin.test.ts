@@ -983,6 +983,16 @@ describe("settings", () => {
     });
   });
 
+  test("yx58_a_save_of_the_settings_keeps_the_grants_of_connectors", async () => {
+    await registered();
+    const file = join(base, "projects", "app", "settings.yaml");
+    await writeFile(file, "version: 3\nconnectors:\n  github:\n    tools: [get_*]\n");
+    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+      ok: true,
+    });
+    expect(await readFile(file, "utf8")).toContain("github:");
+  });
+
   test("ph1exec_the_limits_of_a_projects_agents_are_set_at_the_host", async () => {
     const root = await registered();
     expect(await admin().settings("app")).toMatchObject({

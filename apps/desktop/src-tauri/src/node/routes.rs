@@ -70,6 +70,19 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
     json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
+    json("GET", "/v1/node/connectors"),
+    json("POST", "/v1/node/connectors"),
+    json("DELETE", "/v1/node/connectors/{connector}"),
+    json("POST", "/v1/node/connectors/{connector}/probe"),
+    json("POST", "/v1/node/connectors/{connector}/approve"),
+    json("POST", "/v1/node/connectors/{connector}/unapprove"),
+    json("GET", "/v1/node/secrets"),
+    json("POST", "/v1/node/secrets"),
+    json("DELETE", "/v1/node/secrets/{name}"),
+    json("GET", "/v1/projects/{id}/connectors"),
+    json("POST", "/v1/projects/{id}/connectors/{connector}/grant"),
+    json("DELETE", "/v1/projects/{id}/connectors/{connector}/grant"),
     // What `kodel plugin doctor` says (the board's banner), and the policies of a task source, which the node keeps
     // outside a plugin's trust and only a person changes.
     json("GET", "/v1/projects/{id}/plugins/doctor"),
