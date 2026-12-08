@@ -172,6 +172,7 @@ import {
   readHead,
   readRunCommits,
   repoPrefix,
+  type Snapshotter,
 } from "./git";
 import {
   type AgentLogEntry,
@@ -180,7 +181,7 @@ import {
   lastAgentReport,
 } from "./history/claude-code/report";
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
-import { patchBetween } from "./patch";
+import { MultiSnapshotter } from "./multi-snapshotter";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { ensureProjectIdentity, newUuid } from "./project-identity";
 import { readAgentLimits } from "./project-settings";
@@ -194,6 +195,7 @@ import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
+import { workspaceOfFolder } from "./workspace-records";
 import { chooseWorkspaceTemplate } from "./workspace-templates";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
 
@@ -221,8 +223,8 @@ export interface CheckContext {
   runId: string;
   signal: AbortSignal;
   store: FileStore;
-  /** The run's own: it looks at the run's working directory, not at the root. */
-  snapshotter: GitSnapshotter;
+  /** The run's own: it looks at the run's working directory, not at the root (every repository of a workspace). */
+  snapshotter: Snapshotter;
   /** The run's working directory, checked just now. */
   cwd: string;
 }
@@ -317,7 +319,7 @@ export interface HostOptions {
   runHostOp?: RunHostOp;
   /** The agent's reads of the checks of its run (`pipeline_ci_logs`, `pipeline_ci_rerun`); absent: no such tools. */
   codeTools?: RunCodeTools;
-  snapshotter?: GitSnapshotter;
+  snapshotter?: Snapshotter;
   /** Makes and checks the directories runs work in; by default git worktrees of `root`. */
   workdirs?: WorkdirProvider;
   checkRunners?: Record<string, CheckRunner>;
@@ -715,7 +717,7 @@ export function extraChecksOf(registry: Registry): CheckHandler[] {
 
 export class LocalHost {
   readonly store: FileStore;
-  readonly snapshotter: GitSnapshotter;
+  readonly snapshotter: Snapshotter;
   readonly clock: () => number;
   readonly engine: EngineOptions;
   readonly runner: RunCommandFn;
@@ -1423,10 +1425,15 @@ export class LocalRun {
     return join(worktree, await this.host.projectRel());
   }
 
-  private async snapshotter(): Promise<GitSnapshotter> {
+  private async snapshotter(): Promise<Snapshotter> {
     const cwd = await this.cwd();
     if (this.host.options.snapshotter) return this.host.options.snapshotter;
-    return cwd === this.host.options.root ? this.host.snapshotter : new GitSnapshotter(cwd);
+    if (cwd === this.host.options.root) return this.host.snapshotter;
+    // A workspace of several repositories: its changes are those of every clone, by the node's record (TASK-WS).
+    const stateBase = this.host.nodeStateBase();
+    const record = workspaceOfFolder(stateBase, cwd);
+    if (record?.isolation === "clone") return new MultiSnapshotter(stateBase, record);
+    return new GitSnapshotter(cwd);
   }
 
   async state(): Promise<RunState> {
@@ -2184,7 +2191,7 @@ export class LocalRun {
       const snapshotter = await this.snapshotter();
       const deadline = deadlineIn(END_DEADLINE_MS);
       const end = await snapshotter.snapshot(deadline);
-      const out = await patchBetween(snapshotter.root, start, end, {
+      const out = await snapshotter.patchBetween(start, end, {
         exclude: settings.exclude,
         maxBytes: settings.maxKb * 1024 + PATCH_READ_MARGIN,
         deadline,
@@ -2277,7 +2284,7 @@ export class LocalRun {
       const tree = checkTreeId(await snapshotter.snapshot(deadline), "the snapshot");
       if (base === undefined) return noted({ tree, changesError: "no recorded start" });
       try {
-        const out = await patchBetween(snapshotter.root, base, tree, {
+        const out = await snapshotter.patchBetween(base, tree, {
           exclude: settings.exclude,
           maxBytes: settings.maxKb * 1024 + PATCH_READ_MARGIN,
           deadline,

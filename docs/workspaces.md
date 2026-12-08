@@ -31,8 +31,14 @@ alternates) and names no remote, so nothing an agent does in one workspace reach
 git there. A `.git` that is not the record's folder refuses the start. Removing such a workspace takes its clones away,
 with their commits that were never published.
 
+The changes of such a workspace are those of every clone, each path with its repository's folder (`api/server.ts`): the
+list of changes, the diff of a file, the patch kept at the end of a run and at each hand-in, and the `diff` check all
+read them so. A snapshot of the workspace is the map of the tree of each clone; the engine keeps the sha256 of the map
+as its id, and the node keeps the map next to the workspace's record, so an id written into a run's files by an agent
+is only ever a key into the node's own maps.
+
 Today the node can make such a workspace; runs and sessions still start in worktrees. Starting them in clones, the
-changes and the gate by repository, and a pull request per repository come next (the plan of step 3).
+commits and the head by repository, and a pull request per repository come next (the plan of step 3).
 
 ## The node's record
 
@@ -208,5 +214,6 @@ narrowing (a property test over the axes), the registry's refusals and `post_set
 (`packages/local/test/workspace-templates.test.ts`), where a run works and
 an approval of a commit that moved (`packages/local/test/workspace-placement.test.ts`), where the folders are
 (`packages/local/test/workspace-folders.test.ts`), the workspace of clones and the person's git config that cannot steer
-the node's fetch (`packages/local/test/workspace-clones.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
+the node's fetch (`packages/local/test/workspace-clones.test.ts`), the changes of such a workspace
+(`packages/local/test/multi-snapshotter.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).
