@@ -1002,9 +1002,14 @@ export function Workspace(props: {
     const vv = window.visualViewport;
     if (!phone || !vv) return;
     const root = document.documentElement;
+    // The tallest the seen screen has been at this width: some iOS builds shrink the window with the keyboard too,
+    // so the window's own height does not tell the keyboard apart.
+    let full = { width: 0, height: 0 };
     const fit = () => {
+      if (vv.width !== full.width) full = { width: vv.width, height: 0 };
+      full.height = Math.max(full.height, vv.height, window.innerHeight);
       // The keyboard, or only the bar iOS shows above a field: either takes the bottom of the screen.
-      const kb = window.innerHeight - vv.height > 24;
+      const kb = full.height - vv.height > 24 || window.innerHeight - vv.height > 24;
       // iOS scrolls the page to bring the field into view, which takes the bar on top away; the workspace is already
       // cut to what is seen, so the page goes back to its top.
       if (kb && (window.scrollY !== 0 || vv.offsetTop !== 0)) window.scrollTo(0, 0);
