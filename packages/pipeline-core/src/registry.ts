@@ -290,7 +290,7 @@ const agentNode: NodeHandler = {
   kind: "agent",
   shape: {
     prompt: nonEmpty.describe(
-      "What to do; {{task}}, {{task.slug}} and {{task.key}} (the key of the run's task) are filled in.",
+      "What to do; {{task}}, {{task.slug}}, {{task.key}} (the key of the run's task) and {{run.base_branch}} (the branch the run's work is based on and goes back into) are filled in.",
     ),
     fresh_context: z
       .boolean()
@@ -377,7 +377,7 @@ const commandNode: NodeHandler = {
   kind: "command",
   shape: {
     command: nonEmpty.describe(
-      "A shell command the engine runs; {{task}} is not allowed, {{task.slug}} and {{task.key}} are.",
+      "A shell command the engine runs; {{task}} is not allowed, {{task.slug}}, {{task.key}} and {{run.base_branch}} are.",
     ),
     expect: expect.optional().describe("The exit code that counts as success; 0 if absent."),
     on_fail: nonEmpty

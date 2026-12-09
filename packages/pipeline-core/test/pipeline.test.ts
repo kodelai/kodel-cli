@@ -385,6 +385,14 @@ describe("placeholders", () => {
     expectIssue(text.replace("{{run.slug}}", "{{run.nope}}"), 'unknown placeholder "{{run.nope}}"');
   });
 
+  test("base_branch_is_a_known_placeholder_in_a_prompt_and_in_a_command", () => {
+    const text = VALID.replace(
+      "command: make",
+      'command: git diff --quiet "origin/{{run.base_branch}}"',
+    ).replace("    prompt: do {{task}}\n", "    prompt: do {{task}} against {{run.base_branch}}\n");
+    expect(validatePipeline(text).ok).toBe(true);
+  });
+
   test("the refusal of {{task}} in a command points to the safe placeholders", () => {
     expectIssue(
       VALID.replace("command: make", "command: make {{task}}"),

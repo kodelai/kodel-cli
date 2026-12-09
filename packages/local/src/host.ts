@@ -193,6 +193,7 @@ import {
 } from "./history/claude-code/report";
 import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integrity";
 import { MultiSnapshotter } from "./multi-snapshotter";
+import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import { addRepositoryToWorkspace, clonesOf, type ProjectClones } from "./project-repositories";
@@ -1089,6 +1090,7 @@ export class LocalHost {
           ? new GitWorktreeProvider(this.options.root, options.worktree, {
               stateBase: this.nodeStateBase(),
               ...(await this.projectClones()),
+              ...(await this.projectBaseBranch()),
               env: {
                 KODEL_SANDBOX: process.env.KODEL_SANDBOX,
                 ...(this.options.environment ?? process.env),
@@ -1162,6 +1164,7 @@ export class LocalHost {
         const baseCommit = workdir
           ? (workdir.base ?? (await readHead(workdir.path)))
           : await readHead(this.options.root);
+        const baseBranch = workdir?.baseBranch;
         const result = await run.apply({
           type: "start",
           runId,
@@ -1183,6 +1186,7 @@ export class LocalHost {
               }),
           ...(options.origin === undefined ? {} : { origin: options.origin }),
           ...(baseCommit === undefined ? {} : { baseCommit }),
+          ...(baseBranch === undefined ? {} : { baseBranch }),
         });
         if (!result.ok) throw result.error;
         return { run, reused: false, terminal: false, ...(workdir ? { workdir } : {}) };
@@ -1242,6 +1246,28 @@ export class LocalHost {
     }
     const clones = clonesOf(identity, await realPath(this.options.root));
     return clones === undefined ? {} : { clones };
+  }
+
+  /**
+   * The main branch a new worktree of a project of the node starts from (`docs/workspaces.md`): the catalog's
+   * `default_branch` of its one repository. A project of several works in clones from each one's branch, and a
+   * checkout no node serves starts from its own HEAD.
+   */
+  private async projectBaseBranch(): Promise<{ baseBranch?: string }> {
+    if (this.options.storeRoot === undefined) return {};
+    if ((await nodeProjectOfFolder(this.options.storeRoot)) === undefined) return {};
+    let identity: ProjectIdentity | undefined;
+    try {
+      identity = await readProjectIdentity(
+        this.options.root,
+        this.options.environment ?? process.env,
+      );
+    } catch {
+      return {};
+    }
+    const [only, ...more] = identity?.repositories ?? [];
+    if (only === undefined || more.length > 0 || only.primary !== true) return {};
+    return { baseBranch: only.default_branch };
   }
 
   /** Whether a run that has not ended works in a workspace (TASK-WS): it is then not the task's to reuse. */

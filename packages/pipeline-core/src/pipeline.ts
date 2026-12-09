@@ -123,6 +123,7 @@ export const PLACEHOLDERS = [
   "task.key",
   "run.slug",
   "run.start_date",
+  "run.base_branch",
 ] as const;
 
 const DEFAULT_ON_FAIL = "failed";

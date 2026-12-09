@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { renderContextOf, renderDeep, renderTemplate } from "../src";
+import {
+  decide,
+  nextStep,
+  parsePipeline,
+  renderContextOf,
+  renderDeep,
+  renderTemplate,
+} from "../src";
 
 const ctx = { task: "добавить лимит попыток" };
 
@@ -115,5 +122,66 @@ describe("{{task.key}}", () => {
     expect(renderDeep({ command: "test {{task.key}}" }, context)).toEqual({
       command: "test TASK-AB12",
     });
+  });
+});
+
+describe("{{run.base_branch}}", () => {
+  test("base_branch_is_filled_from_the_run_state", () => {
+    const context = renderContextOf({ task: "t", startedAt: 0, baseBranch: "main-scenario" });
+    expect(
+      renderDeep(
+        {
+          command:
+            'gh pr create --base {{run.base_branch}} && git diff "origin/{{ run.base_branch }}"',
+        },
+        context,
+      ),
+    ).toEqual({
+      command: 'gh pr create --base main-scenario && git diff "origin/main-scenario"',
+    });
+  });
+
+  test("base_branch_without_one_stays_as_written", () => {
+    expect(
+      renderTemplate("{{run.base_branch}}", renderContextOf({ task: "t", startedAt: 0 })),
+    ).toBe("{{run.base_branch}}");
+  });
+
+  test("base_branch_the_shell_could_read_as_code_is_never_filled", () => {
+    for (const baseBranch of ["a;rm -rf ~", "$(id)", "a b", "-x", "a/../b", "`x`", ""]) {
+      expect(
+        renderTemplate(
+          "{{run.base_branch}}",
+          renderContextOf({ task: "t", startedAt: 0, baseBranch }),
+        ),
+      ).toBe("{{run.base_branch}}");
+    }
+  });
+});
+
+describe("the base branch of a run", () => {
+  test("base_branch_of_the_start_is_kept_journaled_and_filled_into_the_step", () => {
+    const spec = parsePipeline(
+      [
+        "name: demo",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: open the pull request into {{run.base_branch}}",
+      ].join("\n"),
+    );
+    const result = decide(
+      spec,
+      undefined,
+      { type: "start", runId: "r1", task: "t", specHash: "h", baseBranch: "main-scenario" },
+      0,
+    );
+    if (!result.ok) throw result.error;
+    expect(result.state.baseBranch).toBe("main-scenario");
+    expect(result.journal.find((r) => r.event === "run_started")?.base_branch).toBe(
+      "main-scenario",
+    );
+    const step = nextStep(spec, result.state, 0);
+    expect(JSON.stringify(step)).toContain("open the pull request into main-scenario");
   });
 });

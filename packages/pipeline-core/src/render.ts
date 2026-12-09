@@ -1,6 +1,6 @@
 /**
- * Filling `{{task}}`, `{{task.slug}}`, `{{task.key}}`, `{{run.slug}}` and `{{run.start_date}}` into the
- * strings of a pipeline.
+ * Filling `{{task}}`, `{{task.slug}}`, `{{task.key}}`, `{{run.slug}}`, `{{run.start_date}}` and
+ * `{{run.base_branch}}` into the strings of a pipeline.
  */
 import { runSlug, slugify, startDate } from "./slug";
 
@@ -9,7 +9,7 @@ export interface RenderContext {
   /** The key of the run's task; without one (or with one that is not safe) `{{task.key}}` stays as written. */
   taskKey?: string | undefined;
   /** What the run itself gives; absent where no run exists (a dry run), and then these stay as written. */
-  run?: { slug: string; startDate: string };
+  run?: { slug: string; startDate: string; baseBranch?: string };
 }
 
 /** The part of a run's state the placeholders are made from. */
@@ -18,6 +18,7 @@ export interface RenderSource {
   slug?: string | undefined;
   taskKey?: string | undefined;
   startedAt: number;
+  baseBranch?: string | undefined;
 }
 
 /**
@@ -25,6 +26,9 @@ export interface RenderSource {
  * letters, digits, `.`, `_` and `-` is filled, so a key can never be read by the shell as code.
  */
 const SAFE_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** A branch name goes into commands as well: only one the shell reads as a plain word is filled. */
+const SAFE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
 /** One place that says what a run gives the placeholders, so a new one is a change here. */
 export function renderContextOf(state: RenderSource): RenderContext {
@@ -35,6 +39,7 @@ export function renderContextOf(state: RenderSource): RenderContext {
     run: {
       slug: state.slug ?? runSlug(undefined, state.task),
       startDate: startDate(state.startedAt),
+      ...(state.baseBranch === undefined ? {} : { baseBranch: state.baseBranch }),
     },
   };
 }
@@ -54,6 +59,12 @@ export function renderTemplate(template: string, context: RenderContext): string
       }
       if (name === "run.slug") return context.run?.slug ?? whole;
       if (name === "run.start_date") return context.run?.startDate ?? whole;
+      if (name === "run.base_branch") {
+        const branch = context.run?.baseBranch;
+        return branch !== undefined && SAFE_BRANCH.test(branch) && !branch.includes("..")
+          ? branch
+          : whole;
+      }
       return whole;
     })
     .replaceAll(ESCAPED, "{{");

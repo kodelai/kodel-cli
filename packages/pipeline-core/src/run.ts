@@ -501,6 +501,11 @@ export interface RunState {
    */
   workdir?: string;
   /**
+   * The branch the run's work is based on and is to go back into (`{{run.base_branch}}`), as the host named it at
+   * the start: the project's main branch on the node, else the branch the checkout was on.
+   */
+  baseBranch?: string;
+  /**
    * The pipeline file of this run, relative to the repository root. Like `workdir` it lives in the
    * state and not in `meta.json`, which an agent can write.
    */
@@ -723,6 +728,8 @@ export type RunEvent =
       origin?: RunOrigin;
       /** The commit the run's work began at; absent without a repository or a commit. */
       baseCommit?: string;
+      /** The branch that commit was taken from, and that the work goes back into. */
+      baseBranch?: string;
     }
   | {
       type: "agent_completed";
@@ -2827,6 +2834,7 @@ class Machine {
       ...(event.executor === undefined ? {} : { executor: event.executor }),
       ...(origin === undefined || !this.caps.origin ? {} : { origin }),
       ...(event.baseCommit === undefined ? {} : { base_commit: event.baseCommit }),
+      ...(event.baseBranch === undefined ? {} : { base_branch: event.baseBranch }),
     });
     const needsRunBaseline = this.spec.nodes.some((n) =>
       n.checks.some((c) => this.registry.check(c.kind)?.baseline?.(c.params) === "run"),
@@ -3856,6 +3864,7 @@ export function decide(
     draft.slug = event.slug ?? runSlug(undefined, event.task);
     draft.specHash = event.specHash;
     if (event.workdir !== undefined) draft.workdir = event.workdir;
+    if (event.baseBranch !== undefined) draft.baseBranch = event.baseBranch;
     if (event.pipelineFile !== undefined) draft.pipelineFile = event.pipelineFile;
     if (event.taskKey !== undefined) draft.taskKey = event.taskKey;
     if (event.history !== undefined) draft.history = event.history;
