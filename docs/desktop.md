@@ -659,9 +659,11 @@ build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, n
 
 ### Setting it up (once)
 
-1. **The updater's key.** `bunx tauri signer generate -w ~/.tauri/kodel-updater.key` (with a password). Put the
-   private key file's content into the secret `TAURI_SIGNING_PRIVATE_KEY` and the password into
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; commit the public key (`.key.pub`) as `apps/desktop/updater-key.pub`. Keep
+1. **The updater's key.** `bunx @tauri-apps/cli@2.12.6 signer generate -w ~/.tauri/kodel-updater.key` (with a
+   password; the version of `@tauri-apps/cli` in `apps/desktop/package.json`: a bare `bunx tauri` outside the
+   repository fetches an unrelated package). Put the private key file's content into the secret
+   `TAURI_SIGNING_PRIVATE_KEY` (`gh secret set TAURI_SIGNING_PRIVATE_KEY --repo kodelai/kodel <
+   ~/.tauri/kodel-updater.key`) and the password into `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; commit the public key (`.key.pub`) as `apps/desktop/updater-key.pub`. Keep
    the private key safe: an app only takes updates signed by it, so losing it means a manual reinstall for everyone.
 2. **The domain** (Cloudflare, zone `kodel.ai`):
    - DNS → Add record: type `AAAA`, name `releases`, address `100::`, Proxied (orange cloud). The address is never
