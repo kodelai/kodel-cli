@@ -67,7 +67,7 @@ describe("the workspace", () => {
     await expect($("#ws-project")).toHaveText(expect.stringContaining("All projects"));
   });
 
-  it("opens a task as a window beside the place, folds and closes it", async () => {
+  it("opens a task as a panel beside the place, and closes it", async () => {
     await go("#/tasks");
     await expect(workspace()).toHaveAttribute("data-route", "tasks");
     await go("#/task/TASK-1");
@@ -76,8 +76,6 @@ describe("the workspace", () => {
     // The place stays, and so does its address.
     await expect(workspace()).toHaveAttribute("data-route", "tasks");
     await expect(browser).toHaveUrl(expect.stringContaining("#/tasks"));
-    await win.$(".ws-wtog").click();
-    await expect(win).toHaveElementClass("folded");
     await win.$(".ws-wx").click();
     await expect(win).not.toBeExisting();
     await expect($("#ws-windows")).not.toBeExisting();

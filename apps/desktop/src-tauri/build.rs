@@ -18,6 +18,7 @@ fn main() {
             "notify",
             "notify_listen",
             "open_external",
+            "forward_tunnel",
             "pick_folder",
             "tray_set_waiting",
             "update_check",

@@ -260,6 +260,18 @@ export function openExternal(url: string): Promise<void> {
   return call<void>("open_external", { url });
 }
 
+/**
+ * The port of this machine's loopback that leads to a forwarded port of a workspace on the remote node `id`
+ * (`src-tauri/src/commands/forward_tunnel.rs`): `ws-<forward>.localhost:<port>` reaches it.
+ */
+export function forwardTunnel(
+  id: string,
+  project: string,
+  forward: string,
+): Promise<{ port: number }> {
+  return call<{ port: number }>("forward_tunnel", { id, project, forward });
+}
+
 /** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
 export function traySetWaiting(count: number): Promise<void> {
   return call<void>("tray_set_waiting", { count });

@@ -935,13 +935,30 @@ export function createNodeClient(options: NodeClientOptions) {
       ),
     /** Adds a repository to the project (a person's action); `bad_request` for a taken name or a URL with a credential. */
     addRepository: (
-      repo: { name: string; clone_url: string; default_branch: string },
+      repo: {
+        name: string;
+        clone_url: string;
+        default_branch: string;
+        lazy?: boolean;
+        add?: "ask" | "agent";
+      },
       project?: string,
     ) =>
       call<{ repositories: RepositoryView[] }>(
         "POST",
         `${projectApi(project)}/repositories`,
         repo,
+      ).then((r) => r.repositories),
+    /** Changes how a repository comes into a workspace (a person's action): `lazy`, and who adds it later (`add`). */
+    updateRepository: (
+      name: string,
+      change: { lazy?: boolean; add?: "ask" | "agent" },
+      project?: string,
+    ) =>
+      call<{ repositories: RepositoryView[] }>(
+        "POST",
+        `${projectApi(project)}/repositories/${encodeURIComponent(name)}`,
+        change,
       ).then((r) => r.repositories),
     /** Takes a repository out of the project (a person's action); the checkout it was added from stays. */
     removeRepository: (name: string, project?: string) =>
@@ -955,13 +972,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ forwards: ForwardItemView[] }>("GET", `${projectApi(project)}/forwards`).then(
         (r) => r.forwards,
       ),
-    /** A one-time link (a minute) that opens a forwarded port in a browser of the node's machine (a person's act). */
+    /**
+     * A one-time link (a minute) that opens a forwarded port (a person's act). `local`: it opens as it is in a browser
+     * of the node's machine; else only its path is good, behind the desktop's tunnel to the node.
+     */
     forwardLink: (id: string, project?: string) =>
-      call<{ url: string }>(
+      call<{ url: string; local: boolean }>(
         "POST",
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/link`,
         {},
-      ).then((r) => r.url),
+      ).then((r) => ({ url: r.url, local: r.local })),
     /** Closes a forwarded port (a person's act). */
     closeForward: (id: string, project?: string) =>
       call<{ forward: ForwardItemView }>(

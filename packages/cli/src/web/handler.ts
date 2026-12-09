@@ -103,6 +103,7 @@ import {
   routeKey,
   SCOPE,
   STREAM_ROUTES,
+  TUNNEL_ROUTES,
 } from "./scope";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
@@ -579,7 +580,13 @@ const repositoryBody = z
     name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
     clone_url: z.string().min(1).max(2048),
     default_branch: z.string().min(1).max(200),
+    lazy: z.boolean().optional(),
+    add: z.enum(["ask", "agent"]).optional(),
   })
+  .strict();
+/** How a repository of the catalog comes into a workspace, as the window changes it. */
+const repositoryChangeBody = z
+  .object({ lazy: z.boolean().optional(), add: z.enum(["ask", "agent"]).optional() })
   .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
 const connectorPutBody = z
@@ -1683,6 +1690,7 @@ function projectRoutes(
         });
       }
       case "POST /v1/projects/{id}/repositories":
+      case "POST /v1/projects/{id}/repositories/{name}":
       case "DELETE /v1/projects/{id}/repositories/{name}": {
         const repos = api.repositories;
         if (repos === undefined)
@@ -1697,6 +1705,18 @@ function projectRoutes(
             return json(200, { ok: true, repositories: redactAll(list, redact) });
           }
           const name = params.name ?? "";
+          if (key === "POST /v1/projects/{id}/repositories/{name}") {
+            const body = parseStrict(repositoryChangeBody, request.body);
+            if (body === undefined)
+              return fail(400, "bad_request", "A change of a repository is lazy and add.");
+            const list = await repos.update(name, body);
+            const said = [
+              ...(body.lazy === undefined ? [] : [`lazy ${body.lazy}`]),
+              ...(body.add === undefined ? [] : [`add ${body.add}`]),
+            ].join(", ");
+            audit(`${whoOf(device)} changed the repository ${name} (${said || "nothing"})`);
+            return json(200, { ok: true, repositories: redactAll(list, redact) });
+          }
           const list = await repos.remove(name);
           audit(`${whoOf(device)} took the repository ${name} out of the project`);
           return json(200, { ok: true, repositories: redactAll(list, redact) });
@@ -1728,9 +1748,9 @@ function projectRoutes(
         if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
         try {
           if (key.endsWith("/link")) {
-            const { url } = await forwards.link(fid);
+            const { url, local } = await forwards.link(fid);
             audit(`${whoOf(device)} made a link to forwarded port ${fid}`);
-            return json(200, { ok: true, url });
+            return json(200, { ok: true, url, local });
           }
           if (key.endsWith("/share")) {
             const { url } = await forwards.share(fid);
@@ -2073,9 +2093,14 @@ function projectRoutes(
 
 // ── the handler ─────────────────────────────────────────────────────────────
 
-/** The routes this handler answers itself; the streams and the MCP endpoints are the socket's (`server.ts`). */
+/**
+ * The routes this handler answers itself; the streams, the MCP endpoints and the tunnels (an upgrade) are the
+ * socket's (`server.ts`).
+ */
 export const HANDLED: ReadonlySet<RouteKey> = new Set(
-  SCOPE.map(routeKey).filter((k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k)),
+  SCOPE.map(routeKey).filter(
+    (k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k),
+  ),
 );
 
 /** One project as a request is answered for it. */

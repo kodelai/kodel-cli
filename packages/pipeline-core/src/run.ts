@@ -1118,6 +1118,11 @@ export type RunEvent =
    * (`workspace_add_repo`). A fact of the history, only journaled; the state keeps nothing.
    */
   | { type: "repo_added"; name: string; base_branch?: string; base_commit?: string }
+  /**
+   * The run's agent asked for a repository of the catalog that only a person adds (`add: ask`, TASK-WS): the inbox lists
+   * it until the repository is in the workspace. Only journaled; the state keeps nothing.
+   */
+  | { type: "repo_requested"; name: string; workspace: string; base_branch?: string }
   | {
       type: "manager_command";
       kind: "named" | "exec";
@@ -2416,6 +2421,7 @@ class Machine {
     if (event.type === "agent_stopped") return this.agentStopped(event);
     if (event.type === "manager_command") return this.managerCommand(event);
     if (event.type === "repo_added") return this.repoAdded(event);
+    if (event.type === "repo_requested") return this.repoRequested(event);
     if (event.type === "usage_recorded") return this.usageRecorded(event);
     if (event.type === "usage_failed") return this.usageFailed(event);
     if (event.type === "tool_calls_recorded") return this.toolCallsRecorded(event);
@@ -3219,6 +3225,26 @@ class Machine {
       name: event.name,
       ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch.slice(0, 200) }),
       ...(event.base_commit === undefined ? {} : { base_commit: event.base_commit }),
+    });
+  }
+
+  /** Journal a repository the run's agent asked the person for; a run that ended or a malformed event is a no-op. */
+  private repoRequested(event: Extract<RunEvent, { type: "repo_requested" }>) {
+    if (
+      this.ended ||
+      typeof event.name !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(event.name) ||
+      typeof event.workspace !== "string" ||
+      !/^[A-Za-z0-9_-]{1,80}$/.test(event.workspace) ||
+      (event.base_branch !== undefined && typeof event.base_branch !== "string")
+    ) {
+      throw new Repeat();
+    }
+    this.log("repo_requested", {
+      by: "agent",
+      name: event.name,
+      workspace: event.workspace,
+      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch.slice(0, 200) }),
     });
   }
 

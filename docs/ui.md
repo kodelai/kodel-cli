@@ -25,6 +25,37 @@ new kind of problem. The visual reference (which product's look we follow) is st
   (what kodel ships, what the project already has), the free-form one last.
 - A list with nothing in it says what goes there and offers the action that adds the first one.
 
+## Panels
+
+What opens beside the centre (a task, a run, a file, a step, a workspace) opens in a panel right of it
+(`panels.tsx`, `panels-model.ts`). The centre stays where it was.
+
+- **A click in the centre or the left goes to the panel of its kind.** A task goes to the task panel, a run to the run
+  panel, anything else to one view panel; another one of the same kind replaces what that panel shows. With ⇧ it opens
+  in a new tab of that panel instead. A tab already open is shown, never opened twice.
+- **A click inside a panel goes deeper in place.** The panel's head gets a ‹ back to what it showed before. With ⌘ (Ctrl)
+  it opens in a new panel right after this one instead.
+- **A new panel takes a column of its own when one fits, else it goes under the panel before it.** A column needs
+  320 px, and the centre keeps 340. A new task panel is the first column, beside the centre. A column of three panels
+  or more shows one at a time, with a switcher on top.
+- **The layout is the person's.** A panel is dragged by its bar: to a side of another panel it becomes a column there,
+  to the top or bottom half it goes above or below it, and where it lands is marked while dragging. The left edge of a
+  column and the line between stacked panels are dragged to resize them. When the window gets narrower, the columns
+  shrink, then the last ones stack; kodel never splits them back by itself.
+- A tab is named by what it opened with. The head names what it shows now.
+- Below 1000 px the panels lie over the centre.
+
+## Phone
+
+Below 760 px the workspace shows one screen at a time, after the Claude app; there are no tabs at the bottom.
+
+- **The home is the board as a list, with the manager's input under it.** A row is two lines, the title and what it
+  waits for, with no buttons: a decision is made where the task is read (its panel, the run's feed), not on the row.
+- **☰ opens the left column as a menu over the whole screen:** the projects, the places, the sessions, the node. The
+  bar on top names what the board shows and adds a task.
+- **A panel covers the screen,** one at a time; the others are in its switcher. ‹ goes back, × closes it. Nothing is
+  dragged or resized. Opening a run's feed from a panel closes the panels: the feed takes the screen.
+
 ## Forms
 
 - Every field has a visible label in plain words. A placeholder is only an example of a value, never the label.

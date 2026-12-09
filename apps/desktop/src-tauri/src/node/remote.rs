@@ -83,7 +83,7 @@ impl Address {
             .unwrap_or_default()
     }
 
-    fn url(&self, target: &str) -> String {
+    pub fn url(&self, target: &str) -> String {
         format!("{}{target}", self.origin)
     }
 }
@@ -121,7 +121,7 @@ pub fn is_local_network(host: &str) -> bool {
 
 /// The one HTTP client of the app: rustls with the system's trust store, no redirects (the credential never
 /// follows one to another host), no cookies.
-fn http() -> Result<&'static reqwest::Client, CommandError> {
+pub fn http() -> Result<&'static reqwest::Client, CommandError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {

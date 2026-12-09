@@ -16,6 +16,21 @@ import { Home, useTasks } from "./home";
 import { Icon } from "./icons";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
+import { type PanelHead, Panels, type RefWords } from "./panels";
+import {
+  CENTER_MIN,
+  closeRef,
+  EMPTY,
+  fit,
+  type Layout,
+  openFromMain,
+  openInside,
+  PANEL_MIN,
+  panelsOf,
+  roomForPanel,
+  shownAnywhere,
+  usedWidth,
+} from "./panels-model";
 import {
   NewPipelineScreen,
   PipelineScreen,
@@ -52,100 +67,79 @@ import {
   wfileRefOf,
   workspaceTitle,
 } from "./where-model";
+import { useWide, WIDE_QUERY } from "./wide";
 import { WorkerScreen } from "./worker";
+
 import {
-  closeWindow,
   dotOf,
   fileName,
   fileRefOf,
   fileWinId,
-  flipWindow,
   hashOf,
   leftColumnOf,
   leftCurrentOf,
-  openWindow,
   type ProjectFilter,
   projectOfRun,
-  roomForWindow,
   runStateText,
   settingsHash,
   slugTaskProjects,
   stepRefOf,
   targetOf,
-  toggleWindow,
-  type Win,
   type WinRef,
   type WsRoute,
   windowOf,
-  windowState,
   workerHash,
   workHash,
   workTitle,
 } from "./workspace-model";
 import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
-/** The widths of the side columns, as a person drags them; kept on this device. */
+/** The width of the left column, as a person drags it; kept on this device. The panels keep their own widths. */
 const WIDTHS_KEY = "kodel.workspace.widths";
 const LEFT = { initial: 256, min: 180, max: 480 };
-const RIGHT = { initial: 380, min: 260, max: 760 };
 const clampTo = (limits: { min: number; max: number }, value: number) =>
   Math.round(Math.min(limits.max, Math.max(limits.min, value)));
 
-function usePanelWidths(): [
-  { left: number; right: number },
-  (side: "left" | "right", width: number, keep: boolean) => void,
-] {
+function usePanelWidths(): [{ left: number }, (width: number, keep: boolean) => void] {
   const [widths, setWidths] = useState(() => {
     try {
-      const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as {
-        left?: unknown;
-        right?: unknown;
-      };
-      return {
-        left: typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial,
-        right: typeof kept.right === "number" ? clampTo(RIGHT, kept.right) : RIGHT.initial,
-      };
+      const kept = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "{}") as { left?: unknown };
+      return { left: typeof kept.left === "number" ? clampTo(LEFT, kept.left) : LEFT.initial };
     } catch {
-      return { left: LEFT.initial, right: RIGHT.initial };
+      return { left: LEFT.initial };
     }
   });
-  const set = (side: "left" | "right", width: number, keep: boolean) => {
-    setWidths((old) => {
-      const next = { ...old, [side]: clampTo(side === "left" ? LEFT : RIGHT, width) };
-      if (keep) {
-        try {
-          localStorage.setItem(WIDTHS_KEY, JSON.stringify(next));
-        } catch {
-          // Kept for this page only.
-        }
+  const set = (width: number, keep: boolean) => {
+    const next = { left: clampTo(LEFT, width) };
+    setWidths(next);
+    if (keep) {
+      try {
+        localStorage.setItem(WIDTHS_KEY, JSON.stringify(next));
+      } catch {
+        // Kept for this page only.
       }
-      return next;
-    });
+    }
   };
   return [widths, set];
 }
 
-/** The edge of a side column a person drags to change its width; a double click gives it its first width back. */
-function Resizer(props: {
-  side: "left" | "right";
-  onWidth: (width: number, keep: boolean) => void;
-}) {
-  const widthAt = (x: number) => (props.side === "left" ? x : window.innerWidth - x);
+/** The edge of the left column a person drags to change its width; a double click gives it its first width back. */
+function Resizer(props: { onWidth: (width: number, keep: boolean) => void }) {
   return (
     <button
       type="button"
-      class={`ws-resize ${props.side === "left" ? "l" : "r"}`}
-      id={`ws-resize-${props.side}`}
-      aria-label={props.side === "left" ? "Width of the left column" : "Width of the windows"}
+      class="ws-resize l"
+      id="ws-resize-left"
+      aria-label="Width of the left column"
       title="Drag to change the width; a double click resets it"
       onPointerDown={(e) => {
         e.preventDefault();
         const handle = e.currentTarget as HTMLElement;
         handle.setPointerCapture(e.pointerId);
         document.body.classList.add("ws-resizing");
-        const move = (m: PointerEvent) => props.onWidth(widthAt(m.clientX), false);
+        const move = (m: PointerEvent) => props.onWidth(m.clientX, false);
         const up = (u: PointerEvent) => {
-          props.onWidth(widthAt(u.clientX), true);
+          props.onWidth(u.clientX, true);
           document.body.classList.remove("ws-resizing");
           handle.removeEventListener("pointermove", move);
           handle.removeEventListener("pointerup", up);
@@ -155,14 +149,14 @@ function Resizer(props: {
         handle.addEventListener("pointerup", up);
         handle.addEventListener("pointercancel", up);
       }}
-      onDblClick={() => props.onWidth(props.side === "left" ? LEFT.initial : RIGHT.initial, true)}
+      onDblClick={() => props.onWidth(LEFT.initial, true)}
       onKeyDown={(e) => {
         // Arrows move the edge by 16 px, as a drag would.
         const step = e.key === "ArrowLeft" ? -16 : e.key === "ArrowRight" ? 16 : 0;
         if (step === 0) return;
         e.preventDefault();
         const edge = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        props.onWidth(widthAt(edge.left + edge.width / 2 + step), true);
+        props.onWidth(edge.left + edge.width / 2 + step, true);
       }}
     />
   );
@@ -218,22 +212,6 @@ function GroupHead(props: {
       {props.folded && props.count > 0 ? <span class="ws-gcount">{props.count}</span> : null}
     </button>
   );
-}
-
-/** The width from which a screen gets the workspace instead of the tabs. */
-export const WIDE_QUERY = "(min-width: 760px)";
-
-/** Whether the screen is wide enough for the workspace, kept current as the window is resized. */
-export function useWide(): boolean {
-  const query = typeof matchMedia === "function" ? matchMedia(WIDE_QUERY) : undefined;
-  const [wide, setWide] = useState(query?.matches ?? false);
-  useEffect(() => {
-    if (query === undefined) return;
-    const changed = () => setWide(query.matches);
-    query.addEventListener("change", changed);
-    return () => query.removeEventListener("change", changed);
-  }, []);
-  return wide;
 }
 
 function ProjectSwitch(props: {
@@ -798,139 +776,123 @@ function Center(props: {
   }
 }
 
-function Windows(props: {
+const KIND_WORDS: Record<WinRef["kind"], string> = {
+  task: "Task",
+  run: "Run",
+  file: "File",
+  step: "Step",
+  workspace: "Workspace",
+  files: "Files",
+  history: "History",
+  wfile: "File",
+};
+
+/** The words of what a panel shows: for its tab, the switcher and the ‹ back. */
+function refWords(data: NodeData, ref: WinRef): RefWords {
+  const kind = KIND_WORDS[ref.kind];
+  const project = ref.project ?? data.project ?? "";
+  switch (ref.kind) {
+    case "run": {
+      const run = data.runs.get(project)?.sessions.find((s) => s.id === ref.id);
+      const title = runWindowTitle(run, ref.id);
+      return { kind, title, tip: `Run ${title}` };
+    }
+    case "file": {
+      const f = fileRefOf(ref.id);
+      return { kind, title: f ? fileName(f.path) : ref.id, tip: f ? f.path : ref.id };
+    }
+    case "step": {
+      const st = stepRefOf(ref.id);
+      return {
+        kind,
+        title: st?.slug ?? ref.id,
+        tip: st ? `${st.slug} of ${st.pipeline}` : ref.id,
+      };
+    }
+    case "workspace":
+    case "files":
+    case "history": {
+      const what =
+        ref.kind === "workspace"
+          ? "Where"
+          : ref.kind === "files"
+            ? "The files of"
+            : "The history of";
+      return { kind, title: workspaceTitle(ref.id), tip: `${what} ${workspaceTitle(ref.id)}` };
+    }
+    case "wfile": {
+      const wf = wfileRefOf(ref.id);
+      return {
+        kind,
+        title: wf ? fileName(wf.path) : ref.id,
+        tip: wf
+          ? `${wf.path} in ${workspaceTitle(wf.ws)}${wf.sha ? `, as commit ${wf.sha.slice(0, 7)} changed it` : ", as it is now"}`
+          : ref.id,
+      };
+    }
+    case "task":
+      return { kind, title: ref.id, tip: `Task ${ref.id}` };
+  }
+}
+
+/** What a panel shows, below its head; the head shows a title only when the tab went deeper or a file counts. */
+function PanelBody(props: {
   data: NodeData & { me: Me };
   route: WsRoute;
-  wins: Win[];
-  onClose: (w: Win) => void;
-  onToggle: (w: Win) => void;
+  at: WinRef;
+  head: PanelHead;
+  deep: boolean;
   onOpenRun: (project: string, run: string) => void;
 }) {
-  const { data, route } = props;
+  const { data, route, at } = props;
+  const project = at.project ?? data.project ?? "";
+  const words = refWords(data, at);
+  const file = at.kind === "file" ? fileRefOf(at.id) : undefined;
+  const step = at.kind === "step" ? stepRefOf(at.id) : undefined;
+  const wfile = at.kind === "wfile" ? wfileRefOf(at.id) : undefined;
+  if (file) return <FileWindow project={project} file={file} data={data} bar={props.head} />;
+  const head = wfile
+    ? props.head(
+        <>
+          <span class="ws-wfile">{fileName(wfile.path)}</span>
+          {wfile.sha ? <span class="ws-faint wh-mono">@ {wfile.sha.slice(0, 7)}</span> : null}
+        </>,
+        words.tip,
+      )
+    : props.deep
+      ? props.head(words.title, words.tip)
+      : null;
+  const body =
+    at.kind === "workspace" ? (
+      <WorkspacePanel project={project} ws={at.id} />
+    ) : at.kind === "files" ? (
+      <FilesPanel project={project} ws={at.id} />
+    ) : at.kind === "history" ? (
+      <HistoryPanel project={project} ws={at.id} now={data.now} />
+    ) : wfile ? (
+      <WorkspaceFileView project={project} file={wfile} />
+    ) : step ? (
+      <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
+    ) : at.kind === "run" ? (
+      <RunPanel
+        project={project}
+        runId={at.id}
+        feedOpen={route.kind === "work" && route.project === project && route.run === at.id}
+        data={data}
+      />
+    ) : (
+      <ProjectTaskPanel
+        taskKey={at.id}
+        project={project}
+        data={data}
+        onOpenRun={(run) => props.onOpenRun(project, run)}
+      />
+    );
   return (
-    <aside class="ws-right" id="ws-windows" aria-label="Windows">
-      {props.wins.map((w) => {
-        const project = w.project ?? data.project ?? "";
-        const run =
-          w.kind === "run"
-            ? data.runs.get(project)?.sessions.find((s) => s.id === w.id)
-            : undefined;
-        const file = w.kind === "file" ? fileRefOf(w.id) : undefined;
-        const step = w.kind === "step" ? stepRefOf(w.id) : undefined;
-        const wfile = w.kind === "wfile" ? wfileRefOf(w.id) : undefined;
-        const bar = (title: ComponentChildren, tip: string) => (
-          <div class="ws-wbar">
-            <button
-              type="button"
-              class="ws-wtog"
-              aria-expanded={!w.folded}
-              aria-label={w.folded ? "Unfold" : "Fold"}
-              onClick={() => props.onToggle(w)}
-            >
-              {w.folded ? "▸" : "▾"}
-            </button>
-            <span class="ws-wk">
-              {w.kind === "run"
-                ? "Run"
-                : w.kind === "file"
-                  ? "File"
-                  : w.kind === "step"
-                    ? "Step"
-                    : w.kind === "workspace"
-                      ? "Workspace"
-                      : w.kind === "files"
-                        ? "Files"
-                        : w.kind === "history"
-                          ? "History"
-                          : w.kind === "wfile"
-                            ? "File"
-                            : "Task"}
-            </span>
-            <span class="ws-wt" title={tip}>
-              {title}
-            </span>
-            <button type="button" class="ws-wx" aria-label="Close" onClick={() => props.onClose(w)}>
-              ×
-            </button>
-          </div>
-        );
-        return (
-          <section
-            key={`${w.kind}:${w.project ?? ""}:${w.id}`}
-            class={`ws-win${w.folded ? " folded" : ""}${w.kind === "file" || w.kind === "wfile" ? " file" : ""}`}
-            data-window={file ? `file:${file.path}` : `${w.kind}:${w.id}`}
-            data-project={w.project}
-          >
-            {file ? (
-              <FileWindow project={project} file={file} folded={w.folded} data={data} bar={bar} />
-            ) : step ? (
-              bar(step.slug, `${step.slug} of ${step.pipeline}`)
-            ) : w.kind === "workspace" || w.kind === "files" || w.kind === "history" ? (
-              bar(
-                workspaceTitle(w.id),
-                `${w.kind === "workspace" ? "Where" : w.kind === "files" ? "The files of" : "The history of"} ${w.id}`,
-              )
-            ) : wfile ? (
-              bar(
-                <>
-                  <span class="ws-wfile">{fileName(wfile.path)}</span>
-                  {wfile.sha ? (
-                    <span class="ws-faint wh-mono">@ {wfile.sha.slice(0, 7)}</span>
-                  ) : null}
-                </>,
-                `${wfile.path} in ${workspaceTitle(wfile.ws)}${wfile.sha ? `, as commit ${wfile.sha.slice(0, 7)} changed it` : ", as it is now"}`,
-              )
-            ) : (
-              bar(
-                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
-                w.kind === "run" ? runWindowTitle(run, w.id) : w.id,
-              )
-            )}
-            {w.folded || file ? null : w.kind === "workspace" ? (
-              <div class="ws-wbody">
-                <WorkspacePanel project={project} ws={w.id} />
-              </div>
-            ) : w.kind === "files" ? (
-              <div class="ws-wbody">
-                <FilesPanel project={project} ws={w.id} />
-              </div>
-            ) : w.kind === "history" ? (
-              <div class="ws-wbody">
-                <HistoryPanel project={project} ws={w.id} now={data.now} />
-              </div>
-            ) : wfile ? (
-              <div class="ws-wbody ws-wfile-body">
-                <WorkspaceFileView project={project} file={wfile} />
-              </div>
-            ) : step ? (
-              <div class="ws-wbody">
-                <StepWindow project={project} pipeline={step.pipeline} slug={step.slug} />
-              </div>
-            ) : w.kind === "run" ? (
-              <div class="ws-wbody">
-                <RunPanel
-                  project={project}
-                  runId={w.id}
-                  feedOpen={
-                    route.kind === "work" && route.project === project && route.run === w.id
-                  }
-                  data={data}
-                />
-              </div>
-            ) : (
-              <div class="ws-wbody">
-                <ProjectTaskPanel
-                  taskKey={w.id}
-                  project={project}
-                  data={data}
-                  onOpenRun={(run) => props.onOpenRun(project, run)}
-                />
-              </div>
-            )}
-          </section>
-        );
-      })}
-    </aside>
+    <>
+      {head}
+      <div class={`ws-wbody${wfile ? " ws-wfile-body" : ""}`}>{body}</div>
+    </>
   );
 }
 
@@ -953,6 +915,55 @@ function ProjectTaskPanel(props: {
       notify={data.notify}
       canApprove={me?.canApproveTask === true}
     />
+  );
+}
+
+/**
+ * The top of a phone's screen: the menu (the left column, over the whole screen), what the board shows, and the
+ * node. The menu says how many things wait for the person while it is closed.
+ */
+function PhoneBar(props: {
+  data: NodeData | undefined;
+  filter: ProjectFilter;
+  menu: boolean;
+  onMenu: () => void;
+  waiting: number;
+}) {
+  const { data } = props;
+  return (
+    <header class="ws-phonebar" id="ws-phonebar">
+      <button
+        type="button"
+        class="ws-menubtn"
+        id="ws-menu"
+        aria-expanded={props.menu}
+        aria-label={props.menu ? "Close the menu" : "Open the menu"}
+        onClick={props.onMenu}
+      >
+        {props.menu ? "×" : "☰"}
+        {!props.menu && props.waiting > 0 ? (
+          <span class="ws-menubadge">{props.waiting}</span>
+        ) : null}
+      </button>
+      <a class="ws-phonetitle" href="#/">
+        <b>{props.menu ? "Kodel" : props.filter.all ? "All projects" : props.filter.project}</b>
+        <span class="ws-faint">
+          <span class={`ws-dot ${data?.live ? "d-done" : "d-fail"}`} />{" "}
+          {data === undefined ? "connecting" : data.live ? "live" : "offline"}
+        </span>
+      </a>
+      {data?.me?.canCreateTask && !props.menu ? (
+        <a
+          class="ws-phonenew"
+          id="ws-phone-new"
+          href="#/task-new"
+          aria-label="New task"
+          title="New task"
+        >
+          +
+        </a>
+      ) : null}
+    </header>
   );
 }
 
@@ -980,18 +991,111 @@ export function Workspace(props: {
     props.empty && chosen.kind !== "node-add" && chosen.kind !== "readiness"
       ? { kind: "onboarding" }
       : chosen;
-  const [wins, setWins] = useState<Win[]>(() => {
-    const first = windowOf(start);
-    return first === undefined ? [] : openWindow([], first);
-  });
-  const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const [widths, setWidth] = usePanelWidths();
-  const routeRef = useRef(route);
-  routeRef.current = route;
-  const winsRef = useRef(wins);
-  winsRef.current = wins;
   const widthsRef = useRef(widths);
   widthsRef.current = widths;
+  // A phone shows one thing at a time: the left column is a menu over the screen, a panel covers the centre.
+  const phone = !useWide();
+  const [menu, setMenu] = useState(false);
+  // The screen of a phone is what the keyboard leaves: iOS would scroll the page up under it instead, out of reach.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!phone || !vv) return;
+    const root = document.documentElement;
+    // The tallest the seen screen has been at this width: some iOS builds shrink the window with the keyboard too,
+    // so the window's own height does not tell the keyboard apart.
+    let full = { width: 0, height: 0 };
+    const fit = () => {
+      if (vv.width !== full.width) full = { width: vv.width, height: 0 };
+      full.height = Math.max(full.height, vv.height, window.innerHeight);
+      // The keyboard, or only the bar iOS shows above a field: either takes the bottom of the screen.
+      const kb = full.height - vv.height > 24 || window.innerHeight - vv.height > 24;
+      // iOS scrolls the page to bring the field into view, which takes the bar on top away; the workspace is already
+      // cut to what is seen, so the page goes back to its top.
+      if (kb && (window.scrollY !== 0 || vv.offsetTop !== 0)) window.scrollTo(0, 0);
+      root.style.setProperty("--ws-vv-h", `${vv.height}px`);
+      root.style.setProperty("--ws-vv-top", `${vv.offsetTop}px`);
+      root.classList.toggle("ws-kb", kb);
+    };
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    window.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+      window.removeEventListener("scroll", fit);
+      root.style.removeProperty("--ws-vv-h");
+      root.style.removeProperty("--ws-vv-top");
+      root.classList.remove("ws-kb");
+    };
+  }, [phone]);
+  useEffect(() => {
+    const close = () => setMenu(false);
+    window.addEventListener("hashchange", close);
+    return () => window.removeEventListener("hashchange", close);
+  }, []);
+  // The width the centre leaves the panels; below 1000 px they lie over the centre, on a phone over all of it.
+  const roomNow = () =>
+    !matchMedia(WIDE_QUERY).matches
+      ? window.innerWidth
+      : window.innerWidth <= 1000
+        ? Math.max(PANEL_MIN, Math.floor(window.innerWidth * 0.92))
+        : window.innerWidth - widthsRef.current.left - CENTER_MIN;
+  const [layout, setLayout] = useState<Layout>(() => {
+    const first = windowOf(start);
+    return first === undefined ? EMPTY : openFromMain(EMPTY, first, {}, roomNow());
+  });
+  const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  // A narrower window, or a wider left column, shrinks the panels; they never grow back by themselves.
+  const [room, setRoom] = useState(roomNow);
+  useEffect(() => {
+    const onResize = () => setRoom(roomNow());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  useEffect(() => setRoom(roomNow()), [widths.left]);
+  useEffect(() => setLayout((l) => fit(l, room)), [room]);
+
+  // Where the last click was and with which keys: a click inside a panel opens there (deeper, or with ⌘ in a new
+  // panel); a click in the centre or the left opens in the panel of its kind (with ⇧ in a new tab). An in-app link
+  // clicked with ⇧ or ⌘ stays in the app instead of opening a browser window.
+  const lastClick = useRef<{ panel?: number; shift: boolean; cmd: boolean; at: number }>();
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const t = e.target instanceof Element ? e.target : null;
+      const panel = t?.closest<HTMLElement>("[data-panel]")?.dataset.panel;
+      lastClick.current = {
+        ...(panel === undefined ? {} : { panel: Number(panel) }),
+        shift: e.shiftKey,
+        cmd: e.metaKey || e.ctrlKey,
+        at: Date.now(),
+      };
+      const link = t?.closest<HTMLAnchorElement>('a[href^="#/"]');
+      if (link && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        location.hash = link.getAttribute("href") ?? "#/";
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
+  const openRef = (ref: WinRef) => {
+    const click = lastClick.current;
+    lastClick.current = undefined;
+    const fresh = click !== undefined && Date.now() - click.at < 1500;
+    const r = roomNow();
+    setLayout((l) =>
+      fresh && click.panel !== undefined && panelsOf(l).some((p) => p.id === click.panel)
+        ? openInside(l, click.panel, ref, { cmd: click.cmd }, r)
+        : openFromMain(l, ref, { shift: fresh && click.shift }, r),
+    );
+  };
 
   // A run's window acts on the open project: opening one opens its project, as its feed does.
   const dataRef = useRef(data);
@@ -1017,55 +1121,38 @@ export function Workspace(props: {
     if (shownNode.current === props.node) return;
     shownNode.current = props.node;
     firstWindow.current = undefined;
-    setWins([]);
+    setLayout(EMPTY);
     setFilterState({ all: true });
   }, [props.node]);
 
-  // A file of a run opens in a window of its own, on top; the same file again comes to the top.
+  // A file of a run opens in a panel, by where it was clicked.
   useEffect(() => {
     const onFile = (e: Event) => {
       const d = (e as CustomEvent<FileWindowDetail>).detail;
       if (!d) return;
-      setWins((old) =>
-        openWindow(old, { kind: "file", id: fileWinId(d.file), project: d.project }),
-      );
-      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+      openRef({ kind: "file", id: fileWinId(d.file), project: d.project });
     };
     window.addEventListener(FILE_WINDOW_EVENT, onFile);
     return () => window.removeEventListener(FILE_WINDOW_EVENT, onFile);
   }, []);
 
-  // Where a run or a session works opens in a window of its own (RWSP); the same workspace again comes to the top.
+  // Where a run or a session works opens in a panel (RWSP), by where it was clicked.
   useEffect(() => {
     const onWorkspace = (e: Event) => {
       const d = (e as CustomEvent<WorkspaceWindowDetail>).detail;
       if (!d) return;
-      setWins((old) => openWindow(old, { kind: d.kind, id: d.id, project: d.project }));
-      requestAnimationFrame(() => document.getElementById("ws-windows")?.scrollTo({ top: 0 }));
+      openRef({ kind: d.kind, id: d.id, project: d.project });
     };
     window.addEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
     return () => window.removeEventListener(WORKSPACE_WINDOW_EVENT, onWorkspace);
   }, []);
 
-  // A step of a pipeline opens in a window of its own; one step window per pipeline, the chosen step in it.
+  // A step of a pipeline opens in a panel, by where it was clicked: the view panel takes the next step in its place.
   useEffect(() => {
     const onStep = (e: Event) => {
       const d = (e as CustomEvent<StepWindowDetail>).detail;
       if (!d) return;
-      const pipeline = stepRefOf(d.id)?.pipeline;
-      setWins((old) =>
-        openWindow(
-          old.filter(
-            (w) =>
-              !(
-                w.kind === "step" &&
-                w.project === d.project &&
-                stepRefOf(w.id)?.pipeline === pipeline
-              ),
-          ),
-          { kind: "step", id: d.id, project: d.project },
-        ),
-      );
+      openRef({ kind: "step", id: d.id, project: d.project });
     };
     window.addEventListener(STEP_WINDOW_EVENT, onStep);
     return () => window.removeEventListener(STEP_WINDOW_EVENT, onStep);
@@ -1080,7 +1167,7 @@ export function Workspace(props: {
         return;
       }
       // A task or a run's panel opens beside the place, which stays: the address goes back to it.
-      setWins((old) => openWindow(old, win));
+      openRef(win);
       openRunProject(win);
       history.replaceState(null, "", hashOf(routeRef.current));
     };
@@ -1092,26 +1179,32 @@ export function Workspace(props: {
   const brokenOpen = filter.all
     ? undefined
     : data?.projects.find((p) => p.id === filter.project && !isServed(p));
-  // The task screen opens its run's window beside it, where the centre keeps room for the feed.
+  // The task screen opens its run's panel beside it, where the centre keeps room for the feed.
   const workKey = route.kind === "work" ? `${route.project}\u0000${route.run}` : "";
   useEffect(() => {
     if (route.kind !== "work") return;
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
-    if (windowState(winsRef.current, win) === "open") return;
-    if (!roomForWindow(winsRef.current, window.innerWidth, widthsRef.current)) return;
-    setWins((old) => openWindow(old, win));
+    if (shownAnywhere(layoutRef.current, win)) return;
+    if (!roomForPanel(layoutRef.current, window.innerWidth - widthsRef.current.left)) return;
+    setLayout((l) => openFromMain(l, win, {}, roomNow()));
   }, [workKey]);
   const runWindow: RunWindowToggle = (() => {
     if (route.kind !== "work") return { state: "closed", flip: () => undefined };
     const win: WinRef = { kind: "run", id: route.run, project: route.project };
     return {
-      state: windowState(wins, win),
-      flip: () => setWins((old) => flipWindow(old, win)),
+      state: shownAnywhere(layout, win) ? "open" : "closed",
+      flip: () =>
+        setLayout((l) =>
+          shownAnywhere(l, win) ? closeRef(l, win) : openFromMain(l, win, {}, roomNow()),
+        ),
     };
   })();
-  // A task's window opens the feed of one of its runs, with the run's window.
+  // A task's panel opens the feed of one of its runs in the centre, and the run in the panel (deeper, or with ⌘ in a
+  // panel of its own).
   const openRun = (project: string, run: string) => {
-    setWins((old) => openWindow(old, { kind: "run", id: run, project }));
+    // A phone has room for the feed alone: the panels give way to it.
+    if (matchMedia(WIDE_QUERY).matches) openRef({ kind: "run", id: run, project });
+    else setLayout(EMPTY);
     location.hash = workHash(project, run);
   };
 
@@ -1127,17 +1220,25 @@ export function Workspace(props: {
     document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
   }, [waiting]);
 
-  const right = data !== undefined && wins.length > 0;
+  const right = data !== undefined && layout.cols.length > 0;
   return (
     <div
-      class={`ws${right ? "" : " no-right"}`}
+      class={`ws${right ? "" : " no-right"}${phone ? " phone" : ""}${menu ? " menu" : ""}`}
       data-route={route.kind}
       data-pending={data === undefined ? "" : undefined}
-      style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${widths.right}px` }}
+      style={{ "--ws-left-w": `${widths.left}px`, "--ws-right-w": `${usedWidth(layout)}px` }}
     >
+      {phone ? (
+        <PhoneBar
+          data={data}
+          filter={filter}
+          menu={menu}
+          onMenu={() => setMenu(!menu)}
+          waiting={waiting}
+        />
+      ) : null}
       <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
-      <Resizer side="left" onWidth={(w, keep) => setWidth("left", w, keep)} />
-      {right ? <Resizer side="right" onWidth={(w, keep) => setWidth("right", w, keep)} /> : null}
+      {phone ? null : <Resizer onWidth={setWidth} />}
       <main class="ws-center" aria-label="Place">
         {brokenOpen ? (
           <div class="ws-view ws-ap-place">
@@ -1156,14 +1257,23 @@ export function Workspace(props: {
         )}
       </main>
       {right && data ? (
-        <Windows
+        <Panels
           key={nodeKey}
-          data={data}
-          route={route}
-          wins={wins}
-          onOpenRun={openRun}
-          onClose={(w) => setWins((old) => closeWindow(old, w))}
-          onToggle={(w) => setWins((old) => toggleWindow(old, w))}
+          layout={layout}
+          room={room}
+          phone={phone}
+          onLayout={setLayout}
+          words={(ref) => refWords(data, ref)}
+          body={(at, head, deep) => (
+            <PanelBody
+              data={data}
+              route={route}
+              at={at}
+              head={head}
+              deep={deep}
+              onOpenRun={openRun}
+            />
+          )}
         />
       ) : null}
       {data?.toast ? <Toast text={data.toast.text} ok={data.toast.ok} /> : null}

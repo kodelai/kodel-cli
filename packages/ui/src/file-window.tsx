@@ -26,13 +26,12 @@ import { artifactsOf, diffStat } from "./task-feed-model";
 import { type Commenting, useFullDiff, Viewer } from "./viewer";
 import { type FileRef, fileName, fileWinId, olderVersionOf } from "./workspace-model";
 
-/** The bar of a window, given its title by the window's content. */
+/** The head of a panel, given its title by what the panel shows. */
 export type WindowBar = (title: ComponentChildren, tip: string) => ComponentChildren;
 
 export function FileWindow(props: {
   project: string;
   file: FileRef;
-  folded: boolean;
   data: NodeData & { me: Me };
   bar: WindowBar;
 }) {
@@ -100,34 +99,32 @@ export function FileWindow(props: {
   return (
     <>
       {props.bar(title, pathLabel(file.path))}
-      {props.folded ? null : (
-        <div class="ws-wbody ws-wfile-body">
-          {older ? (
-            <div class="ws-older" data-older={older.shown}>
-              <span>
-                A previous version (v{older.shown}). The latest is v{older.latest}.
-              </span>
-              <button
-                type="button"
-                class="ws-btn"
-                data-open-latest={older.latestPath}
-                onClick={() => openFileWindow(project, { run: file.run, path: older.latestPath })}
-              >
-                Open the latest
-              </button>
-            </div>
-          ) : null}
-          <Viewer
-            runId={file.run}
-            file={{ path: file.path, artifact: true }}
-            since={since}
-            diff={diff}
-            bare
-            at={at}
-            place={place}
-          />
-        </div>
-      )}
+      <div class="ws-wbody ws-wfile-body">
+        {older ? (
+          <div class="ws-older" data-older={older.shown}>
+            <span>
+              A previous version (v{older.shown}). The latest is v{older.latest}.
+            </span>
+            <button
+              type="button"
+              class="ws-btn"
+              data-open-latest={older.latestPath}
+              onClick={() => openFileWindow(project, { run: file.run, path: older.latestPath })}
+            >
+              Open the latest
+            </button>
+          </div>
+        ) : null}
+        <Viewer
+          runId={file.run}
+          file={{ path: file.path, artifact: true }}
+          since={since}
+          diff={diff}
+          bare
+          at={at}
+          place={place}
+        />
+      </div>
     </>
   );
 }

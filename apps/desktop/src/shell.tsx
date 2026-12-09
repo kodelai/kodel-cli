@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import {
   type CommandError,
   cliCommandStatus,
+  forwardTunnel,
   installCliCommand,
   isCommandError,
   LOCAL_NODE,
@@ -31,6 +32,7 @@ import {
   nodeStart,
   nodesList,
   notifyListen,
+  openExternal,
   traySetWaiting,
   type UpdateProgress,
   updateCheck,
@@ -602,6 +604,17 @@ export function Shell() {
         : {}),
       // A remote node's projects are added on its own machine.
       ...(remote && current ? { remoteNode: current.address } : {}),
+      // A forwarded port opens in the person's browser: as its link says on this machine's node, through a tunnel
+      // of the app's own on a remote one.
+      openForward: async ({ project, id, url }) => {
+        if (!remote || current === undefined) {
+          await openExternal(url);
+          return;
+        }
+        const { port } = await forwardTunnel(current.id, project, id);
+        const link = new URL(url);
+        await openExternal(`http://ws-${id}.localhost:${port}${link.pathname}${link.search}`);
+      },
       sideFooter: (
         <>
           <UpdateLine />

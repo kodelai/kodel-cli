@@ -177,6 +177,8 @@ export const monitorKey = {
   /** `editedAt`: the agent's last edit, else its creation by the agent. */
   task_approval: (key: string, editedAt: number): KeyPart[] => [key, editedAt],
   task_open: (runId: string, key: string): KeyPart[] => [runId, key],
+  /** `seq`: the journal line of the agent's request. */
+  repo_request: (runId: string, name: string, seq: number): KeyPart[] => [runId, name, seq],
   /**
    * `sessionId`: the id of the session record (`a_<time>_<random>`), never the name `kw-…`, which
    * repeats; `noteSeq`: the journal line of a daemon's note that names no session.

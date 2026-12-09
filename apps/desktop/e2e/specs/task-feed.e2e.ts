@@ -63,7 +63,7 @@ const selectAcross = (from: string, to: string) => select(from, to, null);
 /** The run's window opens with the feed where the centre keeps room; on a narrow window the Run button opens it. */
 async function openRunWindow(run: string) {
   const win = runWindow(run);
-  if (!(await win.isExisting()) || ((await win.getAttribute("class")) ?? "").includes("folded")) {
+  if (!(await win.isExisting())) {
     await $("#tf-run-toggle").click();
   }
   await expect(win.$("#tf-panel")).toBeDisplayed();

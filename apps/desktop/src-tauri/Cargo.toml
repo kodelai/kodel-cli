@@ -22,8 +22,8 @@ tauri = { version = "~2.12.7", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Already in the tree through tauri; named here for `process` and `time` (spawning kodel with a timeout) and `net`
-# (the node's unix socket), `macros` for `select!`.
-tokio = { version = "1", features = ["process", "time", "net", "rt", "macros"] }
+# (the node's unix socket), `macros` for `select!`, `io-util` for the tunnel of a forwarded port (`copy_bidirectional`).
+tokio = { version = "1", features = ["process", "time", "net", "rt", "macros", "io-util"] }
 # HTTP/1.1 to the node over its unix socket (`src/node/`): the parser and the chunked bodies of a maintained
 # client rather than our own. Client and HTTP/1 only; all MIT, and the same versions the e2e build already links.
 hyper = { version = "1.13", features = ["client", "http1"] }

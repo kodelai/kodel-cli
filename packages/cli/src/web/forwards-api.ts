@@ -20,8 +20,11 @@ import { forwardOrigin, LOGIN_PATH } from "./forwards";
 
 export interface WebForwards {
   list(): Promise<ForwardItemView[]>;
-  /** A one-time link (a minute) that opens it in a browser of this machine. */
-  link(id: string): Promise<{ url: string }>;
+  /**
+   * A one-time link (a minute) that opens it. `local` says it opens as it is, in a browser of the node's machine; else
+   * only its path is good, behind a tunnel to the node (the desktop's).
+   */
+  link(id: string): Promise<{ url: string; local: boolean }>;
   close(id: string): Promise<ForwardItemView>;
   /** A link for anyone, shown once, good until `unshare`. */
   share(id: string): Promise<{ url: string }>;
@@ -67,10 +70,12 @@ export function webForwards(root: string, base: string): WebForwards {
     list: async () => listForwards(base).filter(ours).map(forwardView),
     link: async (id) => {
       one(id);
-      const at = await origin(id);
+      const at = await origin(id).catch(() => undefined);
       const token = await makeLoginToken(base, id);
       if (token === undefined) throw new ForwardRefusal("not_found", "This port is not open.");
-      return { url: `${at}${LOGIN_PATH}?t=${token}` };
+      return at === undefined
+        ? { url: `http://ws-${id}.localhost${LOGIN_PATH}?t=${token}`, local: false }
+        : { url: `${at}${LOGIN_PATH}?t=${token}`, local: true };
     },
     close: async (id) => {
       one(id);

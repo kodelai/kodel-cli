@@ -59,6 +59,7 @@ pub fn configure_with<R: Runtime>(
         .manage(node)
         .manage(Notifications::default())
         .manage(Waiting::default())
+        .manage(crate::node::tunnel::Tunnels::default())
         .manage(AppUpdates::new(updates))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())

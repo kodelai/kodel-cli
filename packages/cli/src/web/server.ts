@@ -6,7 +6,13 @@
  * A stop and a rebuilt project drain the same way: nothing new is taken, what is being answered gets
  * its answer for at most `drainMs`, then it is cut with an error; the streams end.
  */
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+  STATUS_CODES,
+} from "node:http";
 import type { Socket } from "node:net";
 import { redactText } from "@kodel-ai/pipeline-core";
 import type { ManagerService } from "../manager-service";
@@ -24,7 +30,7 @@ import {
 } from "./handler";
 import { createMcpEndpoint, createMcpGate, type McpEndpoint } from "./mcp-http";
 import type { NodeWebProject, NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, STREAM_ROUTES } from "./scope";
+import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES } from "./scope";
 import type { TokenStore } from "./tokens";
 
 export interface WebServerMcp {
@@ -663,16 +669,86 @@ export function startWebServer(options: WebServerOptions): WebServer {
     return one;
   };
   const server = made(false);
-  // A connection upgrade is a forwarded port's only (a WebSocket of the program); the node's own routes take none.
+  // A connection upgrade is a forwarded port's (a WebSocket of the program), or the tunnel of one a client opens to
+  // reach it from another machine; the node's other routes take none.
   server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
     const forward = forwardIdOfHost(req.headers.host);
-    if (closing || forward === undefined || options.forwards === undefined) {
+    if (closing || options.forwards === undefined) {
       socket.destroy();
       return;
     }
-    void options.forwards.upgrade(req, socket, head, forward).catch(() => socket.destroy());
+    if (forward !== undefined) {
+      void options.forwards.upgrade(req, socket, head, forward).catch(() => socket.destroy());
+      return;
+    }
+    void tunnel(req, socket, head).catch(() => socket.destroy());
   });
   const localServer = made(true);
+
+  /**
+   * The tunnel of a forwarded port (`GET /v1/projects/{id}/forwards/{forward}/tunnel`, an upgrade): a paired device's
+   * client (its credential in `Authorization`, no `Origin`: never a page) gets two-way bytes that are served as a
+   * connection of their own by a server that knows that one forward. The browser behind it still logs in to the
+   * forward with its link; the tunnel only carries the bytes.
+   */
+  const tunnel = async (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    const answer = (status: number, text: string) =>
+      socket.end(
+        `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\ncontent-type: text/plain; charset=utf-8\r\nconnection: close\r\ncontent-length: ${Buffer.byteLength(text)}\r\n\r\n${text}`,
+      );
+    socket.on("error", () => socket.destroy());
+    const url = new URL(req.url ?? "/", "http://local");
+    const match = matchRoute(req.method ?? "GET", url.pathname);
+    const proxy = options.forwards;
+    if (!match.found || !TUNNEL_ROUTES.has(match.key) || proxy === undefined) {
+      socket.destroy();
+      return;
+    }
+    if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
+      answer(421, "This node does not answer to that host name.");
+      return;
+    }
+    if (req.headers.origin !== undefined) {
+      answer(403, "A tunnel is opened by a client, never by a page.");
+      return;
+    }
+    const passed = await handler.gate(requestOf(req, url, false));
+    if (!passed.ok) {
+      answer(passed.response.status, "Not paired.");
+      return;
+    }
+    const { id, forward } = passed.params;
+    const listed = await source
+      .project(id ?? "")
+      ?.api.forwards?.list()
+      .catch(() => undefined);
+    if (forward === undefined || !listed?.some((f) => f.id === forward && f.status === "open")) {
+      answer(404, "There is no such open port in this project.");
+      return;
+    }
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: kodel-tunnel\r\n\r\n",
+    );
+    if (head.length > 0) socket.unshift(head);
+    const inner = createServer((innerReq, innerRes) => {
+      if (forwardIdOfHost(innerReq.headers.host) !== forward) {
+        innerRes.writeHead(404).end();
+        return;
+      }
+      void proxy.handle(innerReq, innerRes, forward).catch(() => innerRes.destroy());
+    });
+    inner.on("upgrade", (innerReq: IncomingMessage, innerSocket: Socket, innerHead: Buffer) => {
+      if (forwardIdOfHost(innerReq.headers.host) !== forward) {
+        innerSocket.destroy();
+        return;
+      }
+      void proxy
+        .upgrade(innerReq, innerSocket, innerHead, forward)
+        .catch(() => innerSocket.destroy());
+    });
+    sockets.add(socket);
+    inner.emit("connection", socket);
+  };
 
   const retireProject = async (id: string, drainMs: number) => {
     handler.forget(id);
