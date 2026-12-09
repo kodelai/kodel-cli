@@ -197,6 +197,7 @@ import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
+import { mirrorOf } from "./workspace-clones";
 import { workspaceOfFolder } from "./workspace-records";
 import { chooseWorkspaceTemplate } from "./workspace-templates";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
@@ -255,6 +256,18 @@ export interface RunHostContext {
   baseCommit?: string;
   /** The task the run was started with: the title of a pull request that names none. */
   task?: string;
+  /**
+   * The repositories of a workspace of clones (TASK-WS): each clone, its address in the project's catalog and the node's
+   * mirror the node publishes from. Absent for a run in one repository.
+   */
+  repos?: {
+    name: string;
+    clone: string;
+    url: string;
+    mirror: string;
+    branch: string;
+    baseCommit?: string;
+  }[];
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -1187,6 +1200,10 @@ export class LocalHost {
    * The repositories a workspace of this project is made of when it has several (TASK-WS): a run and a session then work
    * in clones of all of them. Nothing for a project of one, or one whose settings name no identity yet.
    */
+  projectCloneRepos(): Promise<{ clones?: ProjectClones }> {
+    return this.projectClones();
+  }
+
   private async projectClones(): Promise<{ clones?: ProjectClones }> {
     let identity: ProjectIdentity | undefined;
     try {
@@ -3210,7 +3227,37 @@ export class LocalRun {
       ...(where?.branch === undefined ? {} : { branch: where.branch }),
       ...(typeof base === "string" ? { baseCommit: base } : {}),
       ...(task === undefined || task === "" ? {} : { task }),
+      ...(await this.cloneRepos(cwd)),
       signal,
+    };
+  }
+
+  /**
+   * The repositories of the run's workspace of clones (TASK-WS), by the node's record and the project's catalog: what a
+   * code-host step publishes, each from the node's mirror. Nothing for a run in one repository.
+   */
+  private async cloneRepos(cwd: string): Promise<{ repos?: NonNullable<RunHostContext["repos"]> }> {
+    const stateBase = this.host.nodeStateBase();
+    const record = workspaceOfFolder(stateBase, cwd);
+    if (record?.isolation !== "clone") return {};
+    const { clones } = await this.host.projectCloneRepos();
+    if (clones === undefined)
+      throw new Error("the project's catalog names no repositories for this workspace");
+    return {
+      repos: record.repos.map((r) => {
+        const entry = clones.repos.find((c) => c.name === r.clone_path);
+        if (entry === undefined) {
+          throw new Error(`the repository ${r.clone_path} is no longer in the project's catalog`);
+        }
+        return {
+          name: r.clone_path,
+          clone: join(record.path, r.clone_path),
+          url: entry.url,
+          mirror: mirrorOf(stateBase, clones.project, r.clone_path),
+          branch: r.branch.replace(/^refs\/heads\//, ""),
+          ...(r.base_commit === undefined ? {} : { baseCommit: r.base_commit }),
+        };
+      }),
     };
   }
 

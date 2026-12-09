@@ -55,8 +55,17 @@ audited (`docs/web.md`).
 
 A manager's place of a workspace of clones lists every repository, each with its branch, its head and its changes not
 committed. The manager's git tools read one repository and do not yet say which, so the place says `git: false` for
-such a workspace, and its files are read by folder. The head of a run, its commits and a pull request per repository
-come next (the plan of step 3).
+such a workspace, and its files are read by folder.
+
+### Publishing
+
+A `pr` step of a run in a workspace of clones opens a pull request in each repository that has commits past its base,
+and leaves the others alone. The node takes the run's branch out of each clone into its own mirror as data, with git
+hardened, and pushes from the mirror to the repository's address in the catalog, with its own sign-in: nothing of the
+clone the agent wrote (its hooks, its config) takes part in the push. The answer lists the pull requests (`prs`, each
+with its `repo`) and the repositories skipped; a pull request that does not merge makes the step `conflicts`. A `ci` or
+`merge` step of such a run answers `failed`, saying it is not done yet: it needs the commit a person approved in each
+repository, which the gate does not keep yet.
 
 ## The node's record
 
@@ -235,5 +244,6 @@ an approval of a commit that moved (`packages/local/test/workspace-placement.tes
 the node's fetch (`packages/local/test/workspace-clones.test.ts`), the changes of such a workspace
 (`packages/local/test/multi-snapshotter.test.ts`), runs and sessions of a project of several repositories
 (`packages/local/test/workspace-clone-runs.test.ts`), the routes and the section of the repositories
-(`packages/cli/test/node-web.test.ts`, `packages/cli/test/repositories-ui.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
+(`packages/cli/test/node-web.test.ts`, `packages/cli/test/repositories-ui.test.ts`), publishing
+(`packages/local/test/workspace-publish.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).
