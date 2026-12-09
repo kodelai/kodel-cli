@@ -47,7 +47,15 @@ its own gets a workspace of clones of all of them, works from the workspace's fo
 repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
 and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
 
-The window has no section for the repositories yet; the head of a run, its commits and a pull request per repository
+The project's settings have a **Repositories** section: one card per repository (the checkout first, which stays), and a
+form to add one. The form asks for the address, fills the name from it and starts the work from `main` unless told
+otherwise. Taking one out asks first; its clones in workspaces that exist stay. The routes are
+`GET`/`POST /v1/projects/{id}/repositories` and `DELETE /v1/projects/{id}/repositories/{name}`, a person's calls,
+audited (`docs/web.md`).
+
+A manager's place of a workspace of clones lists every repository, each with its branch, its head and its changes not
+committed. The manager's git tools read one repository and do not yet say which, so the place says `git: false` for
+such a workspace, and its files are read by folder. The head of a run, its commits and a pull request per repository
 come next (the plan of step 3).
 
 ## The node's record
@@ -226,5 +234,6 @@ an approval of a commit that moved (`packages/local/test/workspace-placement.tes
 (`packages/local/test/workspace-folders.test.ts`), the workspace of clones and the person's git config that cannot steer
 the node's fetch (`packages/local/test/workspace-clones.test.ts`), the changes of such a workspace
 (`packages/local/test/multi-snapshotter.test.ts`), runs and sessions of a project of several repositories
-(`packages/local/test/workspace-clone-runs.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
+(`packages/local/test/workspace-clone-runs.test.ts`), the routes and the section of the repositories
+(`packages/cli/test/node-web.test.ts`, `packages/cli/test/repositories-ui.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

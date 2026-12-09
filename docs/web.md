@@ -296,6 +296,9 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 
 | Call | Answer |
 | --- | --- |
+| `GET /v1/projects/<project>/repositories` | `{"ok":true,"repositories":RepositoryView[]}`: the project's catalog (`docs/workspaces.md`), the checkout it was added from first (`primary`) |
+| `POST /v1/projects/<project>/repositories` | Adds a repository, a person's action (audited): `{"name","clone_url","default_branch"}`, nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for a name that is taken or not `[a-z0-9][a-z0-9_-]*`, or a URL that carries a credential |
+| `DELETE /v1/projects/<project>/repositories/<name>` | Takes a repository out, a person's action (audited); the checkout stays (`400 bad_request`). Its clones in workspaces that exist stay |
 | `GET /v1/projects/<project>/workspaces` | `{"ok":true,"workspaces":WorkspaceItemView[]}`: the project's workspaces from the node's records (`docs/workspaces.md`), with who works in each (`in_use_by`); the ones taken away are not listed |
 | `DELETE /v1/projects/<project>/workspaces/ws:<id>` | Takes a workspace away, a person's action (audited): `?force=1` even while a run or a session works there, `?delete_branch=1` with its branch. `{"ok":true,"removed":true}`; `400 bad_request` for a `<ws>` that is not `ws:<id>`; `404 unknown_workspace` for one of another project or none; `409 in_use` while someone works there without `force` |
 | `GET /v1/projects/<project>/workspaces/<ws>` | `{"ok":true,"workspace":WorkspacePlace}`; `400 bad_request` for a `<ws>` that is not `run:<id>`, `session:<wid>`, `ws:<id>` or `main`; `404 unknown_workspace` when the project has no such workspace or its folder is gone |

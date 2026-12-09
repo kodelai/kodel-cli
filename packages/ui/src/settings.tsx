@@ -12,6 +12,7 @@ import { useClient } from "./context";
 import { Picker } from "./picker";
 import { PluginsSection } from "./plugins";
 import { PLAIN_TEXT } from "./prompt";
+import { RepositoriesSection } from "./repositories";
 import { SecretsSection } from "./secrets";
 import { InfoTip, SectionHead, SettingsFrame } from "./settings-frame";
 import { FORM_SECTIONS, PROJECT_SECTIONS, type ProjectSection } from "./settings-menu";
@@ -145,6 +146,7 @@ export function ProjectSettingsScreen(props: {
     sources: "",
     pipelines: "Where the project's pipelines are kept.",
     agents: "How many agents of this project work at once.",
+    repositories: "",
     workspaces: "",
     secrets: "",
     connectors: "",
@@ -343,6 +345,7 @@ export function ProjectSettingsScreen(props: {
         )}
         {section === "sources" ? <PluginsSection project={project} /> : null}
         {section === "secrets" ? <SecretsSection project={project} /> : null}
+        {section === "repositories" ? <RepositoriesSection project={project} /> : null}
         {section === "workspaces" ? <WorkspacesSection project={project} /> : null}
         {section === "connectors" ? <ProjectConnectorsSection project={project} /> : null}
         {section === "remove" ? (
