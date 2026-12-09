@@ -406,5 +406,6 @@ const identityText = (identity: ProjectIdentity): Record<string, unknown> => ({
     ...(repo.clone_url === undefined ? {} : { clone_url: repo.clone_url }),
     default_branch: repo.default_branch,
     primary: repo.primary,
+    ...(repo.lazy === true ? { lazy: true } : {}),
   })),
 });

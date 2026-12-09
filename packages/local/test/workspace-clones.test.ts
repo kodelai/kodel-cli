@@ -3,8 +3,10 @@ import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -12,9 +14,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { GitPointerRefused, gitAccessFor } from "../src/sandbox";
 import {
+  addCloneToWorkspace,
   type CloneRepo,
   HARDENED_ENV,
   makeCloneWorkspace,
@@ -183,7 +186,9 @@ console.log(r.path);`,
     const record = await w.make();
     const api = join(record.path, "api");
     const access = gitAccessFor(w.state, api);
-    expect(access.write).toEqual([]);
+    // The workspace's root is read only; each clone of the record is written.
+    expect(access.areaReadOnly).toBe(true);
+    expect(access.write).toEqual([join(record.path, "api"), join(record.path, "web")]);
     expect(access.checkout).toBeUndefined();
     // Of every clone of the workspace: the area of a session is the workspace's folder.
     expect(access.readOnly).toEqual(
@@ -218,5 +223,149 @@ console.log(r.path);`,
       code: "failed",
     });
     expect(existsSync(w.state)).toBe(true);
+  });
+
+  test("tws_a_repository_is_added_to_a_workspace_on_its_branch", async () => {
+    const w = world();
+    const record = await w.make({ repos: [w.repos[0] as CloneRepo] });
+    const added = await addCloneToWorkspace({
+      stateBase: w.state,
+      project: "shop-1",
+      workspace: record.id,
+      repo: w.repos[1] as CloneRepo,
+      checkout,
+    });
+    expect(added.repos.map((r) => r.clone_path)).toEqual(["api", "web"]);
+    const web = join(record.path, "web");
+    expect(readFileSync(join(web, "app.tsx"), "utf8")).toBe("web\n");
+    expect(git(web, "symbolic-ref", "--short", "HEAD")).toBe(BRANCH);
+    expect(added.repos[1]?.base_commit).toBe(git(w.web, "rev-parse", "HEAD"));
+    expect(added.repos[1]?.gitdir).toBe(join(record.path, "web", ".git"));
+    // The sandbox made from now on writes it and keeps its git folders read-only.
+    const access = gitAccessFor(w.state, record.path);
+    expect(access.write).toContain(web);
+    expect(access.readOnly).toContain(join(web, ".git", "config"));
+    // Nothing is left beside the workspace, and a second addition of the name is refused.
+    expect(readdirSync(dirname(record.path)).filter((n) => n.startsWith(".add-"))).toEqual([]);
+    await expect(
+      addCloneToWorkspace({
+        stateBase: w.state,
+        project: "shop-1",
+        workspace: record.id,
+        repo: w.repos[1] as CloneRepo,
+        checkout,
+      }),
+    ).rejects.toThrow("already");
+  });
+
+  test("tws_a_link_a_file_or_a_folder_in_the_place_of_the_clone_refuses_it_untouched", async () => {
+    const w = world();
+    const record = await w.make({ repos: [w.repos[0] as CloneRepo] });
+    const dest = join(record.path, "web");
+    const elsewhere = join(w.top, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "keep.txt"), "keep");
+    const plants: [string, () => void, () => void][] = [
+      [
+        "a link",
+        () => symlinkSync(elsewhere, dest),
+        () => expect(lstatSync(dest).isSymbolicLink()).toBe(true),
+      ],
+      [
+        "a file",
+        () => writeFileSync(dest, "mine"),
+        () => expect(readFileSync(dest, "utf8")).toBe("mine"),
+      ],
+      [
+        "a folder",
+        () => {
+          mkdirSync(dest);
+          writeFileSync(join(dest, "x"), "x");
+        },
+        () => expect(readdirSync(dest)).toEqual(["x"]),
+      ],
+      ["an empty folder", () => mkdirSync(dest), () => expect(readdirSync(dest)).toEqual([])],
+    ];
+    for (const [what, plant, untouched] of plants) {
+      plant();
+      await expect(
+        addCloneToWorkspace({
+          stateBase: w.state,
+          project: "shop-1",
+          workspace: record.id,
+          repo: w.repos[1] as CloneRepo,
+          checkout,
+        }),
+        what,
+      ).rejects.toThrow("left as it is");
+      untouched();
+      rmSync(dest, { recursive: true, force: true });
+    }
+    expect(readdirSync(elsewhere)).toEqual(["keep.txt"]);
+    expect(readWorkspaceRecord(w.state, record.id)?.repos.map((r) => r.clone_path)).toEqual([
+      "api",
+    ]);
+    expect(readdirSync(dirname(record.path)).filter((n) => n.startsWith(".add-"))).toEqual([]);
+  });
+
+  test("tws_names_branches_and_addresses_of_an_addition_are_refused_before_git", async () => {
+    const w = world();
+    const record = await w.make({ repos: [w.repos[0] as CloneRepo] });
+    const web = w.repos[1] as CloneRepo;
+    const bad: CloneRepo[] = [
+      ...["../x", ".git", "a/b", "-x", "https://x.example/y", "Web", ""].map((name) => ({
+        ...web,
+        name,
+      })),
+      ...["--upload-pack=x", "a..b", "-x", "a b", "x;y"].map((base_branch) => ({
+        ...web,
+        base_branch,
+      })),
+      { ...web, url: "--upload-pack=touch /tmp/x" },
+      { ...web, url: "ext::sh -c touch% /tmp/x" },
+    ];
+    for (const repo of bad) {
+      await expect(
+        addCloneToWorkspace({
+          stateBase: w.state,
+          project: "shop-1",
+          workspace: record.id,
+          repo,
+          checkout,
+        }),
+        JSON.stringify(repo),
+      ).rejects.toThrow();
+    }
+    // Refused before git ran: no mirror was made for any of them.
+    expect(readdirSync(join(w.state, "repos", "shop-1"))).toEqual(["api.git"]);
+  });
+
+  test("tws_a_failed_addition_leaves_no_folder_and_no_entry", async () => {
+    const w = world();
+    const record = await w.make({ repos: [w.repos[0] as CloneRepo] });
+    const web = w.repos[1] as CloneRepo;
+    const add = (repo: CloneRepo, fn = checkout) =>
+      addCloneToWorkspace({
+        stateBase: w.state,
+        project: "shop-1",
+        workspace: record.id,
+        repo,
+        checkout: fn,
+      });
+    // A branch the repository does not have.
+    await expect(add({ ...web, base_branch: "nope" })).rejects.toThrow();
+    // A checkout that fails in the sandbox.
+    await expect(
+      add(web, async () => {
+        throw new Error("the sandbox refused");
+      }),
+    ).rejects.toThrow("the sandbox refused");
+    expect(existsSync(join(record.path, "web"))).toBe(false);
+    expect(readdirSync(dirname(record.path)).filter((n) => n.startsWith(".add-"))).toEqual([]);
+    expect(readWorkspaceRecord(w.state, record.id)?.repos.map((r) => r.clone_path)).toEqual([
+      "api",
+    ]);
+    // And the next one goes through.
+    expect((await add(web)).repos).toHaveLength(2);
   });
 });

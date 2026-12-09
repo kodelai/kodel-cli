@@ -71,6 +71,7 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 | A private home, `<state base>/sandbox/homes/<area>-<hash>` (`HOME`, `TMPDIR`, the XDG folders, and `CLAUDE_CODE_TMPDIR`: claude keeps its own temp files in `/tmp/claude-<uid>` otherwise, which is closed, and its Bash tool fails) | yes | yes |
 | The main checkout of a worktree | yes | no; of its `.git` only what a commit from the worktree writes: the objects, the worktree's own folder, the folder of the run's branch and its log |
 | `.git/hooks` and `.git/config` of a main checkout that is the area | yes | no |
+| A workspace of clones (`docs/workspaces.md`): its own folder | yes | no; each clone of its record is written, but for the `config`, `hooks`, `info` and `objects/info` of the clone's `.git` |
 | The folders of the programs on `PATH` that lie in the home folder, and what their links point to (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`) | yes | no |
 | `read_paths`, `write_paths` | yes | `write_paths` |
 | The engine's own sign-in folder in the state base (below), for its engine only | yes | yes |

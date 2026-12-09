@@ -47,6 +47,19 @@ its own gets a workspace of clones of all of them, works from the workspace's fo
 repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
 and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
 
+A repository added with `--lazy` is not cloned when a workspace is made: it is added to a workspace that needs it,
+with `kodel workspace add-repo <workspace> <name> [--branch <branch>]` (a person's command), as is a repository the
+catalog gained after the workspace was made. The node clones it into a folder of its own beside the workspace, which
+no sandbox opens, and moves it to `<workspace>/<name>` only when nothing is there in any form (a link, a file, an
+empty folder): what is there is left as it is and the addition refused. The clone is on the workspace's branch, from
+the catalog's branch or `--branch`; a failure leaves no folder and no entry in the record.
+
+In the sandbox of a workspace of clones the workspace's own folder is read only, and each clone of its record is
+written (its trusted git folders still read only, see `docs/sandbox.md`). Nothing can be planted where a repository
+will be added, and a sandbox started before an addition reads the new clone without writing it: a session started
+after it writes it. `post_setup` runs there too, so a command of a template that writes at the root of such a
+workspace fails; it works in a clone's folder.
+
 The project's settings have a **Repositories** section: one card per repository (the checkout first, which stays), and a
 form to add one. The form asks for the address, fills the name from it and starts the work from `main` unless told
 otherwise. Taking one out asks first; its clones in workspaces that exist stay. The routes are
@@ -208,6 +221,8 @@ workspace, work in it: a run that waits at a gate works there too. Nothing below
 
 - `kodel workspace ls` lists the workspaces of the project of the current folder (`--all`: of every project of this
   machine, `--json`: the records). It only reads.
+- `kodel workspace add-repo <id> <name> [--branch <branch>]` is a person's command: it adds a repository of the
+  catalog to a workspace of clones (above).
 - `kodel workspace rm <id>` is a person's command: it asks first, then takes the folder away (`git worktree remove`)
   and marks the record `deleted`. The branch kodel made stays, with its commits; `--delete-branch` deletes it too.
   While a run or a session works there it refuses and names them; `--force` takes the folder away all the same. A

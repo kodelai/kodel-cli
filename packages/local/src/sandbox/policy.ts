@@ -155,8 +155,10 @@ export interface DiskPolicyInput {
   stateBase: string;
   /** The person's home folder: closed whole. */
   homeDir: string;
-  /** The working copy: read and written. */
+  /** The working copy: read and written (only read with `areaReadOnly`). */
   area: string;
+  /** The area is read only; what is written in it is named by `gitWrite` (a workspace of clones). */
+  areaReadOnly?: boolean;
   /** The main checkout the area is a worktree of: read only (`.git` is shared). */
   checkout?: string;
   /** The parts of the main checkout's `.git` a commit from the area writes (`gitWritePaths`). */
@@ -269,10 +271,22 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
     ...new Set([homeDir, stateBase, ...(input.platform === "darwin" ? ["/Volumes"] : [])]),
   ];
   const allowReadWrite = [
-    ...new Set([area, privateHome, ...gitWrite, ...person.writePaths, ...engineWrite]),
+    ...new Set([
+      ...(input.areaReadOnly === true ? [] : [area]),
+      privateHome,
+      ...gitWrite,
+      ...person.writePaths,
+      ...engineWrite,
+    ]),
   ];
   const allowRead = [
-    ...new Set([...checkout, ...person.readPaths, ...programs, ...engineRead]),
+    ...new Set([
+      ...(input.areaReadOnly === true ? [area] : []),
+      ...checkout,
+      ...person.readPaths,
+      ...programs,
+      ...engineRead,
+    ]),
   ].filter((p) => !allowReadWrite.includes(p));
   const opened = [...allowReadWrite, ...allowRead];
   const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));

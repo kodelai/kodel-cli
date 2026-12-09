@@ -23,6 +23,11 @@ export interface GitAccess {
   write: string[];
   /** Inside the area, kept read-only: the parts of a clone's `.git` the node made and later trusts. */
   readOnly?: string[];
+  /**
+   * The area itself is read only, and only `write` is written: a workspace of clones (TASK-WS), whose root holds one
+   * folder per repository of its record. A repository the node adds later is not written by a sandbox made before it.
+   */
+  areaReadOnly?: true;
 }
 
 const NONE: GitAccess = { write: [] };
@@ -159,6 +164,7 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
  */
 function cloneAccessOf(record: WorkspaceRecord): GitAccess {
   const readOnly: string[] = [];
+  const write: string[] = [];
   for (const repo of record.repos) {
     const dir = join(record.path, repo.clone_path);
     const dotGit = join(dir, ".git");
@@ -170,12 +176,13 @@ function cloneAccessOf(record: WorkspaceRecord): GitAccess {
     if (!lstatSync(dotGit, { throwIfNoEntry: false })?.isDirectory())
       refuse(".git is not a folder");
     if (real(dotGit) !== repo.gitdir || repo.gitdir !== repo.common_dir) refuse("it moved");
+    write.push(canonicalPath(dir));
     for (const sub of ["config", "hooks", "info", join("objects", "info")]) {
       const path = join(dotGit, sub);
       if (existsSync(path)) readOnly.push(canonicalPath(path));
     }
   }
-  return { write: [], readOnly };
+  return { write, readOnly, areaReadOnly: true };
 }
 
 /**

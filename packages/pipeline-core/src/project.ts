@@ -59,6 +59,11 @@ const repositorySchema = z
       .optional(),
     default_branch: z.string().regex(BRANCH, "is not a branch name"),
     primary: z.boolean(),
+    /**
+     * Not cloned when a workspace is made (TASK-WS): added to a workspace that needs it later. The checkout the project
+     * was added from is never lazy.
+     */
+    lazy: z.boolean().optional(),
   })
   .strict();
 
@@ -82,6 +87,13 @@ export const projectIdentitySchema = z
         }
         const seen = new Set<string>();
         for (const [index, repo] of repos.entries()) {
+          if (repo.primary && repo.lazy === true) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: [index, "lazy"],
+              message: "the repository the project was added from is always cloned",
+            });
+          }
           if (seen.has(repo.name)) {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,

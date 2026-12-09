@@ -9,7 +9,8 @@
  * `hooks`, `info` and `objects/info` are made by the node and kept read-only to the sandbox (`git-paths.ts`), so the
  * node's later git calls in the clone never meet something the agent planted there.
  */
-import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { TemplateSandboxLayer, WorkspaceRecord, WorkspaceUser } from "@kodel-ai/pipeline-core";
@@ -17,7 +18,11 @@ import { runCommand } from "./command";
 import { withDirLock } from "./dir-lock";
 import { git } from "./git";
 import { commandSandbox } from "./sandbox";
-import { createWorkspaceRecord, updateWorkspaceRecord } from "./workspace-records";
+import {
+  createWorkspaceRecord,
+  readWorkspaceRecord,
+  updateWorkspaceRecord,
+} from "./workspace-records";
 
 /** A repository of a project, as the workspace is made with it. */
 export interface CloneRepo {
@@ -27,6 +32,8 @@ export interface CloneRepo {
   url: string;
   /** The branch the work starts from. */
   base_branch: string;
+  /** Not cloned when the workspace is made: added to it when needed (`addCloneToWorkspace`). */
+  lazy?: boolean;
 }
 
 export const REPO_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -235,6 +242,92 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
     (await updateWorkspaceRecord(input.stateBase, record.id, (r) => ({ ...r, status: "ready" }))) ??
     record
   );
+}
+
+export interface AddedClone {
+  stateBase: string;
+  /** The project's folder name for its mirrors. */
+  project: string;
+  /** The workspace of clones it joins, by its record's id. */
+  workspace: string;
+  repo: CloneRepo;
+  /** Checks out the files of the new clone, in the workspace's sandbox. */
+  checkout(dir: string): Promise<void>;
+}
+
+/**
+ * Adds a clone of one more repository of the project to a workspace of clones that exists (TASK-WS), on the
+ * workspace's branch. The node clones into a folder of its own beside the workspace, which no sandbox opens, and moves
+ * it to `<workspace>/<name>` only when nothing is there in any form (a link, a file, a folder): what is there is left
+ * as it is and the addition refused. The record gains the repository before its files are checked out in the sandbox,
+ * so the sandbox of the checkout writes it; a failure takes the clone and its entry away again. One addition at a time
+ * per workspace.
+ */
+export async function addCloneToWorkspace(input: AddedClone): Promise<WorkspaceRecord> {
+  assertRepo(input.repo);
+  const name = input.repo.name;
+  const first = readWorkspaceRecord(input.stateBase, input.workspace);
+  if (first === undefined || first.isolation !== "clone") {
+    throw new Error(`there is no workspace of clones ${input.workspace}`);
+  }
+  return withDirLock(`${first.path}.add.lock`, async () => {
+    const record = readWorkspaceRecord(input.stateBase, input.workspace);
+    if (record === undefined || record.status !== "ready") {
+      throw new Error(`workspace ${input.workspace} is not ready (${record?.status ?? "gone"})`);
+    }
+    if (record.repos.some((r) => r.clone_path.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`workspace ${record.id} has the repository ${name} already`);
+    }
+    const branch = record.repos[0]?.branch.replace(/^refs\/heads\//, "");
+    if (branch === undefined || !BRANCH.test(branch)) {
+      throw new Error(`workspace ${record.id} has no branch to put ${name} on`);
+    }
+    const root = realpathSync(record.path);
+    const dest = join(root, name);
+    const taken = () => lstatSync(dest, { throwIfNoEntry: false }) !== undefined;
+    if (taken()) throw new Error(`${dest} is already there; it is left as it is`);
+    const mirror = await ensureMirror(input.stateBase, input.project, input.repo);
+    // Beside the workspace, not in it: the sandbox of the workspace cannot reach the clone while it is made.
+    const temp = join(dirname(root), `.add-${record.id}-${name}-${randomBytes(4).toString("hex")}`);
+    let moved = false;
+    try {
+      const { base } = await cloneInto(mirror, temp, input.repo, branch);
+      if (taken()) throw new Error(`${dest} is already there; it is left as it is`);
+      renameSync(temp, dest);
+      moved = true;
+      const gitdir = realpathSync(join(dest, ".git"));
+      if (gitdir !== join(root, name, ".git")) throw new Error(`${dest} moved while it was added`);
+      const updated = await updateWorkspaceRecord(input.stateBase, record.id, (r) => ({
+        ...r,
+        repos: [
+          ...r.repos,
+          {
+            clone_path: name,
+            branch: `refs/heads/${branch}`,
+            base_commit: base,
+            gitdir,
+            common_dir: gitdir,
+          },
+        ],
+      }));
+      if (updated === undefined) throw new Error(`workspace ${record.id} is gone`);
+      try {
+        await input.checkout(dest);
+      } catch (error) {
+        await updateWorkspaceRecord(input.stateBase, record.id, (r) => ({
+          ...r,
+          repos: r.repos.filter((x) => x.clone_path !== name),
+        })).catch(() => undefined);
+        throw error;
+      }
+      return updated;
+    } catch (error) {
+      await rm(temp, { recursive: true, force: true });
+      // Only what the node moved there: a folder someone else put in its place is not the node's to remove.
+      if (moved) await rm(dest, { recursive: true, force: true });
+      throw error;
+    }
+  });
 }
 
 /** Checks out the files of a clone in the workspace's sandbox: the node never writes them as itself. */

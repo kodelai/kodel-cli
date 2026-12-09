@@ -9,15 +9,24 @@ import {
   type ProjectIdentity,
   parseProjectIdentity,
   type Repository,
+  type WorkspaceRecord,
 } from "@kodel-ai/pipeline-core";
-import { ensureProjectIdentity, withSettingsLock } from "./project-identity";
+import { ensureProjectIdentity, readProjectIdentity, withSettingsLock } from "./project-identity";
 import { projectHome, readProjectSettings, writeProjectSettings } from "./project-settings";
-import { type CloneRepo, REPO_NAME } from "./workspace-clones";
+import { realPath } from "./real-path";
+import { resolveBase } from "./storage-paths";
+import {
+  addCloneToWorkspace,
+  type CloneRepo,
+  checkoutInSandbox,
+  REPO_NAME,
+} from "./workspace-clones";
+import { readWorkspaceRecord } from "./workspace-records";
 
 /** Adds a repository to a project's catalog; refused for a name that is there or a URL the format does not keep. */
 export async function addProjectRepository(
   root: string,
-  repo: { name: string; clone_url: string; default_branch: string },
+  repo: { name: string; clone_url: string; default_branch: string; lazy?: boolean },
   env: Record<string, string | undefined> = process.env,
 ): Promise<ProjectIdentity> {
   if (!REPO_NAME.test(repo.name)) {
@@ -41,7 +50,16 @@ export async function addProjectRepository(
     }
     const next = parseProjectIdentity({
       ...project,
-      repositories: [...project.repositories, { ...repo, primary: false }],
+      repositories: [
+        ...project.repositories,
+        {
+          name: repo.name,
+          clone_url: repo.clone_url,
+          default_branch: repo.default_branch,
+          primary: false,
+          ...(repo.lazy === true ? { lazy: true } : {}),
+        },
+      ],
     });
     return (await writeProjectSettings(home, { ...settings, project: next })).project ?? next;
   });
@@ -101,7 +119,81 @@ export function clonesOf(
           `the repository "${r.name}" of the project names no clone URL`,
         );
       }
-      return { name: r.name, url, base_branch: r.default_branch };
+      return {
+        name: r.name,
+        url,
+        base_branch: r.default_branch,
+        ...(r.lazy === true ? { lazy: true } : {}),
+      };
     }),
   };
+}
+
+const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
+
+/**
+ * Adds one repository of the project's catalog to a workspace of clones of the project (TASK-WS): a lazy one, or one
+ * the catalog gained after the workspace was made. `base_branch` starts it from another branch than the catalog's.
+ * A sandbox started before the addition reads the new clone and does not write it; the next one writes it.
+ */
+export async function addRepositoryToWorkspace(
+  root: string,
+  workspace: string,
+  name: string,
+  options: { base_branch?: string; env?: Record<string, string | undefined> } = {},
+): Promise<WorkspaceRecord> {
+  const env = options.env ?? process.env;
+  if (!REPO_NAME.test(name)) {
+    throw new KodelError("INVALID_ARGUMENTS", `"${name.slice(0, 80)}" is not a repository name`);
+  }
+  if (
+    options.base_branch !== undefined &&
+    (!BASE_BRANCH.test(options.base_branch) || options.base_branch.includes(".."))
+  ) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `"${options.base_branch.slice(0, 80)}" is not a branch name`,
+    );
+  }
+  const stateBase = resolveBase(env);
+  const record = readWorkspaceRecord(stateBase, workspace);
+  if (record === undefined || record.status === "deleted") {
+    throw new KodelError("UNKNOWN_WORKSPACE", `there is no workspace ${workspace}`);
+  }
+  const checkout = await realPath(root);
+  if (record.project !== checkout) {
+    throw new KodelError("UNKNOWN_WORKSPACE", `workspace ${workspace} is not one of this project`);
+  }
+  if (record.isolation !== "clone") {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `workspace ${workspace} is a worktree of the project's one repository: it takes no other`,
+    );
+  }
+  const clones = clonesOf(await readProjectIdentity(root, env), checkout);
+  const entry = clones?.repos.find((r) => r.name === name);
+  if (clones === undefined || entry === undefined) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `the project has no repository "${name}": a person adds it to the catalog first (kodel project repo add)`,
+    );
+  }
+  try {
+    return await addCloneToWorkspace({
+      stateBase,
+      project: clones.project,
+      workspace,
+      repo: {
+        ...entry,
+        ...(options.base_branch === undefined ? {} : { base_branch: options.base_branch }),
+      },
+      checkout: (dir) => checkoutInSandbox(stateBase, record.path, dir, env),
+    });
+  } catch (error) {
+    if (error instanceof KodelError) throw error;
+    throw new KodelError(
+      "WORKDIR_CREATE_FAILED",
+      `could not add ${name} to workspace ${workspace}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
