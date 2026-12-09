@@ -142,6 +142,25 @@ describe("TASK-WS runs of a project of several repositories", () => {
     expect(place.capabilities.git).toBe(false);
   });
 
+  test("tws_a_gate_of_a_workspace_of_clones_approves_the_heads_of_every_repository", async () => {
+    const w = await world();
+    const { run } = await w.start("one");
+    const head = (await run.head()) as string;
+    expect(head).toMatch(/^[0-9a-f]{64}$/);
+    const done = await run.decideHuman(
+      "approve",
+      "approved",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      head,
+    );
+    expect(done.ok).toBe(true);
+    expect((await run.state()).nodes.approve?.approvedHead).toBe(head);
+  });
+
   test("tws_a_project_of_one_repository_keeps_its_worktrees", async () => {
     const w = await world(false);
     const { workdir } = await w.start("one");

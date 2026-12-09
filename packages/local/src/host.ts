@@ -198,6 +198,7 @@ import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
 import { mirrorOf } from "./workspace-clones";
+import { workspaceHead, workspaceHeads } from "./workspace-heads";
 import { workspaceOfFolder } from "./workspace-records";
 import { chooseWorkspaceTemplate } from "./workspace-templates";
 import { GitWorktreeProvider, type Workdir, type WorkdirProvider } from "./worktree";
@@ -268,6 +269,8 @@ export interface RunHostContext {
     branch: string;
     baseCommit?: string;
   }[];
+  /** The heads of each repository an approved id names, as the node kept them (a workspace of clones). */
+  headsOf?: (id: string) => Record<string, string> | undefined;
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -3209,9 +3212,17 @@ export class LocalRun {
     );
   }
 
-  /** The commit the run's worktree is at: what a person approves at a gate. None without a repository or a commit. */
+  /**
+   * The commit the run's worktree is at: what a person approves at a gate. None without a repository or a commit. For a
+   * workspace of several repositories, the id of the map of each one's head, which the node keeps (TASK-WS).
+   */
   async head(): Promise<string | undefined> {
-    return readHead(await this.cwd());
+    const cwd = await this.cwd();
+    const stateBase = this.host.nodeStateBase();
+    const record = workspaceOfFolder(stateBase, cwd);
+    if (record?.isolation === "clone" && record.path === cwd)
+      return workspaceHead(stateBase, record);
+    return readHead(cwd);
   }
 
   /** Where an operation on the code host works for this run: its directory, branch, first commit and task. */
@@ -3236,7 +3247,10 @@ export class LocalRun {
    * The repositories of the run's workspace of clones (TASK-WS), by the node's record and the project's catalog: what a
    * code-host step publishes, each from the node's mirror. Nothing for a run in one repository.
    */
-  private async cloneRepos(cwd: string): Promise<{ repos?: NonNullable<RunHostContext["repos"]> }> {
+  private async cloneRepos(cwd: string): Promise<{
+    repos?: NonNullable<RunHostContext["repos"]>;
+    headsOf?: RunHostContext["headsOf"];
+  }> {
     const stateBase = this.host.nodeStateBase();
     const record = workspaceOfFolder(stateBase, cwd);
     if (record?.isolation !== "clone") return {};
@@ -3258,6 +3272,7 @@ export class LocalRun {
           ...(r.base_commit === undefined ? {} : { baseCommit: r.base_commit }),
         };
       }),
+      headsOf: (id: string) => workspaceHeads(stateBase, record.id, id),
     };
   }
 

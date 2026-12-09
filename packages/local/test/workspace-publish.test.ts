@@ -16,6 +16,7 @@ import { codeHostRunner } from "../src/code-runner";
 import type { RunHostContext } from "../src/host";
 import type { OpenedCodeHost } from "../src/plugins/code-host";
 import { HARDENED_ENV, makeCloneWorkspace, mirrorOf } from "../src/workspace-clones";
+import { workspaceHead, workspaceHeads } from "../src/workspace-heads";
 
 const RUN = "r_0000000gg_0001";
 const BRANCH = `kodel/${RUN}`;
@@ -173,18 +174,79 @@ describe("TASK-WS publishing a workspace of several repositories", () => {
     expect(calls).toEqual([]);
   });
 
-  test("tws_ci_and_merge_of_several_repositories_say_they_are_not_done_yet", async () => {
+  test("tws_merge_merges_exactly_the_approved_head_of_each_repository", async () => {
     const w = await world();
-    const runner = codeHostRunner({
-      base: w.state,
-      projectRoot: w.top,
-      openHost: fakeHost([]),
-      pollMs: 1,
-    });
-    for (const op of ["ci", "merge"] as const) {
-      const answer = await runner.op(effect(op), w.ctx());
-      expect(answer.outcome).toBe("failed");
-      expect(answer.reason).toContain("several repositories");
-    }
+    const clone = join(w.record.path, "api");
+    writeFileSync(join(clone, "total.ts"), "export const total = 1;\n");
+    git(clone, "add", ".");
+    git(clone, "commit", "-q", "-m", "Add the order total");
+    const head = git(clone, "rev-parse", "HEAD");
+    // What the gate shows and keeps: the id of the map of each clone's head.
+    const approved = (await workspaceHead(w.state, w.record)) as string;
+    expect(approved).toMatch(/^[0-9a-f]{64}$/);
+    expect(workspaceHeads(w.state, w.record.id, approved)?.api).toBe(head);
+    expect(workspaceHeads(w.state, w.record.id, "f".repeat(64))).toBeUndefined();
+    const calls: string[] = [];
+    let prHead = head;
+    const host = async () =>
+      ({
+        ...(await fakeHost(calls)()),
+        findPr: async () => ({ number: 7, head_sha: prHead, draft: false }),
+        getPr: async () => ({ number: 7, head_sha: prHead, draft: false }),
+        merge: async (_repo: unknown, number: number, input: { expect_head_sha: string }) => {
+          calls.push(`merge #${number} at ${input.expect_head_sha}`);
+          return { merged: true, sha: "1".repeat(40) };
+        },
+      }) as unknown as OpenedCodeHost;
+    const runner = codeHostRunner({ base: w.state, projectRoot: w.top, openHost: host, pollMs: 1 });
+    const ctx = {
+      ...w.ctx(),
+      headsOf: (id: string) => workspaceHeads(w.state, w.record.id, id),
+    };
+    const merge = { ...effect("merge"), params: { approved_head: approved } };
+    const done = await runner.op(merge, ctx);
+    expect(done.outcome).toBe("passed");
+    // Only the repository with work, at exactly the approved commit.
+    expect(calls).toEqual([`merge #7 at ${head}`]);
+    // A pull request that moved after the approval: nothing is merged.
+    calls.length = 0;
+    prHead = "2".repeat(40);
+    const moved = await runner.op(merge, ctx);
+    expect(moved.outcome).toBe("changed_after_approval");
+    expect(calls).toEqual([]);
+    // An approval that names no heads the node kept merges nothing either.
+    const unknown = await runner.op({ ...merge, params: { approved_head: "e".repeat(64) } }, ctx);
+    expect(unknown.outcome).toBe("changed_after_approval");
+  });
+
+  test("tws_ci_waits_for_the_checks_of_each_repository_with_commits", async () => {
+    const w = await world();
+    const clone = join(w.record.path, "api");
+    writeFileSync(join(clone, "total.ts"), "x\n");
+    git(clone, "add", ".");
+    git(clone, "commit", "-q", "-m", "work");
+    const head = git(clone, "rev-parse", "HEAD");
+    const asked: string[] = [];
+    const host = async () =>
+      ({
+        ...(await fakeHost([])()),
+        checks: async (_repo: unknown, sha: string) => {
+          asked.push(sha);
+          return {
+            checks: [
+              { id: 1, name: "test", status: "completed", conclusion: "success", required: true },
+            ],
+            required_known: true,
+          };
+        },
+      }) as unknown as OpenedCodeHost;
+    const runner = codeHostRunner({ base: w.state, projectRoot: w.top, openHost: host, pollMs: 1 });
+    const answer = await runner.op(effect("ci"), w.ctx());
+    expect(answer.outcome).toBe("all_passed");
+    expect(asked).toEqual([head]);
+    expect((answer.result as { repos: { repo: string }[] }).repos.map((r) => r.repo)).toEqual([
+      "api",
+    ]);
+    expect(git(w.api, "rev-parse", `refs/heads/${BRANCH}`)).toBe(head);
   });
 });
