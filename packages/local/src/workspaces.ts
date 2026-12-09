@@ -62,6 +62,7 @@ import { git, SAFE_CONFIG } from "./git";
 import { realPath } from "./real-path";
 import { commandSandbox } from "./sandbox";
 import { resolveBase } from "./storage-paths";
+import { workspaceOfFolder } from "./workspace-records";
 
 /** A workspace other than the main checkout, as the host found it (a run's state, a session's record). */
 export interface WorkspaceLocation {
@@ -1236,6 +1237,35 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     const { path: cwd, location } = await folderOf(asked);
     // `ws:<id>` names the copy of a run or a session: the place is that copy's.
     const ref = asked.kind === "ws" && location !== undefined ? location.ref : asked;
+    // A workspace of several repositories (TASK-WS): a folder that holds one clone of each, by the node's record.
+    const clones = (() => {
+      try {
+        const found = workspaceOfFolder(resolveBase(deps.environment ?? process.env), cwd);
+        return found?.isolation === "clone" && found.path === cwd ? found : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (clones !== undefined) {
+      const repos: WorkspaceRepo[] = [];
+      for (const r of clones.repos) {
+        const one = await repoAt(ref, join(cwd, r.clone_path));
+        const { base: _base, ahead: _ahead, behind: _behind, ...rest } = one;
+        repos.push({ ...rest, name: r.clone_path, path: r.clone_path });
+      }
+      return {
+        id: workspaceIdOf(ref),
+        kind: ref.kind,
+        machine: { kind: "folder", ...(deps.machine ?? thisMachine)() },
+        root: cwd,
+        repos,
+        workspace: clones.id,
+        ...(location?.task === undefined ? {} : { task: location.task }),
+        ...(location?.state === undefined ? {} : { state: location.state }),
+        // Its files to read; the git tools read one repository and do not yet say which.
+        capabilities: { files: "read", git: false, terminal: false },
+      };
+    }
     const repo = await repoAt(ref, cwd);
     const kind =
       repo.problem !== undefined

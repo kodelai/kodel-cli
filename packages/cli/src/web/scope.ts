@@ -157,6 +157,10 @@ export const SCOPE = [
   // Where a run or a session works (RWSP): the machine, the folder, the branch. Reading only; `{ws}` is `run:<id>`,
   // `session:<wid>`, `ws:<id>` (the node's record of the folder) or `main`, as the manager's workspace tools name them.
   // The workspaces of the project from the node's records (TASK-WS), and taking one away: a person's action.
+  // The repositories of the project (TASK-WS): a person adds and takes out, like the rest of its settings.
+  { method: "GET", path: `${P}/repositories`, auth: "device" },
+  { method: "POST", path: `${P}/repositories`, auth: "device" },
+  { method: "DELETE", path: `${P}/repositories/{name}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces`, auth: "device" },
   { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },

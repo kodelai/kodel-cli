@@ -89,6 +89,7 @@ import type { Device, DeviceStore } from "./devices";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
+import type { WebRepositories } from "./repositories";
 import type { RunFeedStream } from "./run-feed";
 import {
   ADMIN_ROUTES,
@@ -255,6 +256,8 @@ export interface WebApi {
    * for one the project does not have; absent where the server reads none (the demo).
    */
   workspaces?: WebWorkspaces;
+  /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
+  repositories?: WebRepositories;
   /**
    * The project's pipelines: read, checked by the engine, saved by the person, and the agent's proposals accepted or
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
@@ -567,6 +570,14 @@ const trustBody = z
   .object({ hashes: z.object({ tree: hash64, manifest: hash64, config: hash64 }).strict() })
   .strict();
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
+/** A repository the person adds to a project (TASK-WS); the catalog checks the name and the URL again. */
+const repositoryBody = z
+  .object({
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
+    clone_url: z.string().min(1).max(2048),
+    default_branch: z.string().min(1).max(200),
+  })
+  .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
 const connectorPutBody = z
   .object({ id: z.string().min(1).max(64), entry: z.record(z.unknown()) })
@@ -1657,6 +1668,42 @@ function projectRoutes(
           `${whoOf(device)} asked the agent of ${runId} at its gate (${body.text.length} characters)`,
         );
         return json(200, { ok: true, how: done.how });
+      }
+      case "GET /v1/projects/{id}/repositories": {
+        if (api.repositories === undefined)
+          return fail(404, "not_found", "Repositories are not read here.");
+        return json(200, {
+          ok: true,
+          repositories: redactAll(await api.repositories.list(), redact),
+        });
+      }
+      case "POST /v1/projects/{id}/repositories":
+      case "DELETE /v1/projects/{id}/repositories/{name}": {
+        const repos = api.repositories;
+        if (repos === undefined)
+          return fail(404, "not_found", "Repositories are not changed here.");
+        try {
+          if (key === "POST /v1/projects/{id}/repositories") {
+            const body = parseStrict(repositoryBody, request.body);
+            if (body === undefined)
+              return fail(400, "bad_request", "A repository is a name, a clone URL and a branch.");
+            const list = await repos.add(body);
+            audit(`${whoOf(device)} added the repository ${body.name} (${redact(body.clone_url)})`);
+            return json(200, { ok: true, repositories: redactAll(list, redact) });
+          }
+          const name = params.name ?? "";
+          const list = await repos.remove(name);
+          audit(`${whoOf(device)} took the repository ${name} out of the project`);
+          return json(200, { ok: true, repositories: redactAll(list, redact) });
+        } catch (error) {
+          if (
+            error instanceof KodelError &&
+            (error.code === "INVALID_ARGUMENTS" || error.code === "CONFIG_INVALID")
+          ) {
+            return fail(400, "bad_request", redact(error.message));
+          }
+          throw error;
+        }
       }
       case "GET /v1/projects/{id}/workspaces": {
         const list = api.workspaces?.list;

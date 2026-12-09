@@ -1565,8 +1565,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     // Where a run or a session works (RWSP): the same folders the manager's workspace tools read.
     {
       const { webWorkspaces } = await import("./manager-workspaces");
+      const { webRepositories } = await import("./web/repositories");
       api = {
         ...api,
+        repositories: webRepositories(root, env.environment ?? process.env),
         workspaces: webWorkspaces({
           root,
           host: h,

@@ -516,6 +516,9 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
       "POST /v1/projects/{id}/runs/{run}/agent/question device",
+      "GET /v1/projects/{id}/repositories device",
+      "POST /v1/projects/{id}/repositories device",
+      "DELETE /v1/projects/{id}/repositories/{name} device",
       "GET /v1/projects/{id}/workspaces device",
       "DELETE /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workspaces/{ws} device",
@@ -957,6 +960,68 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
     // The folder's name went through the project's rules, as every answer does.
     expect(body.workspace.root).toContain("[A]");
     expect(String(answer.body)).not.toContain(A_SECRET);
+  });
+
+  test("tws_a_paired_device_reads_adds_and_takes_out_repositories_and_the_node_audits_it", async () => {
+    let repos = [{ name: "shop", default_branch: "main", primary: true }] as {
+      name: string;
+      clone_url?: string;
+      default_branch: string;
+      primary: boolean;
+    }[];
+    const api = {
+      ...(await wordyApi("a", "words")),
+      repositories: {
+        list: async () => repos,
+        add: async (r: { name: string; clone_url: string; default_branch: string }) => {
+          if (repos.some((x) => x.name === r.name)) {
+            throw new KodelError(
+              "INVALID_ARGUMENTS",
+              `the project has a repository "${r.name}" already`,
+            );
+          }
+          repos = [...repos, { ...r, primary: false }];
+          return repos;
+        },
+        remove: async (name: string) => {
+          repos = repos.filter((r) => r.name !== name);
+          return repos;
+        },
+      },
+    };
+    const { handler, cookie, audit } = await paired([{ id: "a", api, redact: ruleA }]);
+    const body = {
+      name: "lib",
+      clone_url: `https://example.com/${A_SECRET}/lib.git`,
+      default_branch: "main",
+    };
+    const added = await handler.handle(request("POST", at("a", "/repositories"), { cookie, body }));
+    expect(added.status).toBe(200);
+    expect(String(added.body)).not.toContain(A_SECRET);
+    const again = await handler.handle(request("POST", at("a", "/repositories"), { cookie, body }));
+    expect(again.status).toBe(400);
+    expect(String(again.body)).toContain("already");
+    const unknownKey = await handler.handle(
+      request("POST", at("a", "/repositories"), {
+        cookie,
+        body: { name: "x", clone_url: "u", default_branch: "main", primary: true },
+      }),
+    );
+    expect(unknownKey.status).toBe(400);
+    const listed = await handler.handle(request("GET", at("a", "/repositories"), { cookie }));
+    expect((bodyOf(listed).repositories as { name: string }[]).map((r) => r.name)).toEqual([
+      "shop",
+      "lib",
+    ]);
+    const removed = await handler.handle(
+      request("DELETE", at("a", "/repositories/lib"), { cookie }),
+    );
+    expect(removed.status).toBe(200);
+    const lines = audit.map((a) => a.line).join("\n");
+    expect(lines).toContain("added the repository lib");
+    expect(lines).not.toContain(A_SECRET);
+    expect(lines).toContain("took the repository lib out of the project");
+    expect((await handler.handle(request("GET", at("a", "/repositories"), {}))).status).toBe(401);
   });
 
   test("tws_a_paired_device_lists_and_removes_workspaces_and_the_node_audits_it", async () => {

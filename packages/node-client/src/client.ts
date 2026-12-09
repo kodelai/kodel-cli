@@ -73,6 +73,7 @@ import type {
   ProjectView,
   PublishedTask,
   ReadinessGroup,
+  RepositoryView,
   RestartResultView,
   RunLinkView,
   RunStopView,
@@ -923,6 +924,31 @@ export function createNodeClient(options: NodeClientOptions) {
      * Where a run or a session works: `run:<id>` or `session:<wid>`. `unknown_workspace` (404) when its folder is
      * gone or the project has no such workspace.
      */
+    /**
+     * The repositories of the project (TASK-WS): the checkout it was added from (`primary`) and the ones the person
+     * added. A project of several works in clones of all of them.
+     */
+    repositories: (project?: string) =>
+      call<{ repositories: RepositoryView[] }>("GET", `${projectApi(project)}/repositories`).then(
+        (r) => r.repositories,
+      ),
+    /** Adds a repository to the project (a person's action); `bad_request` for a taken name or a URL with a credential. */
+    addRepository: (
+      repo: { name: string; clone_url: string; default_branch: string },
+      project?: string,
+    ) =>
+      call<{ repositories: RepositoryView[] }>(
+        "POST",
+        `${projectApi(project)}/repositories`,
+        repo,
+      ).then((r) => r.repositories),
+    /** Takes a repository out of the project (a person's action); the checkout it was added from stays. */
+    removeRepository: (name: string, project?: string) =>
+      call<{ repositories: RepositoryView[] }>(
+        "DELETE",
+        `${projectApi(project)}/repositories/${encodeURIComponent(name)}`,
+        {},
+      ).then((r) => r.repositories),
     /** The workspaces of the project (TASK-WS), from the node's records; the ones taken away are not listed. */
     workspaces: (project?: string) =>
       call<{ workspaces: WorkspaceItemView[] }>("GET", `${projectApi(project)}/workspaces`).then(

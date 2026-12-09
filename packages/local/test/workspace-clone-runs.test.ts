@@ -16,6 +16,7 @@ import { LocalHost } from "../src/host";
 import { writeRoots } from "../src/node-roots";
 import { addProjectRepository, removeProjectRepository } from "../src/project-repositories";
 import { readWorkspaceRecord } from "../src/workspace-records";
+import { localWorkspaces } from "../src/workspaces";
 import { GitWorktreeProvider } from "../src/worktree";
 
 const SPEC = parsePipeline(
@@ -121,6 +122,24 @@ describe("TASK-WS runs of a project of several repositories", () => {
     });
     expect(session?.shared).toBe(true);
     expect(session?.path).toBe(second.workdir?.path);
+  });
+
+  test("tws_the_place_of_a_workspace_of_clones_lists_every_repository", async () => {
+    const w = await world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    const adapters = localWorkspaces({
+      root: w.root,
+      others: async () => [{ ref: { kind: "run", runId: run.runId }, path }],
+      environment: w.env,
+    });
+    const place = await adapters.place({ kind: "run", runId: run.runId });
+    expect(place.repos.map((r) => [r.name, r.path, r.branch])).toEqual([
+      ["shop", "shop", `kodel/${run.runId}`],
+      ["lib", "lib", `kodel/${run.runId}`],
+    ]);
+    expect(place.workspace).toBe(workdir?.workspace);
+    expect(place.capabilities.git).toBe(false);
   });
 
   test("tws_a_project_of_one_repository_keeps_its_worktrees", async () => {
