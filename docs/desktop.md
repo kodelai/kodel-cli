@@ -572,7 +572,7 @@ or a stable release is started by hand (Actions → release → Run workflow) wi
 
 | channel | version | made | npm dist-tag | GitHub release |
 |---|---|---|---|---|
-| `alpha` | `<package.json's x.y.z>-alpha.<run number>`, `0.1.0-alpha.212` | on every push to `alpha` | `alpha` | a prerelease |
+| `alpha` | `<package.json's x.y.z>-alpha.<n>`, `0.1.0-alpha.212`: one past every alpha of that x.y.z already tagged or on npm | on every push to `alpha`, or on a Mac by hand | `alpha` | a prerelease |
 | `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | a prerelease |
 | `stable` | a stable one, `0.1.0` | by hand, from `main` | `latest` | a release |
 
@@ -586,7 +586,7 @@ alpha channel takes only alpha builds, since a beta of the same version would co
 Alpha builds pile up as prereleases with their tags: delete the old ones by hand from time to time.
 
 Its jobs: `plan` (the version, the channel and the platforms: from the inputs, or for a push from package.json and the
-run's number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
+next free alpha number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
 tests); `desktop` on `macos-15` (Apple silicon), `macos-15-intel` (not for an alpha) and `ubuntu-22.04` (the oldest
 glibc we build on), each with the version
 set in `packages/cli` and `apps/desktop`, `bun run build` with the release configuration, the smoke check and, when
@@ -601,7 +601,38 @@ on arm64 come later.
 
 `bun scripts/release.ts` (in `apps/desktop`) holds what the workflow decides: `check`, `config` (the Tauri
 configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`), `channels`,
-`npm-tag` and `alpha-version`.
+`npm-tag`, `alpha-version` and `alpha-next` (the next free alpha, past the tags and npm versions given on stdin).
+
+### A release from this machine
+
+When GitHub's macOS runners keep a build waiting, the person makes the same release on their Mac:
+
+```bash
+bun apps/desktop/scripts/release-local.ts                       # the next alpha of origin/alpha
+bun apps/desktop/scripts/release-local.ts --dry-run             # build and put it together, publish nothing
+bun apps/desktop/scripts/release-local.ts --channel beta --version 0.1.0-beta.3   # from origin/main
+```
+
+It goes through the steps of the workflow: the version (for an alpha the next free number, so builds of CI and of a
+Mac never take the same one; the tag and the npm version must be free), a clean copy of the commit (`git archive`, so
+the person's checkout is not touched and nothing uncommitted goes in), typecheck and lint (and the tests for a
+release), the macOS app here (Apple silicon; for a release Intel too, cross-built and smoke-checked under Rosetta),
+the Linux deb and AppImage in Docker on `ubuntu:22.04` for `linux/amd64` (`release-linux.Dockerfile`; emulated on
+Apple silicon, so slow the first time; `--no-linux` leaves Linux out), the smoke check of each bundle, the notes,
+`latest.json` and `SHA256SUMS`. Then it asks the person to type the version, and only then publishes: `npm publish`
+with the channel's dist-tag (from the person's npm sign-in, so without provenance, which only CI can attest), `gh
+release create` at the commit, and the `latest.json` of the update channels. Without a terminal it publishes nothing.
+
+What it needs: Bun, rustup, Docker (OrbStack or Docker Desktop) unless `--no-linux`, and to publish `gh auth login`
+and `npm login`. The secrets come from the environment or, when it has none, from the login keychain under the
+service `kodel-release` (`security add-generic-password -s kodel-release -a TAURI_SIGNING_PRIVATE_KEY -w` asks for the
+value): `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` for the updater (required to publish,
+since `updater-key.pub` is committed; a dry run without it builds no updates), and for a signed app
+`APPLE_SIGNING_IDENTITY` (a Developer ID certificate in the keychain), `APPLE_API_ISSUER`, `APPLE_API_KEY` and either
+`APPLE_API_KEY_PATH` or `APPLE_API_PRIVATE_KEY`. The script passes them to the builds through the environment, never on
+a command line, and writes none of them except the `.p8` into a private temporary file it removes. Its sources, the
+Rust build cache and each release (`out/<version>`, with `linux-<version>.log`) are kept in `KODEL_RELEASE_HOME`
+(`~/.cache/kodel-release`).
 
 ### The updater
 

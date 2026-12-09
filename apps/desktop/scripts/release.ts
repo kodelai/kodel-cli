@@ -7,6 +7,8 @@
 //   bun scripts/release.ts channels --channel <c>                 the channels whose manifest the release replaces
 //   bun scripts/release.ts npm-tag --channel <c>                  the npm dist-tag of the channel
 //   bun scripts/release.ts alpha-version --base <v> --run <n>     the version of an alpha build
+//   bun scripts/release.ts alpha-next --base <v> < taken           the next alpha build, past the versions and tags
+//       (one per line: `0.1.0-alpha.14`, `v0.1.0-alpha.14`, `refs/tags/v0.1.0-alpha.14`) already taken
 //   bun scripts/release.ts manifest --version <v> --repo <owner/name> --dir <assets> [--platforms <k,k>]
 //       [--notes <file>] --out <file>
 //       latest.json for the updater, from the assets of the release
@@ -77,6 +79,27 @@ export function alphaVersion(base: string, run: number): string {
   if (!Number.isSafeInteger(run) || run < 1) throw new Error(`not a build number: ${run}`);
   const dash = base.indexOf("-");
   return `${dash === -1 ? base : base.slice(0, dash)}-alpha.${run}`;
+}
+
+/**
+ * The next alpha build of `base`: one past the highest number any taken version or tag of it carries, so builds made
+ * by CI and on a person's machine never take the same number.
+ */
+export function nextAlpha(base: string, taken: string[]): string {
+  const probe = alphaVersion(base, 1);
+  const prefix = probe.slice(0, probe.length - 1);
+  let highest = 0;
+  for (const line of taken) {
+    const name = line
+      .trim()
+      .replace(/^refs\/tags\//, "")
+      .replace(/^v/, "");
+    if (!name.startsWith(prefix)) continue;
+    const rest = name.slice(prefix.length);
+    if (!/^\d+$/.test(rest)) continue;
+    highest = Math.max(highest, Number(rest));
+  }
+  return alphaVersion(base, highest + 1);
 }
 
 export function releaseConfig(
@@ -214,6 +237,10 @@ function main(argv: string[]): void {
     console.log(alphaVersion(required(args, "--base"), Number(required(args, "--run"))));
     return;
   }
+  if (command === "alpha-next") {
+    console.log(nextAlpha(required(args, "--base"), readFileSync(0, "utf8").split("\n")));
+    return;
+  }
   if (command === "check" || command === "channels" || command === "npm-tag") {
     const channel = required(args, "--channel");
     if (!isChannel(channel)) throw new Error(`no channel ${channel}: ${CHANNELS.join(" or ")}`);
@@ -229,7 +256,9 @@ function main(argv: string[]): void {
     if (problem) throw new Error(problem);
     return;
   }
-  throw new Error("usage: release.ts config|manifest|check|channels|npm-tag|alpha-version ...");
+  throw new Error(
+    "usage: release.ts config|manifest|check|channels|npm-tag|alpha-version|alpha-next ...",
+  );
 }
 
 if (import.meta.main) {

@@ -118,6 +118,8 @@ This repository adds these rules:
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
   (`/v1/node/update`, `docs/daemon.md`, "Updating the node") are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`).
+- A release is the person's: never publish one. `bun apps/desktop/scripts/release-local.ts` publishes only after the
+  person types the version at a terminal; with `--dry-run` it publishes nothing and is yours to run when asked.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it
   in the background (Claude Code: the Bash tool with `run_in_background`) when an answer offers it (a
   `waiting` answer, or a `node` or `running` answer whose text names it because a decision waits besides),
