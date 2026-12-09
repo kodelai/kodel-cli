@@ -58,7 +58,9 @@ import {
   serveTasksOf,
   sessionPlace,
   setAutostartPause,
+  shareForward,
   type UnattendedEngines,
+  unshareForward,
   worktreesDirOf,
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
@@ -1570,9 +1572,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     {
       const { webWorkspaces } = await import("./manager-workspaces");
       const { webRepositories } = await import("./web/repositories");
+      const { webForwards } = await import("./web/forwards-api");
       api = {
         ...api,
         repositories: webRepositories(root, env.environment ?? process.env),
+        forwards: webForwards(root, resolveBase(env.environment ?? process.env)),
         workspaces: webWorkspaces({
           root,
           host: h,
@@ -3544,6 +3548,43 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       env.out(`closed ${plain(id)} (port ${done.port})\n`);
     });
 
+  ports
+    .command("share <id>")
+    .description(
+      "Share a forwarded port with anyone who has the link, until unshare (a person's command)",
+    )
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const { rememberedAddress, webDir } = await import("./web/command");
+      const { forwardOrigin, LOGIN_PATH } = await import("./web/forwards");
+      const address = await rememberedAddress(webDir(base));
+      if (address === undefined || new URL(address).protocol !== "http:") {
+        throw new UserError(
+          "a forwarded port is shared from the machine of the node, at its local address: kodel daemon run",
+        );
+      }
+      await mustConfirm(
+        `Share port forward ${plain(id)} with anyone who has the link? It works until kodel port unshare ${plain(id)}.`,
+      );
+      const token = await shareForward(base, id);
+      if (token === undefined) {
+        throw new UserError(`there is no open forward ${plain(id)}: kodel port ls`);
+      }
+      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?s=${token}\n(shown once)\n`);
+    });
+
+  ports
+    .command("unshare <id>")
+    .description("Take back the share of a forwarded port (a person's command)")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const done = await unshareForward(base, id);
+      if (done === undefined)
+        throw new UserError(`there is no forward ${plain(id)}: kodel port ls`);
+      env.out(`${plain(id)} is its owner's again; the browsers that came by the share are out\n`);
+    });
   web
     .command("pair")
     .description(

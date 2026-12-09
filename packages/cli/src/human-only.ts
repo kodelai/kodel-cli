@@ -38,6 +38,8 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "workspace add-repo",
   "port link",
   "port close",
+  "port share",
+  "port unshare",
   "project repo add",
   "project repo rm",
   ...PLUGIN_HUMAN_COMMANDS,

@@ -86,6 +86,7 @@ import {
 } from "./ask";
 import type { NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
+import { ForwardRefusal, type WebForwards } from "./forwards-api";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
@@ -258,6 +259,8 @@ export interface WebApi {
   workspaces?: WebWorkspaces;
   /** The repositories of the project (TASK-WS): read, and a person's adding and taking out. Absent: not served here. */
   repositories?: WebRepositories;
+  /** The forwarded ports of its workspaces (TASK-WS): read, and the person's links, closing and sharing. */
+  forwards?: WebForwards;
   /**
    * The project's pipelines: read, checked by the engine, saved by the person, and the agent's proposals accepted or
    * dropped (`docs/pipelines.md`). Absent where the server reads no pipeline (the demo).
@@ -1701,6 +1704,47 @@ function projectRoutes(
             (error.code === "INVALID_ARGUMENTS" || error.code === "CONFIG_INVALID")
           ) {
             return fail(400, "bad_request", redact(error.message));
+          }
+          throw error;
+        }
+      }
+      case "GET /v1/projects/{id}/forwards": {
+        if (api.forwards === undefined)
+          return fail(404, "not_found", "Forwarded ports are not read here.");
+        return json(200, { ok: true, forwards: redactAll(await api.forwards.list(), redact) });
+      }
+      case "POST /v1/projects/{id}/forwards/{forward}/link":
+      case "POST /v1/projects/{id}/forwards/{forward}/close":
+      case "POST /v1/projects/{id}/forwards/{forward}/share":
+      case "POST /v1/projects/{id}/forwards/{forward}/unshare": {
+        const forwards = api.forwards;
+        if (forwards === undefined)
+          return fail(404, "not_found", "Forwarded ports are not changed here.");
+        if (!parseStrict(emptyBody, request.body ?? "{}"))
+          return fail(400, "bad_request", "No body.");
+        const fid = params.forward ?? "";
+        if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
+        try {
+          if (key.endsWith("/link")) {
+            const { url } = await forwards.link(fid);
+            audit(`${whoOf(device)} made a link to forwarded port ${fid}`);
+            return json(200, { ok: true, url });
+          }
+          if (key.endsWith("/share")) {
+            const { url } = await forwards.share(fid);
+            audit(`${whoOf(device)} shared forwarded port ${fid} with anyone who has its link`);
+            return json(200, { ok: true, url });
+          }
+          const forward = key.endsWith("/close")
+            ? await forwards.close(fid)
+            : await forwards.unshare(fid);
+          audit(
+            `${whoOf(device)} ${key.endsWith("/close") ? "closed" : "took back the share of"} forwarded port ${fid}`,
+          );
+          return json(200, { ok: true, forward: redactAll(forward, redact) });
+        } catch (error) {
+          if (error instanceof ForwardRefusal) {
+            return fail(error.why === "not_found" ? 404 : 409, error.why, error.message);
           }
           throw error;
         }

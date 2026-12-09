@@ -31,7 +31,7 @@ export const FORWARD_ID = /^[0-9a-f]{32}$/;
 export const LOGIN_TTL_MS = 60_000;
 /** The cookie of a forward's host. */
 export const FORWARD_COOKIE = "kodel_fwd";
-const MAX_COOKIES = 16;
+const MAX_COOKIES = 64;
 const MAX_OPEN_PER_WORKSPACE = 16;
 
 const hashSchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -54,6 +54,8 @@ const forwardSchema = z
     reason: z.string().max(300).optional(),
     logins: z.array(z.object({ hash: hashSchema, expires: z.number().int() }).strict()),
     cookies: z.array(z.object({ hash: hashSchema, created: z.number().int() }).strict()),
+    /** The link a person shared it with (`visibility: public`), by its hash: good until they take it back. */
+    share: hashSchema.optional(),
   })
   .strict();
 
@@ -199,13 +201,18 @@ export async function closeForward(
   now = Date.now(),
 ): Promise<ForwardRecord | undefined> {
   return update(stateBase, id, (r) => ({
-    ...r,
+    ...withoutShare(r),
     status: "closed",
     closed_at: now,
     logins: [],
     cookies: [],
   }));
 }
+
+const withoutShare = (r: ForwardRecord): ForwardRecord => {
+  const { share: _share, ...rest } = r;
+  return rest;
+};
 
 /** Marks a forward whose listener is gone `dead`, with why; its cookies go with it. */
 export async function markForwardDead(
@@ -215,7 +222,13 @@ export async function markForwardDead(
 ): Promise<void> {
   await update(stateBase, id, (r) =>
     r.status === "open"
-      ? { ...r, status: "dead", reason: reason.slice(0, 300), logins: [], cookies: [] }
+      ? {
+          ...withoutShare(r),
+          status: "dead",
+          reason: reason.slice(0, 300),
+          logins: [],
+          cookies: [],
+        }
       : r,
   );
 }
@@ -263,6 +276,52 @@ export async function useLoginToken(
     return {
       ...r,
       logins: r.logins.filter((l) => l !== login && l.expires > now),
+      cookies: [...r.cookies.slice(-(MAX_COOKIES - 1)), { hash: sha256(secret), created: now }],
+    };
+  });
+  return taken ? secret : undefined;
+}
+
+/**
+ * Shares an open forward with anyone who has the link (`visibility: public`), a person's act: the token is shown once
+ * and kept by its hash; a new share replaces the old one.
+ */
+export async function shareForward(stateBase: string, id: string): Promise<string | undefined> {
+  const token = randomBytes(24).toString("base64url");
+  const done = await update(stateBase, id, (r) =>
+    r.status !== "open" ? r : { ...r, visibility: "public", share: sha256(token) },
+  );
+  return done?.status === "open" ? token : undefined;
+}
+
+/** Takes the share back: the forward is its owner's again, and the browsers that came by the share are out. */
+export async function unshareForward(
+  stateBase: string,
+  id: string,
+): Promise<ForwardRecord | undefined> {
+  return update(stateBase, id, (r) => {
+    const { share: _share, ...rest } = r;
+    return { ...rest, visibility: "owner", cookies: [], logins: [] };
+  });
+}
+
+/** The secret of a new cookie for a browser that came with the forward's share link; none for another token. */
+export async function useShareToken(
+  stateBase: string,
+  id: string,
+  token: string,
+  now = Date.now(),
+): Promise<string | undefined> {
+  if (token.length < 16 || token.length > 128) return undefined;
+  const hash = sha256(token);
+  const secret = randomBytes(32).toString("hex");
+  let taken = false;
+  await update(stateBase, id, (r) => {
+    if (r.status !== "open" || r.visibility !== "public" || r.share === undefined) return r;
+    if (!sameHash(r.share, hash)) return r;
+    taken = true;
+    return {
+      ...r,
       cookies: [...r.cookies.slice(-(MAX_COOKIES - 1)), { hash: sha256(secret), created: now }],
     };
   });

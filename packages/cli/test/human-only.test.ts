@@ -65,6 +65,8 @@ const ARGS: Record<string, string[]> = {
   "workspace add-repo": ["workspace", "add-repo", "ws_none", "lib"],
   "port link": ["port", "link", "0".repeat(32)],
   "port close": ["port", "close", "0".repeat(32)],
+  "port share": ["port", "share", "0".repeat(32)],
+  "port unshare": ["port", "unshare", "0".repeat(32)],
   "project repo add": ["project", "repo", "add", "lib", "https://example.com/lib.git"],
   "project repo rm": ["project", "repo", "rm", "lib"],
   "connector add": ["connector", "add", "none", "--url", "https://example.com/mcp"],

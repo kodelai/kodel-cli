@@ -7053,6 +7053,16 @@ a.uc-item:hover {
   font-size: 12px;
   line-height: 1.5;
 }
+.wh-ports {
+  display: grid;
+  gap: 6px;
+}
+.wh-ports-head {
+  font-size: 13px;
+}
+.wh-port .ws-src-acts {
+  margin-top: 4px;
+}
 .wh-open {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
