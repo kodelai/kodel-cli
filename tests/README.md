@@ -68,7 +68,7 @@ turns tasks on in the sandbox's config and seeds tasks before the agent starts):
 They assert on the tool calls and on the tasks stored on disk. The unit and conformance tests for tasks
 are in `packages/*/test`.
 
-`dev-pipeline.test.ts` runs the repository's own `.kodel/pipelines/dev.yaml` on a clone of the
+`dev-pipeline.test.ts` runs `examples/pipelines/dev.yaml`, the pipeline Kodel is developed with, on a clone of the
 repository (as committed, dependencies installed) with a person at both gates; it takes a few
 minutes. `KODEL_AGENT_KEEP=1` keeps the clone for inspection. The agent under test gets no
 `KODEL_AGENT_*` variable, so the repository's own `bun test` that the pipeline runs inside the clone

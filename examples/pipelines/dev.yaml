@@ -1,4 +1,6 @@
-# The pipeline we use on this repository itself (dogfooding). Syntax: examples/pipelines/feature.yaml.
+# The pipeline Kodel is developed with, as an example and as a fixture of the tests that run a real pipeline
+# (packages/local/test/changes-dev-yaml.test.ts, tests/agents/dev-pipeline.test.ts). The pipeline in use is kept on
+# the node that serves this project (`pipelines.store: home`, docs/pipelines.md), not here. Syntax: feature.yaml.
 # The plan is kept with the run, as its attachment `plan.md` (docs/attachments.md), not in the repository.
 # The full test suite runs in CI on the pull request, which is opened before the person's final look.
 name: dev
