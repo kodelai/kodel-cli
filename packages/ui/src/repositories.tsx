@@ -5,10 +5,13 @@
  * run and session a workspace of clones of all of them; adding and taking one out is the person's.
  */
 import type { RepositoryView } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
-import { repositoriesLead, repositoryNameOf } from "./repositories-model";
+import { repositoriesLead, repositoryNameOf, syncIntervalProblem } from "./repositories-model";
+import { InfoTip } from "./settings-frame";
+import { Switch } from "./ui";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -56,7 +59,12 @@ export function RepositoriesSection(props: { project: string }) {
               repo={repo}
               busy={busy}
               onRemove={() => change(() => api.removeRepository(repo.name, project))}
-            />
+            >
+              {/* Only a project of one repository keeps its checkout: several work in clones the node makes fresh. */}
+              {repo.primary && list.length === 1 ? (
+                <CheckoutSync project={project} branch={repo.default_branch} />
+              ) : null}
+            </RepositoryCard>
           ))}
           <AddRepository
             busy={busy}
@@ -73,6 +81,7 @@ function RepositoryCard(props: {
   repo: RepositoryView;
   busy: boolean;
   onRemove(): Promise<string | undefined>;
+  children?: ComponentChildren;
 }) {
   const r = props.repo;
   const [asking, setAsking] = useState(false);
@@ -101,6 +110,7 @@ function RepositoryCard(props: {
           <dd>{`its folder ${r.name}/ of the workspace`}</dd>
         </div>
       </dl>
+      {props.children}
       {problem !== undefined ? (
         <div class="ws-src-notice t-bad">
           <span>{problem}</span>
@@ -271,5 +281,117 @@ function AddRepository(props: {
         </div>
       </form>
     </article>
+  );
+}
+
+/**
+ * Whether the node keeps the checkout up to date with origin (`sync` of the project's settings, `docs/workspaces.md`):
+ * a switch and how often it looks, with one Save. An older node that has no such setting shows nothing.
+ */
+function CheckoutSync(props: { project: string; branch: string }) {
+  const api = useClient();
+  const [saved, setSaved] = useState<{ enabled: boolean; interval_s: number } | undefined>();
+  const [enabled, setEnabled] = useState(false);
+  const [interval, setInterval] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [done, setDone] = useState(false);
+
+  const take = (sync: { enabled: boolean; interval_s: number } | undefined) => {
+    setSaved(sync);
+    if (sync === undefined) return;
+    setEnabled(sync.enabled);
+    setInterval(String(sync.interval_s));
+  };
+  useEffect(() => {
+    take(undefined);
+    api.projectSettings(props.project).then(
+      (view) => take(view.settings.sync),
+      (e) => setError(messageOf(e)),
+    );
+  }, [props.project]);
+  if (saved === undefined) return error === undefined ? null : <p class="ws-bad">{error}</p>;
+
+  const problem = enabled ? syncIntervalProblem(interval) : undefined;
+  const changed =
+    enabled !== saved.enabled || (enabled && interval.trim() !== String(saved.interval_s));
+  const save = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const view = await api.setProjectSettings(props.project, {
+        sync: enabled ? { enabled, interval_s: Number(interval.trim()) } : { enabled },
+      });
+      take(view.settings.sync);
+      setDone(true);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="ws-sync" id="ws-sync">
+      <div class="ws-srow">
+        <div class="ws-srow-name">
+          <span>Keep up to date with origin</span>
+          <InfoTip
+            tip={`The node fetches ${props.branch} and moves the checkout forward to it, when the checkout is on ${props.branch} and has no changes of its own. It never switches a branch or overwrites a change. Runs start from origin/${props.branch} either way.`}
+          />
+        </div>
+        <div class="ws-srow-val">
+          <Switch
+            id="ws-sync-enabled"
+            label="Keep up to date with origin"
+            checked={enabled}
+            onChange={(v) => {
+              setEnabled(v);
+              setDone(false);
+            }}
+          />
+        </div>
+      </div>
+      {enabled ? (
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Check every (seconds)</span>
+            <InfoTip tip="How often the node looks at origin: from 10 seconds to a day." />
+          </div>
+          <div class="ws-srow-val">
+            <input
+              id="ws-sync-interval"
+              class="ws-ap-input ws-set-short"
+              inputMode="numeric"
+              aria-label="Check every (seconds)"
+              value={interval}
+              {...PLAIN_TEXT}
+              onInput={(e) => {
+                setInterval((e.target as HTMLInputElement).value);
+                setDone(false);
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {problem !== undefined ? (
+        <p class="ws-bad ws-set-note" id="ws-sync-problem">
+          {problem}
+        </p>
+      ) : null}
+      {error !== undefined ? <p class="ws-bad ws-set-note">{error}</p> : null}
+      <div class="ws-src-acts">
+        <span class="ws-faint">{done ? "Saved." : changed ? "Not saved yet" : ""}</span>
+        <button
+          type="button"
+          class="ws-btn primary"
+          id="ws-sync-save"
+          disabled={!changed || problem !== undefined || busy}
+          title={!changed ? "Nothing changed" : (problem ?? "")}
+          onClick={() => void save()}
+        >
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
   );
 }

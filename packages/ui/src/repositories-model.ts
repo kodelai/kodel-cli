@@ -28,3 +28,13 @@ export function repositoriesLead(list: readonly RepositoryView[]): string {
   }
   return `The project is ${list.length} repositories: each run and session works in a workspace with a clone of every one of them, in a folder named after it.`;
 }
+
+/** Why the interval of `sync` cannot be saved, in the person's words; none when it can. */
+export function syncIntervalProblem(text: string): string | undefined {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return "Give the interval as a whole number of seconds.";
+  const n = Number(t);
+  if (n < 10) return "The node looks at most every 10 seconds.";
+  if (n > 86_400) return "Give at most 86400 seconds (a day).";
+  return undefined;
+}

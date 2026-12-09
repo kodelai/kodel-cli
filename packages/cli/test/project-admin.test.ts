@@ -1186,6 +1186,42 @@ describe("clone", () => {
     }
   });
 
+  test("sync_a_checkout_the_node_cloned_is_kept_up_to_date_a_folder_is_not", async () => {
+    // A git that "clones" by making a repository in the folder it names last; everything else is the real git.
+    const cloning: GitRun = async (args, cwd) => {
+      const folder = join(cwd, args[args.length - 1] ?? "x");
+      await mkdir(folder);
+      git(folder, "init", "-q");
+      commit(folder);
+      return { kind: "exit", code: 0, stdout: "", stderr: "" };
+    };
+    const cloned = await admin({ git: cloning }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+    });
+    expect(cloned.ok).toBe(true);
+    const added = await admin().add({ path: join(work, "repo") });
+    expect(added.ok).toBe(true);
+    const id = added.ok ? added.project.id : "";
+    const settings = await admin().settings(id);
+    expect(settings.ok && settings.settings.sync).toEqual({ enabled: true, interval_s: 60 });
+
+    const folder = await project("mine");
+    const other = await admin().add({ path: folder });
+    const mine = await admin().settings(other.ok ? other.project.id : "");
+    expect(mine.ok && mine.settings.sync).toEqual({ enabled: false, interval_s: 60 });
+
+    // The person sets it either way, and the interval with it.
+    const set = await admin().setSettings(other.ok ? other.project.id : "", {
+      sync: { enabled: true, interval_s: 300 },
+    });
+    expect(set.ok && set.settings.sync).toEqual({ enabled: true, interval_s: 300 });
+    const tooOften = await admin().setSettings(other.ok ? other.project.id : "", {
+      sync: { interval_s: 1 },
+    });
+    expect(tooOften).toMatchObject({ ok: false, code: "bad_request" });
+  });
+
   test("clone_names_the_folder_as_git_does", () => {
     expect(cloneFolderName("https://github.com/owner/repo.git")).toBe("repo");
     expect(cloneFolderName("git@github.com:owner/my-app.git")).toBe("my-app");

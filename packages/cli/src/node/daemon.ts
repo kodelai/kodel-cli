@@ -69,6 +69,11 @@ export interface ProjectRuntime {
    * in; asked at most every `SWEEP_MS`. Answers the ids it removed. Never throws.
    */
   sweepWorkspaces?(): Promise<string[]>;
+  /**
+   * Brings the checkout up to date with origin when the project's settings say so (`sync`), at most every
+   * `sync.interval_s`; says in the log what it did or why not, once per change. Never throws.
+   */
+  syncCheckout?(): Promise<void>;
 }
 
 /** What the node reads of its registry at a look: the projects and what decides whether it starts their tasks. */
@@ -733,6 +738,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "active") await slot.runtime?.report?.();
           // The host drives its runs on every look, with no client attached and whether serve is on or not.
           if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
+          if (slot.state !== "missing") await slot.runtime?.syncCheckout?.();
           if (sweepWorkspaces && slot.state !== "missing") {
             const removed = (await slot.runtime?.sweepWorkspaces?.()) ?? [];
             if (removed.length > 0) {

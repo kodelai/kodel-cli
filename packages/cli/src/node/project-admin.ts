@@ -13,6 +13,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -73,6 +74,8 @@ import {
   projectsFolderProblem,
   type Registry,
   type RegistryEntry,
+  SYNC_INTERVAL_MAX_S,
+  SYNC_INTERVAL_MIN_S,
   TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
@@ -311,11 +314,22 @@ const settingsPatchSchema = z
       .object({ store: z.enum(PIPELINE_STORES), bring: z.boolean().optional() })
       .strict()
       .optional(),
+    sync: z
+      .object({
+        enabled: z.boolean().optional(),
+        interval_s: z.number().int().min(SYNC_INTERVAL_MIN_S).max(SYNC_INTERVAL_MAX_S).optional(),
+      })
+      .strict()
+      .refine((sync) => Object.keys(sync).length > 0)
+      .optional(),
   })
   .strict()
   .refine(
     (patch) =>
-      patch.tasks !== undefined || patch.agents !== undefined || patch.pipelines !== undefined,
+      patch.tasks !== undefined ||
+      patch.agents !== undefined ||
+      patch.pipelines !== undefined ||
+      patch.sync !== undefined,
   );
 
 const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
@@ -880,6 +894,21 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return registryRefusal(error, id);
       }
       done.kodel = entry.config === "basic";
+      // A checkout the node cloned is kept up to date with origin; a folder that was there is the person's to pull.
+      if (await takeCloned(options.base, canonical).catch(() => false)) {
+        try {
+          const found = await homeOf(entry.id);
+          if (!found.ok) throw new Error(found.message);
+          const { home } = found;
+          const current = await readProjectSettings(home);
+          await writeProjectSettings(home, {
+            ...current,
+            sync: { ...current.sync, enabled: true },
+          });
+        } catch {
+          // The project is added all the same; the person turns sync on in its settings.
+        }
+      }
       return { ok: true, project: viewOf(entry, NOT_SEEN), init: done };
     },
 
@@ -1076,6 +1105,8 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           }
         }
       }
+      // The add that follows keeps this checkout up to date with origin: the node made it, nobody works in it by hand.
+      await markCloned(options.base, cloned).catch(() => undefined);
       return {
         ok: true,
         path: cloned,
@@ -1194,7 +1225,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          "only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null) and pipelines.store (home or project, with bring to copy the pipelines over) can be set here",
+          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) can be set here`,
         );
       }
       const found = await homeOf(id);
@@ -1230,6 +1261,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
             ? {}
             : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
+          sync: {
+            enabled: parsed.data.sync?.enabled ?? current.sync.enabled,
+            interval_s: parsed.data.sync?.interval_s ?? current.sync.interval_s,
+          },
           // The grants of connectors are changed by their own calls; a save of the rest keeps them.
           ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
         });
@@ -1495,6 +1530,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         tasks,
         agents: settings.agents,
         pipelines: { store: place.store, chosen: place.chosen },
+        sync: settings.sync,
       },
       folder: tilde(home.root),
       tasks_folder: tilde(folder),
@@ -1518,4 +1554,40 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       "the settings cannot be read or written here (the folder may be read-only or full)",
     );
   }
+}
+
+/** The folders the node cloned and no add has taken yet (`clone` then `add`, the window's two calls). */
+const clonedFile = (base: string) => join(base, "web", "cloned.json");
+const CLONED_KEPT = 64;
+
+async function readCloned(base: string): Promise<string[]> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(clonedFile(base), "utf8"));
+    return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeCloned(base: string, list: string[]): Promise<void> {
+  await mkdir(join(base, "web"), { recursive: true, mode: 0o700 });
+  await writeFile(clonedFile(base), JSON.stringify(list.slice(-CLONED_KEPT)), { mode: 0o600 });
+}
+
+async function markCloned(base: string, path: string): Promise<void> {
+  const real = await realpath(path).catch(() => path);
+  const list = (await readCloned(base)).filter((p) => p !== real);
+  await writeCloned(base, [...list, real]);
+}
+
+/** Whether the node cloned `path`; it is taken off the list, so only the first add of it counts. */
+async function takeCloned(base: string, path: string): Promise<boolean> {
+  const real = await realpath(path).catch(() => path);
+  const list = await readCloned(base);
+  if (!list.includes(real)) return false;
+  await writeCloned(
+    base,
+    list.filter((p) => p !== real),
+  );
+  return true;
 }

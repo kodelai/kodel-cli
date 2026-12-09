@@ -3,6 +3,7 @@ export * from "./agent-log";
 export * from "./agent-log-ticker";
 export * from "./attach-server";
 export * from "./attachments";
+export * from "./checkout-sync";
 export * from "./code-runner";
 export * from "./command";
 export * from "./config";

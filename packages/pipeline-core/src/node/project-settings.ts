@@ -111,6 +111,20 @@ export interface PipelineSettings {
   store?: PipelineStore;
 }
 
+/** The bounds of `sync.interval_s`. */
+export const SYNC_INTERVAL_MIN_S = 10;
+export const SYNC_INTERVAL_MAX_S = 86_400;
+export const DEFAULT_SYNC_INTERVAL_S = 60;
+
+/**
+ * Whether the node keeps the project's checkout up to date with `origin` (`docs/workspaces.md`, "Keeping the checkout
+ * up to date"), and how often it looks. On for a project the node cloned, off for a folder that was there.
+ */
+export interface SyncSettings {
+  enabled: boolean;
+  interval_s: number;
+}
+
 export interface ProjectSettings {
   version: number;
   /** Who the project is; absent until the machine first needs it (`ensureProjectIdentity` of the adapter). */
@@ -118,6 +132,7 @@ export interface ProjectSettings {
   tasks: TaskSettings;
   agents: ProjectAgentLimits;
   pipelines: PipelineSettings;
+  sync: SyncSettings;
   /**
    * The connectors of the node's catalog this project's agents may call, each with its masks (every approved tool
    * without them): the person's grant (`docs/connectors.md`). Absent: none.
@@ -134,6 +149,7 @@ export const defaultProjectSettings = (): ProjectSettings => ({
   },
   agents: { ...DEFAULT_AGENT_LIMITS },
   pipelines: {},
+  sync: { enabled: false, interval_s: DEFAULT_SYNC_INTERVAL_S },
 });
 
 const localSource = (): TaskSourceSettings => ({
@@ -193,6 +209,13 @@ const settingsSchema = z
       .optional(),
     pipelines: z
       .object({ store: z.enum(PIPELINE_STORES).optional() })
+      .strict()
+      .optional(),
+    sync: z
+      .object({
+        enabled: z.boolean().optional(),
+        interval_s: z.number().int().min(SYNC_INTERVAL_MIN_S).max(SYNC_INTERVAL_MAX_S).optional(),
+      })
       .strict()
       .optional(),
     connectors: connectorGrantsSchema.nullish(),
@@ -276,6 +299,10 @@ export function parseProjectSettings(raw: unknown): ProjectSettings {
     },
     pipelines:
       parsed.data.pipelines?.store === undefined ? {} : { store: parsed.data.pipelines.store },
+    sync: {
+      enabled: parsed.data.sync?.enabled ?? false,
+      interval_s: parsed.data.sync?.interval_s ?? DEFAULT_SYNC_INTERVAL_S,
+    },
     ...(parsed.data.connectors == null || Object.keys(parsed.data.connectors).length === 0
       ? {}
       : { connectors: parsed.data.connectors }),
@@ -368,9 +395,11 @@ export function projectSettingsText(settings: ProjectSettings): string {
     tasks: settings.tasks,
     ...(settings.agents === undefined ? {} : { agents: settings.agents }),
     ...(settings.pipelines?.store === undefined ? {} : { pipelines: settings.pipelines }),
+    ...(settings.sync === undefined ? {} : { sync: settings.sync }),
     ...(settings.connectors === undefined ? {} : { connectors: settings.connectors }),
   });
   const agents = agentsText(checked.agents);
+  const sync = syncText(checked.sync);
   return stringify({
     version: checked.version,
     ...(checked.project === undefined ? {} : { project: identityText(checked.project) }),
@@ -393,8 +422,18 @@ export function projectSettingsText(settings: ProjectSettings): string {
     ...(checked.pipelines.store === undefined
       ? {}
       : { pipelines: { store: checked.pipelines.store } }),
+    ...(sync === undefined ? {} : { sync }),
     ...(checked.connectors === undefined ? {} : { connectors: checked.connectors }),
   });
+}
+
+/** The `sync` block as written: only what differs from the defaults. */
+function syncText(sync: SyncSettings): Partial<SyncSettings> | undefined {
+  const out: Partial<SyncSettings> = {
+    ...(sync.enabled ? { enabled: true } : {}),
+    ...(sync.interval_s === DEFAULT_SYNC_INTERVAL_S ? {} : { interval_s: sync.interval_s }),
+  };
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** The identity in the order it is written: the uuid first, the repositories last. */
