@@ -407,6 +407,7 @@ class IssueTracker {
     const r = await this.gh.call("TASK", "POST", `${this.base()}/issues`, o, {
       title: input.title,
       ...(input.body === undefined ? {} : { body: input.body }),
+      ...(input.labels === undefined ? {} : { labels: ownLabels(input.labels) }),
     });
     const n = (r.body as Json).number as number;
     if (input.comment !== undefined) await this.comment(n, input.comment, o);
@@ -450,7 +451,10 @@ class IssueTracker {
       )
       .map((i) => this.summary(i))
       .filter(
-        (s) => states.has(s.state) && (filter.status === undefined || s.status === filter.status),
+        (s) =>
+          states.has(s.state) &&
+          (filter.status === undefined || s.status === filter.status) &&
+          (filter.label === undefined || s.labels.includes(filter.label)),
       );
     const start =
       filter.cursor !== undefined && /^\d{1,6}$/.test(filter.cursor) ? Number(filter.cursor) : 0;
@@ -479,6 +483,11 @@ class IssueTracker {
       if (name === "body") change.body = "";
       else throw new PluginError("TASK_UNSUPPORTED", `GitHub issues have no ${name} to clear here`);
     }
+    // The labels the task keeps besides the status's own (`in progress`), which only the status sets.
+    const kept = patch.labels === undefined ? undefined : ownLabels(patch.labels);
+    if (kept !== undefined) {
+      change.labels = labelsOf(issue).includes(PROGRESS_LABEL) ? [...kept, PROGRESS_LABEL] : kept;
+    }
     if (patch.status !== undefined) {
       const status = STATUSES.find((s) => s.name.toLowerCase() === patch.status?.toLowerCase());
       if (!status) {
@@ -487,7 +496,7 @@ class IssueTracker {
           `"${patch.status}" is not a status of GitHub issues: ${STATUSES.map((s) => s.name).join(", ")}`,
         );
       }
-      const labels = labelsOf(issue).filter((l) => l !== PROGRESS_LABEL);
+      const labels = kept ?? labelsOf(issue).filter((l) => l !== PROGRESS_LABEL);
       if (status.name === "In progress") labels.push(PROGRESS_LABEL);
       change.labels = labels;
       if (status.state === "done") {
@@ -542,6 +551,9 @@ class IssueTracker {
     }
   }
 }
+
+/** The labels a caller gives, without the one the status keeps. */
+const ownLabels = (labels: string[]): string[] => labels.filter((l) => l !== PROGRESS_LABEL);
 
 const labelsOf = (issue: Json): string[] =>
   (Array.isArray(issue.labels) ? issue.labels : [])

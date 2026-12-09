@@ -58,7 +58,8 @@ Its policies (who creates tasks there, who moves them, which start on their own)
 
 - **Tasks**: the issues of the project's own repository, the first GitHub remote of its checkout (`origin` first);
   there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
-  labels are the task's labels; the runs of a task are comments marked `<!-- kodel:run … -->`.
+  labels are the task's labels (`capabilities.labels`: a task is created and changed with them, the list filters by
+  one, and the source's Autostart can wait for one); the runs of a task are comments marked `<!-- kodel:run … -->`.
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
 - It uses the node's GitHub sign-in at every request (`credentials: ["github"]`). Options: `api_url` and `web_host`

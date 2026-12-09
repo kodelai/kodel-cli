@@ -27,7 +27,8 @@
       "comment": "append",
       "fields": false,
       "priority": false,
-      "types": false
+      "types": false,
+      "labels": true
     }
   },
   "code": { "hosts": ["github.com"] }

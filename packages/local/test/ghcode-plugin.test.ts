@@ -135,6 +135,49 @@ describe("the bundled GitHub tracker", () => {
     }
   }, 30_000);
 
+  test("ghpol_github_keeps_labels_so_autostart_can_depend_on_them", async () => {
+    const manifest = JSON.parse(
+      readFileSync(join(bundledPluginsDir(), "github", "kodel-plugin.json"), "utf8"),
+    ) as { tasks: { capabilities: { labels?: boolean } } };
+    expect(manifest.tasks.capabilities.labels).toBe(true);
+    fake.reset();
+    const t = await tracker();
+    try {
+      const made = (await t.create(
+        { title: "Add a flag", labels: ["kodel", "in progress"] },
+        o(),
+      )) as {
+        labels?: string[];
+        state: string;
+      };
+      // The status's own label is not the caller's to set.
+      expect(made.labels).toEqual(["kodel"]);
+      expect(made.state).toBe("todo");
+      await t.create({ title: "Unlabelled" }, o());
+      const listed = await t.list({ state: ["todo", "progress"], label: "kodel", limit: 50 }, o());
+      expect(listed.tasks.map((x) => x.key)).toEqual(["GH-1"]);
+      await t.update("GH-1", { status: "In progress" }, o());
+      const relabelled = (await t.update("GH-1", { labels: ["bug"] }, o()))?.task as {
+        labels?: string[];
+        state: string;
+      };
+      expect(relabelled.labels).toEqual(["bug"]);
+      expect(relabelled.state).toBe("progress");
+      expect(fake.state.issues[0]?.labels.map((l) => l.name).sort()).toEqual([
+        "bug",
+        "in progress",
+      ]);
+      const both = (await t.update("GH-1", { labels: ["kodel"], status: "Open" }, o()))?.task as {
+        labels?: string[];
+        state: string;
+      };
+      expect(both.labels).toEqual(["kodel"]);
+      expect(both.state).toBe("todo");
+    } finally {
+      await t.close();
+    }
+  }, 30_000);
+
   test("ghcode_token_is_read_at_every_request", async () => {
     fake.reset();
     const t = await tracker();

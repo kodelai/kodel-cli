@@ -166,7 +166,9 @@ export function startFakeGitHub(): FakeGitHub {
         body: typeof body?.body === "string" ? body.body : null,
         state: "open",
         state_reason: null,
-        labels: [],
+        labels: Array.isArray(body?.labels)
+          ? (body.labels as string[]).map((name) => ({ name }))
+          : [],
         created_at: at,
         updated_at: at,
         html_url: `https://github.com/${s.owner}/${s.repo}/issues/${n}`,
