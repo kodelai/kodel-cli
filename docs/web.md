@@ -297,13 +297,15 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 | Call | Answer |
 | --- | --- |
 | `GET /v1/projects/<project>/repositories` | `{"ok":true,"repositories":RepositoryView[]}`: the project's catalog (`docs/workspaces.md`), the checkout it was added from first (`primary`) |
-| `POST /v1/projects/<project>/repositories` | Adds a repository, a person's action (audited): `{"name","clone_url","default_branch"}`, nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for a name that is taken or not `[a-z0-9][a-z0-9_-]*`, or a URL that carries a credential |
+| `POST /v1/projects/<project>/repositories` | Adds a repository, a person's action (audited): `{"name","clone_url","default_branch","lazy"?,"add"?}`, nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for a name that is taken or not `[a-z0-9][a-z0-9_-]*`, or a URL that carries a credential |
+| `POST /v1/projects/<project>/repositories/<name>` | Changes how a repository comes into a workspace, a person's action (audited): `{"lazy"?,"add"?}` (`add`: `ask` or `agent`), nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for `lazy` on the checkout or an unknown name |
 | `DELETE /v1/projects/<project>/repositories/<name>` | Takes a repository out, a person's action (audited); the checkout stays (`400 bad_request`). Its clones in workspaces that exist stay |
 | `GET /v1/projects/<project>/forwards` | `{"ok":true,"forwards":ForwardItemView[]}`: the forwarded ports of the project's workspaces (`docs/workspaces.md`, "Ports"), the newest first |
 | `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port in a browser of the node's machine, a person's action (audited): `{"ok":true,"url"}`; `409 not_here` when the node is reached only at an https address |
 | `POST /v1/projects/<project>/forwards/<forward>/close` | Closes it, a person's action (audited): `{"ok":true,"forward"}` |
 | `POST /v1/projects/<project>/forwards/<forward>/share` | Shares it with anyone who has the link, a person's action (audited): `{"ok":true,"url"}`, shown once |
 | `POST /v1/projects/<project>/forwards/<forward>/unshare` | Takes the share back, a person's action (audited): `{"ok":true,"forward"}`; the browsers that came by it are out |
+| `GET /v1/projects/<project>/forwards/<forward>/tunnel` | An upgrade (`Upgrade: kodel-tunnel`) only, from a paired device's client (`Authorization`, no `Origin`): two-way bytes served as a connection that knows only that open forward. The desktop's way to a forward of a node on another machine; `101`, else `401`, `403`, `404`, `421` |
 | `GET /v1/projects/<project>/workspaces` | `{"ok":true,"workspaces":WorkspaceItemView[]}`: the project's workspaces from the node's records (`docs/workspaces.md`), with who works in each (`in_use_by`); the ones taken away are not listed |
 | `DELETE /v1/projects/<project>/workspaces/ws:<id>` | Takes a workspace away, a person's action (audited): `?force=1` even while a run or a session works there, `?delete_branch=1` with its branch. `{"ok":true,"removed":true}`; `400 bad_request` for a `<ws>` that is not `ws:<id>`; `404 unknown_workspace` for one of another project or none; `409 in_use` while someone works there without `force` |
 | `GET /v1/projects/<project>/workspaces/<ws>` | `{"ok":true,"workspace":WorkspacePlace}`; `400 bad_request` for a `<ws>` that is not `run:<id>`, `session:<wid>`, `ws:<id>` or `main`; `404 unknown_workspace` when the project has no such workspace or its folder is gone |
@@ -463,7 +465,7 @@ gate pin of a run sends no `via`.
 A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
 `{id, uuid, repositories?, state, reason?, autostart?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
-repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
+repositories once the node has opened it, each `{name, clone_url?, default_branch, primary, lazy?, add?}` (one today: the checkout).
 
 `/v1/node/readiness` says whether the node can work on its own (`docs/daemon.md`, "On a server"): `{ready, checked_at,
 groups}`, each group `{title, project?, items}`, each item `{id, label, state, value?, fix?}` with `state` one of `ok`,

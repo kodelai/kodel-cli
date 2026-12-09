@@ -50,6 +50,7 @@ pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError>
         Ok(_) | Err(Refusal::WrongKind(_)) => Err(refused(match kind {
             Kind::Json => format!("{method} {shown:?} is a stream: open it with node_stream_open"),
             Kind::Stream => format!("{method} {shown:?} is not a stream: call it with node_fetch"),
+            Kind::Tunnel => format!("the window may not open {method} {shown:?}"),
         })),
         Err(Refusal::NotAllowed) => Err(refused(format!(
             "the window may not ask the node for {method} {shown:?}"

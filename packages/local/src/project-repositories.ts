@@ -23,6 +23,10 @@ import {
 } from "./workspace-clones";
 import { readWorkspaceRecord } from "./workspace-records";
 
+/** The person's command that adds a repository of the catalog to a workspace of clones. */
+export const repoAddCommand = (workspace: string, name: string, branch?: string): string =>
+  `kodel workspace add-repo ${workspace} ${name}${branch === undefined ? "" : ` --branch ${branch}`}`;
+
 /** Adds a repository to a project's catalog; refused for a name that is there or a URL the format does not keep. */
 export async function addProjectRepository(
   root: string,
@@ -67,6 +71,48 @@ export async function addProjectRepository(
           ...(repo.add === undefined ? {} : { add: repo.add }),
         },
       ],
+    });
+    return (await writeProjectSettings(home, { ...settings, project: next })).project ?? next;
+  });
+}
+
+/**
+ * Changes how a repository of the catalog comes into a workspace: cloned when one is made or later (`lazy`), and who adds
+ * it later (`add`). The checkout the project was added from is always cloned.
+ */
+export async function updateProjectRepository(
+  root: string,
+  name: string,
+  change: { lazy?: boolean; add?: "ask" | "agent" },
+  env: Record<string, string | undefined> = process.env,
+): Promise<ProjectIdentity> {
+  const home = await projectHome(root, env);
+  return withSettingsLock(home, async () => {
+    const settings = await readProjectSettings(home);
+    const project = settings.project;
+    const found = project?.repositories.find((r) => r.name === name);
+    if (project === undefined || found === undefined) {
+      throw new KodelError("INVALID_ARGUMENTS", `the project has no repository "${name}"`);
+    }
+    if (found.primary && change.lazy === true) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `"${name}" is the repository the project was added from; it is always cloned`,
+      );
+    }
+    const next = parseProjectIdentity({
+      ...project,
+      repositories: project.repositories.map((r) => {
+        if (r.name !== name) return r;
+        const { lazy: _lazy, add: _add, ...rest } = r;
+        const lazy = change.lazy ?? r.lazy;
+        const add = change.add ?? r.add;
+        return {
+          ...rest,
+          ...(lazy === true ? { lazy: true } : {}),
+          ...(add === undefined || add === "ask" ? {} : { add }),
+        };
+      }),
     });
     return (await writeProjectSettings(home, { ...settings, project: next })).project ?? next;
   });

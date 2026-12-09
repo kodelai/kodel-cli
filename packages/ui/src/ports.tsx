@@ -7,6 +7,7 @@
 import type { ForwardItemView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import type { Platform } from "./platform";
 import { forwardBadge, forwardBy, forwardsOf, forwardTitle, PORTS_EMPTY } from "./ports-model";
 
 const REFRESH_MS = 10_000;
@@ -57,6 +58,8 @@ export function PortsSection(props: { project: string; workspace: string | undef
             key={f.id}
             forward={f}
             remote={platform.remoteNode}
+            project={props.project}
+            openForward={platform.openForward}
             onLink={() => api.forwardLink(f.id, props.project)}
             onShare={async () => {
               const url = await api.shareForward(f.id, props.project);
@@ -75,7 +78,9 @@ export function PortsSection(props: { project: string; workspace: string | undef
 function PortCard(props: {
   forward: ForwardItemView;
   remote: string | undefined;
-  onLink(): Promise<string>;
+  project: string;
+  openForward: Platform["openForward"];
+  onLink(): Promise<{ url: string; local: boolean }>;
   onShare(): Promise<string>;
   onUnshare(): Promise<void>;
   onClose(): Promise<void>;
@@ -100,7 +105,16 @@ function PortCard(props: {
   };
   const open = () =>
     act(async () => {
-      const url = await props.onLink();
+      const { url, local } = await props.onLink();
+      if (props.openForward !== undefined) {
+        await props.openForward({ project: props.project, id: f.id, url, local });
+        return;
+      }
+      if (!local) {
+        throw new Error(
+          "This port opens on the node's machine, or from the desktop app connected to this node.",
+        );
+      }
       // The link is good once for a minute: opened at once, and shown in case the browser kept the tab from opening.
       const tab = window.open(url, "_blank", "noopener,noreferrer");
       if (tab === null) setLink(url);
@@ -120,7 +134,7 @@ function PortCard(props: {
         <span>{forwardBy(f)}</span>
         {f.status === "dead" && f.reason ? <span class="wh-warn">{f.reason}</span> : null}
       </div>
-      {props.remote !== undefined && f.status === "open" ? (
+      {props.remote !== undefined && props.openForward === undefined && f.status === "open" ? (
         <p class="ws-faint wh-note">
           It opens in a browser of the node's machine ({props.remote}).
         </p>

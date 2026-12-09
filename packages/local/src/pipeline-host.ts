@@ -93,6 +93,7 @@ import {
 import { openTaskService } from "./tasks";
 import { projectTaskMoves } from "./tasks/move-store";
 import { outsideSpans } from "./usage";
+import { readWorkspaceRecord } from "./workspace-records";
 
 export interface LocalPipelineHostOptions extends HostOptions {
   /** Keeps an agent's proposal of a plugin on the node (`pipeline_propose_plugin`); without it the tool refuses. */
@@ -597,6 +598,19 @@ export class LocalPipelineHost implements PipelineHost {
   }
 
   /** The proposals that wait, by name. */
+  /**
+   * The folders of the repositories a workspace of the node holds now (TASK-WS), for the inbox's requests of a
+   * repository; undefined for a workspace the node has no record of.
+   */
+  workspaceRepos(id: string): string[] | undefined {
+    const stateDir = this.options.environment?.KODEL_STATE_DIR;
+    const base = resolveBase({
+      ...process.env,
+      ...(stateDir === undefined ? {} : { KODEL_STATE_DIR: stateDir }),
+    });
+    return readWorkspaceRecord(base, id)?.repos.map((r) => r.clone_path);
+  }
+
   async pipelineProposals(): Promise<PipelineProposalRecord[]> {
     await this.assertPlace(false);
     return this.store.listPipelineProposals();

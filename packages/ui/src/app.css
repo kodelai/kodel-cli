@@ -8016,6 +8016,16 @@ a.uc-item:hover {
   margin: 0;
   overflow-wrap: anywhere;
 }
+/* The choices of how a repository comes into a workspace (repositories.tsx): a word per button, never broken. */
+.ws-src-dl .ws-seg,
+.ws-src-ctl .ws-seg {
+  flex-wrap: wrap;
+}
+.ws-src-dl .ws-seg button,
+.ws-src-ctl .ws-seg button {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .ws-src-form {
   display: grid;
   gap: 0;
