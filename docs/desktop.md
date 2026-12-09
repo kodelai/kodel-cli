@@ -604,6 +604,17 @@ on arm64 come later.
 configuration a release build adds: the dmg, and the updater with its key), `manifest` (`latest.json`), `channels`,
 `npm-tag`, `alpha-version` and `alpha-next` (the next free alpha, past the tags and npm versions given on stdin).
 
+### Running alpha without a release
+
+`scripts/deploy-alpha.sh` puts the branch `alpha` where the person uses it and publishes nothing: in a checkout on
+`alpha` with nothing uncommitted it pulls, builds the CLI, installs it on the node over ssh (`npm install -g` into
+`~/.kodel-npm` of `kodel-box`, then restarts the `kodel-daemon` user unit; `KODEL_BOX`, `KODEL_BOX_PREFIX` and
+`KODEL_BOX_SERVICE` name another), and builds the desktop app (`--bundles app`, no updater, unsigned) and replaces
+`/Applications/Kodel.app` with it. `--no-pull`, `--no-box` and `--no-desktop` leave a part out. The build is versioned
+`<x.y.z>-dev.<commits>.g<sha>`, so the node and the window say which commit they run; a node started with
+`--self-update` shows the npm release of its channel as older than it. Installing restarts the node: a desktop
+connected to it reconnects, and what was typed into it but not sent is lost.
+
 ### A release from this machine
 
 When GitHub's macOS runners keep a build waiting, the person makes the same release on their Mac:
