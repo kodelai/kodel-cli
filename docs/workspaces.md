@@ -271,8 +271,10 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   `created_via`); an agent never writes it.
 - Only a port a program of a live session of the workspace listens on is opened: every process listening on it must
   descend from the holder of a session whose folder is in the workspace, below the holder's own child. The holder (its
-  MCP bridge), the engine itself, kodel and anything outside the session are refused. A port inside a docker sandbox
-  cannot be opened yet.
+  MCP bridge), the engine itself, kodel and anything outside the session are refused. Inside the workspace's docker
+  sandbox the same holds by the container's own processes: a process `docker exec` started (the engine, its own server)
+  and an orphan of the container's init are refused, a program the agent started is not. The node reaches it through a
+  relay of `docker exec` on a unix socket in the state base (`run/fwd/`), which no sandbox opens.
 - An agent's forward is its owner's: a wider `visibility` is not given (on a node of one person `members` is the owner,
   and only a person shares one publicly, which comes later).
 - It is reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link a person makes,
@@ -288,7 +290,10 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - The Workspace window lists the ports of the workspace (`Ports`, under its repositories): Open makes a one-time link
   and opens it, Share… gives a link for anyone, shown once, until Stop sharing, and Close… closes it. The same as
   `kodel port share <id>` and `kodel port unshare <id>`, the person's commands.
-- Not yet: ports in a docker sandbox and the desktop's tunnel to a node on another machine.
+- Not yet: the desktop's tunnel to a node on another machine.
+
+The relay of an engine's own port in a docker sandbox (`reach`, codex's app-server, opencode's server) still listens on
+a port of the loopback; what is behind it asks for the engine's own token or password, which only the node holds.
 
 ## Not yet
 

@@ -5,21 +5,28 @@
  * cookie, a token) are never passed on, the program's cookies cannot name another domain, and a request from another
  * origin (a neighbouring forward's page) is refused.
  */
+
+import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import {
   request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
   STATUS_CODES,
 } from "node:http";
-import { connect } from "node:net";
+import { connect, createServer as createNetServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   cookieAllowed,
+  dockerClientEnv,
   FORWARD_COOKIE,
   type ForwardRecord,
   forwardTarget,
   markForwardDead,
   type ProcessProbe,
+  RELAY_SCRIPT,
   readForward,
   useLoginToken,
   useShareToken,
@@ -144,12 +151,64 @@ type Admitted =
 export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
   const checked = new Map<string, number>();
   const now = options.now ?? Date.now;
-  const connectTo = options.connect ?? loopbackConnector;
+  const loopback = options.connect ?? loopbackConnector;
+  /** The container a forward's program runs in, from the last check; none for one on this machine. */
+  const inContainer = new Map<string, string>();
+  const relays = new Map<string, { key: string; server: Server; path: string }>();
+  const connectTo = async (id: string, port: number): Promise<ForwardAddress> => {
+    const container = inContainer.get(id);
+    if (container === undefined) return loopback(port);
+    return { socketPath: await relayOf(id, container, port) };
+  };
+  /**
+   * A unix socket of the node that leads into the container's port: one `docker exec` relay per connection, as the
+   * sandbox's `reach` does, but on a socket in the state base that no sandbox opens rather than on a port of loopback.
+   */
+  const relayOf = async (id: string, container: string, port: number): Promise<string> => {
+    const key = `${container}:${port}`;
+    const kept = relays.get(id);
+    if (kept?.key === key) return kept.path;
+    kept?.server.close();
+    const dir = join(options.stateBase, "run", "fwd");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    let path = join(dir, `${id.slice(0, 16)}.sock`);
+    // A unix socket's path is short (104 bytes on macOS): a deep state base keeps them in a private temp folder.
+    if (path.length > 100)
+      path = join(mkdtempSync(join(tmpdir(), "kf-")), `${id.slice(0, 8)}.sock`);
+    rmSync(path, { force: true });
+    const server = createNetServer((socket) => {
+      const relay = spawn(
+        "docker",
+        ["exec", "-i", container, "node", "-e", RELAY_SCRIPT, String(port)],
+        { env: dockerClientEnv(process.env), stdio: ["pipe", "pipe", "ignore"] },
+      );
+      relay.on("exit", () => socket.destroy());
+      relay.on("error", () => socket.destroy());
+      socket.on("error", () => relay.kill());
+      socket.on("close", () => relay.stdin?.end());
+      relay.stdin?.on("error", () => {});
+      if (relay.stdin) socket.pipe(relay.stdin);
+      relay.stdout?.pipe(socket);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, () => resolve());
+    });
+    chmodSync(path, 0o600);
+    relays.set(id, { key, server, path });
+    return path;
+  };
+  const dropRelay = (id: string) => {
+    relays.get(id)?.server.close();
+    relays.delete(id);
+    inContainer.delete(id);
+  };
 
   /** The checks every request and upgrade of a forward's host passes, the login links included. */
   const admit = async (req: IncomingMessage, id: string): Promise<Admitted> => {
     const record = readForward(options.stateBase, id);
     if (record === undefined || record.status !== "open") {
+      dropRelay(id);
       return { ok: false, status: 404, text: "There is no open port here." };
     }
     const host = req.headers.host;
@@ -209,6 +268,7 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
       const target = forwardTarget(options.stateBase, record.workspace, record.port, options.probe);
       if (!target.ok) {
         checked.delete(id);
+        dropRelay(id);
         await markForwardDead(options.stateBase, id, target.reason);
         return {
           ok: false,
@@ -216,6 +276,8 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
           text: `The program of this port is gone: ${target.reason}.`,
         };
       }
+      if (target.container === undefined) inContainer.delete(id);
+      else inContainer.set(id, target.container);
       checked.set(id, now());
     }
     return { ok: true, record, cookies };
@@ -254,7 +316,7 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     }
     let where: ForwardAddress;
     try {
-      where = await connectTo(record.port);
+      where = await connectTo(id, record.port);
     } catch {
       checked.delete(id);
       page(res, 502, "The program of this port does not answer.");
@@ -316,7 +378,7 @@ export function createForwardProxy(options: ForwardProxyOptions): ForwardProxy {
     const { record, cookies } = admitted;
     let upstream: Duplex;
     try {
-      upstream = dial(await connectTo(record.port));
+      upstream = dial(await connectTo(id, record.port));
     } catch {
       checked.delete(id);
       refuse(502, "The program of this port does not answer.");
