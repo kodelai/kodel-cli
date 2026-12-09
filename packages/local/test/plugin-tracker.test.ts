@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KodelError, TaskAdapter } from "@kodel-ai/pipeline-core";
 import { taskAdapterContract } from "../../testkit/src/task-adapter-contract";
-import { PluginStore, pluginTracker } from "../src/plugins";
+import { MAX_CRASHES, PluginStore, pluginTracker } from "../src/plugins";
 import { ProjectSecrets } from "../src/project-secrets";
-import { HOST_SCRIPT, writeMemoryTracker } from "./helpers/plugins";
+import { HOST_SCRIPT, writeMemoryTracker, writePlugin } from "./helpers/plugins";
 
 const PROJECT = "projects/p1";
 let base: string;
@@ -98,6 +98,42 @@ describe("a plugin source", () => {
     // Nothing reached the plugin: no process was started for these calls.
     expect(readLog()).not.toContain("tasks.create");
     await (adapter as { close?: () => Promise<void> }).close?.();
+  });
+
+  test("pc62_plugin_that_does_not_start_is_started_a_bounded_number_of_times", async () => {
+    const id = "no-start";
+    // Each start leaves a line in the plugin's storage, then the plugin refuses to start.
+    const dir = writePlugin(
+      store.localDir(id),
+      id,
+      `import { appendFileSync } from "node:fs";
+       import { join } from "node:path";
+       export default { setup() {
+         appendFileSync(join(process.argv[process.argv.length - 1], "starts"), "x\\n");
+         throw new Error("no start");
+       } };`,
+    );
+    const e = { kind: `plugin:${id}`, from: dir, prefix: "NS" };
+    await store.trust(PROJECT, id, e, { kind: "terminal" }, new Date());
+    const adapter = (await pluginTracker({
+      id,
+      project: PROJECT,
+      entry: e,
+      store,
+      secrets,
+      hostScript: HOST_SCRIPT,
+    })) as TaskAdapter & { close(): Promise<void> };
+    for (let i = 0; i < 6; i++) {
+      expect((await failure(adapter.list({ state: ["todo"], limit: 10 }, o()))).code).toBe(
+        "PLUGIN_FAILED",
+      );
+    }
+    const last = await failure(adapter.list({ state: ["todo"], limit: 10 }, o()));
+    expect(last.message).toContain("is off until kodel starts again");
+    expect(readFileSync(join(store.storageDir(id), "starts"), "utf8").split("\n").length - 1).toBe(
+      MAX_CRASHES,
+    );
+    await adapter.close();
   });
 
   test("pc62_secret_reaches_plugin_process_only", async () => {
