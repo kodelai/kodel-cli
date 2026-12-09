@@ -5,6 +5,7 @@ import {
   checkChannel,
   MANIFEST_BASE,
   manifestChannels,
+  nextAlpha,
   npmTag,
   releaseConfig,
   updaterAssets,
@@ -134,4 +135,21 @@ test("a build of some platforms lists only those, and still needs each of them w
       platforms: ["windows-x86_64"],
     }),
   ).toThrow(/no platform windows-x86_64/);
+});
+
+test("the next alpha is one past every taken tag or version of its base, whoever built it", () => {
+  expect(nextAlpha("0.1.0", [])).toBe("0.1.0-alpha.1");
+  expect(
+    nextAlpha("0.1.0", [
+      "refs/tags/v0.1.0-alpha.11",
+      "v0.1.0-alpha.14",
+      "0.1.0-alpha.12",
+      "0.2.0-alpha.40",
+      "0.1.0-beta.2",
+      "refs/tags/updates-alpha",
+      "0.1.0-alpha.9x",
+      "",
+    ]),
+  ).toBe("0.1.0-alpha.15");
+  expect(nextAlpha("0.1.0-beta.3", ["0.1.0-alpha.2"])).toBe("0.1.0-alpha.3");
 });
