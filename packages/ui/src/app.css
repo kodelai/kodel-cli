@@ -8120,6 +8120,17 @@ a.uc-item:hover {
   align-items: center;
   gap: 6px;
 }
+.ws-sync {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-sync .ws-src-acts {
+  justify-content: flex-end;
+  align-items: center;
+}
 .ws-src-why {
   font-size: 12px;
   color: var(--ws-muted);

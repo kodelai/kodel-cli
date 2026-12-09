@@ -7,6 +7,7 @@
 import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import {
+  createCheckoutSyncer,
   createHostDriver,
   createManagerReads,
   createRunGatherer,
@@ -16,7 +17,9 @@ import {
   liveUsersAmong,
   openTaskService,
   type ProjectRoot,
+  projectHome,
   readAgentLimits,
+  readProjectSettings,
   resolveBase,
   type ServeRecordHandle,
   type ServeSlotsPort,
@@ -24,6 +27,7 @@ import {
   type StoragePlace,
   serveTasksOf,
   sweepWorkspaces,
+  syncCheckout as syncCheckoutOf,
   type WorkspaceOccupant,
 } from "@kodel-ai/local";
 import {
@@ -215,8 +219,22 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           sessions,
           grant: (report) => queue.report(entry.id, report),
         };
+  // Keeping the checkout up to date with origin (`sync` of the settings), for a project of one repository.
+  const syncCheckout = createCheckoutSyncer({
+    read: async () => {
+      const { sync } = await readProjectSettings(await projectHome(root, input.environment));
+      const [only, ...more] = identity.repositories;
+      return {
+        ...sync,
+        ...(only === undefined || more.length > 0 ? {} : { branch: only.default_branch }),
+      };
+    },
+    log: (line) => input.log(`${entry.id}: ${line}`),
+    sync: (branch) => syncCheckoutOf(root, branch),
+  });
   return {
     identity,
+    syncCheckout,
     serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined) {
       if (launcher === undefined) throw new Error("no agents run on Windows");
       return createServeDaemon({

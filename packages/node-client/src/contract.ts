@@ -986,6 +986,11 @@ export interface ProjectSettings {
     /** Steps of one fork held at once by the subagents of one session. */
     max_parallel: number;
   };
+  /**
+   * Whether the node keeps the project's checkout up to date with `origin`, and how often it looks
+   * (`docs/workspaces.md`, "Keeping the checkout up to date").
+   */
+  sync?: { enabled: boolean; interval_s: number };
 }
 
 /** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
@@ -1334,6 +1339,10 @@ export interface ProjectSettingsPatch {
    * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
    */
   pipelines?: { store: PipelineStore; bring?: boolean };
+  /** The branch work starts from, for each repository named (`docs/workspaces.md`). */
+  repositories?: { name: string; default_branch: string }[];
+  /** `interval_s` from 10 to 86400. */
+  sync?: { enabled?: boolean; interval_s?: number };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */

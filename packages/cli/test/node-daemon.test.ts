@@ -792,6 +792,27 @@ describe("TASK-WS the node sweeps idle workspaces", () => {
   });
 });
 
+describe("the node keeps checkouts up to date", () => {
+  test("sync_node_asks_each_project_at_every_look", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      syncCheckout: async () => {
+        calls++;
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    await node.tick();
+    await settle();
+    // The project's runtime decides by its settings whether the interval is up; the node only asks.
+    expect(calls).toBe(2);
+  });
+});
+
 describe("TASK-M4CA the node sweeps the sandbox's leftovers", () => {
   test("m4ca_node_sweeps_at_most_every_ten_minutes_and_says_what_it_removed", async () => {
     const w = world([entry("etude")]);

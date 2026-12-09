@@ -37,6 +37,22 @@ read them so. A snapshot of the workspace is the map of the tree of each clone; 
 as its id, and the node keeps the map next to the workspace's record, so an id written into a run's files by an agent
 is only ever a key into the node's own maps.
 
+### Keeping the checkout up to date
+
+A project of one repository on the node can have its checkout kept up to date with `origin` (`sync` of its settings,
+Settings → Repositories, "Keep up to date with origin"): at most every `interval_s` seconds (60 by default, from 10 to
+86400) the node fetches the project's main branch and, when the checkout is on that branch with no change of its own to
+a tracked file and its history is behind `origin`'s, moves it forward (`git merge --ff-only`), with no hook and no
+password prompt. It never switches a branch, overwrites a change or rewrites history: a checkout on another branch, with
+changes, or with commits `origin` has not is left as it is, and the node's log says why, once, in kodel's words (git's
+own may hold an address with a credential). Each move is said too. What the checkout holds then is current: its
+pipelines in `.kodel/pipelines`, the files a manager reads, the base of a session.
+
+It is on for a project whose checkout the node cloned (`POST /v1/projects/clone`, then the add of that folder) and off
+for a folder that was there: that one is the person's to pull. A run starts from its main branch as `origin` has it
+either way (above). A project of several repositories works in clones made fresh from the node's mirrors and has no
+checkout to keep.
+
 ### The repositories of a project
 
 A project's repositories are its catalog, in its settings on the node (`project.repositories`): the checkout it was
@@ -46,6 +62,10 @@ project with more than one repository works in clones: each new run and each ses
 its own gets a workspace of clones of all of them, works from the workspace's folder, and is told where each
 repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
 and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
+
+The branch work starts from is each repository's `default_branch` in the catalog: taken from `origin`'s own main
+branch when the project is added, and the person's to change in Settings → Repositories ("Work starts from"), or with
+`repositories` of `POST /v1/projects/<project>/settings`.
 
 A new worktree of a project of one repository on the node starts from its main branch (the catalog's `default_branch`) as
 `origin` has it, not from what the checkout holds: the node first fetches that branch into the checkout's

@@ -150,6 +150,8 @@ describe("the desktop window's path against a real node", () => {
         },
         agents: { max_runs: 1, max_parallel: 8 },
         pipelines: { store: "home", chosen: false },
+        // A folder that was there is the person's to pull: only a checkout the node cloned is kept up to date.
+        sync: { enabled: false, interval_s: 60 },
       });
       // A change of them opens the project again at the node's next look: made before it first opens it.
       const set = await node.setProjectSettings("app", {
