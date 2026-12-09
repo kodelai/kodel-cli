@@ -250,6 +250,69 @@ describe("TASK-WS runs of a project of several repositories", () => {
     ]);
   });
 
+  test("tws_the_agent_adds_a_repository_only_where_the_catalog_lets_it", async () => {
+    const w = await world();
+    const docs = join(w.top, "code", "docs");
+    repo(docs, "readme.md");
+    const tools = join(w.top, "code", "tools");
+    repo(tools, "tool.ts");
+    await addProjectRepository(
+      w.root,
+      { name: "docs", clone_url: `file://${docs}`, default_branch: "main", lazy: true },
+      w.env,
+    );
+    await addProjectRepository(
+      w.root,
+      {
+        name: "tools",
+        clone_url: `file://${tools}`,
+        default_branch: "main",
+        lazy: true,
+        add: "agent",
+      },
+      w.env,
+    );
+    const { run, workdir } = await w.start("one");
+    const id = workdir?.workspace as string;
+    const path = workdir?.path as string;
+    // `add: ask` (the default): the answer names the person's command, and nothing is added.
+    expect(await run.addRepo({ name: "docs" })).toEqual({
+      added: false,
+      command: `kodel workspace add-repo ${id} docs`,
+    });
+    expect(await run.addRepo({ name: "docs", base_branch: "release/1" })).toEqual({
+      added: false,
+      command: `kodel workspace add-repo ${id} docs --branch release/1`,
+    });
+    expect(existsSync(join(path, "docs"))).toBe(false);
+    // Nothing of the agent's reaches the command a person is told to run.
+    for (const base_branch of ["x;touch /tmp/p", "--upload-pack=x", "a..b", "a b", "$(id)"]) {
+      await expect(run.addRepo({ name: "docs", base_branch })).rejects.toThrow("not a branch name");
+    }
+    for (const name of ["../x", "Docs", "a;b", "other"]) {
+      await expect(run.addRepo({ name })).rejects.toThrow();
+    }
+    // `add: agent`: the node adds it and the run's journal says so.
+    const done = await run.addRepo({ name: "tools" });
+    expect(done).toEqual({ added: true, repos: ["shop", "lib", "tools"] });
+    expect(readFileSync(join(path, "tools", "tool.ts"), "utf8")).toBe("tool.ts\n");
+    const journaled = (await w.host.store.readJournal(run.runId)).find(
+      (r) => r.event === "repo_added",
+    );
+    expect(journaled).toMatchObject({
+      by: "agent",
+      name: "tools",
+      base_commit: git(tools, "rev-parse", "HEAD"),
+    });
+    await expect(run.addRepo({ name: "tools" })).rejects.toThrow("already");
+  });
+
+  test("tws_a_run_of_one_repository_has_no_workspace_to_add_to", async () => {
+    const w = await world(false);
+    const { run } = await w.start("one");
+    await expect(run.addRepo({ name: "lib" })).rejects.toThrow("works in one repository");
+  });
+
   test("tws_a_project_of_one_repository_keeps_its_worktrees", async () => {
     const w = await world(false);
     const { workdir } = await w.start("one");

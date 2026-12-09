@@ -296,6 +296,7 @@ const repositoryFields = (repo: Repository): Repository => ({
   default_branch: repo.default_branch,
   primary: repo.primary,
   ...(repo.lazy === true ? { lazy: true } : {}),
+  ...(repo.add === undefined ? {} : { add: repo.add }),
 });
 
 const projectSchema = z

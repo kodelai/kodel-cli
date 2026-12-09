@@ -589,6 +589,7 @@ describe("t41 a consumer that has to know every event", () => {
     worker_note: true,
     agent_stopped: true,
     manager_command: true,
+    repo_added: true,
     engine_start_pending: true,
     engine_session_started: true,
     engine_session_joined: true,

@@ -25,7 +25,8 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
 attachments), the two CI tools (`pipeline_ci_logs`, the logs of the failed checks of the run's commit, and
 `pipeline_ci_rerun`, which runs them again at most twice per commit, `docs/code-host.md`; only on a host whose runs
-reach a code host, as the local one does), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_link_run` where runs can be tied to tasks (it links only a run this server works, on the person's word; `docs/tasks.md`). It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
+reach a code host, as the local one does), `workspace_add_repo` (a repository of the project's catalog added to the
+run's workspace of clones, on the same hosts, `docs/workspaces.md`), and with tasks on `task_get`, `task_list`, `task_schema`, `task_create`, and `task_link_run` where runs can be tied to tasks (it links only a run this server works, on the person's word; `docs/tasks.md`). It has no history tool, cannot change or publish a task (`task_update`, `task_publish`) and is never given a tool that decides
 for the person, whatever `decisions.agent` says. When a run tied to a task ends and the engine does not close the
 task (`tasks.on_run.mode: ask`), the worker is told to tell the person the task is still open; the person closes
 it (`kodel task set`, or through a manager).

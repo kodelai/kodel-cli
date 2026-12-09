@@ -12,6 +12,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
+  type AddRepoOutcome,
   type AgentDecision,
   type AgentStep,
   type AgentsConfig,
@@ -185,7 +186,7 @@ import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integ
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
-import { clonesOf, type ProjectClones } from "./project-repositories";
+import { addRepositoryToWorkspace, clonesOf, type ProjectClones } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { commandSandbox } from "./sandbox";
@@ -197,7 +198,7 @@ import { artifactFileName, FileStore, META_VERSION, type RunMeta } from "./store
 import { projectTaskMoves } from "./tasks/move-store";
 import { ToolCallsWriter } from "./tool-calls";
 import { UsageWriter } from "./usage";
-import { mirrorOf } from "./workspace-clones";
+import { mirrorOf, REPO_NAME } from "./workspace-clones";
 import { workspaceHead, workspaceHeads } from "./workspace-heads";
 import { workspaceOfFolder } from "./workspace-records";
 import { chooseWorkspaceTemplate } from "./workspace-templates";
@@ -297,6 +298,9 @@ export interface RunCodeTools {
 
 /** How many times an agent may run the failed checks of one head commit of its run again. */
 export const CI_RERUN_LIMIT = 2;
+/** The most repositories the agent of one run adds to its workspace (`workspace_add_repo`). */
+const ADD_REPO_LIMIT = 8;
+const ADD_REPO_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 
 export interface HostOptions {
   /** The working directory commands run in; usually the repository root. */
@@ -3366,6 +3370,71 @@ export class LocalRun {
       counts[head] = used + 1;
       return { head_sha: head, rerun, used: used + 1, limit: CI_RERUN_LIMIT };
     });
+  }
+
+  /**
+   * Adds a repository of the project's catalog to the run's workspace of clones (`workspace_add_repo`, TASK-WS): when the
+   * catalog lets the agent (`add: agent`), the node adds it and journals it; else the answer names the person's command.
+   * At most `ADD_REPO_LIMIT` additions per run.
+   */
+  async addRepo(input: { name: string; base_branch?: string }): Promise<AddRepoOutcome> {
+    const refuse = (message: string): never => {
+      throw new KodelError("INVALID_ARGUMENTS", message);
+    };
+    if (!REPO_NAME.test(input.name))
+      refuse(`"${input.name.slice(0, 80)}" is not a repository name`);
+    const base = input.base_branch;
+    if (base !== undefined && (!ADD_REPO_BRANCH.test(base) || base.includes(".."))) {
+      refuse(`"${base.slice(0, 80)}" is not a branch name`);
+    }
+    const cwd = await this.cwd();
+    const stateBase = this.host.nodeStateBase();
+    const record = workspaceOfFolder(stateBase, cwd);
+    if (record?.isolation !== "clone" || record.path !== cwd) {
+      return refuse("this run works in one repository: it has no workspace of several to add to");
+    }
+    const env = this.host.options.environment ?? process.env;
+    const identity = await readProjectIdentity(this.host.options.root, env);
+    const names = identity?.repositories.map((r) => r.name) ?? [];
+    const entry = identity?.repositories.find((r) => r.name === input.name);
+    if (entry === undefined) {
+      return refuse(
+        `the project's catalog names no repository ${input.name} (it has ${names.join(", ")}): only a person adds one to the catalog`,
+      );
+    }
+    if (record.repos.some((r) => r.clone_path === input.name)) {
+      return refuse(`${input.name} is in the workspace already, at ${input.name}/`);
+    }
+    const added = (await this.host.store.readJournal(this.runId)).filter(
+      (r) => r.event === "repo_added",
+    ).length;
+    if (added >= ADD_REPO_LIMIT) {
+      refuse(`this run added ${added} repositories already (the limit is ${ADD_REPO_LIMIT})`);
+    }
+    if (entry.add !== "agent") {
+      return {
+        added: false,
+        command: `kodel workspace add-repo ${record.id} ${input.name}${base === undefined ? "" : ` --branch ${base}`}`,
+      };
+    }
+    const updated = await addRepositoryToWorkspace(this.host.options.root, record.id, input.name, {
+      env,
+      ...(base === undefined ? {} : { base_branch: base }),
+    });
+    const repo = updated.repos.find((r) => r.clone_path === input.name);
+    await this.loop.serial(async () => {
+      const decision = await this.loop.decideHeld(
+        {
+          type: "repo_added",
+          name: input.name,
+          ...(base === undefined ? {} : { base_branch: base }),
+          ...(repo?.base_commit === undefined ? {} : { base_commit: repo.base_commit }),
+        },
+        false,
+      );
+      if (!decision.ok) throw decision.error;
+    });
+    return { added: true, repos: updated.repos.map((r) => r.clone_path) };
   }
 
   /**

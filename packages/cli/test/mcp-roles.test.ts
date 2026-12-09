@@ -183,7 +183,12 @@ const withoutTasks = (names: readonly string[]) => names.filter((n) => !n.starts
 /** A server outside a project has a host that keeps no attachments. */
 /** A host outside a project keeps no attachments and reaches no code host. */
 const withoutAttachments = (names: readonly string[]) =>
-  names.filter((n) => !n.startsWith("pipeline_attachment_") && !n.startsWith("pipeline_ci_"));
+  names.filter(
+    (n) =>
+      !n.startsWith("pipeline_attachment_") &&
+      !n.startsWith("pipeline_ci_") &&
+      n !== "workspace_add_repo",
+  );
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
 const withoutKeyed = (names: readonly string[]) =>
   names.filter((n) => !AGENT_ACTION_TOOLS.includes(n));

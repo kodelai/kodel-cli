@@ -3174,23 +3174,33 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "--lazy",
       "do not clone it when a workspace is made; add it to one that needs it (kodel workspace add-repo)",
     )
-    .action(async (name: string, url: string, opts: { branch: string; lazy?: boolean }) => {
-      requireHuman();
-      const { root } = await project();
-      const identity = await addProjectRepository(
-        root,
-        {
-          name,
-          clone_url: url,
-          default_branch: opts.branch,
-          ...(opts.lazy === true ? { lazy: true } : {}),
-        },
-        env.environment ?? process.env,
-      );
-      env.out(
-        `added ${plain(name)}: the project has ${identity.repositories.length} repositories, and its new runs and sessions work in clones of all of them\n`,
-      );
-    });
+    .option(
+      "--add <who>",
+      "who adds it to a workspace that lacks it: ask (a person, the default) or agent (the run's agent)",
+    )
+    .action(
+      async (name: string, url: string, opts: { branch: string; lazy?: boolean; add?: string }) => {
+        requireHuman();
+        if (opts.add !== undefined && opts.add !== "ask" && opts.add !== "agent") {
+          throw new UserError("--add is ask or agent");
+        }
+        const { root } = await project();
+        const identity = await addProjectRepository(
+          root,
+          {
+            name,
+            clone_url: url,
+            default_branch: opts.branch,
+            ...(opts.lazy === true ? { lazy: true } : {}),
+            ...(opts.add === "ask" || opts.add === "agent" ? { add: opts.add } : {}),
+          },
+          env.environment ?? process.env,
+        );
+        env.out(
+          `added ${plain(name)}: the project has ${identity.repositories.length} repositories, and its new runs and sessions work in clones of all of them\n`,
+        );
+      },
+    );
 
   repos
     .command("rm <name>")

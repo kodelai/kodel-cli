@@ -64,6 +64,11 @@ const repositorySchema = z
      * was added from is never lazy.
      */
     lazy: z.boolean().optional(),
+    /**
+     * Who adds it to a workspace that lacks it: `ask` (the default) leaves it to a person (`kodel workspace add-repo`),
+     * `agent` lets the run's agent add it (`workspace_add_repo`). Being in the catalog already lets an agent read it.
+     */
+    add: z.enum(["ask", "agent"]).optional(),
   })
   .strict();
 
