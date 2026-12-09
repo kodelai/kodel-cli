@@ -166,7 +166,7 @@ start chooses again.
 with it, as the rule `- pipeline: <it>` would (`todo` tasks you approved). A project with several pipelines starts
 nothing until you write which one starts a task, and the board says so (`2 pipelines and no serve.start rule`); one
 whose pipelines do not load says the first file and why (`no pipeline loads: <file>: <reason>`). A written `start: []`
-is your choice: the project starts nothing on its own (as this repository does).
+is your choice: the project starts nothing on its own.
 
 `serve.enabled` of an older config is passed over: the config opens, and the node says once that the key is no longer
 read. A config that does not load makes the daemon idle: it does nothing, says why once and looks again every cycle. A kodel older than this block refuses the whole config (`unknown key:
@@ -344,7 +344,7 @@ offers `s resumes` for each, and that resume ignores both limits.
 You do not need the daemon to start a task. `s` on a task in the TUI, Start in the web UI (`docs/web.md`) and, when
 `decisions.agent.start_task` is on, a manager's `manager_start_task` (`docs/mcp-roles.md`) start the task's run and
 one agent for it, with the same rule of admission as the daemon, and they work while the queue is paused, with
-`autostart` off, and with `start: []`, a project that starts nothing on its own and only resumes (as this repository does).
+`autostart` off, and with `start: []`, a project that starts nothing on its own and only resumes.
 
 - **The limits are the same** (`agents.max_runs`, `agents.max` and the executor's `max_agents`, above). A start by
   hand never waits in the queue: it takes a place at once, so the starts the node makes on its own have fewer left.
