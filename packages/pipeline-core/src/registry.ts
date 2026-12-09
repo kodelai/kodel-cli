@@ -87,7 +87,11 @@ export type HostOp = "pr" | "ci" | "merge";
 export const HOST_OPS: readonly HostOp[] = ["pr", "ci", "merge"];
 
 /** A commit as a gate decision records it: 40 lowercase hexadecimal digits. */
-export const COMMIT_HEAD = /^[0-9a-f]{40}$/;
+/**
+ * The commit a person approves at a gate: a commit (40 hex digits), or for a workspace of several repositories the
+ * sha256 of the map of each one's head (64 hex digits), which the node keeps (TASK-WS).
+ */
+export const COMMIT_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Who reads the instruction of a step: see `NodeHandler.instruction`. */
 export type InstructionMode = "single" | "coordinator" | "worker";

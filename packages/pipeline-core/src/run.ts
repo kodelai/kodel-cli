@@ -2660,7 +2660,7 @@ class Machine {
         if (event.head !== undefined && !COMMIT_HEAD.test(event.head)) {
           throw fail(
             "INVALID_ARGUMENTS",
-            "the head of a gate decision is a commit: 40 lowercase hexadecimal digits",
+            "the head of a gate decision is a commit: 40 lowercase hexadecimal digits (64 for a workspace of several repositories)",
           );
         }
         const carried =

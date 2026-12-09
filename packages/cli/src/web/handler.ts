@@ -446,7 +446,7 @@ const viaSchema = z.string().regex(CARD_VIA_PATTERN).optional();
 /** The commit the person was shown at a gate (the head of its pull request); an approval records it. */
 const headSchema = z
   .string()
-  .regex(/^[0-9a-f]{40}$/)
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
   .optional();
 
 const checkBody = z.object({

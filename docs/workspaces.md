@@ -64,8 +64,14 @@ and leaves the others alone. The node takes the run's branch out of each clone i
 hardened, and pushes from the mirror to the repository's address in the catalog, with its own sign-in: nothing of the
 clone the agent wrote (its hooks, its config) takes part in the push. The answer lists the pull requests (`prs`, each
 with its `repo`) and the repositories skipped; a pull request that does not merge makes the step `conflicts`. A `ci` or
-`merge` step of such a run answers `failed`, saying it is not done yet: it needs the commit a person approved in each
-repository, which the gate does not keep yet.
+`ci` step pushes each repository with commits from the mirror and waits for its checks; the step's outcome is the
+worst of them, and the answer lists each (`repos`).
+
+The head of such a run is the map of each clone's `HEAD`. What a gate shows and a person approves is the id of that map
+(the sha256 of it, 64 hex digits where a run of one repository has a 40-digit commit), and the node keeps the map next to
+the workspace's record. A `merge` step reads the map of the approved id and checks every pull request first: when one
+of them is not at the approved commit, nothing is merged (`changed_after_approval`). Then it merges each at exactly that
+commit; one that the code host refuses stops the step and says which were merged before it.
 
 ## The node's record
 
@@ -244,6 +250,6 @@ an approval of a commit that moved (`packages/local/test/workspace-placement.tes
 the node's fetch (`packages/local/test/workspace-clones.test.ts`), the changes of such a workspace
 (`packages/local/test/multi-snapshotter.test.ts`), runs and sessions of a project of several repositories
 (`packages/local/test/workspace-clone-runs.test.ts`), the routes and the section of the repositories
-(`packages/cli/test/node-web.test.ts`, `packages/cli/test/repositories-ui.test.ts`), publishing
-(`packages/local/test/workspace-publish.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
+(`packages/cli/test/node-web.test.ts`, `packages/cli/test/repositories-ui.test.ts`), publishing, the checks and
+the merge of exactly the approved heads (`packages/local/test/workspace-publish.test.ts`), an agent in a clone on the real sandbox, `post_setup` on the real sandbox,
 and a moved `HEAD` on the real sandbox (`packages/local/test/sandbox-attacks.test.ts`).

@@ -337,7 +337,18 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       typeof effect.params.retry === "number" ? Math.max(0, Math.floor(effect.params.retry)) : 0;
     const defaultBranch = await host.defaultBranch(repo, o);
     const branch = await branchOf(ctx, defaultBranch);
-    const head = await push(ctx, branch);
+    return checksOf(retry, ctx, host, repo, await push(ctx, branch));
+  }
+
+  /** Waits for the checks of `head` and says how they went (a `ci` step); reruns the failed ones `retry` times. */
+  async function checksOf(
+    retry: number,
+    ctx: RunHostContext,
+    host: CodeHost,
+    repo: RepoRef,
+    head: string,
+  ): Promise<RunHostAnswer> {
+    const o = { signal: ctx.signal };
     let reruns = 0;
     let started = now();
     // After a rerun the host may still answer the old, finished checks for a moment: wait for a change.
@@ -469,6 +480,84 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     }
   }
 
+  type CloneRepoCtx = NonNullable<RunHostContext["repos"]>[number];
+
+  /** Takes the run's branch of a clone into the node's mirror, as data: its head there, and whether it moved past its base. */
+  async function intoMirror(r: CloneRepoCtx): Promise<{ head: string; changed: boolean }> {
+    if (r.branch === "" || /\.\.|^-|\s/.test(r.branch))
+      throw new Refused(`"${r.branch}" is not a branch name`);
+    await git(
+      [
+        ...HARDENED_GIT,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--end-of-options",
+        r.clone,
+        `+refs/heads/${r.branch}:refs/heads/${r.branch}`,
+      ],
+      r.mirror,
+      HARDENED_ENV,
+      undefined,
+      300_000,
+    ).catch((error) => {
+      throw new Refused(
+        `the run's branch of ${r.name} could not be taken from its clone: ${tail(describe(error))}`,
+      );
+    });
+    const head = (
+      await git(
+        ["rev-parse", "--verify", "--end-of-options", `refs/heads/${r.branch}^{commit}`],
+        r.mirror,
+        HARDENED_ENV,
+      )
+    ).stdout.trim();
+    return { head, changed: r.baseCommit === undefined || head !== r.baseCommit };
+  }
+
+  /** Pushes the run's branch of a repository from the node's mirror to its address, with the node's own sign-in. */
+  async function pushFromMirror(r: CloneRepoCtx): Promise<void> {
+    const token = tokenRemote(r.url) ? await credential("github") : undefined;
+    const command = pushCommand({
+      branch: r.branch,
+      pushUrl: r.url,
+      remote: r.url,
+      source: `refs/heads/${r.branch}`,
+      ...(token === undefined ? {} : { token }),
+    });
+    try {
+      await git(
+        [...HARDENED_GIT, ...command.args],
+        r.mirror,
+        { ...HARDENED_ENV, ...command.env },
+        undefined,
+        300_000,
+      );
+    } catch (error) {
+      throw new Refused(
+        `the push of ${r.name} was refused: ${tail(scrub(describe(error), token))}`,
+      );
+    }
+  }
+
+  /** Opens the code host of a repository of the workspace, does `work`, and closes it. */
+  async function withRepoHost<T>(
+    r: CloneRepoCtx,
+    ctx: RunHostContext,
+    work: (host: OpenedCodeHost, repo: RepoRef, defaultBranch: string) => Promise<T>,
+  ): Promise<T> {
+    const host = await openHost(r.url);
+    if (!host) throw new Refused(`no code host serves the repository ${r.name} (${r.url})`);
+    try {
+      const o = { signal: ctx.signal };
+      const repo = await host.resolveRepo(r.url, o);
+      if (!repo) throw new Refused(`the code host does not know the repository ${r.name}`);
+      return await work(host, repo, await host.defaultBranch(repo, o));
+    } finally {
+      await host.close().catch(() => {});
+    }
+  }
+
   /**
    * A pull request in each repository of a workspace of clones that has commits past its base (TASK-WS). The node takes
    * the run's branch out of each clone into its own mirror as data, with git hardened, and pushes from the mirror:
@@ -481,74 +570,19 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     const skipped: string[] = [];
     const conflicts: string[] = [];
     for (const r of repos) {
-      if (r.branch === "" || /\.\.|^-|\s/.test(r.branch))
-        throw new Refused(`"${r.branch}" is not a branch name`);
-      await git(
-        [
-          ...HARDENED_GIT,
-          "fetch",
-          "--quiet",
-          "--no-tags",
-          "--end-of-options",
-          r.clone,
-          `+refs/heads/${r.branch}:refs/heads/${r.branch}`,
-        ],
-        r.mirror,
-        HARDENED_ENV,
-        undefined,
-        300_000,
-      ).catch((error) => {
-        throw new Refused(
-          `the run's branch of ${r.name} could not be taken from its clone: ${tail(describe(error))}`,
-        );
-      });
-      const range =
-        r.baseCommit === undefined
-          ? `refs/heads/${r.branch}`
-          : `${r.baseCommit}..refs/heads/${r.branch}`;
-      const count = Number(
-        (
-          await git(["rev-list", "--count", "--end-of-options", range], r.mirror, HARDENED_ENV)
-        ).stdout.trim(),
-      );
-      if (!(count > 0)) {
+      if (!(await intoMirror(r)).changed) {
         skipped.push(r.name);
         continue;
       }
-      const host = await openHost(r.url);
-      if (!host) throw new Refused(`no code host serves the repository ${r.name} (${r.url})`);
-      try {
+      await withRepoHost(r, ctx, async (host, repo, defaultBranch) => {
         const o = { signal: ctx.signal };
-        const repo = await host.resolveRepo(r.url, o);
-        if (!repo) throw new Refused(`the code host does not know the repository ${r.name}`);
-        const defaultBranch = await host.defaultBranch(repo, o);
         const base = typeof p.base === "string" && p.base !== "" ? p.base : defaultBranch;
         if (r.branch === defaultBranch || r.branch === base) {
           throw new Refused(
             `the run's branch of ${r.name} is "${r.branch}", which the node never pushes`,
           );
         }
-        const token = tokenRemote(r.url) ? await credential("github") : undefined;
-        const command = pushCommand({
-          branch: r.branch,
-          pushUrl: r.url,
-          remote: r.url,
-          source: `refs/heads/${r.branch}`,
-          ...(token === undefined ? {} : { token }),
-        });
-        try {
-          await git(
-            [...HARDENED_GIT, ...command.args],
-            r.mirror,
-            { ...HARDENED_ENV, ...command.env },
-            undefined,
-            300_000,
-          );
-        } catch (error) {
-          throw new Refused(
-            `the push of ${r.name} was refused: ${tail(scrub(describe(error), token))}`,
-          );
-        }
+        await pushFromMirror(r);
         let found = await host.findPr(repo, r.branch, o);
         const isNew = found === undefined;
         if (!found) {
@@ -588,9 +622,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
           mergeable: found.mergeable,
           opened: isNew,
         });
-      } finally {
-        await host.close().catch(() => {});
-      }
+      });
     }
     const result = { prs: opened, skipped };
     if (opened.length === 0) {
@@ -614,14 +646,130 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     };
   }
 
+  /** The checks of each repository with commits, pushed from the mirror: the worst of them is the step's outcome. */
+  async function cis(effect: RunHostEffect, ctx: RunHostContext): Promise<RunHostAnswer> {
+    const retry =
+      typeof effect.params.retry === "number" ? Math.max(0, Math.floor(effect.params.retry)) : 0;
+    const rank = ["all_passed", "required_passed", "no_ci", "required_failed"];
+    const each: { repo: string; answer: RunHostAnswer }[] = [];
+    for (const r of ctx.repos ?? []) {
+      const { head, changed } = await intoMirror(r);
+      if (!changed) continue;
+      const answer = await withRepoHost(r, ctx, async (host, repo, defaultBranch) => {
+        if (r.branch === defaultBranch) {
+          throw new Refused(
+            `the run's branch of ${r.name} is the default branch, which the node never pushes`,
+          );
+        }
+        await pushFromMirror(r);
+        return checksOf(retry, ctx, host, repo, head);
+      });
+      each.push({ repo: r.name, answer });
+    }
+    if (each.length === 0) {
+      return {
+        outcome: "failed",
+        reason: "no repository of the workspace has commits past its base",
+      };
+    }
+    const worst = each.reduce((a, b) =>
+      rank.indexOf(b.answer.outcome) > rank.indexOf(a.answer.outcome) ? b : a,
+    );
+    return {
+      outcome: worst.answer.outcome,
+      result: {
+        repos: each.map((e) => ({
+          repo: e.repo,
+          outcome: e.answer.outcome,
+          ...((e.answer.result as object) ?? {}),
+        })),
+      },
+      reason: each.map((e) => `${e.repo}: ${e.answer.reason ?? e.answer.outcome}`).join("; "),
+    };
+  }
+
+  /**
+   * Merges the pull request of each repository at exactly the head a person approved (the map the gate's id names):
+   * every one is checked first, and a single one that moved merges none.
+   */
+  async function merges(effect: RunHostEffect, ctx: RunHostContext): Promise<RunHostAnswer> {
+    const p = effect.params;
+    const approved = typeof p.approved_head === "string" ? p.approved_head : undefined;
+    const heads = approved === undefined ? undefined : ctx.headsOf?.(approved);
+    if (heads === undefined) {
+      return {
+        outcome: "changed_after_approval",
+        result: { ...(approved === undefined ? {} : { approved_head: approved }) },
+        reason:
+          "the approval names no heads of the workspace's repositories: a person approves the commits they see",
+      };
+    }
+    const work = (ctx.repos ?? []).filter(
+      (r) => heads[r.name] !== undefined && heads[r.name] !== r.baseCommit,
+    );
+    if (work.length === 0)
+      return { outcome: "failed", reason: "the approved heads add nothing past the bases" };
+    const found: { r: CloneRepoCtx; number: number; draft: boolean }[] = [];
+    const moved: string[] = [];
+    for (const r of work) {
+      await withRepoHost(r, ctx, async (host, repo) => {
+        const o = { signal: ctx.signal };
+        const open = await host.findPr(repo, r.branch, o);
+        if (!open)
+          throw new Refused(`there is no open pull request of ${r.name}'s branch ${r.branch}`);
+        const current = (await host.getPr(repo, open.number, o)) ?? open;
+        if (current.head_sha !== heads[r.name])
+          moved.push(`${r.name} #${current.number} is at ${current.head_sha.slice(0, 12)}`);
+        found.push({ r, number: current.number, draft: current.draft });
+      });
+    }
+    if (moved.length > 0) {
+      return {
+        outcome: "changed_after_approval",
+        result: { approved_head: approved, moved },
+        reason: `not what was approved, so nothing was merged: ${moved.join(", ")}`,
+      };
+    }
+    const method: MergeMethod = (MERGE_METHODS as readonly unknown[]).includes(p.method)
+      ? (p.method as MergeMethod)
+      : "squash";
+    const merged: Record<string, unknown>[] = [];
+    for (const f of found) {
+      const sha = heads[f.r.name] as string;
+      const done = await withRepoHost(f.r, ctx, async (host, repo) => {
+        const o = { signal: ctx.signal };
+        if (f.draft && p.ready !== false) await host.ready(repo, f.number, o);
+        return host.merge(repo, f.number, { expect_head_sha: sha, method }, o);
+      });
+      if (!done.merged) {
+        return {
+          outcome:
+            done.reason === "head_moved"
+              ? "changed_after_approval"
+              : done.reason === "not_mergeable"
+                ? "conflicts"
+                : "failed",
+          result: { merged, refused: { repo: f.r.name, number: f.number, reason: done.reason } },
+          reason: `${f.r.name} #${f.number} was not merged (${done.message})${merged.length > 0 ? `; merged before it: ${merged.map((m) => String(m.repo)).join(", ")}` : ""}`,
+        };
+      }
+      merged.push({ repo: f.r.name, number: f.number, sha: done.sha });
+    }
+    return {
+      outcome: "passed",
+      result: { merged },
+      reason: `merged ${merged.map((m) => `${String(m.repo)} #${String(m.number)}`).join(", ")}`,
+    };
+  }
+
   const op: RunHostOp = async (effect, ctx) => {
     if (ctx.repos !== undefined && ctx.repos.length > 0) {
       try {
-        if (effect.op === "pr") return await prs(effect, ctx);
-        return {
-          outcome: "failed",
-          reason: `${effect.op} is not done for a workspace of several repositories yet: it needs the commit a person approved in each of them`,
-        };
+        return effect.op === "pr"
+          ? await prs(effect, ctx)
+          : effect.op === "ci"
+            ? await cis(effect, ctx)
+            : await merges(effect, ctx);
       } catch (error) {
         if (ctx.signal.aborted) throw error;
         if (error instanceof Refused) return { outcome: "failed", reason: error.message };
