@@ -290,7 +290,13 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
 - The Workspace window lists the ports of the workspace (`Ports`, under its repositories): Open makes a one-time link
   and opens it, Share… gives a link for anyone, shown once, until Stop sharing, and Close… closes it. The same as
   `kodel port share <id>` and `kodel port unshare <id>`, the person's commands.
-- Not yet: the desktop's tunnel to a node on another machine.
+- The desktop app opens a port of a node on another machine through a tunnel of its own (`forward_tunnel`): it listens
+  on a port of this machine's loopback, and each connection the browser opens there to `ws-<id>.localhost:<port>` is
+  carried byte for byte through an upgrade of `GET /v1/projects/{id}/forwards/{forward}/tunnel`, with the device's
+  credential, which stays in Rust. The node takes the tunnel from a paired device's client only (its credential in
+  `Authorization`, no `Origin`: never a page), for an open forward of that project, and serves the bytes as a
+  connection that knows only that forward: the node's own routes and other forwards are not found through it. The
+  browser still logs in with the forward's one-time link. The window never opens a tunnel itself (`routes.rs`).
 
 The relay of an engine's own port in a docker sandbox (`reach`, codex's app-server, opencode's server) still listens on
 a port of the loopback; what is behind it asks for the engine's own token or password, which only the node holds.

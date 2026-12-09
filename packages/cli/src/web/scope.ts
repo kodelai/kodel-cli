@@ -167,6 +167,8 @@ export const SCOPE = [
   { method: "POST", path: `${P}/forwards/{forward}/close`, auth: "device" },
   { method: "POST", path: `${P}/forwards/{forward}/share`, auth: "device" },
   { method: "POST", path: `${P}/forwards/{forward}/unshare`, auth: "device" },
+  // Two-way bytes to one forward (an upgrade, a client's only): the desktop's tunnel to a node on another machine.
+  { method: "GET", path: `${P}/forwards/{forward}/tunnel`, auth: "device" },
   { method: "GET", path: `${P}/workspaces`, auth: "device" },
   { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },
@@ -229,6 +231,10 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${R}/agent/events`,
   `GET ${R}/feed/events`,
   `GET ${W}/events`,
+]);
+/** The routes taken only as a connection upgrade, by the server (`server.ts`): the tunnel of a forwarded port. */
+export const TUNNEL_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  `GET ${P}/forwards/{forward}/tunnel`,
 ]);
 /** The person's commands as calls: audited, with the project looked up in the registry (`handler.ts`). */
 export const ADMIN_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
