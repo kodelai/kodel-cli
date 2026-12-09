@@ -14,8 +14,8 @@ import {
   type PluginProposalView,
   type PluginSessionView,
 } from "@kodel-ai/node-client";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { useClient } from "./context";
+import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ClientContext, useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
 import {
@@ -57,9 +57,14 @@ function Badge(props: { tone: PluginTone; text: string }) {
  * again when `key` changes (the place the person opens). A node without proposals counts none.
  */
 export function usePluginProposalCount(key: string): number {
-  const api = useClient();
+  // The left column is drawn while the window still asks for a node, before there is a client: it counts none then.
+  const api = useContext(ClientContext);
   const [count, setCount] = useState(0);
   useEffect(() => {
+    if (api === undefined) {
+      setCount(0);
+      return;
+    }
     let live = true;
     api.pluginProposals().then(
       (p) => live && setCount(p.length),
@@ -68,7 +73,7 @@ export function usePluginProposalCount(key: string): number {
     return () => {
       live = false;
     };
-  }, [key]);
+  }, [key, api]);
   return count;
 }
 
