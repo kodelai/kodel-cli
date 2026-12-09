@@ -18,8 +18,9 @@ those notes once the first working version is done. Reference pipeline: `example
 
 ## Running a pipeline on this repository
 
-`.mcp.json` starts the `kodel` MCP server from source (`bun packages/cli/src/main.ts mcp`), and
-`.kodel/pipelines/dev.yaml` is the pipeline. When the user asks for a change "through the pipeline",
+`.mcp.json` starts the `kodel` MCP server from source (`bun packages/cli/src/main.ts mcp`). The pipeline, `dev`,
+is kept on the node that serves this project (`pipelines.store: home`, `docs/pipelines.md`), not in the repository;
+`examples/pipelines/dev.yaml` is a copy kept as an example and as a fixture of the tests. When the user asks for a change "through the pipeline",
 work only through the `pipeline_*` tools: the server's own instructions (sent when it connects) say how.
 
 This repository adds these rules:

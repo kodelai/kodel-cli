@@ -29,7 +29,7 @@ const ROOT = join(import.meta.dir, "..", "..", "..");
 describe("pe1 the diagram of a pipeline", () => {
   test("pe1_the_main_path_goes_down_and_a_detour_rejoins_it_below", () => {
     const layout = layoutPipeline(
-      viewOf(readFileSync(join(ROOT, ".kodel/pipelines/dev.yaml"), "utf8")),
+      viewOf(readFileSync(join(ROOT, "examples/pipelines/dev.yaml"), "utf8")),
     );
     const at = (slug: string) => layout.nodes.find((n) => n.slug === slug);
     // The main path is the first column, one row after another.
