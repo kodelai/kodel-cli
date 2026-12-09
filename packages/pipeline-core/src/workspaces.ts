@@ -312,10 +312,20 @@ export interface GitLogData {
   truncated: boolean;
 }
 
-export type GitDiffInput =
-  | { against: "base"; path: string }
-  | { against: "uncommitted"; path: string }
-  | { against: "refs"; from: string; to?: string; path: string };
+/**
+ * The repository a git read is about: in a workspace of several repositories (TASK-WS) one of its clones, by name;
+ * left out for a working copy of one repository.
+ */
+export interface GitRepoInput {
+  repo?: string;
+}
+
+export type GitDiffInput = GitRepoInput &
+  (
+    | { against: "base"; path: string }
+    | { against: "uncommitted"; path: string }
+    | { against: "refs"; from: string; to?: string; path: string }
+  );
 
 export interface DiffFileRow {
   path: string;
@@ -346,9 +356,12 @@ export interface GitShowData {
 
 /** The git of a workspace: reads only. */
 export interface WorkspaceGit {
-  log(workspace: WorkspaceRef, input: { ref?: string; limit: number }): Promise<GitLogData>;
+  log(
+    workspace: WorkspaceRef,
+    input: GitRepoInput & { ref?: string; limit: number },
+  ): Promise<GitLogData>;
   diff(workspace: WorkspaceRef, input: GitDiffInput): Promise<GitDiffData>;
-  show(workspace: WorkspaceRef, input: { commit: string }): Promise<GitShowData>;
+  show(workspace: WorkspaceRef, input: GitRepoInput & { commit: string }): Promise<GitShowData>;
 }
 
 export interface ExecInput {

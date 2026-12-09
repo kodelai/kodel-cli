@@ -139,7 +139,55 @@ describe("TASK-WS runs of a project of several repositories", () => {
       ["lib", "lib", `kodel/${run.runId}`],
     ]);
     expect(place.workspace).toBe(workdir?.workspace);
-    expect(place.capabilities.git).toBe(false);
+    expect(place.capabilities.git).toBe(true);
+  });
+
+  test("tws_the_git_tools_of_a_manager_read_the_repository_it_names", async () => {
+    const w = await world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    writeFileSync(join(path, "lib", "lib.ts"), "lib.ts\nmore\n");
+    git(join(path, "lib"), "commit", "-q", "-am", "lib work");
+    const adapters = localWorkspaces({
+      root: w.root,
+      others: async () => [{ ref: { kind: "run", runId: run.runId }, path }],
+      environment: w.env,
+    });
+    const ref = { kind: "run", runId: run.runId } as const;
+    const log = await adapters.git.log(ref, { repo: "lib", limit: 5 });
+    expect(log.commits.map((c) => c.subject)).toEqual(["lib work", "one"]);
+    expect((await adapters.git.log(ref, { repo: "shop", limit: 5 })).commits).toHaveLength(1);
+    // `base` is the commit the clone started at, not the checkout's branch.
+    const diff = await adapters.git.diff(ref, { repo: "lib", against: "base", path: "" });
+    expect(diff.files).toEqual([{ path: "lib.ts", added: 1, removed: 0 }]);
+    const shown = await adapters.git.show(ref, { repo: "lib", commit: "HEAD" });
+    expect(shown.message).toBe("lib work");
+    // Without a name, or with one the workspace does not hold, nothing is read.
+    await expect(adapters.git.log(ref, { limit: 5 })).rejects.toThrow("name one with `repo`");
+    await expect(adapters.git.log(ref, { repo: "other", limit: 5 })).rejects.toThrow(
+      "has no repository other",
+    );
+  });
+
+  test("tws_a_run_of_a_workspace_of_clones_ends_with_the_commits_of_each_repository", async () => {
+    const w = await world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    writeFileSync(join(path, "lib", "lib.ts"), "lib.ts\nmore\n");
+    git(join(path, "lib"), "commit", "-q", "-am", "lib work");
+    const libHead = git(join(path, "lib"), "rev-parse", "HEAD");
+    const shopHead = git(join(path, "shop"), "rev-parse", "HEAD");
+    const head = (await run.head()) as string;
+    await run.cancel({ reason: "over" });
+    const finished = (await w.host.store.readJournal(run.runId)).find(
+      (r) => r.event === "run_finished",
+    );
+    expect(finished?.head).toBe(head);
+    expect(finished?.commits).toBeUndefined();
+    expect(finished?.repos).toEqual({
+      shop: { head: shopHead, commits: [] },
+      lib: { head: libHead, commits: [libHead] },
+    });
   });
 
   test("tws_a_gate_of_a_workspace_of_clones_approves_the_heads_of_every_repository", async () => {

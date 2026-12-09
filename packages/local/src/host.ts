@@ -2363,8 +2363,31 @@ export class LocalRun {
       const started = (await this.host.store.readJournal(this.runId)).find(
         (r) => r.event === "run_started",
       );
+      const since = Math.floor(state.startedAt / 1000);
+      // A workspace of several repositories (TASK-WS): each clone from the commit it started at, and the run's head
+      // as a gate shows it, the id of the map of their heads.
+      const stateBase = this.host.nodeStateBase();
+      const record = workspaceOfFolder(stateBase, dir);
+      if (record?.isolation === "clone" && record.path === dir) {
+        const repos: NonNullable<RunFacts["repos"]> = {};
+        for (const repo of record.repos) {
+          const found = await readRunCommits(
+            join(dir, repo.clone_path),
+            repo.base_commit,
+            since,
+            deadline,
+          );
+          repos[repo.clone_path] = {
+            ...(found.head === undefined ? {} : { head: found.head }),
+            ...(found.commits === undefined ? {} : { commits: found.commits }),
+            ...(found.truncated === true ? { commitsTruncated: true } : {}),
+          };
+        }
+        const head = await workspaceHead(stateBase, record);
+        return { ...(head === undefined ? {} : { head }), repos };
+      }
       const base = typeof started?.base_commit === "string" ? started.base_commit : undefined;
-      const found = await readRunCommits(dir, base, Math.floor(state.startedAt / 1000), deadline);
+      const found = await readRunCommits(dir, base, since, deadline);
       return {
         ...(found.head === undefined ? {} : { head: found.head }),
         ...(found.commits === undefined ? {} : { commits: found.commits }),

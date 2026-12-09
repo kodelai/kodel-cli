@@ -10,8 +10,8 @@
 import { spawn } from "node:child_process";
 import { lstat, open, readdir, readFile, stat } from "node:fs/promises";
 import { hostname, platform, release, userInfo } from "node:os";
-import { basename, join, relative, sep } from "node:path";
-import type { ProcessSandbox } from "@kodel-ai/pipeline-core";
+import { basename, dirname, join, relative, sep } from "node:path";
+import type { ProcessSandbox, WorkspaceRecord } from "@kodel-ai/pipeline-core";
 import {
   type ChangeCode,
   type ChangesData,
@@ -623,20 +623,66 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     return { matches, truncated: walked.cut, hidden };
   };
 
-  const repoOf = async (ref: WorkspaceRef): Promise<string> => {
+  /** The node's record of a workspace of several repositories (TASK-WS) whose folder is `cwd`; none for the others. */
+  const clonesAt = (cwd: string): WorkspaceRecord | undefined => {
+    try {
+      const found = workspaceOfFolder(resolveBase(deps.environment ?? process.env), cwd);
+      return found?.isolation === "clone" && found.path === cwd ? found : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * The repository a git read is about: the workspace's folder, or in a workspace of several repositories the clone
+   * `repo` names, with the commit it started at (what `against: base` compares with there).
+   */
+  const gitRepoOf = async (
+    ref: WorkspaceRef,
+    repo: string | undefined,
+  ): Promise<{ cwd: string; base?: string }> => {
     const { path } = await folderOf(ref);
+    const clones = clonesAt(path);
+    if (clones !== undefined) {
+      const names = clones.repos.map((r) => r.clone_path);
+      const one = clones.repos.find((r) => r.clone_path === repo);
+      if (one === undefined) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          repo === undefined
+            ? `workspace ${workspaceIdOf(ref)} holds several repositories (${names.join(", ")}): name one with \`repo\``
+            : `workspace ${workspaceIdOf(ref)} has no repository ${repo}: it holds ${names.join(", ")}`,
+        );
+      }
+      const cwd = await realPath(join(path, one.clone_path)).catch(() => undefined);
+      if (cwd === undefined || dirname(cwd) !== path || !(await isRepo(cwd))) {
+        throw new KodelError(
+          "GIT_REQUIRED",
+          `the clone ${one.clone_path} of workspace ${workspaceIdOf(ref)} is gone or is not a git repository`,
+        );
+      }
+      return { cwd, ...(one.base_commit === undefined ? {} : { base: one.base_commit }) };
+    }
+    if (repo !== undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `workspace ${workspaceIdOf(ref)} is one repository: leave out \`repo\``,
+      );
+    }
     if (!(await isRepo(path))) {
       throw new KodelError(
         "GIT_REQUIRED",
         `workspace ${workspaceIdOf(ref)} is not a git repository`,
       );
     }
-    return path;
+    return { cwd: path };
   };
+  const repoOf = async (ref: WorkspaceRef): Promise<string> =>
+    (await gitRepoOf(ref, undefined)).cwd;
 
   const gitApi: WorkspaceGit = {
     async log(ref, input): Promise<GitLogData> {
-      const cwd = await repoOf(ref);
+      const { cwd } = await gitRepoOf(ref, input.repo);
       const rev = input.ref ?? "HEAD";
       const out = await gitBounded(
         [
@@ -669,7 +715,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
 
     async diff(ref, input: GitDiffInput): Promise<GitDiffData> {
-      const cwd = await repoOf(ref);
+      const { cwd, base: cloneBase } = await gitRepoOf(ref, input.repo);
       if (input.path !== "") {
         const secret = secretPathReason(input.path);
         if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
@@ -684,7 +730,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         sides = ["HEAD"];
         compared = "HEAD";
       } else {
-        const base = await baseOf(ref, cwd);
+        const base = input.repo === undefined ? await baseOf(ref, cwd) : cloneBase;
         if (base === undefined || base === "") {
           throw new KodelError(
             "INVALID_ARGUMENTS",
@@ -725,7 +771,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
 
     async show(ref, input): Promise<GitShowData> {
-      const cwd = await repoOf(ref);
+      const { cwd } = await gitRepoOf(ref, input.repo);
       const head = await gitBounded(
         [
           "show",
@@ -1237,15 +1283,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     const { path: cwd, location } = await folderOf(asked);
     // `ws:<id>` names the copy of a run or a session: the place is that copy's.
     const ref = asked.kind === "ws" && location !== undefined ? location.ref : asked;
-    // A workspace of several repositories (TASK-WS): a folder that holds one clone of each, by the node's record.
-    const clones = (() => {
-      try {
-        const found = workspaceOfFolder(resolveBase(deps.environment ?? process.env), cwd);
-        return found?.isolation === "clone" && found.path === cwd ? found : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
+    const clones = clonesAt(cwd);
     if (clones !== undefined) {
       const repos: WorkspaceRepo[] = [];
       for (const r of clones.repos) {
@@ -1262,8 +1300,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         workspace: clones.id,
         ...(location?.task === undefined ? {} : { task: location.task }),
         ...(location?.state === undefined ? {} : { state: location.state }),
-        // Its files to read; the git tools read one repository and do not yet say which.
-        capabilities: { files: "read", git: false, terminal: false },
+        // Its files to read; the git tools read one repository at a time, named by `repo`.
+        capabilities: { files: "read", git: true, terminal: false },
       };
     }
     const repo = await repoAt(ref, cwd);
