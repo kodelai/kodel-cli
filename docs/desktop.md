@@ -566,26 +566,27 @@ arm64 Mac a first run takes about 11 minutes, a later one about 4.
 
 ## Releases and updates
 
-One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`. A beta
-or a stable release is started by hand (Actions → release → Run workflow) with the version, the channel and
-`dry_run`; every push to the branch `alpha` makes an alpha build by itself.
+One release carries the `kodel` CLI and the desktop app under one version: `.github/workflows/release.yml`. Every
+release is started by hand: on the person's Mac (`apps/desktop/scripts/release-local.ts`, "A release from this machine"
+below), or in Actions → release → Run workflow with the channel, the version (none for an alpha) and `dry_run`. Nothing
+is built on a push: GitHub's macOS runners kept builds waiting.
 
 | channel | version | made | npm dist-tag | GitHub release |
 |---|---|---|---|---|
-| `alpha` | `<package.json's x.y.z>-alpha.<n>`, `0.1.0-alpha.212`: one past every alpha of that x.y.z already tagged or on npm | on every push to `alpha`, or on a Mac by hand | `alpha` | a prerelease |
+| `alpha` | `<package.json's x.y.z>-alpha.<n>`, `0.1.0-alpha.212`: one past every alpha of that x.y.z already tagged or on npm | by hand, from `alpha` | `alpha` | a prerelease |
 | `beta` | a prerelease, `0.1.0-beta.2` | by hand, from `main` | `beta` | a prerelease |
 | `stable` | a stable one, `0.1.0` | by hand, from `main` | `latest` | a release |
 
 The way through them: a task's branch lands in `main-scenario`, where the agents' work comes together and nothing is
 built; the person brings `main-scenario` into `alpha` when they want a build (`git push origin
-origin/main-scenario:alpha`), and it is built as an alpha at once; the whole test suite runs from time to time and
+origin/main-scenario:alpha`) and makes an alpha of it; the whole test suite runs from time to time and
 before the work goes into `main`; a release is made from `main`. An alpha build
 runs no more tests than its pull request had (typecheck and lint, not `bun test`), builds only Apple silicon and Linux
-x86_64, and a newer push cancels one still building. Its number only grows, so the alpha channel always moves on; the
+x86_64. Its number only grows, so the alpha channel always moves on; the
 alpha channel takes only alpha builds, since a beta of the same version would count as newer than every alpha of it.
 Alpha builds pile up as prereleases with their tags: delete the old ones by hand from time to time.
 
-Its jobs: `plan` (the version, the channel and the platforms: from the inputs, or for a push from package.json and the
+Its jobs: `plan` (the version, the channel and the platforms: from the inputs, and for an alpha from package.json and the
 next free alpha number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
 tests); `desktop` on `macos-15` (Apple silicon), `macos-15-intel` (not for an alpha) and `ubuntu-22.04` (the oldest
 glibc we build on), each with the version

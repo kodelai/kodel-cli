@@ -119,7 +119,7 @@ export function releaseNotes(input: {
   ];
   if (input.channel === "alpha") {
     lines.push(
-      `An alpha build of ${input.sha}, made when it landed: tested no more than its pull request.`,
+      `An alpha build of ${input.sha}: tested no more than its pull request.`,
       "",
       `- macOS: \`Kodel_${v}_aarch64.dmg\` (Apple silicon).`,
     );

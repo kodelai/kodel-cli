@@ -1,28 +1,27 @@
 # One release of Kodel: the `kodel` CLI on npm and the desktop app on GitHub Releases, under one version
-# (docs/desktop.md, "Releases and updates"). A beta or a stable release is started by hand; a dry run builds and
-# checks everything and keeps the would-be release as an artifact of the run, and publishes nothing. Every push to
-# the branch `alpha` makes an alpha build: the version of its package.json with the next free build number, for Apple silicon
-# and Linux x86_64, on the alpha channel. The file keeps its name: npm's trusted publishing names it.
+# (docs/desktop.md, "Releases and updates"). Every release is started by hand, here or on a Mac with
+# apps/desktop/scripts/release-local.ts; nothing is built on a push. A dry run builds and checks everything and keeps
+# the would-be release as an artifact of the run, and publishes nothing. An alpha (run it from the branch `alpha`)
+# takes the version of its package.json with the next free build number and is built for Apple silicon and Linux
+# x86_64. The file keeps its name: npm's trusted publishing names it.
 name: release
 run-name: >-
-  ${{ github.event_name == 'push' && format('Alpha build of {0}', github.sha)
-  || format('{0} kodel {1} ({2})', inputs.dry_run && 'Dry run of' || 'Release', inputs.version, inputs.channel) }}
+  ${{ format('{0} kodel {1} ({2})', inputs.dry_run && 'Dry run of' || 'Release',
+  inputs.channel == 'alpha' && format('alpha of {0}', github.sha) || inputs.version, inputs.channel) }}
 
 on:
-  push:
-    branches: [alpha]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version, e.g. 0.1.0-beta.2"
-        required: true
+        description: "Version, e.g. 0.1.0-beta.2 (left empty for an alpha: the next free number)"
+        required: false
         type: string
       channel:
-        description: "beta (a prerelease, npm dist-tag beta) or stable (npm dist-tag latest)"
+        description: "alpha (npm dist-tag alpha), beta (a prerelease, npm dist-tag beta) or stable (npm dist-tag latest)"
         required: true
         default: beta
         type: choice
-        options: [beta, stable]
+        options: [alpha, beta, stable]
       dry_run:
         description: "Build and check only; publish nothing"
         required: true
@@ -32,10 +31,10 @@ on:
 permissions:
   contents: read
 
-# A newer alpha build replaces one still building; a release by hand waits for the one before.
+# A release waits for the one before.
 concurrency:
-  group: release-${{ github.event_name == 'push' && 'alpha' || 'manual' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: release
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -52,7 +51,6 @@ jobs:
       - name: The version, the channel and the platforms
         id: plan
         env:
-          EVENT: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -61,20 +59,19 @@ jobs:
           mac_intel='{"os":"macos-15-intel","arch":"x64"}'
           # The oldest Ubuntu runner: the deb and the AppImage then need no newer glibc than 2.35.
           linux='{"os":"ubuntu-22.04","arch":"amd64"}'
-          if [ "$EVENT" = push ]; then
+          channel=$INPUT_CHANNEL
+          dry_run=$INPUT_DRY_RUN
+          if [ "$channel" = alpha ]; then
+            if [ -n "$INPUT_VERSION" ]; then echo "an alpha takes the next free number: leave the version empty"; exit 1; fi
             base=$(jq -r .version packages/cli/package.json)
-            # One past every alpha of this base already tagged or on npm: a build made on a person's machine
-            # (apps/desktop/scripts/release-local.ts) takes numbers too.
+            # One past every alpha of this base already tagged or on npm, wherever it was built.
             version=$( { git ls-remote --tags origin "refs/tags/v*"; npm view @kodel-ai/kodel versions --json 2>/dev/null | jq -r '.[]?'; } \
               | awk '{print $NF}' | bun apps/desktop/scripts/release.ts alpha-next --base "$base")
-            channel=alpha
-            dry_run=false
             matrix="[$mac_arm,$linux]"
             platforms=darwin-aarch64-app,linux-x86_64-appimage,linux-x86_64-deb
           else
+            if [ -z "$INPUT_VERSION" ]; then echo "a $channel release needs a version"; exit 1; fi
             version=$INPUT_VERSION
-            channel=$INPUT_CHANNEL
-            dry_run=$INPUT_DRY_RUN
             matrix="[$mac_arm,$mac_intel,$linux]"
             platforms=
           fi
@@ -283,7 +280,7 @@ jobs:
             echo "Kodel $VERSION: the desktop app and the \`kodel\` CLI (\`npm install -g @kodel-ai/kodel@$VERSION\`)."
             echo
             if [ "$CHANNEL" = alpha ]; then
-              echo "An alpha build of $GITHUB_SHA, made when it landed: tested no more than its pull request."
+              echo "An alpha build of $GITHUB_SHA: tested no more than its pull request."
               echo
               echo "- macOS: \`Kodel_${VERSION}_aarch64.dmg\` (Apple silicon)."
             else
