@@ -22,6 +22,7 @@ import { git, readHead } from "./git";
 import { readGitHubCredential } from "./github-credential";
 import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
+import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
 /** The variable the push's credential helper reads the token from; set only in the environment of that push. */
 export const PUSH_TOKEN_ENV = "KODEL_PUSH_TOKEN";
@@ -97,7 +98,15 @@ export function envCredentialHelper(name: string): string {
  * `https://github.com`, reads it from the environment. Hooks are off: a hook in the repository would run with the
  * token in its environment.
  */
-export function pushCommand(input: { branch: string; pushUrl: string; token?: string }): {
+export function pushCommand(input: {
+  branch: string;
+  pushUrl: string;
+  token?: string;
+  /** Where to push to: the remote `origin` of a worktree by default, or a repository's address (a mirror's push). */
+  remote?: string;
+  /** What to push: `HEAD` of a worktree by default, or a branch of the node's mirror. */
+  source?: string;
+}): {
   args: string[];
   env: Record<string, string>;
 } {
@@ -120,8 +129,8 @@ export function pushCommand(input: { branch: string; pushUrl: string; token?: st
       "push",
       "--quiet",
       "--",
-      "origin",
-      `HEAD:refs/heads/${input.branch}`,
+      input.remote ?? "origin",
+      `${input.source ?? "HEAD"}:refs/heads/${input.branch}`,
     ],
     env,
   };
@@ -460,7 +469,165 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     }
   }
 
+  /**
+   * A pull request in each repository of a workspace of clones that has commits past its base (TASK-WS). The node takes
+   * the run's branch out of each clone into its own mirror as data, with git hardened, and pushes from the mirror:
+   * nothing of the clone the agent wrote (its hooks, its config) takes part in the push.
+   */
+  async function prs(effect: RunHostEffect, ctx: RunHostContext): Promise<RunHostAnswer> {
+    const repos = ctx.repos ?? [];
+    const p = effect.params;
+    const opened: Record<string, unknown>[] = [];
+    const skipped: string[] = [];
+    const conflicts: string[] = [];
+    for (const r of repos) {
+      if (r.branch === "" || /\.\.|^-|\s/.test(r.branch))
+        throw new Refused(`"${r.branch}" is not a branch name`);
+      await git(
+        [
+          ...HARDENED_GIT,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--end-of-options",
+          r.clone,
+          `+refs/heads/${r.branch}:refs/heads/${r.branch}`,
+        ],
+        r.mirror,
+        HARDENED_ENV,
+        undefined,
+        300_000,
+      ).catch((error) => {
+        throw new Refused(
+          `the run's branch of ${r.name} could not be taken from its clone: ${tail(describe(error))}`,
+        );
+      });
+      const range =
+        r.baseCommit === undefined
+          ? `refs/heads/${r.branch}`
+          : `${r.baseCommit}..refs/heads/${r.branch}`;
+      const count = Number(
+        (
+          await git(["rev-list", "--count", "--end-of-options", range], r.mirror, HARDENED_ENV)
+        ).stdout.trim(),
+      );
+      if (!(count > 0)) {
+        skipped.push(r.name);
+        continue;
+      }
+      const host = await openHost(r.url);
+      if (!host) throw new Refused(`no code host serves the repository ${r.name} (${r.url})`);
+      try {
+        const o = { signal: ctx.signal };
+        const repo = await host.resolveRepo(r.url, o);
+        if (!repo) throw new Refused(`the code host does not know the repository ${r.name}`);
+        const defaultBranch = await host.defaultBranch(repo, o);
+        const base = typeof p.base === "string" && p.base !== "" ? p.base : defaultBranch;
+        if (r.branch === defaultBranch || r.branch === base) {
+          throw new Refused(
+            `the run's branch of ${r.name} is "${r.branch}", which the node never pushes`,
+          );
+        }
+        const token = tokenRemote(r.url) ? await credential("github") : undefined;
+        const command = pushCommand({
+          branch: r.branch,
+          pushUrl: r.url,
+          remote: r.url,
+          source: `refs/heads/${r.branch}`,
+          ...(token === undefined ? {} : { token }),
+        });
+        try {
+          await git(
+            [...HARDENED_GIT, ...command.args],
+            r.mirror,
+            { ...HARDENED_ENV, ...command.env },
+            undefined,
+            300_000,
+          );
+        } catch (error) {
+          throw new Refused(
+            `the push of ${r.name} was refused: ${tail(scrub(describe(error), token))}`,
+          );
+        }
+        let found = await host.findPr(repo, r.branch, o);
+        const isNew = found === undefined;
+        if (!found) {
+          const fromTask = ctx.task
+            ?.split("\n")
+            .find((l) => l.trim() !== "")
+            ?.trim();
+          const title =
+            typeof p.title === "string" && p.title.trim() !== ""
+              ? p.title.trim()
+              : (fromTask ?? r.branch);
+          found = await host.openPr(
+            repo,
+            {
+              head_ref: r.branch,
+              base_ref: base,
+              title: title.slice(0, 256),
+              body: `${typeof p.body === "string" ? p.body : ""}${repos.length > 1 ? `\n\nOne of the pull requests of a change across ${repos.map((x) => x.name).join(", ")}.` : ""}`.trim(),
+              draft: p.draft !== false,
+            },
+            o,
+          );
+        }
+        const until = now() + mergeableWaitMs;
+        while (found.mergeable === null && now() < until) {
+          await sleep(Math.min(pollMs, Math.max(0, until - now())), ctx.signal);
+          found = (await host.getPr(repo, found.number, o)) ?? found;
+        }
+        if (found.mergeable === false) conflicts.push(r.name);
+        opened.push({
+          repo: r.name,
+          number: found.number,
+          url: found.url,
+          head_sha: found.head_sha,
+          draft: found.draft,
+          base: found.base_ref,
+          mergeable: found.mergeable,
+          opened: isNew,
+        });
+      } finally {
+        await host.close().catch(() => {});
+      }
+    }
+    const result = { prs: opened, skipped };
+    if (opened.length === 0) {
+      return {
+        outcome: "failed",
+        result,
+        reason: "no repository of the workspace has commits past its base",
+      };
+    }
+    if (conflicts.length > 0) {
+      return {
+        outcome: "conflicts",
+        result,
+        reason: `the pull requests of ${conflicts.join(", ")} do not merge: rebase or merge their base into the run's branch and resolve the conflicts`,
+      };
+    }
+    return {
+      outcome: "passed",
+      result,
+      reason: `${opened.length} pull request(s): ${opened.map((x) => `${String(x.repo)} ${String(x.url)}`).join(", ")}`,
+    };
+  }
+
   const op: RunHostOp = async (effect, ctx) => {
+    if (ctx.repos !== undefined && ctx.repos.length > 0) {
+      try {
+        if (effect.op === "pr") return await prs(effect, ctx);
+        return {
+          outcome: "failed",
+          reason: `${effect.op} is not done for a workspace of several repositories yet: it needs the commit a person approved in each of them`,
+        };
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        if (error instanceof Refused) return { outcome: "failed", reason: error.message };
+        return { outcome: "failed", reason: `the code host could not do this: ${describe(error)}` };
+      }
+    }
     try {
       return await withHost(ctx, (host, repo) =>
         effect.op === "pr"
