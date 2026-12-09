@@ -23,6 +23,8 @@ import { join, sep } from "node:path";
 import { z } from "zod";
 import { withDirLock } from "./dir-lock";
 import { sameProcess } from "./process-table";
+import { dockerClientEnv } from "./sandbox/docker";
+import { containerName } from "./sandbox/docker-policy";
 import { sessionPlace } from "./session-paths";
 import { readWorkspaceRecord } from "./workspace-records";
 
@@ -339,7 +341,10 @@ export function cookieAllowed(record: ForwardRecord, secret: string | undefined)
 
 // ── who listens ─────────────────────────────────────────────────────────────
 
-export type TargetCheck = { ok: true; pid: number } | { ok: false; reason: string };
+/** Where a forwarded port is: on this machine, or inside the workspace's docker sandbox (`container`). */
+export type TargetCheck =
+  | { ok: true; pid: number; container?: string }
+  | { ok: false; reason: string };
 
 /** How the processes are read: a seam for the tests. */
 export interface ProcessProbe {
@@ -349,6 +354,55 @@ export interface ProcessProbe {
   parents(): Map<number, number>;
   /** The holders of the live sessions that work in a folder (the session's `cwd` in it). */
   holders(projectRoot: string, folder: string): number[];
+  /** The running docker sandbox of a workspace's folder, by its container's name; none without one. */
+  container?(folder: string): string | undefined;
+  /** The processes that listen on the TCP port inside a container, each with its parent (0: started by `docker exec`). */
+  containerListeners?(name: string, port: number): { pid: number; ppid: number }[];
+}
+
+/** Run by the image's node inside the container: the processes that listen on a port, with their parents. */
+export const CONTAINER_LISTENERS_SCRIPT =
+  'const fs=require("fs");const hex=Number(process.argv[1]).toString(16).toUpperCase().padStart(4,"0");' +
+  "const inodes=new Set();" +
+  'for(const t of["/proc/net/tcp","/proc/net/tcp6"]){let x="";try{x=fs.readFileSync(t,"utf8")}catch{continue}' +
+  'for(const l of x.split("\\n").slice(1)){const c=l.trim().split(/\\s+/);if(c[1]&&c[1].endsWith(":"+hex)&&c[3]==="0A"&&c[9])inodes.add(c[9])}}' +
+  'const out=[];for(const p of fs.readdirSync("/proc")){if(!/^\\d+$/.test(p))continue;let fds=[];' +
+  'try{fds=fs.readdirSync("/proc/"+p+"/fd")}catch{continue}for(const f of fds){try{' +
+  'const m=/^socket:\\[(\\d+)\\]$/.exec(fs.readlinkSync("/proc/"+p+"/fd/"+f));' +
+  'if(m&&inodes.has(m[1])){const st=fs.readFileSync("/proc/"+p+"/stat","utf8");' +
+  'out.push({pid:Number(p),ppid:Number(st.slice(st.lastIndexOf(")")+2).split(" ")[1])});break}}catch{}}}' +
+  "process.stdout.write(JSON.stringify(out));";
+
+function dockerContainer(folder: string): string | undefined {
+  const name = containerName(folder);
+  const out = spawnSync("docker", ["inspect", "-f", "{{.State.Running}}", name], {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: dockerClientEnv(process.env),
+  });
+  return out.status === 0 && out.stdout.trim() === "true" ? name : undefined;
+}
+
+function dockerListeners(name: string, port: number): { pid: number; ppid: number }[] {
+  const out = spawnSync(
+    "docker",
+    ["exec", name, "node", "-e", CONTAINER_LISTENERS_SCRIPT, String(port)],
+    { encoding: "utf8", timeout: 10_000, env: dockerClientEnv(process.env) },
+  );
+  if (out.status !== 0) return [];
+  try {
+    const rows = JSON.parse(out.stdout) as unknown;
+    if (!Array.isArray(rows)) return [];
+    return rows.filter(
+      (r): r is { pid: number; ppid: number } =>
+        typeof r === "object" &&
+        r !== null &&
+        Number.isInteger((r as { pid: unknown }).pid) &&
+        Number.isInteger((r as { ppid: unknown }).ppid),
+    );
+  } catch {
+    return [];
+  }
 }
 
 function listenersDarwin(port: number): number[] {
@@ -456,6 +510,8 @@ export const systemProbe = (stateBase: string): ProcessProbe => ({
     process.platform === "linux" ? listenersLinux(port) : listenersDarwin(port),
   parents: parentsTable,
   holders: (root, folder) => liveHolders(stateBase, root, folder),
+  container: dockerContainer,
+  containerListeners: dockerListeners,
 });
 
 /**
@@ -479,10 +535,23 @@ export function forwardTarget(
   }
   const listeners = probe.listeners(port);
   if (listeners.length === 0) {
-    return {
-      ok: false,
-      reason: `nothing listens on port ${port} (a port inside a docker sandbox cannot be opened yet)`,
-    };
+    // Inside the workspace's docker sandbox: a process `docker exec` started (the engine, its own server) has the
+    // parent 0, and an orphan the container's init (1); a program the agent started has neither.
+    const container = probe.container?.(record.path);
+    if (container !== undefined && probe.containerListeners !== undefined) {
+      const inside = probe.containerListeners(container, port);
+      if (inside.length === 0) return { ok: false, reason: `nothing listens on port ${port}` };
+      for (const row of inside) {
+        if (row.ppid === 0 || row.ppid === 1) {
+          return {
+            ok: false,
+            reason: `port ${port} is not listened on by a program a session of workspace ${workspace} started`,
+          };
+        }
+      }
+      return { ok: true, pid: (inside[0] as { pid: number }).pid, container };
+    }
+    return { ok: false, reason: `nothing listens on port ${port}` };
   }
   const parents = probe.parents();
   for (const pid of listeners) {
