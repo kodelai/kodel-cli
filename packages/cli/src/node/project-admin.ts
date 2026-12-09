@@ -314,6 +314,16 @@ const settingsPatchSchema = z
       .object({ store: z.enum(PIPELINE_STORES), bring: z.boolean().optional() })
       .strict()
       .optional(),
+    // The branch work starts from, per repository of the catalog (`docs/workspaces.md`); checked by the identity's codec.
+    repositories: z
+      .array(
+        z
+          .object({ name: z.string().min(1).max(64), default_branch: z.string().min(1).max(200) })
+          .strict(),
+      )
+      .min(1)
+      .max(16)
+      .optional(),
     sync: z
       .object({
         enabled: z.boolean().optional(),
@@ -329,6 +339,7 @@ const settingsPatchSchema = z
       patch.tasks !== undefined ||
       patch.agents !== undefined ||
       patch.pipelines !== undefined ||
+      patch.repositories !== undefined ||
       patch.sync !== undefined,
   );
 
@@ -1225,7 +1236,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         return fail(
           400,
           "bad_request",
-          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) can be set here`,
+          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) can be set here`,
         );
       }
       const found = await homeOf(id);
@@ -1236,10 +1247,34 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         const change = parsed.data.tasks ?? {};
         const limits = parsed.data.agents ?? {};
         const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
+        // Who the project is is the machine's; of its repositories the person sets only the branch work starts from.
+        const branches = parsed.data.repositories ?? [];
+        const project = current.project;
+        if (branches.length > 0 && project === undefined) {
+          return fail(422, "settings_invalid", "the project has no repositories yet");
+        }
+        for (const b of branches) {
+          if (!project?.repositories.some((r) => r.name === b.name)) {
+            return fail(
+              422,
+              "settings_invalid",
+              `repositories: the project has no repository "${b.name}"`,
+            );
+          }
+        }
         const next: ProjectSettings = parseProjectSettings({
           version: current.version,
-          // who the project is is the machine's, never a setting: it is kept as it was
-          ...(current.project === undefined ? {} : { project: current.project }),
+          ...(project === undefined
+            ? {}
+            : {
+                project: {
+                  ...project,
+                  repositories: project.repositories.map((r) => {
+                    const given = branches.find((b) => b.name === r.name);
+                    return given === undefined ? r : { ...r, default_branch: given.default_branch };
+                  }),
+                },
+              }),
           tasks: {
             store: change.store ?? current.tasks.store,
             // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the

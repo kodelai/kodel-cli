@@ -1339,6 +1339,8 @@ export interface ProjectSettingsPatch {
    * `bring`: the pipelines of the place left are copied into the new one, when it has none (`docs/pipelines.md`).
    */
   pipelines?: { store: PipelineStore; bring?: boolean };
+  /** The branch work starts from, for each repository named (`docs/workspaces.md`). */
+  repositories?: { name: string; default_branch: string }[];
   /** `interval_s` from 10 to 86400. */
   sync?: { enabled?: boolean; interval_s?: number };
 }

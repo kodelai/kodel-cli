@@ -701,8 +701,8 @@ the only path in one is the project root a refusal names (`not_project_root`, `c
   kept"; the defaults when there is no file), the project's folder and the folder the task files are in (the home folder written `~`), and the
   kinds of source this node knows (`adapters`). Codes: `unknown_project` 404, `settings_invalid` 422 (a file that does
   not read; the message names the key), `registry_unreadable` 503.
-- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?},"pipelines":{"store","bring"?},"sync":{"enabled"?,"interval_s"?}}`
-  (at least one of them; `sync` keeps the checkout up to date with `origin`, `interval_s` from 10 to 86400, `docs/workspaces.md`) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
+- **`POST /v1/projects/<project>/settings`** takes `{"tasks":{"store"?,"sources"?,"default_create"?},"agents":{"max"?,"max_runs"?,"max_parallel"?},"pipelines":{"store","bring"?},"repositories":[{"name","default_branch"}],"sync":{"enabled"?,"interval_s"?}}`
+  (at least one of them; `repositories` sets the branch work starts from of each repository named, `sync` keeps the checkout up to date with `origin`, `interval_s` from 10 to 86400, `docs/workspaces.md`) and answers as the `GET` does, with what was written. Only the keys given change; `sources`
   replaces the whole list (each entry `{"kind","name"?,"prefix"?,"options"?}`, the local one added when it is not in it); each limit is 1 to 64, and `"max": null` takes the project's cap away
   (`docs/serve.md`, "The limits"). The result is checked as the tracker reads it (a kind of source this node does not know, a block its adapter refuses, two sources with one prefix)
   before the file is written, with a rename. Changing `store` moves no file. It never touches the project's config or

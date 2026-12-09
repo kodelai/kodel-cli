@@ -63,6 +63,10 @@ its own gets a workspace of clones of all of them, works from the workspace's fo
 repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
 and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
 
+The branch work starts from is each repository's `default_branch` in the catalog: taken from `origin`'s own main
+branch when the project is added, and the person's to change in Settings → Repositories ("Work starts from"), or with
+`repositories` of `POST /v1/projects/<project>/settings`.
+
 A new worktree of a project of one repository on the node starts from its main branch (the catalog's `default_branch`) as
 `origin` has it, not from what the checkout holds: the node first fetches that branch into the checkout's
 `refs/remotes/origin/<branch>`, with no hook and no password prompt, and the person never has to pull for a run to

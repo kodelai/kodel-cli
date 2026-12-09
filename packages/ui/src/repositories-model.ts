@@ -38,3 +38,13 @@ export function syncIntervalProblem(text: string): string | undefined {
   if (n > 86_400) return "Give at most 86400 seconds (a day).";
   return undefined;
 }
+
+/** Why a branch name cannot be saved, in the person's words; none when it can (the rule of the catalog). */
+export function branchProblem(text: string): string | undefined {
+  const t = text.trim();
+  if (t === "") return "Name the branch work starts from.";
+  if (!/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/.test(t)) {
+    return "A branch name is letters, digits, ., _, / and -; it does not start with - or hold two dots in a row.";
+  }
+  return undefined;
+}

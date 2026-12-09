@@ -9,7 +9,12 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
-import { repositoriesLead, repositoryNameOf, syncIntervalProblem } from "./repositories-model";
+import {
+  branchProblem,
+  repositoriesLead,
+  repositoryNameOf,
+  syncIntervalProblem,
+} from "./repositories-model";
 import { InfoTip } from "./settings-frame";
 import { Switch } from "./ui";
 
@@ -60,10 +65,13 @@ export function RepositoriesSection(props: { project: string }) {
               busy={busy}
               onRemove={() => change(() => api.removeRepository(repo.name, project))}
             >
-              {/* Only a project of one repository keeps its checkout: several work in clones the node makes fresh. */}
-              {repo.primary && list.length === 1 ? (
-                <CheckoutSync project={project} branch={repo.default_branch} />
-              ) : null}
+              <RepositorySettings
+                project={project}
+                repo={repo}
+                // Only a project of one repository keeps its checkout: several work in clones the node makes fresh.
+                withSync={repo.primary && list.length === 1}
+                onSaved={() => api.repositories(project).then(setList, () => undefined)}
+              />
             </RepositoryCard>
           ))}
           <AddRepository
@@ -101,10 +109,6 @@ function RepositoryCard(props: {
         </span>
       </div>
       <dl class="ws-src-dl">
-        <div>
-          <dt>Work starts from</dt>
-          <dd class="ws-mono">{r.default_branch}</dd>
-        </div>
         <div>
           <dt>In a run</dt>
           <dd>{`its folder ${r.name}/ of the workspace`}</dd>
@@ -285,45 +289,66 @@ function AddRepository(props: {
 }
 
 /**
- * Whether the node keeps the checkout up to date with origin (`sync` of the project's settings, `docs/workspaces.md`):
- * a switch and how often it looks, with one Save. An older node that has no such setting shows nothing.
+ * What the person sets of one repository, with one Save: the branch work starts from (the catalog's `default_branch`),
+ * and for the checkout of a project of one repository whether the node keeps it up to date with origin, and how often
+ * (`sync`, `docs/workspaces.md`). An older node that has no `sync` in its answer shows the branch alone.
  */
-function CheckoutSync(props: { project: string; branch: string }) {
+function RepositorySettings(props: {
+  project: string;
+  repo: RepositoryView;
+  withSync: boolean;
+  onSaved(): void;
+}) {
   const api = useClient();
-  const [saved, setSaved] = useState<{ enabled: boolean; interval_s: number } | undefined>();
+  const { repo } = props;
+  const [savedSync, setSavedSync] = useState<{ enabled: boolean; interval_s: number }>();
+  const [branch, setBranch] = useState(repo.default_branch);
   const [enabled, setEnabled] = useState(false);
   const [interval, setInterval] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [done, setDone] = useState(false);
 
-  const take = (sync: { enabled: boolean; interval_s: number } | undefined) => {
-    setSaved(sync);
+  const takeSync = (sync: { enabled: boolean; interval_s: number } | undefined) => {
+    setSavedSync(sync);
     if (sync === undefined) return;
     setEnabled(sync.enabled);
     setInterval(String(sync.interval_s));
   };
+  useEffect(() => setBranch(repo.default_branch), [repo.default_branch]);
   useEffect(() => {
-    take(undefined);
+    if (!props.withSync) return;
     api.projectSettings(props.project).then(
-      (view) => take(view.settings.sync),
+      (view) => takeSync(view.settings.sync),
       (e) => setError(messageOf(e)),
     );
-  }, [props.project]);
-  if (saved === undefined) return error === undefined ? null : <p class="ws-bad">{error}</p>;
+  }, [props.project, props.withSync]);
 
-  const problem = enabled ? syncIntervalProblem(interval) : undefined;
-  const changed =
-    enabled !== saved.enabled || (enabled && interval.trim() !== String(saved.interval_s));
+  const sync = props.withSync ? savedSync : undefined;
+  const branchChanged = branch.trim() !== repo.default_branch;
+  const syncChanged =
+    sync !== undefined &&
+    (enabled !== sync.enabled || (enabled && interval.trim() !== String(sync.interval_s)));
+  const changed = branchChanged || syncChanged;
+  const problem =
+    branchProblem(branch) ??
+    (sync !== undefined && enabled ? syncIntervalProblem(interval) : undefined);
+  const touched = () => setDone(false);
   const save = async () => {
     setBusy(true);
     setError(undefined);
     try {
       const view = await api.setProjectSettings(props.project, {
-        sync: enabled ? { enabled, interval_s: Number(interval.trim()) } : { enabled },
+        ...(branchChanged
+          ? { repositories: [{ name: repo.name, default_branch: branch.trim() }] }
+          : {}),
+        ...(syncChanged
+          ? { sync: enabled ? { enabled, interval_s: Number(interval.trim()) } : { enabled } }
+          : {}),
       });
-      take(view.settings.sync);
+      if (props.withSync) takeSync(view.settings.sync);
       setDone(true);
+      if (branchChanged) props.onSaved();
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -331,27 +356,48 @@ function CheckoutSync(props: { project: string; branch: string }) {
     }
   };
   return (
-    <div class="ws-sync" id="ws-sync">
+    <div class="ws-sync" id={`ws-repo-settings-${repo.name}`}>
       <div class="ws-srow">
         <div class="ws-srow-name">
-          <span>Keep up to date with origin</span>
-          <InfoTip
-            tip={`The node fetches ${props.branch} and moves the checkout forward to it, when the checkout is on ${props.branch} and has no changes of its own. It never switches a branch or overwrites a change. Runs start from origin/${props.branch} either way.`}
-          />
+          <span>Work starts from</span>
+          <InfoTip tip="The branch new runs and sessions start from, as origin has it, and that their pull requests go back into." />
         </div>
         <div class="ws-srow-val">
-          <Switch
-            id="ws-sync-enabled"
-            label="Keep up to date with origin"
-            checked={enabled}
-            onChange={(v) => {
-              setEnabled(v);
-              setDone(false);
+          <input
+            id={`ws-repo-branch-${repo.name}`}
+            class="ws-ap-input ws-mono"
+            aria-label="Work starts from"
+            value={branch}
+            {...PLAIN_TEXT}
+            onInput={(e) => {
+              setBranch((e.target as HTMLInputElement).value);
+              touched();
             }}
           />
         </div>
       </div>
-      {enabled ? (
+      {sync !== undefined ? (
+        <div class="ws-srow">
+          <div class="ws-srow-name">
+            <span>Keep up to date with origin</span>
+            <InfoTip
+              tip={`The node fetches ${repo.default_branch} and moves the checkout forward to it, when the checkout is on ${repo.default_branch} and has no changes of its own. It never switches a branch or overwrites a change. Runs start from origin/${repo.default_branch} either way.`}
+            />
+          </div>
+          <div class="ws-srow-val">
+            <Switch
+              id="ws-sync-enabled"
+              label="Keep up to date with origin"
+              checked={enabled}
+              onChange={(v) => {
+                setEnabled(v);
+                touched();
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {sync !== undefined && enabled ? (
         <div class="ws-srow">
           <div class="ws-srow-name">
             <span>Check every (seconds)</span>
@@ -367,14 +413,14 @@ function CheckoutSync(props: { project: string; branch: string }) {
               {...PLAIN_TEXT}
               onInput={(e) => {
                 setInterval((e.target as HTMLInputElement).value);
-                setDone(false);
+                touched();
               }}
             />
           </div>
         </div>
       ) : null}
       {problem !== undefined ? (
-        <p class="ws-bad ws-set-note" id="ws-sync-problem">
+        <p class="ws-bad ws-set-note" id={`ws-repo-problem-${repo.name}`}>
           {problem}
         </p>
       ) : null}
@@ -384,7 +430,7 @@ function CheckoutSync(props: { project: string; branch: string }) {
         <button
           type="button"
           class="ws-btn primary"
-          id="ws-sync-save"
+          id={`ws-repo-save-${repo.name}`}
           disabled={!changed || problem !== undefined || busy}
           title={!changed ? "Nothing changed" : (problem ?? "")}
           onClick={() => void save()}

@@ -1222,6 +1222,28 @@ describe("clone", () => {
     expect(tooOften).toMatchObject({ ok: false, code: "bad_request" });
   });
 
+  test("branch_the_person_sets_the_branch_work_starts_from", async () => {
+    const folder = await project("app");
+    git(folder, "init", "-q", "-b", "main");
+    commit(folder);
+    const added = await admin().add({ path: folder });
+    const id = added.ok ? added.project.id : "";
+    const file = join(base, "projects", id, "settings.yaml");
+    const name = /name: (\S+)/.exec(await readFile(file, "utf8"))?.[1] ?? "";
+    expect(await readFile(file, "utf8")).toContain("default_branch: main");
+    const set = await admin().setSettings(id, {
+      repositories: [{ name, default_branch: "alpha" }],
+    });
+    expect(set.ok).toBe(true);
+    expect(await readFile(file, "utf8")).toContain("default_branch: alpha");
+    expect(
+      await admin().setSettings(id, { repositories: [{ name: "nope", default_branch: "x" }] }),
+    ).toMatchObject({ ok: false, code: "settings_invalid" });
+    expect(
+      await admin().setSettings(id, { repositories: [{ name, default_branch: "-x" }] }),
+    ).toMatchObject({ ok: false, code: "settings_invalid" });
+  });
+
   test("clone_names_the_folder_as_git_does", () => {
     expect(cloneFolderName("https://github.com/owner/repo.git")).toBe("repo");
     expect(cloneFolderName("git@github.com:owner/my-app.git")).toBe("my-app");

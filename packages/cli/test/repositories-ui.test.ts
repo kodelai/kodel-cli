@@ -1,6 +1,7 @@
 // TASK-WS: the words of the repositories of a project in its settings.
 import { describe, expect, test } from "bun:test";
 import {
+  branchProblem,
   repositoriesLead,
   repositoryNameOf,
   syncIntervalProblem,
@@ -33,5 +34,15 @@ describe("keeping the checkout up to date", () => {
     expect(syncIntervalProblem("9")).toContain("10 seconds");
     expect(syncIntervalProblem("86401")).toContain("a day");
     for (const bad of ["", "1.5", "-60", "1m"]) expect(syncIntervalProblem(bad)).toContain("whole");
+  });
+});
+
+describe("the branch work starts from", () => {
+  test("branch_a_name_git_takes_is_saved_and_another_is_explained", () => {
+    for (const ok of ["main", "alpha", "release/1.2", "feature_x-y.z"]) {
+      expect(branchProblem(ok)).toBeUndefined();
+    }
+    expect(branchProblem(" ")).toContain("Name the branch");
+    for (const bad of ["-x", "a..b", "a b", "a;b"]) expect(branchProblem(bad)).toContain("letters");
   });
 });
