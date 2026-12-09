@@ -142,6 +142,25 @@ export function releaseNotes(input: {
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * Why the updater's private key cannot be what Tauri reads, without saying anything of the key itself: Tauri takes
+ * a path to the key file or its content, the base64 of a minisign key (`untrusted comment: ...`). A key typed at
+ * the prompt of `security add-generic-password -w` is cut to 128 characters, which still starts like a key.
+ */
+export function updaterKeyProblem(key: string, isFile: boolean): string | undefined {
+  if (isFile) return undefined;
+  const text = Buffer.from(key.trim(), "base64").toString("utf8");
+  const line = text.split("\n")[1]?.trim() ?? "";
+  // A minisign secret key: the algorithms, the KDF's salt and limits, and the key itself, 158 bytes.
+  if (text.startsWith("untrusted comment:") && Buffer.from(line, "base64").length === 158)
+    return undefined;
+  return `TAURI_SIGNING_PRIVATE_KEY (${key.length} characters) is neither the path of the key file nor its whole content${
+    key.length === 128
+      ? ": cut to 128 characters, as the prompt of `security add-generic-password -w` cuts it"
+      : ""
+  }`;
+}
+
 /** SHA256SUMS as `sha256sum ./<file>` writes it. */
 export function sha256sums(files: { name: string; bytes: Uint8Array }[]): string {
   return files
@@ -227,6 +246,8 @@ function signing(dryRun: boolean): Signing {
       `no TAURI_SIGNING_PRIVATE_KEY (environment or keychain service ${KEYCHAIN_SERVICE}): the updater needs it beside ${PUBKEY_FILE}`,
     );
   if (key) {
+    const problem = updaterKeyProblem(key, existsSync(key));
+    if (problem) fail(problem);
     env.TAURI_SIGNING_PRIVATE_KEY = key;
     const password = secret("TAURI_SIGNING_PRIVATE_KEY_PASSWORD");
     if (password) env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = password;
@@ -381,7 +402,17 @@ function buildMac(
   step(`macOS ${target.arch}: build`);
   run(
     "bun",
-    ["run", "build", "--", "--config", config, ...(native ? [] : ["--target", target.triple])],
+    // --ci, as on a runner: the dmg is made without laying out its window through Finder, whose AppleScript times
+    // out (or waits for an Automation permission) on a person's Mac.
+    [
+      "run",
+      "build",
+      "--",
+      "--ci",
+      "--config",
+      config,
+      ...(native ? [] : ["--target", target.triple]),
+    ],
     {
       cwd: app,
       env,
