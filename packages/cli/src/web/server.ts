@@ -12,6 +12,7 @@ import { redactText } from "@kodel-ai/pipeline-core";
 import type { ManagerService } from "../manager-service";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor } from "./agent";
+import { type ForwardProxy, forwardIdOfHost } from "./forwards";
 import {
   API_VERSION,
   type Handler,
@@ -45,6 +46,13 @@ export interface WebServerOptions {
   keepAliveMs?: number;
   /** `--mcp`: an endpoint per project; without it those paths are not found. */
   mcp?: WebServerMcp;
+  /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
+  forwards?: ForwardProxy;
+  /**
+   * Whether the node's routes answer a request with this Host; a host they do not is told 421. Left out where the node
+   * cannot know its names (it listens on an outside address with no `--url`).
+   */
+  hostAllowed?: (host: string | undefined) => boolean;
 }
 
 export interface WebServer {
@@ -566,6 +574,20 @@ export function startWebServer(options: WebServerOptions): WebServer {
       if (closing) {
         refuse(res, 503, "stopping", "The node is stopping.");
         return;
+      }
+      if (!local) {
+        // A forwarded port's host is never the node's: its requests go to the program, whatever their path.
+        const forward = forwardIdOfHost(req.headers.host);
+        if (forward !== undefined) {
+          if (options.forwards === undefined)
+            refuse(res, 404, "no_forward", "No port is forwarded here.");
+          else await options.forwards.handle(req, res, forward);
+          return;
+        }
+        if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
+          refuse(res, 421, "misdirected", "This node does not answer to that host name.");
+          return;
+        }
       }
       const url = new URL(req.url ?? "/", "http://local");
       const match = matchRoute(req.method ?? "GET", url.pathname);

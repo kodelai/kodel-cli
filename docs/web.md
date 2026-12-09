@@ -809,6 +809,10 @@ calls of "Projects of this machine" are open on it, and it is the one way to the
 - Wrong pairing codes are limited to 10 a minute from one address and 30 a minute in all. Behind a proxy
   on this machine (Caddy, Tailscale Serve) the address is the one the proxy forwards (`X-Forwarded-For`),
   so one client's wrong tries do not lock the others out; that header is believed only from the loopback.
+- The node's routes answer only their own host names: `localhost`, `127.0.0.1`, `[::1]` and the host of `--url`. A
+  request with another `Host` is answered 421, so a name that resolves to this machine (DNS rebinding) reaches
+  nothing. A node that listens on an outside address with no `--url` cannot know its names and does not check them.
+  A host `ws-<id>.localhost` is a forwarded port of a workspace, never the node (`docs/workspaces.md`, "Ports").
 - A write (a decision, a comment, pairing) must come from a page of this server (`Origin`) as JSON, so
   another site cannot make your browser send one. (The unix socket has no page and no cookie: its folder and
   file modes are its protection.)

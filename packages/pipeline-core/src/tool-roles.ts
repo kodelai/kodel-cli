@@ -132,6 +132,9 @@ export const CODE_TOOL_NAMES: readonly string[] = [
   "pipeline_ci_rerun",
   // The repositories of the run's workspace (TASK-WS): a host whose runs reach a code host works them in its workspaces.
   "workspace_add_repo",
+  "workspace_open_port",
+  "workspace_list_ports",
+  "workspace_close_port",
 ];
 
 const HISTORY: readonly string[] = [

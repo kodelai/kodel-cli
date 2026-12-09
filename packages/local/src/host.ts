@@ -93,6 +93,7 @@ import {
   type PendingChange,
   type PipelineChange,
   type PipelineSpec,
+  type PortForward,
   type ProcessSandbox,
   type ProjectIdentity,
   type ProposeOutcome,
@@ -164,6 +165,14 @@ import {
   SESSION_ENV,
   UNKNOWN_BUILD,
 } from "./executor";
+import {
+  closeForward,
+  type ForwardRecord,
+  ForwardRefused,
+  forwardTarget,
+  listForwards,
+  openForward,
+} from "./forwards";
 import {
   checkTreeId,
   DeadlineError,
@@ -298,6 +307,16 @@ export interface RunCodeTools {
 
 /** How many times an agent may run the failed checks of one head commit of its run again. */
 export const CI_RERUN_LIMIT = 2;
+const portOf = (f: ForwardRecord): PortForward => ({
+  id: f.id,
+  port: f.port,
+  ...(f.label === undefined ? {} : { label: f.label }),
+  visibility: f.visibility,
+  status: f.status,
+  created_via: f.created_via,
+  ...(f.reason === undefined ? {} : { reason: f.reason }),
+});
+
 /** The most repositories the agent of one run adds to its workspace (`workspace_add_repo`). */
 const ADD_REPO_LIMIT = 8;
 const ADD_REPO_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
@@ -3435,6 +3454,67 @@ export class LocalRun {
       if (!decision.ok) throw decision.error;
     });
     return { added: true, repos: updated.repos.map((r) => r.clone_path) };
+  }
+
+  /** The node's workspace the run works in, for its ports; refused for a run that works in no workspace of the node. */
+  private async portWorkspace(): Promise<{ stateBase: string; id: string }> {
+    const cwd = await this.cwd();
+    const stateBase = this.host.nodeStateBase();
+    const record = workspaceOfFolder(stateBase, cwd);
+    if (record === undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        "this run works in no workspace of the node (it works in the project's checkout): it has no port to open",
+      );
+    }
+    return { stateBase, id: record.id };
+  }
+
+  /** Opens a port of the run's workspace for its owner (`workspace_open_port`, TASK-WS). */
+  async openPort(input: { port: number; label?: string }): Promise<PortForward> {
+    if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65_535) {
+      throw new KodelError("INVALID_ARGUMENTS", "`port` is a TCP port, 1 to 65535");
+    }
+    const { stateBase, id } = await this.portWorkspace();
+    const label =
+      input.label === undefined ? undefined : redactText(input.label, this.host.rules).slice(0, 80);
+    try {
+      return portOf(
+        await openForward({
+          stateBase,
+          workspace: id,
+          port: input.port,
+          ...(label === undefined ? {} : { label }),
+          visibility: "owner",
+          createdVia: "agent",
+          run: this.runId,
+          check: async () => forwardTarget(stateBase, id, input.port),
+        }),
+      );
+    } catch (error) {
+      if (error instanceof ForwardRefused) throw new KodelError("INVALID_ARGUMENTS", error.message);
+      throw error;
+    }
+  }
+
+  /** The forwards of the run's workspace. */
+  async listPorts(): Promise<PortForward[]> {
+    const { stateBase, id } = await this.portWorkspace();
+    return listForwards(stateBase, id).map(portOf);
+  }
+
+  /** Closes a forward of the run's workspace, by its port (the open one) or its id. */
+  async closePort(input: { port?: number; forward_id?: string }): Promise<PortForward> {
+    const { stateBase, id } = await this.portWorkspace();
+    const found = listForwards(stateBase, id).find((f) =>
+      input.forward_id !== undefined
+        ? f.id === input.forward_id
+        : f.port === input.port && f.status === "open",
+    );
+    if (found === undefined) {
+      throw new KodelError("INVALID_ARGUMENTS", "no such forward in this run's workspace");
+    }
+    return portOf((await closeForward(stateBase, found.id)) ?? found);
   }
 
   /**
