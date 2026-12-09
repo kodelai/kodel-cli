@@ -28,3 +28,16 @@ export function repositoriesLead(list: readonly RepositoryView[]): string {
   }
   return `The project is ${list.length} repositories: each run and session works in a workspace with a clone of every one of them, in a folder named after it.`;
 }
+
+/** How a repository comes into a workspace, in a sentence under its card. */
+export function arrivalText(repo: Pick<RepositoryView, "name" | "lazy" | "add">): string {
+  const when =
+    repo.lazy === true
+      ? `A new workspace has no ${repo.name}/ at first.`
+      : `Every new workspace gets ${repo.name}/.`;
+  const who =
+    repo.add === "agent"
+      ? "When one lacks it, the run's agent adds it on its own."
+      : "When one lacks it, the run's agent asks you, and it shows in the inbox.";
+  return `${when} ${who}`;
+}

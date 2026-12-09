@@ -297,7 +297,8 @@ outside git), the folder in full, and each repository's branch, base, `HEAD` and
 | Call | Answer |
 | --- | --- |
 | `GET /v1/projects/<project>/repositories` | `{"ok":true,"repositories":RepositoryView[]}`: the project's catalog (`docs/workspaces.md`), the checkout it was added from first (`primary`) |
-| `POST /v1/projects/<project>/repositories` | Adds a repository, a person's action (audited): `{"name","clone_url","default_branch"}`, nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for a name that is taken or not `[a-z0-9][a-z0-9_-]*`, or a URL that carries a credential |
+| `POST /v1/projects/<project>/repositories` | Adds a repository, a person's action (audited): `{"name","clone_url","default_branch","lazy"?,"add"?}`, nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for a name that is taken or not `[a-z0-9][a-z0-9_-]*`, or a URL that carries a credential |
+| `POST /v1/projects/<project>/repositories/<name>` | Changes how a repository comes into a workspace, a person's action (audited): `{"lazy"?,"add"?}` (`add`: `ask` or `agent`), nothing else. `{"ok":true,"repositories":[...]}`; `400 bad_request` for `lazy` on the checkout or an unknown name |
 | `DELETE /v1/projects/<project>/repositories/<name>` | Takes a repository out, a person's action (audited); the checkout stays (`400 bad_request`). Its clones in workspaces that exist stay |
 | `GET /v1/projects/<project>/forwards` | `{"ok":true,"forwards":ForwardItemView[]}`: the forwarded ports of the project's workspaces (`docs/workspaces.md`, "Ports"), the newest first |
 | `POST /v1/projects/<project>/forwards/<forward>/link` | A one-time link (a minute) that opens the port in a browser of the node's machine, a person's action (audited): `{"ok":true,"url"}`; `409 not_here` when the node is reached only at an https address |
@@ -464,7 +465,7 @@ gate pin of a run sends no `via`.
 A project in `/v1/projects` (and in the answer of `POST /v1/projects`) is
 `{id, uuid, repositories?, state, reason?, autostart?, serving_since?, counts?}`: `id` is the short handle of this node, the
 one in the paths; `uuid` is the project's global id (`docs/daemon.md`, "The registry"); `repositories` lists its
-repositories once the node has opened it, each `{name, clone_url?, default_branch, primary}` (one today: the checkout).
+repositories once the node has opened it, each `{name, clone_url?, default_branch, primary, lazy?, add?}` (one today: the checkout).
 
 `/v1/node/readiness` says whether the node can work on its own (`docs/daemon.md`, "On a server"): `{ready, checked_at,
 groups}`, each group `{title, project?, items}`, each item `{id, label, state, value?, fix?}` with `state` one of `ok`,

@@ -580,7 +580,13 @@ const repositoryBody = z
     name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/),
     clone_url: z.string().min(1).max(2048),
     default_branch: z.string().min(1).max(200),
+    lazy: z.boolean().optional(),
+    add: z.enum(["ask", "agent"]).optional(),
   })
+  .strict();
+/** How a repository of the catalog comes into a workspace, as the window changes it. */
+const repositoryChangeBody = z
+  .object({ lazy: z.boolean().optional(), add: z.enum(["ask", "agent"]).optional() })
   .strict();
 /** A catalog entry as the window sends it; the store checks it whole (`catalogEntrySchema`). */
 const connectorPutBody = z
@@ -1682,6 +1688,7 @@ function projectRoutes(
         });
       }
       case "POST /v1/projects/{id}/repositories":
+      case "POST /v1/projects/{id}/repositories/{name}":
       case "DELETE /v1/projects/{id}/repositories/{name}": {
         const repos = api.repositories;
         if (repos === undefined)
@@ -1696,6 +1703,18 @@ function projectRoutes(
             return json(200, { ok: true, repositories: redactAll(list, redact) });
           }
           const name = params.name ?? "";
+          if (key === "POST /v1/projects/{id}/repositories/{name}") {
+            const body = parseStrict(repositoryChangeBody, request.body);
+            if (body === undefined)
+              return fail(400, "bad_request", "A change of a repository is lazy and add.");
+            const list = await repos.update(name, body);
+            const said = [
+              ...(body.lazy === undefined ? [] : [`lazy ${body.lazy}`]),
+              ...(body.add === undefined ? [] : [`add ${body.add}`]),
+            ].join(", ");
+            audit(`${whoOf(device)} changed the repository ${name} (${said || "nothing"})`);
+            return json(200, { ok: true, repositories: redactAll(list, redact) });
+          }
           const list = await repos.remove(name);
           audit(`${whoOf(device)} took the repository ${name} out of the project`);
           return json(200, { ok: true, repositories: redactAll(list, redact) });

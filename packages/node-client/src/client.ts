@@ -935,13 +935,30 @@ export function createNodeClient(options: NodeClientOptions) {
       ),
     /** Adds a repository to the project (a person's action); `bad_request` for a taken name or a URL with a credential. */
     addRepository: (
-      repo: { name: string; clone_url: string; default_branch: string },
+      repo: {
+        name: string;
+        clone_url: string;
+        default_branch: string;
+        lazy?: boolean;
+        add?: "ask" | "agent";
+      },
       project?: string,
     ) =>
       call<{ repositories: RepositoryView[] }>(
         "POST",
         `${projectApi(project)}/repositories`,
         repo,
+      ).then((r) => r.repositories),
+    /** Changes how a repository comes into a workspace (a person's action): `lazy`, and who adds it later (`add`). */
+    updateRepository: (
+      name: string,
+      change: { lazy?: boolean; add?: "ask" | "agent" },
+      project?: string,
+    ) =>
+      call<{ repositories: RepositoryView[] }>(
+        "POST",
+        `${projectApi(project)}/repositories/${encodeURIComponent(name)}`,
+        change,
       ).then((r) => r.repositories),
     /** Takes a repository out of the project (a person's action); the checkout it was added from stays. */
     removeRepository: (name: string, project?: string) =>

@@ -788,6 +788,10 @@ export interface RepositoryView {
   clone_url?: string;
   default_branch: string;
   primary: boolean;
+  /** Not cloned when a workspace is made: added to one that needs it later. */
+  lazy?: boolean;
+  /** Who adds it to a workspace that lacks it: the person (`ask`) or the run's agent (`agent`). */
+  add?: "ask" | "agent";
 }
 
 /** A port of a workspace the node forwards to a browser (TASK-WS, `docs/workspaces.md`, "Ports"). */

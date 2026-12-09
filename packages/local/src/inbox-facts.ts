@@ -20,12 +20,15 @@ import {
   type Task,
 } from "@kodel-ai/pipeline-core";
 import type { LocalPipelineHost, RunSummary } from "./pipeline-host";
+import { repoAddCommand } from "./project-repositories";
 import type { ServeTasksPort } from "./serve/daemon";
 
 export type FactsHost = Pick<
   LocalPipelineHost,
   "open" | "pipelineProposals" | "pipelineProposal"
 > & {
+  /** The repositories a workspace holds now; a host without it lists a request of a repository until the run ends. */
+  workspaceRepos?(id: string): string[] | undefined;
   /** The state file as it lies; a host without it gives facts whose key has no hash of the file. */
   stateFile?(runId: string): Promise<{ hash: string; mtimeMs: number } | undefined>;
 };
@@ -327,7 +330,48 @@ export async function openRunFacts(
     if (change.source === "file") edited.push(fact);
     else facts.push(fact);
   }
+  facts.push(...repoRequestFacts(runId, base, journal, host, deps));
   return { facts, edited, unlogged, agent: agentOf(state, journal) };
+}
+
+/**
+ * The repositories the run's agent asked the person for (`add: ask`, TASK-WS): each until it is in the workspace. The
+ * first request of a name is the one listed; the agent asks once.
+ */
+export function repoRequestFacts(
+  runId: string,
+  base: Record<string, unknown>,
+  journal: readonly JournalRecord[],
+  host: Pick<FactsHost, "workspaceRepos">,
+  deps: MonitorHash & Pick<FactsDeps, "seenAt">,
+): MonitorFact[] {
+  const facts: MonitorFact[] = [];
+  const seen = new Set<string>();
+  const held = new Map<string, string[] | undefined>();
+  for (const record of journal) {
+    if (record.event !== "repo_requested") continue;
+    const { name, workspace } = record;
+    if (typeof name !== "string" || typeof workspace !== "string" || seen.has(name)) continue;
+    seen.add(name);
+    if (!held.has(workspace)) held.set(workspace, host.workspaceRepos?.(workspace));
+    if (held.get(workspace)?.includes(name) === true) continue;
+    if (journal.some((r) => r.event === "repo_added" && r.name === name && r.seq > record.seq)) {
+      continue;
+    }
+    const branch = typeof record.base_branch === "string" ? record.base_branch : undefined;
+    facts.push({
+      kind: "repo_request",
+      id: factId("repo_request", monitorKey.repo_request(runId, name, record.seq), deps),
+      ...base,
+      name,
+      workspace,
+      ...(branch === undefined ? {} : { base_branch: branch }),
+      command: repoAddCommand(workspace, name, branch),
+      at: iso(record.ts),
+      part: "runs",
+    });
+  }
+  return facts;
 }
 
 /** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`, or a source whose `transition` is not `agent`) and that is still open. */
