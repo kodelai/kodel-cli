@@ -97,7 +97,7 @@ export const OPENCODE_KNOWN_EVENTS: ReadonlySet<string> = new Set(
     "session.tool.input.delta,session.tool.input.ended,session.tool.called,session.tool.progress," +
     "session.tool.success,session.tool.failed,session.usage.updated,session.permissions,session.retry.scheduled," +
     "session.error,permission.asked,permission.replied,mcp.status.changed,mcp.resources.changed," +
-    "mcp.tools.changed,shell.created,shell.exited"
+    "mcp.tools.changed,shell.created,shell.exited,models-dev.refreshed"
   ).split(","),
 );
 

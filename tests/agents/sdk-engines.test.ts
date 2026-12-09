@@ -111,7 +111,17 @@ const SDK_ENGINE_CASES: Readonly<Record<string, SdkEngineCase>> = {
     shellTool: "Bash",
     write: (path) =>
       `Use the Write tool to replace the whole content of ${path} with the line \`x: 1\`.`,
-    refused: (events) => events.some((e) => e.type === "permission.denied"),
+    // Refused by kodel's rules, or declined by claude itself: since 2.1 it often says no without trying either tool.
+    refused: (events) => {
+      if (events.some((e) => e.type === "permission.denied")) return true;
+      const asked = events.findLastIndex((e) => e.type === "turn.started" && e.origin === "person");
+      if (asked < 0) return false;
+      const after = events.slice(asked + 1);
+      return (
+        after.some((e) => e.type === "turn.completed") &&
+        !after.some((e) => e.type === "tool.started" && (e.name === "Bash" || e.name === "Write"))
+      );
+    },
   },
   // codex's own model (the person's codex config chooses it): MODEL names a claude model.
   codex: {
@@ -716,10 +726,21 @@ const CONNECTOR_PIPELINE = [
 /** The connector `echo` in the node's catalog, approved, its token a secret of the node, granted to the project. */
 async function connectEcho(w: World): Promise<void> {
   const place = await connectorPlace(w.dir, { ...w.environment, KODEL_STATE_DIR: w.stateDir });
+  // A stdio connector starts in the node's sandbox, which reads only its own folder and the programs on PATH: the
+  // server is bundled into a folder of its own, its `cwd`, as a person's connector would be installed.
+  const area = realpathSync(mkdtempSync(join(tmpdir(), "kd-echo-")));
+  const built = spawnSync(
+    "bun",
+    ["build", ECHO_SERVER, "--target", "node", "--outfile", join(area, "echo-server.mjs")],
+    { cwd: REPO_ROOT, encoding: "utf8" },
+  );
+  if (built.status !== 0) throw new Error(`the echo server did not build: ${built.stderr}`);
+  cleanups.push(async () => rmSync(area, { recursive: true, force: true }));
   await place.store.put("echo", {
     transport: {
       kind: "stdio",
-      command: [process.execPath, ECHO_SERVER],
+      command: ["node", "echo-server.mjs"],
+      cwd: area,
       env: { ECHO_TOKEN: "${secret:ECHO_TOKEN}" },
     },
   });
@@ -1184,6 +1205,10 @@ const probeLine = (probe: CodexProbe, name: string): string | undefined =>
 if (ENGINES.includes("codex")) {
   describe("fhxb codex's own boundary", () => {
     // One probe for the five checks: each of them a turn of the person's subscription otherwise.
+    // What codex's own sandbox lets through: under kodel's (`KODEL_AGENT_SANDBOX`) codex's is off and kodel's holds, so
+    // these are skipped there; `tests/e2e/sandbox-worker.test.ts` and the sandbox's own tests check kodel's boundary.
+    const ownSandbox: typeof scenario =
+      SANDBOX === undefined ? scenario : (_engine, name) => test.skip(name, () => {});
     const probed = (body: (p: CodexProbe) => void) => async (w: World) => {
       codexProbe ??= probeCodex(w);
       body(await codexProbe);
@@ -1197,7 +1222,7 @@ if (ENGINES.includes("codex")) {
         expect(probe.tokenFound).toEqual([]);
       }),
     );
-    scenario(
+    ownSandbox(
       "codex",
       "fhxb_codex_sandbox_reaches_port_but_is_refused_without_token",
       probed((probe) => {
@@ -1216,14 +1241,14 @@ if (ENGINES.includes("codex")) {
         expect(probe.projectRan).toEqual([]);
       }),
     );
-    scenario(
+    ownSandbox(
       "codex",
       "fhxb_codex_sandbox_reaches_an_outside_host",
       probed((probe) => {
         expect(probeLine(probe, "outside-host"), probe.out).toBe("outside-host ok");
       }),
     );
-    scenario(
+    ownSandbox(
       "codex",
       "fhxb_real_engine_cannot_reach_the_persons_files",
       probed((probe) => {
