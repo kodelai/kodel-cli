@@ -955,13 +955,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ forwards: ForwardItemView[] }>("GET", `${projectApi(project)}/forwards`).then(
         (r) => r.forwards,
       ),
-    /** A one-time link (a minute) that opens a forwarded port in a browser of the node's machine (a person's act). */
+    /**
+     * A one-time link (a minute) that opens a forwarded port (a person's act). `local`: it opens as it is in a browser
+     * of the node's machine; else only its path is good, behind the desktop's tunnel to the node.
+     */
     forwardLink: (id: string, project?: string) =>
-      call<{ url: string }>(
+      call<{ url: string; local: boolean }>(
         "POST",
         `${projectApi(project)}/forwards/${encodeURIComponent(id)}/link`,
         {},
-      ).then((r) => r.url),
+      ).then((r) => ({ url: r.url, local: r.local })),
     /** Closes a forwarded port (a person's act). */
     closeForward: (id: string, project?: string) =>
       call<{ forward: ForwardItemView }>(

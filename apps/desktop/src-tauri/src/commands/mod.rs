@@ -2,6 +2,7 @@
 //! in [`handler`], in `build.rs` and in a capability (`docs/desktop.md`, "Adding a command").
 
 pub mod cli_command;
+pub mod forward_tunnel;
 pub mod kodel_version;
 pub mod node_config;
 pub mod node_fetch;
@@ -23,6 +24,7 @@ use tauri::ipc::Invoke;
 pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         kodel_version::kodel_version,
+        forward_tunnel::forward_tunnel,
         node_config::node_config,
         node_fetch::node_fetch,
         node_start::node_start,

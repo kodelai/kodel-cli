@@ -103,6 +103,7 @@ import {
   routeKey,
   SCOPE,
   STREAM_ROUTES,
+  TUNNEL_ROUTES,
 } from "./scope";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
@@ -1726,9 +1727,9 @@ function projectRoutes(
         if (!/^[0-9a-f]{32}$/.test(fid)) return fail(400, "bad_request", "Not a forward's id.");
         try {
           if (key.endsWith("/link")) {
-            const { url } = await forwards.link(fid);
+            const { url, local } = await forwards.link(fid);
             audit(`${whoOf(device)} made a link to forwarded port ${fid}`);
-            return json(200, { ok: true, url });
+            return json(200, { ok: true, url, local });
           }
           if (key.endsWith("/share")) {
             const { url } = await forwards.share(fid);
@@ -2071,9 +2072,14 @@ function projectRoutes(
 
 // ── the handler ─────────────────────────────────────────────────────────────
 
-/** The routes this handler answers itself; the streams and the MCP endpoints are the socket's (`server.ts`). */
+/**
+ * The routes this handler answers itself; the streams, the MCP endpoints and the tunnels (an upgrade) are the
+ * socket's (`server.ts`).
+ */
 export const HANDLED: ReadonlySet<RouteKey> = new Set(
-  SCOPE.map(routeKey).filter((k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k)),
+  SCOPE.map(routeKey).filter(
+    (k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k),
+  ),
 );
 
 /** One project as a request is answered for it. */

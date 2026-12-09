@@ -37,6 +37,16 @@ export interface Platform {
   pairNode?: ComponentChildren;
   /** Starts pairing a node on another machine (the desktop): the screen that adds a project offers it beside its own. */
   addRemoteNode?(): void;
+  /**
+   * Opens a forwarded port of a workspace with its one-time link (the desktop: in the person's browser, through a
+   * tunnel of its own when the node is on another machine). Without it the page opens the link in a new tab.
+   */
+  openForward?(forward: {
+    project: string;
+    id: string;
+    url: string;
+    local: boolean;
+  }): Promise<void>;
 }
 
 /** The web UI's platform: the browser itself, nothing more. */

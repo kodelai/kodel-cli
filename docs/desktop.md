@@ -430,6 +430,9 @@ installed by `src/main.tsx`): a click listener in the capture phase on the whole
 the shell rather than as a `Platform` call, so every link of every screen (Markdown in a feed included) is covered
 without a screen knowing it runs in the app.
 
+- **`forward_tunnel(id, project, forward)`**: the port of this machine's loopback that leads to a forwarded port of a
+  workspace on the remote node `id`, through the node's tunnel route with the device's credential
+  (`src/node/tunnel.rs`, `docs/workspaces.md`, "Ports"). Ids are checked before a path is made of them.
 - **`open_external(url)`**: opens the address in the default browser through the system's own opener, given the
   address as one argument with no shell (`/usr/bin/open` on macOS, `xdg-open` on Linux, `rundll32
   url.dll,FileProtocolHandler` on Windows). It opens only an `https:` or `http:` address with a host and no user name
