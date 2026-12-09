@@ -282,7 +282,13 @@ A program an agent starts in its workspace (a dev server, a preview) is opened t
   device cookie, its own cookie or `Authorization` to the program, drops `Domain=` and kodel's names from the program's
   `Set-Cookie`, and refuses a request whose `Origin` is another host (a neighbouring forward, the node's page). It
   checks that the program still listens at most every 5 seconds; when it is gone the forward is `dead`.
-- Not yet: WebSocket upgrades, ports in a docker sandbox, the window's panel, the desktop's tunnel, public shares.
+- A connection upgrade (a WebSocket of the program) goes through the same checks and is then joined byte for byte.
+  Bun's `node:http` emits no `upgrade`, so a node run from the sources under Bun does not forward one; the built
+  `kodel` runs on Node and does.
+- The Workspace window lists the ports of the workspace (`Ports`, under its repositories): Open makes a one-time link
+  and opens it, Share… gives a link for anyone, shown once, until Stop sharing, and Close… closes it. The same as
+  `kodel port share <id>` and `kodel port unshare <id>`, the person's commands.
+- Not yet: ports in a docker sandbox and the desktop's tunnel to a node on another machine.
 
 ## Not yet
 

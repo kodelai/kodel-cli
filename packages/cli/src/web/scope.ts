@@ -161,6 +161,12 @@ export const SCOPE = [
   { method: "GET", path: `${P}/repositories`, auth: "device" },
   { method: "POST", path: `${P}/repositories`, auth: "device" },
   { method: "DELETE", path: `${P}/repositories/{name}`, auth: "device" },
+  // The forwarded ports of its workspaces (TASK-WS): a link to open one, closing and sharing are the person's.
+  { method: "GET", path: `${P}/forwards`, auth: "device" },
+  { method: "POST", path: `${P}/forwards/{forward}/link`, auth: "device" },
+  { method: "POST", path: `${P}/forwards/{forward}/close`, auth: "device" },
+  { method: "POST", path: `${P}/forwards/{forward}/share`, auth: "device" },
+  { method: "POST", path: `${P}/forwards/{forward}/unshare`, auth: "device" },
   { method: "GET", path: `${P}/workspaces`, auth: "device" },
   { method: "DELETE", path: `${P}/workspaces/{ws}`, auth: "device" },
   { method: "GET", path: `${P}/workspaces/{ws}`, auth: "device" },

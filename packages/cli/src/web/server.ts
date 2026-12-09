@@ -663,6 +663,15 @@ export function startWebServer(options: WebServerOptions): WebServer {
     return one;
   };
   const server = made(false);
+  // A connection upgrade is a forwarded port's only (a WebSocket of the program); the node's own routes take none.
+  server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    const forward = forwardIdOfHost(req.headers.host);
+    if (closing || forward === undefined || options.forwards === undefined) {
+      socket.destroy();
+      return;
+    }
+    void options.forwards.upgrade(req, socket, head, forward).catch(() => socket.destroy());
+  });
   const localServer = made(true);
 
   const retireProject = async (id: string, drainMs: number) => {

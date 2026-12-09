@@ -790,6 +790,22 @@ export interface RepositoryView {
   primary: boolean;
 }
 
+/** A port of a workspace the node forwards to a browser (TASK-WS, `docs/workspaces.md`, "Ports"). */
+export interface ForwardItemView {
+  id: string;
+  workspace: string;
+  port: number;
+  label?: string;
+  /** `public`: shared with anyone who has its link. */
+  visibility: "owner" | "members" | "public";
+  status: "open" | "closed" | "dead";
+  created_via: "agent" | "person";
+  run?: string;
+  created_at: number;
+  /** Why it is dead. */
+  reason?: string;
+}
+
 /** A registered project as the node shows it (`/v1/projects`). */
 export interface ProjectView {
   /** The short handle of the project on this node, the one in the URLs. */

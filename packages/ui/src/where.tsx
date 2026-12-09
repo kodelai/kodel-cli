@@ -9,6 +9,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import { Icon } from "./icons";
+import { PortsSection } from "./ports";
 import {
   aheadWords,
   branchWords,
@@ -235,6 +236,7 @@ export function WorkspacePanel(props: { project: string; ws: string }) {
           </div>
         );
       })}
+      <PortsSection project={props.project} workspace={place.workspace} />
       {place.capabilities.files || place.capabilities.git ? (
         <div class="wh-open">
           {place.capabilities.files ? (

@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
+import { createServer as createNetServer, connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,7 +16,11 @@ import {
   openForward,
   type ProcessProbe,
   readForward,
+  shareForward,
+  unshareForward,
 } from "@kodel-ai/local";
+import { createForwardProxy, forwardIdOfHost } from "../src/web/forwards";
+import { webForwards } from "../src/web/forwards-api";
 import { demoNodeSource, type NodeWeb, startNodeWeb } from "../src/web/node-web";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "tws-proxy-")));
@@ -76,6 +81,14 @@ beforeAll(async () => {
       "kodel_fwd=planted; Path=/",
     ]);
     res.end(`app ${req.url}`);
+  });
+  // A WebSocket-like upgrade: the program answers 101 and echoes what comes after it.
+  app.on("upgrade", (req, socket) => {
+    seen.push({ headers: { ...req.headers }, url: req.url ?? "" });
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\nupgrade: echo\r\nconnection: Upgrade\r\n\r\n",
+    );
+    socket.pipe(socket);
   });
   await new Promise<void>((r) => app.listen(0, "127.0.0.1", () => r()));
   appPort = (app.address() as { port: number }).port;
@@ -195,6 +208,146 @@ describe("TASK-WS the proxy of the ports of workspaces", () => {
     for (const host of [`localhost:${nodePort}`, `127.0.0.1:${nodePort}`]) {
       expect((await call("/v1/node", { host })).status, host).not.toBe(421);
     }
+  });
+
+  test("tws_an_upgrade_reaches_the_program_only_past_the_same_checks", async () => {
+    // The proxy's upgrade, behind a server of raw sockets: Bun's node:http emits no `upgrade`, Node does (the
+    // artifact runs on Node), so the checks are driven here the same way under both.
+    const proxy = createForwardProxy({ stateBase: state, probe });
+    const front = createNetServer((socket) => {
+      let buffered = Buffer.alloc(0);
+      const onData = (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        const end = buffered.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        socket.off("data", onData);
+        const [line = "", ...rest] = buffered.subarray(0, end).toString().split("\r\n");
+        const [method, url] = line.split(" ");
+        const headers: Record<string, string> = {};
+        for (const h of rest) {
+          const at = h.indexOf(":");
+          headers[h.slice(0, at).trim().toLowerCase()] = h.slice(at + 1).trim();
+        }
+        const id = forwardIdOfHost(headers.host);
+        if (id === undefined) {
+          socket.destroy();
+          return;
+        }
+        void proxy.upgrade(
+          { method, url, headers } as never,
+          socket,
+          buffered.subarray(end + 4),
+          id,
+        );
+      };
+      socket.on("data", onData);
+    });
+    await new Promise<void>((r) => front.listen(0, "127.0.0.1", () => r()));
+    const frontPort = (front.address() as { port: number }).port;
+    // The program: answers an upgrade with 101 and echoes the bytes after it, and writes down what it was sent.
+    const wsSeen: string[] = [];
+    const program = createNetServer((socket) => {
+      socket.once("data", (chunk: Buffer) => {
+        wsSeen.push(chunk.toString());
+        socket.write(
+          "HTTP/1.1 101 Switching Protocols\r\nupgrade: echo\r\nconnection: Upgrade\r\n\r\n",
+        );
+        socket.pipe(socket);
+      });
+    });
+    await new Promise<void>((r) => program.listen(0, "127.0.0.1", () => r()));
+    const wsForward = await openForward({
+      stateBase: state,
+      workspace: forward.workspace,
+      port: (program.address() as { port: number }).port,
+      visibility: "owner",
+      createdVia: "agent",
+      check: async () => ({ ok: true, pid: 103 }),
+    });
+    const mine = await login(wsForward);
+    const raw = (headers: Record<string, string>): Promise<string> =>
+      new Promise((resolve) => {
+        const socket = netConnect(frontPort, "127.0.0.1", () => {
+          const lines = [
+            "GET /socket HTTP/1.1",
+            ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+          ];
+          socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+          setTimeout(() => socket.write("ping"), 100);
+        });
+        let got = "";
+        socket.on("data", (d) => {
+          got += d.toString();
+        });
+        setTimeout(() => {
+          socket.destroy();
+          resolve(got);
+        }, 500);
+        socket.on("error", () => resolve(got));
+      });
+    try {
+      const base = { host: hostOf(wsForward), connection: "Upgrade", upgrade: "echo" };
+      // No cookie, a neighbour's page: refused, and the program never sees them.
+      expect(await raw(base)).toContain("401");
+      expect(await raw({ ...base, cookie: mine, origin: `http://${hostOf(other)}` })).toContain(
+        "403",
+      );
+      expect(wsSeen).toEqual([]);
+      // Positive control: with its cookie it is upgraded and the bytes flow both ways.
+      const ok = await raw({
+        ...base,
+        cookie: `${mine}; kodel_device=secret`,
+        authorization: "Bearer x",
+      });
+      expect(ok).toContain("101 Switching Protocols");
+      expect(ok).toContain("ping");
+      const sent = (wsSeen[0] ?? "").toLowerCase();
+      expect(sent).toContain("upgrade: echo");
+      expect(sent).not.toContain("authorization");
+      expect(sent).not.toContain("cookie");
+      expect(sent).not.toContain("secret");
+    } finally {
+      front.close();
+      program.close();
+    }
+  });
+
+  test("tws_a_shared_port_opens_by_its_link_until_the_share_is_taken_back", async () => {
+    const f = await openForward({
+      stateBase: state,
+      workspace: forward.workspace,
+      port: appPort,
+      visibility: "owner",
+      createdVia: "person",
+      check: async () => ({ ok: true, pid: 103 }),
+    });
+    const token = (await shareForward(state, f.id)) as string;
+    const visit = () => call(`/__kodel/login?s=${token}`, { host: hostOf(f) });
+    const first = await visit();
+    expect(first.status).toBe(302);
+    // Many browsers, many times.
+    expect((await visit()).status).toBe(302);
+    const cookie = String((first.headers["set-cookie"] as string[])[0]).split(";")[0] ?? "";
+    expect((await call("/", { host: hostOf(f), cookie })).status).toBe(200);
+    await unshareForward(state, f.id);
+    expect((await visit()).status).toBe(403);
+    expect((await call("/", { host: hostOf(f), cookie })).status).toBe(401);
+  });
+
+  test("tws_the_window_sees_and_links_only_its_projects_forwards", async () => {
+    const mine = webForwards(join(top, "shop"), state);
+    expect((await mine.list()).map((f) => f.id)).toContain(forward.id);
+    const { url } = await mine.link(forward.id);
+    expect(url).toStartWith(`http://ws-${forward.id}.localhost:${nodePort}/__kodel/login?t=`);
+    // The link it made opens the port once.
+    const path = url.slice(url.indexOf("/__kodel"));
+    expect((await call(path, { host: hostOf(forward) })).status).toBe(302);
+    expect((await call(path, { host: hostOf(forward) })).status).toBe(403);
+    // Another project neither lists nor acts on it.
+    const theirs = webForwards(join(top, "elsewhere"), state);
+    expect(await theirs.list()).toEqual([]);
+    await expect(theirs.link(forward.id)).rejects.toThrow("no such forwarded port");
+    await expect(theirs.close(forward.id)).rejects.toThrow("no such forwarded port");
   });
 
   test("tws_a_forward_whose_program_is_gone_is_dead", async () => {

@@ -31,6 +31,7 @@ import type {
   DevPluginVersionView,
   DevPluginView,
   EngineView,
+  ForwardItemView,
   GateDetail,
   GitHubFlowView,
   GitHubRepo,
@@ -949,6 +950,39 @@ export function createNodeClient(options: NodeClientOptions) {
         `${projectApi(project)}/repositories/${encodeURIComponent(name)}`,
         {},
       ).then((r) => r.repositories),
+    /** The forwarded ports of the project's workspaces (TASK-WS), the newest first. */
+    forwards: (project?: string) =>
+      call<{ forwards: ForwardItemView[] }>("GET", `${projectApi(project)}/forwards`).then(
+        (r) => r.forwards,
+      ),
+    /** A one-time link (a minute) that opens a forwarded port in a browser of the node's machine (a person's act). */
+    forwardLink: (id: string, project?: string) =>
+      call<{ url: string }>(
+        "POST",
+        `${projectApi(project)}/forwards/${encodeURIComponent(id)}/link`,
+        {},
+      ).then((r) => r.url),
+    /** Closes a forwarded port (a person's act). */
+    closeForward: (id: string, project?: string) =>
+      call<{ forward: ForwardItemView }>(
+        "POST",
+        `${projectApi(project)}/forwards/${encodeURIComponent(id)}/close`,
+        {},
+      ).then((r) => r.forward),
+    /** Shares a forwarded port with anyone who has the link, shown once (a person's act). */
+    shareForward: (id: string, project?: string) =>
+      call<{ url: string }>(
+        "POST",
+        `${projectApi(project)}/forwards/${encodeURIComponent(id)}/share`,
+        {},
+      ).then((r) => r.url),
+    /** Takes the share of a forwarded port back (a person's act). */
+    unshareForward: (id: string, project?: string) =>
+      call<{ forward: ForwardItemView }>(
+        "POST",
+        `${projectApi(project)}/forwards/${encodeURIComponent(id)}/unshare`,
+        {},
+      ).then((r) => r.forward),
     /** The workspaces of the project (TASK-WS), from the node's records; the ones taken away are not listed. */
     workspaces: (project?: string) =>
       call<{ workspaces: WorkspaceItemView[] }>("GET", `${projectApi(project)}/workspaces`).then(
