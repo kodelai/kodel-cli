@@ -626,8 +626,7 @@ release create` at the commit, and the `latest.json` of the update channels. Wit
 
 What it needs: Bun, rustup, Docker (OrbStack or Docker Desktop) unless `--no-linux`, and to publish `gh auth login`
 and `npm login`. The secrets come from the environment or, when it has none, from the login keychain under the
-service `kodel-release` (`security add-generic-password -s kodel-release -a TAURI_SIGNING_PRIVATE_KEY -w` asks for the
-value): `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` for the updater (required to publish,
+service `kodel-release` (`security add-generic-password -U -s kodel-release -a TAURI_SIGNING_PRIVATE_KEY -w "$(cat <the .key file>)"`; typed at the prompt of `-w` a value is cut to 128 characters, too short for the key, and the script says so): `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` for the updater (required to publish,
 since `updater-key.pub` is committed; a dry run without it builds no updates), and for a signed app
 `APPLE_SIGNING_IDENTITY` (a Developer ID certificate in the keychain), `APPLE_API_ISSUER`, `APPLE_API_KEY` and either
 `APPLE_API_KEY_PATH` or `APPLE_API_PRIVATE_KEY`. The script passes them to the builds through the environment, never on
