@@ -367,6 +367,70 @@ describe("the node's sign-in to GitHub", () => {
     expect(await readGitHubCredential(base)).toBeUndefined();
   });
 
+  test("ghtok_an_expiring_token_is_renewed_with_its_refresh_token_before_it_runs_out", async () => {
+    const RENEWED = "gho_renewed000000000000000000000000000";
+    const gh = fakeGitHub({
+      polls: [
+        {
+          access_token: TOKEN,
+          scope: "repo",
+          expires_in: 28_800,
+          refresh_token: "ghr_first",
+          refresh_token_expires_in: 15_897_600,
+        },
+        {
+          access_token: RENEWED,
+          scope: "repo",
+          expires_in: 28_800,
+          refresh_token: "ghr_second",
+          refresh_token_expires_in: 15_897_600,
+        },
+        { error: "bad_refresh_token" },
+      ],
+    });
+    const { github, advance } = account(gh);
+    await github.connect("local");
+    await github.settled();
+    const kept = await readGitHubCredential(base);
+    expect(kept).toMatchObject({
+      token: TOKEN,
+      client_id: "Iv1.0123456789abcdef",
+      refresh_token: "ghr_first",
+    });
+    const signedAt = kept?.set_at ?? 0;
+    expect(kept?.expires_at).toBe(signedAt + 28_800_000);
+    expect(kept?.refresh_expires_at).toBe(signedAt + 15_897_600_000);
+    const view = await github.view();
+    expect(JSON.stringify(view)).not.toContain("ghr_");
+
+    // Well before it expires the token is used as it is.
+    advance(60_000);
+    const before = gh.calls.length;
+    expect(await github.token()).toBe(TOKEN);
+    expect(gh.calls.length).toBe(before);
+
+    // Close to its end it is renewed: the refresh token and the client id, no client secret (the device flow).
+    advance(8 * 3600_000);
+    expect(await github.token()).toBe(RENEWED);
+    const refresh = gh.calls.at(-1);
+    expect(refresh?.url).toBe(`${WEB}/login/oauth/access_token`);
+    expect(refresh?.body).toBe(
+      "client_id=Iv1.0123456789abcdef&grant_type=refresh_token&refresh_token=ghr_first",
+    );
+    expect(await readGitHubCredential(base)).toMatchObject({
+      token: RENEWED,
+      refresh_token: "ghr_second",
+      login: "octo",
+      set_by: "local",
+      set_at: signedAt,
+    });
+
+    // GitHub refuses the next renewal: the kept token is given, and the call says GitHub refused it.
+    advance(8 * 3600_000);
+    expect(await github.token()).toBe(RENEWED);
+    expect(await readGitHubCredential(base)).toMatchObject({ refresh_token: "ghr_second" });
+  });
+
   test("t_clone_device_flow_ends_when_the_code_expires_or_is_denied", async () => {
     for (const [polls, state, words] of [
       [[{ error: "expired_token" }], "expired", "expired"],
