@@ -122,5 +122,21 @@ for (const [entry, out, extra] of [
   rmSync(to, { recursive: true, force: true });
   for (const name of readdirSync(from)) {
     cpSync(join(from, name), join(to, name), { recursive: true });
+    // Node strips no types under node_modules, where npm puts kodel: an entry in TypeScript would fail to load there,
+    // so the shipped copy runs JavaScript (the plugin is erasable TypeScript with no imports at run time).
+    const manifestFile = join(to, name, "kodel-plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+    if (typeof manifest.entry === "string" && manifest.entry.endsWith(".ts")) {
+      const ts = join(to, name, manifest.entry);
+      const js = `${manifest.entry.slice(0, -".ts".length)}.js`;
+      const built = spawnSync(
+        "bun",
+        ["build", ts, "--no-bundle", "--target", "node", "--outfile", join(to, name, js)],
+        { cwd: cli, stdio: "inherit" },
+      );
+      if (built.status !== 0) process.exit(built.status ?? 1);
+      rmSync(ts);
+      writeFileSync(manifestFile, `${JSON.stringify({ ...manifest, entry: js }, null, 2)}\n`);
+    }
   }
 }

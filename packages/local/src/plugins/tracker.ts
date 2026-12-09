@@ -252,7 +252,14 @@ class PluginTrackerAdapter implements TaskAdapter {
   }
 
   private async call(method: string, args: unknown[], opts: CallOptions): Promise<unknown> {
-    const proc = await this.process();
+    let proc: PluginProcess;
+    try {
+      proc = await this.process();
+    } catch (e) {
+      // A plugin that does not start counts as one that crashed: it is not started again at every call for ever.
+      this.crash();
+      throw e;
+    }
     try {
       const result = await proc.request(
         `tasks.${method}`,
@@ -263,18 +270,21 @@ class PluginTrackerAdapter implements TaskAdapter {
       this.crashes = 0;
       return result;
     } catch (e) {
-      if (!proc.alive) {
-        this.crashes += 1;
-        if (this.crashes >= MAX_CRASHES) {
-          this.disabled = new KodelError(
-            "PLUGIN_FAILED",
-            `plugin "${this.o.id}" failed ${MAX_CRASHES} times in a row and is off until kodel starts again; kodel plugin doctor ${this.o.id} shows why`,
-            undefined,
-            { plugin: this.o.id },
-          );
-        }
-      }
+      if (!proc.alive) this.crash();
       throw e;
+    }
+  }
+
+  private crash(): void {
+    if (this.disabled) return;
+    this.crashes += 1;
+    if (this.crashes >= MAX_CRASHES) {
+      this.disabled = new KodelError(
+        "PLUGIN_FAILED",
+        `plugin "${this.o.id}" failed ${MAX_CRASHES} times in a row and is off until kodel starts again; kodel plugin doctor ${this.o.id} shows why`,
+        undefined,
+        { plugin: this.o.id },
+      );
     }
   }
 

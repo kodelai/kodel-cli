@@ -203,21 +203,29 @@ export class PluginProcess {
       crlfDelay: Infinity,
     });
     errs.on("line", (line) => o.onLog?.(line.slice(0, 4_000)));
-    const result = (await this.request(
-      "initialize",
-      {
-        api: PLUGIN_API_SUPPORTED[1],
-        options: o.options,
-        surfaces: o.surfaces,
-        ...(o.serve === undefined ? {} : { serve: o.serve }),
-        ...(o.tools === undefined ? {} : { tools: o.tools }),
-        project: { repos: o.repos ?? [] },
-        env: Object.keys(o.env),
-        credentials: [...(o.credentials ?? [])],
-        ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
-      },
-      o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
-    )) as InitializeResult | undefined;
+    let result: InitializeResult | undefined;
+    try {
+      result = (await this.request(
+        "initialize",
+        {
+          api: PLUGIN_API_SUPPORTED[1],
+          options: o.options,
+          surfaces: o.surfaces,
+          ...(o.serve === undefined ? {} : { serve: o.serve }),
+          ...(o.tools === undefined ? {} : { tools: o.tools }),
+          project: { repos: o.repos ?? [] },
+          env: Object.keys(o.env),
+          credentials: [...(o.credentials ?? [])],
+          ...(o.prefix === undefined ? {} : { prefix: o.prefix }),
+        },
+        o.startTimeoutMs ?? PROTOCOL_LIMITS.startMs,
+      )) as InitializeResult | undefined;
+    } catch (error) {
+      // A plugin that refused to start is ended here: its caller keeps no handle on it, and a process left
+      // running would be started again by the next call, one more each time.
+      this.kill(`it did not start: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
     const api = (result as { api?: unknown } | undefined)?.api;
     if (typeof api !== "number" || api < PLUGIN_API_SUPPORTED[0] || api > PLUGIN_API_SUPPORTED[1]) {
       this.kill("it answered initialize with an api this kodel does not speak");

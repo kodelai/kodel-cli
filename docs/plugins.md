@@ -42,7 +42,8 @@ tasks:
 ## The GitHub plugin bundled with kodel
 
 Kodel ships one plugin of its own, `github` (`plugins/github/` in this repository, `dist/plugins/github/` beside the
-built `kodel.js`). It is a plugin like any other (its own process, its manifest, the same contract), but its code is
+built `kodel.js`, its entry turned into JavaScript there: npm puts kodel under `node_modules`, where Node strips no
+types). It is a plugin like any other (its own process, its manifest, the same contract), but its code is
 trusted with kodel: a source `from: builtin:github` needs no trust record, and the trust summary says
 `bundled with kodel <version>`.
 

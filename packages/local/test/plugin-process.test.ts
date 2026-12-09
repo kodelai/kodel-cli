@@ -147,6 +147,26 @@ describe("plugin process", () => {
     expect(e.message).toContain("does not provide");
   });
 
+  test("pc62_plugin_that_does_not_start_is_ended", async () => {
+    const root = writePlugin(
+      join(tmp(), "refuses"),
+      "refuses",
+      `export default { setup() { throw new Error("no start"); } };`,
+    );
+    const { p } = start(root);
+    const e = await failure(p.start());
+    expect(e.message).toContain("no start");
+    expect(p.alive).toBe(false);
+    const { child } = p as unknown as {
+      child: { exitCode: number | null; signalCode: string | null };
+    };
+    // The process is gone, not left waiting on its input for a caller that has no handle on it.
+    for (let i = 0; i < 50 && child.exitCode === null && child.signalCode === null; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(child.signalCode ?? child.exitCode).not.toBeNull();
+  });
+
   test("pc62_class_tracker_and_source_prefix", async () => {
     const root = writePlugin(
       join(tmp(), "cls"),
