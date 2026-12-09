@@ -209,6 +209,18 @@ export interface RunFacts {
   commits?: string[];
   /** There were more commits than `commits` holds. */
   commitsTruncated?: boolean;
+  /**
+   * A run in a workspace of several repositories (TASK-WS): the same facts for each clone, by its name. `head` is then
+   * the id of the map of their heads, as a gate shows it, and `commits` is left out.
+   */
+  repos?: Record<string, RepoFacts>;
+}
+
+/** HEAD and the commits of one repository of a run's workspace. */
+export interface RepoFacts {
+  head?: string;
+  commits?: string[];
+  commitsTruncated?: boolean;
 }
 
 /** Which branch of which fork a visit, a route or a pause belongs to. */
@@ -2280,6 +2292,20 @@ class Machine {
       ...(this.facts.head === undefined ? {} : { head: this.facts.head }),
       ...(this.facts.commits === undefined ? {} : { commits: this.facts.commits }),
       ...(this.facts.commitsTruncated === true ? { commits_truncated: true } : {}),
+      ...(this.facts.repos === undefined
+        ? {}
+        : {
+            repos: Object.fromEntries(
+              Object.entries(this.facts.repos).map(([name, repo]) => [
+                name,
+                {
+                  ...(repo.head === undefined ? {} : { head: repo.head }),
+                  ...(repo.commits === undefined ? {} : { commits: repo.commits }),
+                  ...(repo.commitsTruncated === true ? { commits_truncated: true } : {}),
+                },
+              ]),
+            ),
+          }),
     });
   }
 

@@ -65,7 +65,7 @@ the project names none.
 | `manager_files` | The files under `path` matching `glob`, as git lists them (`.gitignore` honoured; a folder outside git is walked), at most `limit`; `hidden` counts secret files left out. |
 | `manager_file_read` | Lines of one file (`from`, `lines`), at most 256 KiB; `next_from` goes on. A binary file is not returned, a file over 8 MiB is not read. |
 | `manager_file_search` | `git grep` over the workspace: plain text, or a POSIX extended regular expression with `regex: true`; `ignore_case`, `path`, `glob`, `limit`. |
-| `manager_git_log` | The commits of `ref` (HEAD without it), newest first. |
+| `manager_git_log` | The commits of `ref` (HEAD without it), newest first. In a workspace of several repositories each git tool takes `repo`, the one to read (`docs/workspaces.md`). |
 | `manager_git_diff` | `against: base` (everything since the merge base with the base, uncommitted included), `uncommitted`, or `refs` (`from`, `to`); per-file counts, untracked files and the diff, at most 256 KiB. |
 | `manager_git_show` | One commit: sha, author, date, message, files and diff. |
 | `manager_run_command` | One of the project's named commands (`commands` of `.kodel/config.yaml`, **as committed**: a working copy cannot add one) in a workspace. `ran: false` says `no_commands` or `unknown_command` (with the names). |

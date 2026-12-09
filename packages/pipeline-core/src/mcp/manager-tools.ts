@@ -518,6 +518,14 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     description: `The newest commits of a branch, a tag or a commit (\`ref\`; HEAD of the working copy without it), newest first: sha, author, date and subject, at most \`limit\` (default ${WORKSPACE_LIMITS.commits.default}, at most ${WORKSPACE_LIMITS.commits.max}). ${FILE_DATA}`,
     shape: {
       workspace,
+      repo: z
+        .string()
+        .min(1)
+        .max(63)
+        .optional()
+        .describe(
+          "In a workspace of several repositories, the one to read, by its name in `repos` of manager_workspaces; left out for one repository.",
+        ),
       ref: z
         .string()
         .min(1)
@@ -536,7 +544,10 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     idempotent: true,
     strict: true,
     run: (host, input) =>
-      gitLogAnswer(host, input as { workspace: string; ref?: string; limit?: number }),
+      gitLogAnswer(
+        host,
+        input as { workspace: string; repo?: string; ref?: string; limit?: number },
+      ),
   },
   {
     name: "manager_git_diff",
@@ -544,6 +555,14 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     description: `The diff of a working copy, with the lines added and removed per file: \`against: base\` (the default) is everything it changed since it left its base (\`base\` of manager_workspaces), what is not committed included; \`uncommitted\` is what is not committed yet; \`refs\` compares \`from\` with \`to\` (HEAD without it). \`untracked\` lists new files git does not know yet. \`path\` keeps it to a folder or a file. At most ${WORKSPACE_LIMITS.diffBytes} bytes of diff (\`truncated\`). ${FILE_DATA}`,
     shape: {
       workspace,
+      repo: z
+        .string()
+        .min(1)
+        .max(63)
+        .optional()
+        .describe(
+          "In a workspace of several repositories, the one to read, by its name in `repos` of manager_workspaces; left out for one repository.",
+        ),
       against: z
         .enum(["base", "uncommitted", "refs"])
         .optional()
@@ -568,7 +587,14 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     run: (host, input) =>
       gitDiffAnswer(
         host,
-        input as { workspace: string; against?: string; from?: string; to?: string; path?: string },
+        input as {
+          workspace: string;
+          repo?: string;
+          against?: string;
+          from?: string;
+          to?: string;
+          path?: string;
+        },
       ),
   },
   {
@@ -577,12 +603,21 @@ export const MANAGER_TOOLS: ManagerToolDescriptor[] = [
     description: `One commit of a working copy: its sha, author, date, message, the files it changed and its diff (at most ${WORKSPACE_LIMITS.diffBytes} bytes). ${FILE_DATA}`,
     shape: {
       workspace,
+      repo: z
+        .string()
+        .min(1)
+        .max(63)
+        .optional()
+        .describe(
+          "In a workspace of several repositories, the one to read, by its name in `repos` of manager_workspaces; left out for one repository.",
+        ),
       commit: z.string().min(1).max(WORKSPACE_LIMITS.ref).describe("A commit, a branch or a tag."),
     },
     readOnly: true,
     idempotent: true,
     strict: true,
-    run: (host, input) => gitShowAnswer(host, input as { workspace: string; commit: string }),
+    run: (host, input) =>
+      gitShowAnswer(host, input as { workspace: string; repo?: string; commit: string }),
   },
   {
     name: "manager_run_command",

@@ -52,6 +52,20 @@ function refOf(raw: string): WorkspaceRef {
   return parseWorkspaceId(raw);
 }
 
+/** The name of one repository of a workspace of several (TASK-WS), as `repos` of manager_workspaces gives it. */
+const REPO_ARG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+function repoArg(raw: string | undefined): { repo?: string } {
+  if (raw === undefined) return {};
+  if (!REPO_ARG.test(raw)) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      "`repo` is the name of one of the workspace's repositories",
+    );
+  }
+  return { repo: raw };
+}
+
 /** A path argument that must name a file: relative, inside, and not a secret one. */
 function filePath(raw: string): string {
   const path = workspacePath(raw);
@@ -216,17 +230,20 @@ export async function fileSearchAnswer(
 
 export async function gitLogAnswer(
   host: ManagerHost,
-  input: { workspace: string; ref?: string; limit?: number },
+  input: { workspace: string; repo?: string; ref?: string; limit?: number },
 ): Promise<Obj> {
   if (host.workspaceGit === undefined) throw unavailable("read git");
   const ref = refOf(input.workspace);
+  const repo = repoArg(input.repo);
   const data = await host.workspaceGit.log(ref, {
+    ...repo,
     ...(input.ref === undefined ? {} : { ref: checkRef(input.ref, "ref") }),
     limit: bounded(input.limit, WORKSPACE_LIMITS.commits),
   });
   const redact = redactOf(host);
   return {
     workspace: workspaceIdOf(ref),
+    ...repo,
     ref: data.ref,
     commits: data.commits.map((c) => ({
       sha: c.sha,
@@ -241,10 +258,18 @@ export async function gitLogAnswer(
 
 export async function gitDiffAnswer(
   host: ManagerHost,
-  input: { workspace: string; against?: string; from?: string; to?: string; path?: string },
+  input: {
+    workspace: string;
+    repo?: string;
+    against?: string;
+    from?: string;
+    to?: string;
+    path?: string;
+  },
 ): Promise<Obj> {
   if (host.workspaceGit === undefined) throw unavailable("read git");
   const ref = refOf(input.workspace);
+  const repo = repoArg(input.repo);
   const path = folderPath(input.path);
   const against = input.against ?? "base";
   let request: GitDiffInput;
@@ -269,11 +294,12 @@ export async function gitDiffAnswer(
   } else {
     throw new KodelError("INVALID_ARGUMENTS", "`against` is base, uncommitted or refs");
   }
-  const data = await host.workspaceGit.diff(ref, request);
+  const data = await host.workspaceGit.diff(ref, { ...request, ...repo });
   const redact = redactOf(host);
   const kept = keepBytes(redact(data.diff), WORKSPACE_LIMITS.diffBytes);
   return {
     workspace: workspaceIdOf(ref),
+    ...repo,
     against,
     compared: data.compared,
     files: data.files.map((f) => ({ ...f, path: redact(f.path) })),
@@ -288,15 +314,20 @@ export async function gitDiffAnswer(
 
 export async function gitShowAnswer(
   host: ManagerHost,
-  input: { workspace: string; commit: string },
+  input: { workspace: string; repo?: string; commit: string },
 ): Promise<Obj> {
   if (host.workspaceGit === undefined) throw unavailable("read git");
   const ref = refOf(input.workspace);
-  const data = await host.workspaceGit.show(ref, { commit: checkRef(input.commit, "commit") });
+  const repo = repoArg(input.repo);
+  const data = await host.workspaceGit.show(ref, {
+    ...repo,
+    commit: checkRef(input.commit, "commit"),
+  });
   const redact = redactOf(host);
   const kept = keepBytes(redact(data.diff), WORKSPACE_LIMITS.diffBytes);
   return {
     workspace: workspaceIdOf(ref),
+    ...repo,
     sha: data.sha,
     author: cutText(redact(data.author), 200),
     date: data.date,

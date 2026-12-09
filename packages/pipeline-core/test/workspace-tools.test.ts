@@ -272,6 +272,26 @@ describe("wspc the read tools", () => {
     expect(asked.at(-1)?.input).toEqual({ against: "refs", from: "HEAD~2", path: "" });
   });
 
+  test("tws_the_git_tools_name_one_repository_of_a_workspace_of_several", async () => {
+    const { host, asked } = hostOf();
+    const log = await call(host, "manager_git_log", { workspace: `run:${RUN}`, repo: "lib" });
+    expect(log.ok).toBe(true);
+    expect((log as { repo?: string }).repo).toBe("lib");
+    expect(asked.at(-1)?.input).toEqual({ repo: "lib", limit: 30 });
+    await call(host, "manager_git_diff", { workspace: `run:${RUN}`, repo: "lib" });
+    expect(asked.at(-1)?.input).toEqual({ against: "base", path: "", repo: "lib" });
+    await call(host, "manager_git_show", { workspace: `run:${RUN}`, repo: "lib", commit: "abc" });
+    expect(asked.at(-1)?.input).toEqual({ repo: "lib", commit: "abc" });
+    // A name that is not one of a repository is refused before the adapter is asked.
+    const before = asked.length;
+    for (const repo of ["../x", "Lib", "-c"]) {
+      expect((await call(host, "manager_git_log", { workspace: "main", repo })).code).toBe(
+        "INVALID_ARGUMENTS",
+      );
+    }
+    expect(asked).toHaveLength(before);
+  });
+
   test("wspc_tools_without_a_port_say_unavailable", async () => {
     for (const tool of MANAGER_TOOLS.filter((t) => WORKSPACE_TOOL_NAMES.includes(t.name))) {
       const input =

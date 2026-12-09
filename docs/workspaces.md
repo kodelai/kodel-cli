@@ -54,8 +54,12 @@ otherwise. Taking one out asks first; its clones in workspaces that exist stay. 
 audited (`docs/web.md`).
 
 A manager's place of a workspace of clones lists every repository, each with its branch, its head and its changes not
-committed. The manager's git tools read one repository and do not yet say which, so the place says `git: false` for
-such a workspace, and its files are read by folder.
+committed. Its files are read by folder; the git tools (`manager_git_log`, `manager_git_diff`, `manager_git_show`) take
+`repo`, the name of one repository, and refuse to read without it. There `against: base` compares with the commit that
+clone started at.
+
+When a run in a workspace of clones ends, its `run_finished` record keeps `head` as a gate shows it (the id of the map
+of the heads) and, under `repos`, the `head`, the `commits` and `commits_truncated` of each repository.
 
 ### Publishing
 
