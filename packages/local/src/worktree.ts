@@ -40,6 +40,8 @@ export interface Workdir {
   note?: string;
   /** The commit the work began at; none for a directory without commits. */
   base?: string;
+  /** The branch that commit came from, and that the work goes back into (`{{run.base_branch}}`). */
+  baseBranch?: string;
   /** The node's record of the folder (TASK-WS), when the provider keeps records. */
   workspace?: string;
 }
@@ -53,6 +55,11 @@ export interface WorkspaceRecordsPlace {
   redact?: (text: string) => string;
   /** The repositories of a project of several: its workspaces are made of clones of them (`project-repositories.ts`). */
   clones?: ProjectClones;
+  /**
+   * The main branch of a project of one repository on the node (its catalog's `default_branch`): a new worktree starts
+   * from it as `origin` has it, fetched first, not from whatever the checkout holds.
+   */
+  baseBranch?: string;
 }
 
 export interface WorkdirProvider {
@@ -89,6 +96,11 @@ class SetupFailed extends Error {
     super(message);
   }
 }
+
+/** A branch name as the catalog keeps it (`project-repositories.ts`). */
+const BASE_BRANCH = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
+/** How long a new run waits for `origin` before it starts from what was last fetched. */
+const FETCH_TIMEOUT_MS = 60_000;
 
 const FOLDS_CASE = process.platform === "win32" || process.platform === "darwin";
 
@@ -240,6 +252,80 @@ export class GitWorktreeProvider implements WorkdirProvider {
     };
   }
 
+  /**
+   * Where a new worktree starts. A project of the node names its main branch: that branch as `origin` has it now,
+   * fetched first with no hook and no prompt; when `origin` cannot be reached, as it was last fetched, and said so.
+   * Otherwise, and for a branch never fetched, the checkout's HEAD and the branch it is on.
+   */
+  private async startPoint(
+    hooks: string,
+  ): Promise<{ base?: string; baseBranch?: string; note?: string; fromHead: boolean }> {
+    const fromHead = async (note?: string) => {
+      const base = await readHead(this.root);
+      const branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], this.root).then(
+        (r) => r.stdout.trim() || undefined,
+        () => undefined,
+      );
+      return {
+        ...(base === undefined ? {} : { base }),
+        ...(branch === undefined ? {} : { baseBranch: branch }),
+        ...(note === undefined ? {} : { note }),
+        fromHead: true,
+      };
+    };
+    const wanted = this.records?.baseBranch;
+    if (wanted === undefined || !BASE_BRANCH.test(wanted) || wanted.includes(".."))
+      return fromHead();
+    const ref = `refs/remotes/origin/${wanted}`;
+    // git's own words are not passed on: they may hold an address with a credential.
+    let unreachable = false;
+    try {
+      await git(
+        [
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--end-of-options",
+          "origin",
+          `+refs/heads/${wanted}:${ref}`,
+        ],
+        this.root,
+        {
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: "/bin/false",
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "core.hooksPath",
+          GIT_CONFIG_VALUE_0: hooks,
+        },
+        undefined,
+        FETCH_TIMEOUT_MS,
+      );
+    } catch {
+      unreachable = true;
+    }
+    const base = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], this.root).then(
+      (r) => r.stdout.trim() || undefined,
+      () => undefined,
+    );
+    if (base === undefined) {
+      const head = await fromHead();
+      return {
+        ...head,
+        note: `origin/${wanted} could not be ${unreachable ? "fetched" : "read"}; the worktree starts from the checkout's HEAD instead`,
+      };
+    }
+    return {
+      base,
+      baseBranch: wanted,
+      ...(unreachable
+        ? {
+            note: `origin could not be fetched; the worktree starts from origin/${wanted} as it was last fetched`,
+          }
+        : {}),
+      fromHead: false,
+    };
+  }
+
   /** A folder that is reused gets its new user in the record. */
   private async joined(workdir: Workdir, user: WorkspaceUser): Promise<Workdir> {
     if (this.records === undefined) return workdir;
@@ -359,7 +445,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
     try {
       await mkdir(dir, { recursive: true });
       // The branch starts at the SHA that is recorded, not at whatever HEAD is a moment later.
-      const base = await readHead(this.root);
+      const start = await this.startPoint(hooks);
+      const base = start.base;
       await git(["worktree", "add", "-b", branch, path, base ?? "HEAD"], this.root, {
         GIT_CONFIG_COUNT: "1",
         GIT_CONFIG_KEY_0: "core.hooksPath",
@@ -376,9 +463,11 @@ export class GitWorktreeProvider implements WorkdirProvider {
         branch,
         created: true,
         ...(base === undefined ? {} : { base }),
+        ...(start.baseBranch === undefined ? {} : { baseBranch: start.baseBranch }),
         ...(workspace === undefined ? {} : { workspace }),
       };
-      if (await this.rootIsDirty().catch(() => false)) {
+      if (start.note !== undefined) workdir.note = start.note;
+      else if (start.fromHead && (await this.rootIsDirty().catch(() => false))) {
         workdir.note =
           "the repository root has uncommitted changes; the worktree starts from HEAD and does not have them";
       }

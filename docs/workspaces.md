@@ -47,6 +47,16 @@ its own gets a workspace of clones of all of them, works from the workspace's fo
 repository is and to commit in each one it changes. A later run of a task works in the task's workspace of clones,
 and a session started in a run's folder shares it, as with worktrees. A project of one repository keeps its worktrees.
 
+A new worktree of a project of one repository on the node starts from its main branch (the catalog's `default_branch`) as
+`origin` has it, not from what the checkout holds: the node first fetches that branch into the checkout's
+`refs/remotes/origin/<branch>`, with no hook and no password prompt, and the person never has to pull for a run to
+see the newest code. When `origin` cannot be reached the worktree starts from that branch as it was last fetched, and
+from the checkout's `HEAD` when it was never fetched; the note of the run's folder says which, in kodel's words (git's
+own may hold an address with a credential). A checkout no node serves starts from its `HEAD`, as before. The branch the
+run is based on is kept with the run and fills `{{run.base_branch}}` in the pipeline's prompts and commands (the
+branch of the checkout where no node names one), so a pipeline opens its pull request into it without naming a
+branch.
+
 A repository added with `--lazy` is not cloned when a workspace is made: it is added to a workspace that needs it,
 with `kodel workspace add-repo <workspace> <name> [--branch <branch>]` (a person's command), as is a repository the
 catalog gained after the workspace was made. The node clones it into a folder of its own beside the workspace, which
