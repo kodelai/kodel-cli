@@ -19,6 +19,7 @@
     "allow-notify",
     "allow-notify-listen",
     "allow-open-external",
+    "allow-forward-tunnel",
     "allow-pick-folder",
     "allow-tray-set-waiting",
     "allow-update-check",

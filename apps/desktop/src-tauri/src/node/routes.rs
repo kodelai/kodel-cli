@@ -2,11 +2,13 @@
 //! (`packages/cli/src/web/scope.ts`) and its health check, nothing else. Not the pairing, not the MCP endpoints,
 //! not the page's own files. A test reads that table and fails when the two part.
 
-/// How a route answers: a JSON body read whole, or a stream of server-sent events read as it comes.
+/// How a route answers: a JSON body read whole, a stream of server-sent events read as it comes, or two-way bytes
+/// after an upgrade, which Rust opens itself ([`crate::node::tunnel`]) and the window never asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Json,
     Stream,
+    Tunnel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,14 @@ const fn json(method: &'static str, path: &'static str) -> Route {
         method,
         path,
         kind: Kind::Json,
+    }
+}
+
+const fn tunnel(path: &'static str) -> Route {
+    Route {
+        method: "GET",
+        path,
+        kind: Kind::Tunnel,
     }
 }
 
@@ -168,6 +178,8 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/forwards/{forward}/close"),
     json("POST", "/v1/projects/{id}/forwards/{forward}/share"),
     json("POST", "/v1/projects/{id}/forwards/{forward}/unshare"),
+    // The tunnel to a forwarded port of a remote node: opened by Rust, refused to the window (`check`).
+    tunnel("/v1/projects/{id}/forwards/{forward}/tunnel"),
     json("GET", "/v1/projects/{id}/workspaces"),
     json("DELETE", "/v1/projects/{id}/workspaces/{ws}"),
     json("GET", "/v1/projects/{id}/workspaces/{ws}"),
@@ -263,7 +275,10 @@ pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
                     .all(|(want, got)| want.starts_with('{') || want == got)
         }
     });
-    found.ok_or(Refusal::NotAllowed)
+    match found {
+        Some(route) if route.kind != Kind::Tunnel => Ok(route),
+        _ => Err(Refusal::NotAllowed),
+    }
 }
 
 fn segments(path: &str) -> Vec<&str> {
@@ -470,6 +485,25 @@ mod tests {
             assert!(check(method, target).is_ok(), "{method} {target}");
         }
         assert_eq!(check("POST", "/v1/pair"), Err(Refusal::NotAllowed));
+    }
+
+    #[test]
+    fn tws_the_window_never_opens_a_tunnel_itself() {
+        let forward = "a".repeat(32);
+        assert_eq!(
+            check(
+                "GET",
+                &format!("/v1/projects/etude/forwards/{forward}/tunnel")
+            ),
+            Err(Refusal::NotAllowed)
+        );
+        assert!(
+            check(
+                "POST",
+                &format!("/v1/projects/etude/forwards/{forward}/link")
+            )
+            .is_ok()
+        );
     }
 
     /// The routes of the window the node does not serve yet: the feed of a run, whose side of the node is written

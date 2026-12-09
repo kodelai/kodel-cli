@@ -41,7 +41,14 @@ import {
   type WebResponse,
 } from "../src/web/handler";
 import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
-import { ADMIN_ROUTES, isMcpRoute, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
+import {
+  ADMIN_ROUTES,
+  isMcpRoute,
+  routeKey,
+  SCOPE,
+  STREAM_ROUTES,
+  TUNNEL_ROUTES,
+} from "../src/web/scope";
 import { type McpToken, TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
@@ -398,7 +405,7 @@ describe("jegn the node's /v1 API", () => {
     }
     // A token reads nothing either.
     for (const route of SCOPE.filter((r) => r.method === "GET" && r.auth === "device")) {
-      if (STREAM_ROUTES.has(routeKey(route))) continue;
+      if (STREAM_ROUTES.has(routeKey(route)) || TUNNEL_ROUTES.has(routeKey(route))) continue;
       const answer = await handler.handle(
         request("GET", pathOf(route.path), { headers: { authorization: `Bearer ${full}` } }),
       );
@@ -524,6 +531,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/forwards/{forward}/close device",
       "POST /v1/projects/{id}/forwards/{forward}/share device",
       "POST /v1/projects/{id}/forwards/{forward}/unshare device",
+      "GET /v1/projects/{id}/forwards/{forward}/tunnel device",
       "GET /v1/projects/{id}/workspaces device",
       "DELETE /v1/projects/{id}/workspaces/{ws} device",
       "GET /v1/projects/{id}/workspaces/{ws} device",
@@ -566,10 +574,15 @@ describe("jegn the node's /v1 API", () => {
       "DELETE /mcp token",
     ];
     expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
-    // Every route is served by the handler, a stream or an MCP endpoint, and nothing else is.
+    // Every route is served by the handler, a stream, an MCP endpoint or a tunnel, and nothing else is.
     for (const route of SCOPE) {
       const key = routeKey(route);
-      const served = [HANDLED.has(key), STREAM_ROUTES.has(key), isMcpRoute(key)];
+      const served = [
+        HANDLED.has(key),
+        STREAM_ROUTES.has(key),
+        isMcpRoute(key),
+        TUNNEL_ROUTES.has(key),
+      ];
       expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
     }
     // Each route the handler serves has its own answer, not the one of a path it does not know.
