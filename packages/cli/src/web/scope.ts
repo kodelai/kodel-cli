@@ -160,6 +160,7 @@ export const SCOPE = [
   // The repositories of the project (TASK-WS): a person adds and takes out, like the rest of its settings.
   { method: "GET", path: `${P}/repositories`, auth: "device" },
   { method: "POST", path: `${P}/repositories`, auth: "device" },
+  { method: "POST", path: `${P}/repositories/{name}`, auth: "device" },
   { method: "DELETE", path: `${P}/repositories/{name}`, auth: "device" },
   // The forwarded ports of its workspaces (TASK-WS): a link to open one, closing and sharing are the person's.
   { method: "GET", path: `${P}/forwards`, auth: "device" },

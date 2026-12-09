@@ -195,7 +195,12 @@ import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integ
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
-import { addRepositoryToWorkspace, clonesOf, type ProjectClones } from "./project-repositories";
+import {
+  addRepositoryToWorkspace,
+  clonesOf,
+  type ProjectClones,
+  repoAddCommand,
+} from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
 import { commandSandbox } from "./sandbox";
@@ -3424,16 +3429,31 @@ export class LocalRun {
     if (record.repos.some((r) => r.clone_path === input.name)) {
       return refuse(`${input.name} is in the workspace already, at ${input.name}/`);
     }
-    const added = (await this.host.store.readJournal(this.runId)).filter(
-      (r) => r.event === "repo_added",
-    ).length;
+    const journal = await this.host.store.readJournal(this.runId);
+    const added = journal.filter((r) => r.event === "repo_added").length;
     if (added >= ADD_REPO_LIMIT) {
       refuse(`this run added ${added} repositories already (the limit is ${ADD_REPO_LIMIT})`);
     }
     if (entry.add !== "agent") {
+      // Written down once, so that the inbox shows the person what the agent waits for.
+      const asked = journal.some((r) => r.event === "repo_requested" && r.name === input.name);
+      if (!asked && journal.filter((r) => r.event === "repo_requested").length < ADD_REPO_LIMIT) {
+        await this.loop.serial(async () => {
+          const decision = await this.loop.decideHeld(
+            {
+              type: "repo_requested",
+              name: input.name,
+              workspace: record.id,
+              ...(base === undefined ? {} : { base_branch: base }),
+            },
+            false,
+          );
+          if (!decision.ok) throw decision.error;
+        });
+      }
       return {
         added: false,
-        command: `kodel workspace add-repo ${record.id} ${input.name}${base === undefined ? "" : ` --branch ${base}`}`,
+        command: repoAddCommand(record.id, input.name, base),
       };
     }
     const updated = await addRepositoryToWorkspace(this.host.options.root, record.id, input.name, {

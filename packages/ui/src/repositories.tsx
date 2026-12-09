@@ -8,7 +8,7 @@ import type { RepositoryView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
-import { repositoriesLead, repositoryNameOf } from "./repositories-model";
+import { arrivalText, repositoriesLead, repositoryNameOf } from "./repositories-model";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -55,6 +55,7 @@ export function RepositoriesSection(props: { project: string }) {
               key={repo.name}
               repo={repo}
               busy={busy}
+              onChange={(c) => change(() => api.updateRepository(repo.name, c, project))}
               onRemove={() => change(() => api.removeRepository(repo.name, project))}
             />
           ))}
@@ -69,9 +70,48 @@ export function RepositoriesSection(props: { project: string }) {
   );
 }
 
+type Arrival = { lazy?: boolean; add?: "ask" | "agent" };
+
+/** Two choices side by side, the one in force pressed; picking the other one calls `pick`. */
+function Choice<T extends string | boolean>(props: {
+  label: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  busy: boolean;
+  pick(value: T): void;
+}) {
+  return (
+    <fieldset class="ws-seg" aria-label={props.label}>
+      {props.options.map(([value, text]) => (
+        <button
+          key={String(value)}
+          type="button"
+          aria-pressed={props.value === value}
+          disabled={props.busy}
+          onClick={() => {
+            if (props.value !== value) props.pick(value);
+          }}
+        >
+          {text}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+const WHEN: readonly (readonly [boolean, string])[] = [
+  [false, "When a workspace is made"],
+  [true, "Only when it is needed"],
+];
+const WHO: readonly (readonly ["ask" | "agent", string])[] = [
+  ["ask", "You"],
+  ["agent", "The run's agent"],
+];
+
 function RepositoryCard(props: {
   repo: RepositoryView;
   busy: boolean;
+  onChange(change: Arrival): Promise<string | undefined>;
   onRemove(): Promise<string | undefined>;
 }) {
   const r = props.repo;
@@ -100,7 +140,36 @@ function RepositoryCard(props: {
           <dt>In a run</dt>
           <dd>{`its folder ${r.name}/ of the workspace`}</dd>
         </div>
+        {r.primary ? null : (
+          <>
+            <div>
+              <dt>Cloned</dt>
+              <dd>
+                <Choice
+                  label={`When ${r.name} is cloned into a workspace`}
+                  value={r.lazy === true}
+                  options={WHEN}
+                  busy={props.busy}
+                  pick={async (lazy) => setProblem(await props.onChange({ lazy }))}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>Added later by</dt>
+              <dd>
+                <Choice
+                  label={`Who adds ${r.name} to a workspace that lacks it`}
+                  value={r.add ?? "ask"}
+                  options={WHO}
+                  busy={props.busy}
+                  pick={async (add) => setProblem(await props.onChange({ add }))}
+                />
+              </dd>
+            </div>
+          </>
+        )}
       </dl>
+      {r.primary ? null : <p class="ws-src-why">{arrivalText(r)}</p>}
       {problem !== undefined ? (
         <div class="ws-src-notice t-bad">
           <span>{problem}</span>
@@ -155,16 +224,20 @@ function RepositoryCard(props: {
 function AddRepository(props: {
   busy: boolean;
   taken: string[];
-  onAdd(repo: {
-    name: string;
-    clone_url: string;
-    default_branch: string;
-  }): Promise<string | undefined>;
+  onAdd(
+    repo: {
+      name: string;
+      clone_url: string;
+      default_branch: string;
+    } & Arrival,
+  ): Promise<string | undefined>;
 }) {
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   const [named, setNamed] = useState(false);
   const [branch, setBranch] = useState("main");
+  const [lazy, setLazy] = useState(false);
+  const [add, setAdd] = useState<"ask" | "agent">("ask");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const shownName = named ? name : repositoryNameOf(url);
   const why =
@@ -194,6 +267,8 @@ function AddRepository(props: {
             name: shownName,
             clone_url: url.trim(),
             default_branch: branch.trim() || "main",
+            ...(lazy ? { lazy } : {}),
+            ...(add === "agent" ? { add } : {}),
           });
           setProblem(failed);
           if (failed === undefined) {
@@ -201,6 +276,8 @@ function AddRepository(props: {
             setName("");
             setNamed(false);
             setBranch("main");
+            setLazy(false);
+            setAdd("ask");
           }
         }}
       >
@@ -250,6 +327,34 @@ function AddRepository(props: {
               value={branch}
               disabled={props.busy}
               onInput={(e) => setBranch((e.target as HTMLInputElement).value)}
+            />
+          </div>
+        </div>
+        <div class="ws-src-field">
+          <div class="ws-src-label">
+            <span>Cloned</span>
+          </div>
+          <div class="ws-src-ctl">
+            <Choice
+              label="When the repository is cloned into a workspace"
+              value={lazy}
+              options={WHEN}
+              busy={props.busy}
+              pick={(v) => setLazy(v)}
+            />
+          </div>
+        </div>
+        <div class="ws-src-field">
+          <div class="ws-src-label">
+            <span>Added later by</span>
+          </div>
+          <div class="ws-src-ctl">
+            <Choice
+              label="Who adds the repository to a workspace that lacks it"
+              value={add}
+              options={WHO}
+              busy={props.busy}
+              pick={(v) => setAdd(v)}
             />
           </div>
         </div>

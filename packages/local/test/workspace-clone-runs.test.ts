@@ -1,6 +1,7 @@
 // TASK-WS: a project of several repositories: its runs and sessions work in a workspace of clones of all of them.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -13,11 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePipeline } from "@kodel-ai/pipeline-core";
 import { LocalHost } from "../src/host";
+import { repoRequestFacts } from "../src/inbox-facts";
 import { writeRoots } from "../src/node-roots";
 import {
   addProjectRepository,
   addRepositoryToWorkspace,
   removeProjectRepository,
+  updateProjectRepository,
 } from "../src/project-repositories";
 import { readWorkspaceRecord } from "../src/workspace-records";
 import { localWorkspaces } from "../src/workspaces";
@@ -305,6 +308,77 @@ describe("TASK-WS runs of a project of several repositories", () => {
       base_commit: git(tools, "rev-parse", "HEAD"),
     });
     await expect(run.addRepo({ name: "tools" })).rejects.toThrow("already");
+  });
+
+  test("tws_a_repository_the_agent_asks_for_waits_in_the_inbox_until_it_is_added", async () => {
+    const w = await world();
+    const docs = join(w.top, "code", "docs");
+    repo(docs, "readme.md");
+    await addProjectRepository(
+      w.root,
+      { name: "docs", clone_url: `file://${docs}`, default_branch: "main", lazy: true },
+      w.env,
+    );
+    const { run, workdir } = await w.start("one");
+    const id = workdir?.workspace as string;
+    await run.addRepo({ name: "docs", base_branch: "release/1" });
+    await run.addRepo({ name: "docs" });
+    const journal = await w.host.store.readJournal(run.runId);
+    const asked = journal.filter((r) => r.event === "repo_requested");
+    // The agent asks once: the second call is the same request.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({
+      by: "agent",
+      name: "docs",
+      workspace: id,
+      base_branch: "release/1",
+    });
+    const deps = {
+      sha256: (t: string) => createHash("sha256").update(t).digest("hex"),
+      seenAt: () => 0,
+    };
+    const held = () => ({
+      workspaceRepos: (ws: string) =>
+        readWorkspaceRecord(w.state, ws)?.repos.map((r) => r.clone_path),
+    });
+    const facts = repoRequestFacts(run.runId, { run_id: run.runId }, journal, held(), deps);
+    expect(facts).toHaveLength(1);
+    expect(facts[0]).toMatchObject({
+      kind: "repo_request",
+      run_id: run.runId,
+      name: "docs",
+      workspace: id,
+      command: `kodel workspace add-repo ${id} docs --branch release/1`,
+      part: "runs",
+    });
+    expect(facts[0]?.id).toMatch(/^ev_[0-9a-f]{12}$/);
+    // The person adds it: the request is answered and leaves the inbox.
+    await addRepositoryToWorkspace(w.root, id, "docs", { env: w.env });
+    expect(repoRequestFacts(run.runId, {}, journal, held(), deps)).toEqual([]);
+  });
+
+  test("tws_how_a_repository_comes_into_a_workspace_is_changed_in_the_catalog", async () => {
+    const w = await world();
+    const changed = await updateProjectRepository(
+      w.root,
+      "lib",
+      { lazy: true, add: "agent" },
+      w.env,
+    );
+    expect(changed.repositories.find((r) => r.name === "lib")).toMatchObject({
+      lazy: true,
+      add: "agent",
+    });
+    const back = await updateProjectRepository(w.root, "lib", { lazy: false, add: "ask" }, w.env);
+    const lib = back.repositories.find((r) => r.name === "lib");
+    expect(lib?.lazy).toBeUndefined();
+    expect(lib?.add).toBeUndefined();
+    await expect(updateProjectRepository(w.root, "shop", { lazy: true }, w.env)).rejects.toThrow(
+      /always cloned/,
+    );
+    await expect(updateProjectRepository(w.root, "nope", { add: "agent" }, w.env)).rejects.toThrow(
+      /no repository/,
+    );
   });
 
   test("tws_a_port_is_opened_only_where_a_session_of_the_workspace_listens", async () => {

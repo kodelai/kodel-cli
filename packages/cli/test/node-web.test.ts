@@ -525,6 +525,7 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/runs/{run}/agent/question device",
       "GET /v1/projects/{id}/repositories device",
       "POST /v1/projects/{id}/repositories device",
+      "POST /v1/projects/{id}/repositories/{name} device",
       "DELETE /v1/projects/{id}/repositories/{name} device",
       "GET /v1/projects/{id}/forwards device",
       "POST /v1/projects/{id}/forwards/{forward}/link device",
@@ -1001,6 +1002,10 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
           repos = [...repos, { ...r, primary: false }];
           return repos;
         },
+        update: async (name: string, change: { lazy?: boolean; add?: "ask" | "agent" }) => {
+          repos = repos.map((r) => (r.name === name ? { ...r, ...change } : r));
+          return repos;
+        },
         remove: async (name: string) => {
           repos = repos.filter((r) => r.name !== name);
           return repos;
@@ -1031,11 +1036,28 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
       "shop",
       "lib",
     ]);
+    const changed = await handler.handle(
+      request("POST", at("a", "/repositories/lib"), {
+        cookie,
+        body: { lazy: true, add: "agent" },
+      }),
+    );
+    expect(changed.status).toBe(200);
+    expect(
+      (bodyOf(changed).repositories as { name: string; lazy?: boolean; add?: string }[]).find(
+        (r) => r.name === "lib",
+      ),
+    ).toMatchObject({ lazy: true, add: "agent" });
+    const badChange = await handler.handle(
+      request("POST", at("a", "/repositories/lib"), { cookie, body: { add: "anyone" } }),
+    );
+    expect(badChange.status).toBe(400);
     const removed = await handler.handle(
       request("DELETE", at("a", "/repositories/lib"), { cookie }),
     );
     expect(removed.status).toBe(200);
     const lines = audit.map((a) => a.line).join("\n");
+    expect(lines).toContain("changed the repository lib (lazy true, add agent)");
     expect(lines).toContain("added the repository lib");
     expect(lines).not.toContain(A_SECRET);
     expect(lines).toContain("took the repository lib out of the project");

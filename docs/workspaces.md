@@ -58,7 +58,8 @@ The run's agent asks for one with `workspace_add_repo {run_id, name, base_branch
 `add` of the repository (`kodel project repo add --add ask|agent`): with `ask`, the default, the answer only names the
 person's command (`kodel workspace add-repo <workspace> <name>`) for the agent to tell them; with `agent` the node adds
 it at once and the run's journal keeps a `repo_added` event (`by: agent`, the name, the branch asked for, the commit it
-started at). Only a repository of the catalog can be added, at most 8 per run, and the name and the branch are checked
+started at). With `ask` the journal keeps a `repo_requested` event (once per name), and the inbox lists it as
+`repo_request` with the person's command until the repository is in the workspace or the run ends (`docs/mcp-roles.md`). Only a repository of the catalog can be added, at most 8 per run, and the name and the branch are checked
 before they reach git or the command a person is told. A repository in the catalog is one the agent may read: it can
 take what it reads out over the network, so a repository the agents must not read stays out of the catalog.
 
@@ -70,9 +71,11 @@ workspace fails; it works in a clone's folder.
 
 The project's settings have a **Repositories** section: one card per repository (the checkout first, which stays), and a
 form to add one. The form asks for the address, fills the name from it and starts the work from `main` unless told
-otherwise. Taking one out asks first; its clones in workspaces that exist stay. The routes are
-`GET`/`POST /v1/projects/{id}/repositories` and `DELETE /v1/projects/{id}/repositories/{name}`, a person's calls,
-audited (`docs/web.md`).
+otherwise. Each card but the checkout's, and the form, say when the repository is cloned (when a workspace is made, or
+only when it is needed: `lazy`) and who adds it to a workspace that lacks it (you, or the run's agent: `add`); a choice
+on a card takes effect at once, for workspaces made after it. Taking one out asks first; its clones in workspaces that
+exist stay. The routes are `GET`/`POST /v1/projects/{id}/repositories`, `POST` and `DELETE
+/v1/projects/{id}/repositories/{name}`, a person's calls, audited (`docs/web.md`).
 
 A manager's place of a workspace of clones lists every repository, each with its branch, its head and its changes not
 committed. Its files are read by folder; the git tools (`manager_git_log`, `manager_git_diff`, `manager_git_show`) take

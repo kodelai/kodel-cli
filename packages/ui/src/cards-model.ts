@@ -377,6 +377,7 @@ const KINDS: Record<string, { label: string; mark: string; tone: string }> = {
   task_approval: { label: "Task approval", mark: "?", tone: "" },
   task_open: { label: "Task still open", mark: "○", tone: "" },
   run_failed: { label: "Run failed", mark: "✕", tone: "failed" },
+  repo_request: { label: "Repository asked for", mark: "+", tone: "waiting" },
   worker_gone: { label: "Agent gone", mark: "✕", tone: "failed" },
   worker_stalled: { label: "Agent stalled", mark: "⋯", tone: "" },
   worker_not_moving: { label: "Agent not moving", mark: "⋯", tone: "" },

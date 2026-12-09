@@ -83,6 +83,7 @@ export function inboxText(entry: InboxView): string {
     task_approval: "Approve task",
     task_open: "Close task",
     run_failed: "Run failed",
+    repo_request: "Add repository",
     worker_gone: "Agent gone",
     worker_stalled: "Agent stalled",
     worker_not_moving: "Agent not moving",

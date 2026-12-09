@@ -52,6 +52,7 @@ export const INBOX_KINDS = [
   "task_approval",
   "task_open",
   "run_failed",
+  "repo_request",
   "worker_gone",
   "worker_stalled",
   "worker_not_moving",

@@ -44,7 +44,7 @@ the tools that act for the person, served only under their keys of `decisions.ag
 
 | Tool | What it reads |
 | --- | --- |
-| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
+| `manager_inbox` | Everything that waits for the person: a gate (with the step's slug and attempt), a paused run, a change of a run's pipeline (its hash, summary and what differs), a pipeline proposed outside a run, a task that waits for approval, a finished run whose task is still open, a failed run whose task is still open (`run_failed`), a repository the run's agent asked the person to add (`repo_request`), a background worker that is gone (`worker_gone`), quiet for too long (`worker_stalled`) or not going on after a decision or its start (`worker_not_moving`). Each entry has an `id`, the same as the id of its event (The watch, below), the command the person runs and, for a run started for a task, `task_key` and `title`. What could not be looked at is named in `off` (`runs`, `tasks`, `agents`). A run this kodel cannot read is one entry of kind `unreadable` (a newer format, a state that does not fit its format, a state changed outside kodel); another checkout's runs are not shown. |
 | `manager_run_report` | Where the time of a run went and what was redone. |
 | `manager_gate_changes` | The files a run changed since it started, as the person is shown them at a gate, and the attachments the run keeps (the latest version of each, `new` on one written since the run stopped at the gate) with their `attachments_fingerprint`. |
 | `manager_serve_status` | What `kodel daemon` is doing for this checkout. |
@@ -274,6 +274,7 @@ Two groups, the same for the monitor and for `manager_watch`, with no flag and n
 | `unreadable` (`modified`, `newer_format`, `cannot_read`) | yes | a run stands until the person accepts the changed state or upgrades kodel |
 | `task_approval` | yes | a task an agent made or changed, which the daemon does not start without `kodel task approve` |
 | `task_open` | yes | a run ended, its task is open and the project asks the person to close it |
+| `repo_request` | yes | the run's agent asked for a repository of the catalog that only the person adds (`add: ask`, `docs/workspaces.md`); it goes away once the repository is in the workspace or the run ends |
 | `worker_gone` | yes | an open run has no agent: the person decides whether one is started again |
 | `worker_stalled` | yes | an agent has been quiet longer than `serve.stalled_after_s` |
 | `worker_not_moving` (`since_decision`, `no_first_call`, `not_resumed`, `agent_stopped`) | yes | after the person's decision, or after its start, the agent did not go on; `agent_stopped`: a live `worker: sdk` agent ended its turn at the step open for it and nobody woke it for 20 s (the run waits for the person to write to it) |
@@ -345,6 +346,7 @@ with a new cursor version.
 | `unreadable` | run id; reason; hash of the raw state file (empty when there is none) |
 | `task_approval` | task key; time of the agent's last edit, else of its creation by an agent |
 | `task_open` | run id; task key |
+| `repo_request` | run id; the repository's name; the number of the journal line `repo_requested` |
 | `worker_gone` | run id; the session's id (the name of its record's folder, never the name `kw-…`); for a daemon's note without an id, empty and the number of the note's journal line |
 | `worker_stalled` | run id; session id; the moment the quiet began, from the disk |
 | `worker_not_moving` | run id; reason; the number of the decision's journal line (for `no_first_call`, the session id; for `agent_stopped`, when the turn ended) |
