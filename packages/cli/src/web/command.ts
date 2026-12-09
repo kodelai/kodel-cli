@@ -358,7 +358,7 @@ export async function rememberAddress(dir: string, url: string): Promise<void> {
   ).catch(() => undefined);
 }
 
-async function rememberedAddress(dir: string): Promise<string | undefined> {
+export async function rememberedAddress(dir: string): Promise<string | undefined> {
   try {
     const data = JSON.parse(await readFile(join(dir, "server.json"), "utf8")) as { url?: unknown };
     return typeof data.url === "string" ? data.url : undefined;

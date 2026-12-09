@@ -6,6 +6,7 @@
  */
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { ProcessProbe } from "@kodel-ai/local";
 import { bindNodeSocket } from "@kodel-ai/local";
 import type {
   AutostartView,
@@ -34,6 +35,7 @@ import {
 } from "./command";
 import type { NodeConnectors } from "./connectors";
 import { DeviceStore } from "./devices";
+import { createForwardProxy } from "./forwards";
 import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
 import type { NodePlugins } from "./plugins";
 import { startWebServer } from "./server";
@@ -117,6 +119,8 @@ export interface NodeWeb {
 }
 
 export interface NodeWebOptions {
+  /** How the proxy of the ports of workspaces reads the processes; the system's by default (tests give their own). */
+  forwardProbe?: ProcessProbe;
   source: NodeWebSource;
   /** The state base: the devices, the tokens and the audit log are in `<base>/web`. */
   base: string;
@@ -285,9 +289,23 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     remoteUrl: options.url !== undefined,
   });
   const tokens = new TokenStore(dir);
+  const loopbackHost = (host: string | undefined) =>
+    host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host);
+  const hostAllowed =
+    publicUrl !== undefined
+      ? (host: string | undefined) => host === publicUrl.host || loopbackHost(host)
+      : isLoopback(options.host)
+        ? loopbackHost
+        : undefined;
   const web = startWebServer({
     handler,
     source,
+    forwards: createForwardProxy({
+      stateBase: options.base,
+      secureCookie: publicUrl?.protocol === "https:",
+      ...(options.forwardProbe === undefined ? {} : { probe: options.forwardProbe }),
+    }),
+    ...(hostAllowed === undefined ? {} : { hostAllowed }),
     ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
     ...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
     ...(options.mcp

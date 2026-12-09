@@ -13,6 +13,7 @@ export * from "./engines-head";
 export * from "./event-hints";
 export * from "./event-source";
 export * from "./executor";
+export * from "./forwards";
 export * from "./git";
 export * from "./github-credential";
 export * from "./host";

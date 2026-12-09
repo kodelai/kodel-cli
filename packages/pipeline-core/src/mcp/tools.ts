@@ -39,8 +39,9 @@ import { START_WORKSPACES } from "../workspace-template";
  * 13: `workspace` of `pipeline_start` (TASK-WS): a run of a task works in the task's workspace or a new one.
  * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
  * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
+ * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
  */
-export const CONTRACT_VERSION = 15;
+export const CONTRACT_VERSION = 16;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -987,6 +988,57 @@ export const CODE_TOOLS: ToolDescriptor[] = [
     readOnly: false,
     idempotent: false,
     run: (service, input) => service.addRepo(input as Parameters<PipelineService["addRepo"]>[0]),
+  },
+  {
+    name: "workspace_open_port",
+    title: "Open a port of your workspace to the person",
+    description:
+      "Let the person open in their browser a port a program you started in this run listens on (a dev server, " +
+      "a preview). Only a port a program of your session listens on is opened, never the engine's own or kodel's. " +
+      "The answer gives the forward's id; the person opens it with the command it names. It is opened to its owner " +
+      "only; a wider `visibility` is not given to an agent. Close it when it is no longer needed.",
+    shape: {
+      run_id: runId,
+      port: z.number().int().min(1).max(65_535).describe("The port the program listens on."),
+      label: z.string().min(1).max(80).optional().describe("What it is, for the person."),
+      visibility: z
+        .enum(["owner", "members", "public"])
+        .optional()
+        .describe("Who may open it; an agent's forward is the owner's."),
+    },
+    readOnly: false,
+    idempotent: true,
+    run: (service, input) => service.openPort(input as Parameters<PipelineService["openPort"]>[0]),
+  },
+  {
+    name: "workspace_list_ports",
+    title: "List the ports of your workspace",
+    description:
+      "The forwards of your run's workspace: id, port, label, who may open it and whether it is open, closed or " +
+      "dead (its program stopped listening).",
+    shape: { run_id: runId },
+    readOnly: true,
+    idempotent: true,
+    run: (service, input) =>
+      service.listPorts(input as Parameters<PipelineService["listPorts"]>[0]),
+  },
+  {
+    name: "workspace_close_port",
+    title: "Close a port of your workspace",
+    description: "Close a forward of your run's workspace, by `port` or by `forward_id`.",
+    shape: {
+      run_id: runId,
+      port: z.number().int().min(1).max(65_535).optional().describe("The port of the forward."),
+      forward_id: z
+        .string()
+        .regex(/^[0-9a-f]{32}$/)
+        .optional()
+        .describe("The id of the forward."),
+    },
+    readOnly: false,
+    idempotent: true,
+    run: (service, input) =>
+      service.closePort(input as Parameters<PipelineService["closePort"]>[0]),
   },
 ];
 

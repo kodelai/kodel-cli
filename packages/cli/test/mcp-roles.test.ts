@@ -187,7 +187,7 @@ const withoutAttachments = (names: readonly string[]) =>
     (n) =>
       !n.startsWith("pipeline_attachment_") &&
       !n.startsWith("pipeline_ci_") &&
-      n !== "workspace_add_repo",
+      !n.startsWith("workspace_"),
   );
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
 const withoutKeyed = (names: readonly string[]) =>
@@ -270,6 +270,7 @@ describe("5m9d a server serves exactly its set", () => {
         "pipeline_attachment_read",
         "pipeline_attachment_list",
         "pipeline_ci_logs",
+        "workspace_list_ports",
         "history_runs",
         "history_run_details",
         "history_agent_log",
@@ -299,7 +300,12 @@ describe("5m9d a server serves exactly its set", () => {
       const manager = await connect(dir, ["--role", "manager", "--read-only"]);
       await expectOnly(
         manager,
-        expected.filter((name) => name !== "pipeline_plan" && name !== "pipeline_ci_logs"),
+        expected.filter(
+          (name) =>
+            name !== "pipeline_plan" &&
+            name !== "pipeline_ci_logs" &&
+            name !== "workspace_list_ports",
+        ),
       );
       await manager.close();
     }
@@ -802,6 +808,8 @@ describe("5m9d a server that only reads", () => {
             "pipeline_attachment_read",
             // Asks the code host of a run, which this project has none of.
             "pipeline_ci_logs",
+            // Asks the node's workspace of a run.
+            "workspace_list_ports",
           ]).toContain(name);
       }
       const inbox = await server.call("manager_inbox");

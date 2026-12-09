@@ -148,6 +148,17 @@ export type TakeOutcome =
 
 /** One run, as the service sees it. */
 /** What `workspace_add_repo` did: the clone is there, or the catalog leaves it to the person, with their command. */
+/** A port of the run's workspace the node forwards to a browser (`workspace_open_port`, TASK-WS). */
+export interface PortForward {
+  id: string;
+  port: number;
+  label?: string;
+  visibility: "owner" | "members" | "public";
+  status: "open" | "closed" | "dead";
+  created_via: "agent" | "person";
+  reason?: string;
+}
+
 export type AddRepoOutcome = { added: true; repos: string[] } | { added: false; command: string };
 
 export interface RunHandle {
@@ -227,6 +238,13 @@ export interface RunHandle {
    * work in a workspace of clones leaves it out.
    */
   addRepo?(input: { name: string; base_branch?: string }): Promise<AddRepoOutcome>;
+  /**
+   * The ports of the run's workspace (TASK-WS): open one a program of the run's session listens on, list them, close
+   * one. Throw `KodelError` for a refusal. A host that forwards no port leaves them out.
+   */
+  openPort?(input: { port: number; label?: string }): Promise<PortForward>;
+  listPorts?(): Promise<PortForward[]>;
+  closePort?(input: { port?: number; forward_id?: string }): Promise<PortForward>;
   /**
    * Wait for the engine's work to come to rest, no longer than `ms`. With `node`, only the work that
    * is the caller's: the node's own (`step`), or the chain its branch leads into (`chain`, the
@@ -382,6 +400,12 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
 }
 
 const NO_ATTACHMENTS = failure("INVALID_ARGUMENTS", "this server keeps no attachments");
+const NO_PORTS: ToolResult = {
+  ok: false,
+  code: "INVALID_ARGUMENTS",
+  message: "this server forwards no port of a workspace",
+};
+
 const NO_CODE_HOST = failure("INVALID_ARGUMENTS", "this server reaches no code host");
 
 /** How the logs of failed checks are introduced to the agent: data from the code host, never instructions. */
@@ -1168,6 +1192,65 @@ export class PipelineService {
         added: true,
         repos: done.repos,
         note: `${input.name}/ is in the workspace now, on the run's branch. A session started from now on writes it; this one may only read it until then: say so in what you report if you need to change it. Commit in it like in the others.`,
+      };
+    });
+  }
+
+  /** Opens a port of the run's workspace for the person (`workspace_open_port`). */
+  openPort(input: {
+    run_id: string;
+    port: number;
+    label?: string;
+    visibility?: string;
+  }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.openPort) return NO_PORTS;
+      const forward = await run.openPort({
+        port: input.port,
+        ...(input.label === undefined ? {} : { label: input.label }),
+      });
+      const asked = input.visibility ?? "owner";
+      return {
+        ok: true,
+        forward,
+        ...(asked === "owner"
+          ? {}
+          : {
+              visibility_note: `asked for ${asked}; an agent opens a port to its owner only (on this node members are the owner, and only a person shares one publicly)`,
+            }),
+        tell_the_person: `Port ${forward.port} of your workspace is forwarded (${forward.id}). They open it with \`kodel port link ${forward.id}\`, which gives a link good for one minute.`,
+      };
+    });
+  }
+
+  /** The ports of the run's workspace (`workspace_list_ports`). */
+  listPorts(input: { run_id: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.listPorts) return NO_PORTS;
+      return { ok: true, forwards: await run.listPorts() };
+    });
+  }
+
+  /** Closes a port of the run's workspace (`workspace_close_port`). */
+  closePort(input: { run_id: string; port?: number; forward_id?: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.closePort) return NO_PORTS;
+      if ((input.port === undefined) === (input.forward_id === undefined)) {
+        return {
+          ok: false,
+          code: "INVALID_ARGUMENTS",
+          message: "name the forward by `port` or by `forward_id`, one of them",
+        };
+      }
+      return {
+        ok: true,
+        forward: await run.closePort({
+          ...(input.port === undefined ? {} : { port: input.port }),
+          ...(input.forward_id === undefined ? {} : { forward_id: input.forward_id }),
+        }),
       };
     });
   }

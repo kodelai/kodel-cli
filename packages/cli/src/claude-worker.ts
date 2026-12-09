@@ -71,6 +71,8 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "project resume*",
   "workspace rm*",
   "workspace add-repo*",
+  "port link*",
+  "port close*",
   "project repo add*",
   "project repo rm*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).

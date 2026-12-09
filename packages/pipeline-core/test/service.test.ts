@@ -751,7 +751,7 @@ describe("the tool surface", () => {
     // and pipeline_next_step marked a write; from 8 for manager_watch and manager_inbox on the shared
     // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY);
     // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58).
-    expect(CONTRACT_VERSION).toBe(15);
+    expect(CONTRACT_VERSION).toBe(16);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",

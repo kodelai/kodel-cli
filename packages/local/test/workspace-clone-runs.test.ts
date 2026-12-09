@@ -307,6 +307,15 @@ describe("TASK-WS runs of a project of several repositories", () => {
     await expect(run.addRepo({ name: "tools" })).rejects.toThrow("already");
   });
 
+  test("tws_a_port_is_opened_only_where_a_session_of_the_workspace_listens", async () => {
+    const w = await world();
+    const { run } = await w.start("one");
+    expect(await run.listPorts()).toEqual([]);
+    await expect(run.openPort({ port: 3000 })).rejects.toThrow("no session works");
+    await expect(run.openPort({ port: 0 })).rejects.toThrow("TCP port");
+    await expect(run.closePort({ port: 3000 })).rejects.toThrow("no such forward");
+  });
+
   test("tws_a_run_of_one_repository_has_no_workspace_to_add_to", async () => {
     const w = await world(false);
     const { run } = await w.start("one");

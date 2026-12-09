@@ -261,10 +261,33 @@ refusal. The routes are `GET` and `DELETE /v1/projects/{id}/workspaces` (`docs/w
 (`manager_files`, `manager_git_*`, `manager_run_command`, the routes `/v1/projects/{id}/workspaces/{ws}`).
 `manager_workspaces` and a place carry `workspace`, the id of the record, beside `run:<id>` and `session:<wid>`.
 
+## Ports
+
+A program an agent starts in its workspace (a dev server, a preview) is opened to the person through the node:
+
+- The run's agent asks with `workspace_open_port {run_id, port, label?, visibility?}`; `workspace_list_ports` and
+  `workspace_close_port {port | forward_id}` list and close them. A forward is the node's record,
+  `<state base>/forwards/<id>.json` (`id`, `port`, `label`, `visibility`, `status` `open | closed | dead`,
+  `created_via`); an agent never writes it.
+- Only a port a program of a live session of the workspace listens on is opened: every process listening on it must
+  descend from the holder of a session whose folder is in the workspace, below the holder's own child. The holder (its
+  MCP bridge), the engine itself, kodel and anything outside the session are refused. A port inside a docker sandbox
+  cannot be opened yet.
+- An agent's forward is its owner's: a wider `visibility` is not given (on a node of one person `members` is the owner,
+  and only a person shares one publicly, which comes later).
+- It is reached at `http://ws-<id>.localhost:<port of the node>`. A browser gets in with a link a person makes,
+  `kodel port link <id>` (a person's command, good once for a minute), exchanged for a cookie of that host only; the
+  node keeps hashes of both. `kodel port ls` lists the forwards, `kodel port close <id>` closes one.
+- The proxy of a forward's host never reaches the node's routes, whatever the path. It does not pass the node's
+  device cookie, its own cookie or `Authorization` to the program, drops `Domain=` and kodel's names from the program's
+  `Set-Cookie`, and refuses a request whose `Origin` is another host (a neighbouring forward, the node's page). It
+  checks that the program still listens at most every 5 seconds; when it is gone the forward is `dead`.
+- Not yet: WebSocket upgrades, ports in a docker sandbox, the window's panel, the desktop's tunnel, public shares.
+
 ## Not yet
 
-A person naming a workspace by its id at a start, a step of a pipeline with a workspace of its own (`env.workspace`), and
-several repositories in one workspace.
+A person naming a workspace by its id at a start, and a step of a pipeline with a workspace of its own
+(`env.workspace`).
 
 ## Tests
 

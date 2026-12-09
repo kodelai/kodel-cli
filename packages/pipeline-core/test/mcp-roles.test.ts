@@ -186,6 +186,9 @@ describe("5m9d the role tables", () => {
         "pipeline_ci_logs",
         "pipeline_ci_rerun",
         "workspace_add_repo",
+        "workspace_open_port",
+        "workspace_list_ports",
+        "workspace_close_port",
         "task_get",
         "task_list",
         "task_schema",
@@ -399,8 +402,8 @@ describe("5m9d the marks", () => {
           ...HISTORY_TOOLS,
         ]
           .map((t) => t.name)
-          // The agent's tool of its workspace (TASK-WS) is work on the task, not the engine's own tool.
-          .filter((name) => name !== "workspace_add_repo"),
+          // The agent's tools of its workspace (TASK-WS) are work on the task, not the engine's own tools.
+          .filter((name) => !name.startsWith("workspace_")),
       ),
     );
     for (const name of RUN_CORE) expect(ROLE_TOOLS.worker).toContain(name);
@@ -432,6 +435,8 @@ describe("5m9d the marks", () => {
         "pipeline_attachment_write",
         "pipeline_ci_rerun",
         "workspace_add_repo",
+        "workspace_open_port",
+        "workspace_close_port",
         "manager_start_task",
         "manager_stop_agent",
         "manager_session_start",
@@ -468,7 +473,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(15);
+    expect(CONTRACT_VERSION).toBe(16);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

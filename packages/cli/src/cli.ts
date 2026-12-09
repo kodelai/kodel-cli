@@ -15,6 +15,7 @@ import {
   canonicalRoot,
   chooseWorkspaceTemplate,
   clonesOf,
+  closeForward,
   committedAgentRights,
   createManagerReads,
   enginesAgainstHead,
@@ -28,11 +29,13 @@ import {
   interruptibleSleep,
   LocalPipelineHost,
   type LocalRun,
+  listForwards,
   listWorkspaceRecords,
   liveUsersAmong,
   loadAgentHints,
   loadConfig,
   loadMcpRoles,
+  makeLoginToken,
   managerPlaceInput,
   nodePlace,
   nodeProjectFolder,
@@ -3470,6 +3473,75 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       env.out(
         `added ${plain(name)} to workspace ${plain(id)} (${record.repos.length} repositories): a session started from now on writes it, one already going only reads it\n`,
       );
+    });
+
+  /** `kodel port`: the ports of workspaces the node forwards to a browser (TASK-WS). */
+  const ports = program
+    .command("port")
+    .description("The ports of workspaces opened to a browser through the node");
+
+  ports
+    .command("ls")
+    .description("List the forwarded ports of the node's workspaces (--all: closed ones too)")
+    .option("--all", "closed and dead ones too")
+    .action(async (opts: { all?: boolean }) => {
+      const base = resolveBase(env.environment ?? process.env);
+      const found = listForwards(base).filter((f) => opts.all === true || f.status === "open");
+      if (found.length === 0) {
+        env.out("no port is forwarded: an agent opens one with workspace_open_port\n");
+        return;
+      }
+      const lines = formatTable(
+        ["ID", "PORT", "WORKSPACE", "STATUS", "BY", "LABEL"],
+        found.map((f) => [
+          f.id,
+          String(f.port),
+          f.workspace,
+          f.status,
+          f.created_via,
+          plain(f.label ?? "-"),
+        ]),
+        true,
+      );
+      env.out(`${lines.join("\n")}\n`);
+    });
+
+  ports
+    .command("link <id>")
+    .description(
+      "A link that opens a forwarded port in a browser, good once for a minute (a person's command)",
+    )
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const { rememberedAddress, webDir } = await import("./web/command");
+      const { forwardOrigin, LOGIN_PATH } = await import("./web/forwards");
+      const address = await rememberedAddress(webDir(base));
+      if (address === undefined) {
+        throw new UserError("no kodel daemon runs for this state base: kodel daemon run");
+      }
+      if (new URL(address).protocol !== "http:") {
+        throw new UserError(
+          "a forwarded port is opened on the machine of the node, at its local address; this node is reached at an https address",
+        );
+      }
+      const token = await makeLoginToken(base, id);
+      if (token === undefined) {
+        throw new UserError(`there is no open forward ${plain(id)}: kodel port ls`);
+      }
+      env.out(`${forwardOrigin(address, id)}${LOGIN_PATH}?t=${token}\n`);
+    });
+
+  ports
+    .command("close <id>")
+    .description("Close a forwarded port (a person's command)")
+    .action(async (id: string) => {
+      requireHuman();
+      const base = resolveBase(env.environment ?? process.env);
+      const done = await closeForward(base, id);
+      if (done === undefined)
+        throw new UserError(`there is no forward ${plain(id)}: kodel port ls`);
+      env.out(`closed ${plain(id)} (port ${done.port})\n`);
     });
 
   web
