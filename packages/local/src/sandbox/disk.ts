@@ -129,6 +129,7 @@ export class DiskSandbox implements ProcessSandbox {
       stateBase: this.stateBase,
       homeDir: this.homeDir,
       area,
+      ...(git.areaReadOnly === true ? { areaReadOnly: true } : {}),
       ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
       gitWrite: git.write,
       readPaths: this.opts.readPaths ?? [],
@@ -144,10 +145,12 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   private entryFor(area: string, engine?: string): AreaEntry {
-    const key = `${area}\0${engine ?? ""}`;
+    const input = this.policyInput(area, engine);
+    // What git opens is part of the key: a workspace of clones that gains a repository gets a new policy.
+    const key = `${area}\0${engine ?? ""}\0${input.gitWrite.join("\0")}`;
     const hit = this.areas.get(key);
     if (hit) return hit;
-    const policy = buildDiskPolicy(this.policyInput(area, engine));
+    const policy = buildDiskPolicy(input);
     this.stats.policyBuilds++;
     if (this.areas.size >= AREA_CACHE_MAX) {
       const oldest = this.areas.keys().next().value;

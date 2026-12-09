@@ -244,6 +244,7 @@ class DockerSandbox implements ProcessSandbox {
       stateBase: this.stateBase,
       homeDir: this.homeDir,
       area,
+      ...(git.areaReadOnly === true ? { areaReadOnly: true } : {}),
       ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
       gitWrite: git.write,
       readOnly: git.readOnly ?? [],

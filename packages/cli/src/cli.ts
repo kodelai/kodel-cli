@@ -11,6 +11,7 @@ import {
   type AddedProject,
   addProject,
   addProjectRepository,
+  addRepositoryToWorkspace,
   canonicalRoot,
   chooseWorkspaceTemplate,
   clonesOf,
@@ -3169,12 +3170,21 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "Add a repository to this project (a person's command); its runs then work in clones of all of them",
     )
     .option("--branch <branch>", "the branch the work starts from", "main")
-    .action(async (name: string, url: string, opts: { branch: string }) => {
+    .option(
+      "--lazy",
+      "do not clone it when a workspace is made; add it to one that needs it (kodel workspace add-repo)",
+    )
+    .action(async (name: string, url: string, opts: { branch: string; lazy?: boolean }) => {
       requireHuman();
       const { root } = await project();
       const identity = await addProjectRepository(
         root,
-        { name, clone_url: url, default_branch: opts.branch },
+        {
+          name,
+          clone_url: url,
+          default_branch: opts.branch,
+          ...(opts.lazy === true ? { lazy: true } : {}),
+        },
         env.environment ?? process.env,
       );
       env.out(
@@ -3432,6 +3442,24 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         );
       }
       env.out(`removed workspace ${plain(id)}\n`);
+    });
+
+  workspaces
+    .command("add-repo <id> <name>")
+    .description(
+      "Add a repository of the project's catalog to a workspace of clones (a person's command)",
+    )
+    .option("--branch <branch>", "start it from this branch, not the catalog's")
+    .action(async (id: string, name: string, opts: { branch?: string }) => {
+      requireHuman();
+      const { root } = await project();
+      const record = await addRepositoryToWorkspace(root, id, name, {
+        env: env.environment ?? process.env,
+        ...(opts.branch === undefined ? {} : { base_branch: opts.branch }),
+      });
+      env.out(
+        `added ${plain(name)} to workspace ${plain(id)} (${record.repos.length} repositories): a session started from now on writes it, one already going only reads it\n`,
+      );
     });
 
   web

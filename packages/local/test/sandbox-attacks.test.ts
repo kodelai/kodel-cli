@@ -24,7 +24,12 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DEFAULT_WORKTREE } from "../src/config";
 import { DiskSandbox, detectDiskBackend } from "../src/sandbox";
-import { checkoutInSandbox, HARDENED_ENV, makeCloneWorkspace } from "../src/workspace-clones";
+import {
+  addCloneToWorkspace,
+  checkoutInSandbox,
+  HARDENED_ENV,
+  makeCloneWorkspace,
+} from "../src/workspace-clones";
 import { runPostSetup } from "../src/workspace-templates";
 import { GitWorktreeProvider } from "../src/worktree";
 
@@ -587,6 +592,89 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
       expect(existsSync(join(area, "api", ".git", "objects", "info", "alternates"))).toBe(false);
       // And the node's mirror is not reachable from there.
       expect(inArea(`ls "${join(w.state, "repos")}" && echo SEEN`).stdout).not.toContain("SEEN");
+    },
+  );
+
+  real(
+    "tws_attack_an_agent_cannot_plant_a_repository_nor_write_one_added_after_its_start",
+    async () => {
+      const g = (cwd: string, ...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+          cwd,
+          encoding: "utf8",
+        });
+      const src = (name: string) => {
+        const dir = join(w.top, `add-src-${name}`);
+        mkdirSync(dir, { recursive: true });
+        g(dir, "init", "-q", "-b", "main");
+        writeFileSync(join(dir, "a.txt"), "a\n");
+        g(dir, "add", ".");
+        g(dir, "commit", "-q", "-m", "one");
+        return dir;
+      };
+      const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", KODEL_SANDBOX: "disk" };
+      const path = join(w.home, "kodel-workspaces", "shop-4", "r_0000000tw_0004");
+      const record = await makeCloneWorkspace({
+        stateBase: w.state,
+        project: "shop-4",
+        projectRoot: join(w.top, "shop-4"),
+        path,
+        repos: [{ name: "api", url: `file://${src("api")}`, base_branch: "main" }],
+        branch: "kodel/r_0000000tw_0004",
+        owner: { kind: "run", runId: "r_0000000tw_0004" },
+        checkout: (dir) => checkoutInSandbox(w.state, path, dir, env),
+      });
+      const area = record.path;
+      if (!backend.ok) throw new Error("unreachable");
+      const wrapIn = (script: string) => {
+        const sandbox = new DiskSandbox({ stateBase: w.state, homeDir: w.home, backend });
+        return sandbox.wrap({
+          argv: ["/bin/sh", "-c", script],
+          cwd: area,
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+          area,
+        });
+      };
+      const spawnOf = (wrapped: ReturnType<typeof wrapIn>): Ran => {
+        const r = spawnSync(wrapped.argv[0] as string, wrapped.argv.slice(1), {
+          cwd: wrapped.cwd,
+          env: wrapped.env,
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", status: r.status };
+      };
+      // Positive control: a clone of the record is written.
+      expect(spawnOf(wrapIn("echo x > api/x.txt && echo CTL_OK")).stdout).toContain("CTL_OK");
+      // The root is not: nothing can be put where a repository will be added.
+      spawnOf(wrapIn(`mkdir lib; ln -s '${w.outside}' lib2; echo x > planted.txt`));
+      expect(existsSync(join(area, "lib"))).toBe(false);
+      expect(existsSync(join(area, "lib2"))).toBe(false);
+      expect(existsSync(join(area, "planted.txt"))).toBe(false);
+      // A process started before the addition reads the new clone, and writes neither it nor its git folders.
+      const before = wrapIn(
+        'cat lib/a.txt && echo READ; echo x > lib/y.txt; printf "[core]\\n\\tfsmonitor = touch /tmp/pwned\\n" >> lib/.git/config',
+      );
+      await addCloneToWorkspace({
+        stateBase: w.state,
+        project: "shop-4",
+        workspace: record.id,
+        repo: { name: "lib", url: `file://${src("lib")}`, base_branch: "main" },
+        checkout: (dir) => checkoutInSandbox(w.state, path, dir, env),
+      });
+      const config = readFileSync(join(area, "lib", ".git", "config"), "utf8");
+      expect(spawnOf(before).stdout).toContain("READ");
+      expect(existsSync(join(area, "lib", "y.txt"))).toBe(false);
+      expect(readFileSync(join(area, "lib", ".git", "config"), "utf8")).toBe(config);
+      // One started after it writes the clone, and still not its git folders.
+      expect(
+        spawnOf(
+          wrapIn(
+            'echo x > lib/y.txt && echo CTL_OK; printf "[core]\\n\\tfsmonitor = x\\n" >> lib/.git/config',
+          ),
+        ).stdout,
+      ).toContain("CTL_OK");
+      expect(readFileSync(join(area, "lib", ".git", "config"), "utf8")).toBe(config);
     },
   );
 

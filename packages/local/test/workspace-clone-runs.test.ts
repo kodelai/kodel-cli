@@ -14,7 +14,11 @@ import { join } from "node:path";
 import { parsePipeline } from "@kodel-ai/pipeline-core";
 import { LocalHost } from "../src/host";
 import { writeRoots } from "../src/node-roots";
-import { addProjectRepository, removeProjectRepository } from "../src/project-repositories";
+import {
+  addProjectRepository,
+  addRepositoryToWorkspace,
+  removeProjectRepository,
+} from "../src/project-repositories";
 import { readWorkspaceRecord } from "../src/workspace-records";
 import { localWorkspaces } from "../src/workspaces";
 import { GitWorktreeProvider } from "../src/worktree";
@@ -207,6 +211,43 @@ describe("TASK-WS runs of a project of several repositories", () => {
     );
     expect(done.ok).toBe(true);
     expect((await run.state()).nodes.approve?.approvedHead).toBe(head);
+  });
+
+  test("tws_a_lazy_repository_is_added_to_the_workspace_of_a_run_when_asked", async () => {
+    const w = await world();
+    const docs = join(w.top, "code", "docs");
+    repo(docs, "readme.md");
+    await addProjectRepository(
+      w.root,
+      { name: "docs", clone_url: `file://${docs}`, default_branch: "main", lazy: true },
+      w.env,
+    );
+    const { run, workdir } = await w.start("one");
+    const id = workdir?.workspace as string;
+    const path = workdir?.path as string;
+    // Not cloned when the workspace was made.
+    expect(readWorkspaceRecord(w.state, id)?.repos.map((r) => r.clone_path)).toEqual([
+      "shop",
+      "lib",
+    ]);
+    expect(existsSync(join(path, "docs"))).toBe(false);
+    // A name the catalog does not have, or a workspace of another project, is refused.
+    await expect(addRepositoryToWorkspace(w.root, id, "other", { env: w.env })).rejects.toThrow(
+      "no repository",
+    );
+    await expect(
+      addRepositoryToWorkspace(w.root, id, "docs", { env: w.env, base_branch: "--x" }),
+    ).rejects.toThrow("not a branch name");
+    const added = await addRepositoryToWorkspace(w.root, id, "docs", { env: w.env });
+    expect(added.repos.map((r) => r.clone_path)).toEqual(["shop", "lib", "docs"]);
+    expect(readFileSync(join(path, "docs", "readme.md"), "utf8")).toBe("readme.md\n");
+    expect(git(join(path, "docs"), "symbolic-ref", "--short", "HEAD")).toBe(`kodel/${run.runId}`);
+    // The run sees it: its head now covers it, and its changes name it.
+    writeFileSync(join(path, "docs", "readme.md"), "more\n");
+    const changes = await run.changesSinceStart();
+    expect(changes.kind === "changes" ? Object.keys(changes.files) : []).toEqual([
+      "docs/readme.md",
+    ]);
   });
 
   test("tws_a_project_of_one_repository_keeps_its_worktrees", async () => {

@@ -509,7 +509,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
         project: clones.project,
         projectRoot: await realPath(this.root),
         path,
-        repos: clones.repos,
+        repos: clones.repos.filter((r) => r.lazy !== true),
         branch,
         owner,
         ...(task === undefined ? {} : { task }),
