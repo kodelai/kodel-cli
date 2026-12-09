@@ -127,7 +127,12 @@ export const ATTACHMENT_TOOL_NAMES: readonly string[] = [
  * The agent's tools of the checks of its run on the code host (`mcp/tools.ts`), served only by a host whose runs
  * reach one; a worker's, as part of working a step.
  */
-export const CODE_TOOL_NAMES: readonly string[] = ["pipeline_ci_logs", "pipeline_ci_rerun"];
+export const CODE_TOOL_NAMES: readonly string[] = [
+  "pipeline_ci_logs",
+  "pipeline_ci_rerun",
+  // The repositories of the run's workspace (TASK-WS): a host whose runs reach a code host works them in its workspaces.
+  "workspace_add_repo",
+];
 
 const HISTORY: readonly string[] = [
   "history_runs",

@@ -147,6 +147,9 @@ export type TakeOutcome =
   | { status: "none"; next: NextStep };
 
 /** One run, as the service sees it. */
+/** What `workspace_add_repo` did: the clone is there, or the catalog leaves it to the person, with their command. */
+export type AddRepoOutcome = { added: true; repos: string[] } | { added: false; command: string };
+
 export interface RunHandle {
   readonly runId: string;
   state(): Promise<RunState>;
@@ -218,6 +221,12 @@ export interface RunHandle {
   ciLogs?(): Promise<{ head_sha: string; logs: { name: string; url?: string; log: string }[] }>;
   /** Runs the failed checks of the run's head again, within a limit per head commit; throws past it. */
   ciRerun?(): Promise<{ head_sha: string; rerun: number; used: number; limit: number }>;
+  /**
+   * Adds a repository of the project's catalog to the run's workspace of clones (`workspace_add_repo`, TASK-WS), or
+   * says the person adds it (the catalog's `add: ask`); throws `KodelError` for a refusal. A host whose runs never
+   * work in a workspace of clones leaves it out.
+   */
+  addRepo?(input: { name: string; base_branch?: string }): Promise<AddRepoOutcome>;
   /**
    * Wait for the engine's work to come to rest, no longer than `ms`. With `node`, only the work that
    * is the caller's: the node's own (`step`), or the chain its branch leads into (`chain`, the
@@ -1128,6 +1137,37 @@ export class PipelineService {
         ok: true,
         ...done,
         note: `The failed jobs of ${done.head_sha.slice(0, 12)} run again (${done.used} of ${done.limit} for this commit). Complete your step when you are done; the ci step reads the new results.`,
+      };
+    });
+  }
+
+  /** Adds a repository of the catalog to the run's workspace (`workspace_add_repo`). */
+  addRepo(input: { run_id: string; name: string; base_branch?: string }): Promise<ToolResult> {
+    return guarded(async () => {
+      const run = await this.run(input.run_id);
+      if (!run.addRepo) {
+        return {
+          ok: false,
+          code: "INVALID_ARGUMENTS",
+          message: "this server's runs do not work in a workspace of several repositories",
+        };
+      }
+      const done = await run.addRepo({
+        name: input.name,
+        ...(input.base_branch === undefined ? {} : { base_branch: input.base_branch }),
+      });
+      if (!done.added) {
+        return {
+          ok: true,
+          added: false,
+          tell_the_person: `Adding ${input.name} to this workspace is the person's: ask them to run \`${done.command}\`, then go on when they say it is there. Until then work without it.`,
+        };
+      }
+      return {
+        ok: true,
+        added: true,
+        repos: done.repos,
+        note: `${input.name}/ is in the workspace now, on the run's branch. A session started from now on writes it; this one may only read it until then: say so in what you report if you need to change it. Commit in it like in the others.`,
       };
     });
   }

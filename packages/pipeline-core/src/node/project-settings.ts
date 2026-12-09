@@ -407,5 +407,6 @@ const identityText = (identity: ProjectIdentity): Record<string, unknown> => ({
     default_branch: repo.default_branch,
     primary: repo.primary,
     ...(repo.lazy === true ? { lazy: true } : {}),
+    ...(repo.add === undefined ? {} : { add: repo.add }),
   })),
 });

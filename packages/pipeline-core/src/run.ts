@@ -1106,6 +1106,11 @@ export type RunEvent =
    * line of its own under `decisions.agent.exec`. A fact of the history, only journaled; the state keeps nothing.
    * The command line is redacted by the host and bounded here.
    */
+  /**
+   * A repository of the project's catalog was added to the run's workspace of clones (TASK-WS), by the run's agent
+   * (`workspace_add_repo`). A fact of the history, only journaled; the state keeps nothing.
+   */
+  | { type: "repo_added"; name: string; base_branch?: string; base_commit?: string }
   | {
       type: "manager_command";
       kind: "named" | "exec";
@@ -2403,6 +2408,7 @@ class Machine {
     if (event.type === "worker_note") return this.workerNote(event);
     if (event.type === "agent_stopped") return this.agentStopped(event);
     if (event.type === "manager_command") return this.managerCommand(event);
+    if (event.type === "repo_added") return this.repoAdded(event);
     if (event.type === "usage_recorded") return this.usageRecorded(event);
     if (event.type === "usage_failed") return this.usageFailed(event);
     if (event.type === "tool_calls_recorded") return this.toolCallsRecorded(event);
@@ -3186,6 +3192,25 @@ class Machine {
       exit: event.exit,
       ...(event.timed_out ? { timed_out: true } : {}),
       duration_ms: Math.max(0, Math.trunc(event.duration_ms)),
+    });
+  }
+
+  /** Journal a repository the run's agent added to its workspace; a run that ended or a malformed event is a no-op. */
+  private repoAdded(event: Extract<RunEvent, { type: "repo_added" }>) {
+    if (
+      this.ended ||
+      typeof event.name !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(event.name) ||
+      (event.base_branch !== undefined && typeof event.base_branch !== "string") ||
+      (event.base_commit !== undefined && !/^[0-9a-f]{40,64}$/.test(event.base_commit))
+    ) {
+      throw new Repeat();
+    }
+    this.log("repo_added", {
+      by: "agent",
+      name: event.name,
+      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch.slice(0, 200) }),
+      ...(event.base_commit === undefined ? {} : { base_commit: event.base_commit }),
     });
   }
 

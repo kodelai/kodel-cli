@@ -38,8 +38,9 @@ import { START_WORKSPACES } from "../workspace-template";
  * code host, served by a host whose runs reach one.
  * 13: `workspace` of `pipeline_start` (TASK-WS): a run of a task works in the task's workspace or a new one.
  * 14: `pipeline_propose_plugin` (TASK-YX58): the agent of a run proposes a plugin for the person to develop.
+ * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
  */
-export const CONTRACT_VERSION = 14;
+export const CONTRACT_VERSION = 15;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -960,6 +961,32 @@ export const CODE_TOOLS: ToolDescriptor[] = [
     readOnly: false,
     idempotent: false,
     run: (service, input) => service.ciRerun(input as Parameters<PipelineService["ciRerun"]>[0]),
+  },
+  {
+    name: "workspace_add_repo",
+    title: "Add a repository of the project to your workspace",
+    description:
+      "When your run works in a workspace of several repositories (one folder per repository) and the task needs " +
+      "a repository of the project that is not there, add it by its name in the project's catalog; you cannot add " +
+      "one the catalog does not name. It comes on your run's branch, from the catalog's branch or `base_branch`. " +
+      "Where the catalog leaves it to the person the answer says so with their command: tell them and work without " +
+      "it until they say it is there. A session that is going only reads a repository added during it.",
+    shape: {
+      run_id: runId,
+      name: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9_-]{0,62}$/, "is not a repository name")
+        .describe("The repository's name in the project's catalog."),
+      base_branch: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("The branch to start from, when not the catalog's."),
+    },
+    readOnly: false,
+    idempotent: false,
+    run: (service, input) => service.addRepo(input as Parameters<PipelineService["addRepo"]>[0]),
   },
 ];
 

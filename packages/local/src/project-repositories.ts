@@ -26,7 +26,13 @@ import { readWorkspaceRecord } from "./workspace-records";
 /** Adds a repository to a project's catalog; refused for a name that is there or a URL the format does not keep. */
 export async function addProjectRepository(
   root: string,
-  repo: { name: string; clone_url: string; default_branch: string; lazy?: boolean },
+  repo: {
+    name: string;
+    clone_url: string;
+    default_branch: string;
+    lazy?: boolean;
+    add?: "ask" | "agent";
+  },
   env: Record<string, string | undefined> = process.env,
 ): Promise<ProjectIdentity> {
   if (!REPO_NAME.test(repo.name)) {
@@ -58,6 +64,7 @@ export async function addProjectRepository(
           default_branch: repo.default_branch,
           primary: false,
           ...(repo.lazy === true ? { lazy: true } : {}),
+          ...(repo.add === undefined ? {} : { add: repo.add }),
         },
       ],
     });

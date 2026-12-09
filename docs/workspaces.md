@@ -54,6 +54,14 @@ no sandbox opens, and moves it to `<workspace>/<name>` only when nothing is ther
 empty folder): what is there is left as it is and the addition refused. The clone is on the workspace's branch, from
 the catalog's branch or `--branch`; a failure leaves no folder and no entry in the record.
 
+The run's agent asks for one with `workspace_add_repo {run_id, name, base_branch?}`. Who adds it is the catalog's
+`add` of the repository (`kodel project repo add --add ask|agent`): with `ask`, the default, the answer only names the
+person's command (`kodel workspace add-repo <workspace> <name>`) for the agent to tell them; with `agent` the node adds
+it at once and the run's journal keeps a `repo_added` event (`by: agent`, the name, the branch asked for, the commit it
+started at). Only a repository of the catalog can be added, at most 8 per run, and the name and the branch are checked
+before they reach git or the command a person is told. A repository in the catalog is one the agent may read: it can
+take what it reads out over the network, so a repository the agents must not read stays out of the catalog.
+
 In the sandbox of a workspace of clones the workspace's own folder is read only, and each clone of its record is
 written (its trusted git folders still read only, see `docs/sandbox.md`). Nothing can be planted where a repository
 will be added, and a sandbox started before an addition reads the new clone without writing it: a session started
