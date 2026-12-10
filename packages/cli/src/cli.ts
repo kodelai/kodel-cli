@@ -2873,6 +2873,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 githubClientId(environment, await readRegistry(base).catch(() => undefined)),
               changed: () => refreshWithheldVariables(base, environment),
             });
+            // A token renewed before it expires is redacted from then on, like the one it replaces.
+            (await import("@kodel-ai/local")).onGitHubTokenRenewed(() =>
+              refreshWithheldVariables(base, environment),
+            );
             let selfUpdate: import("./node/self-update").SelfUpdate | undefined;
             if (selfUpdateChannel !== undefined && isNodeChannel(selfUpdateChannel)) {
               const { createSelfUpdate } = await import("./node/self-update");

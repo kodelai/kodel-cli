@@ -337,6 +337,13 @@ What the node does with it:
 - The token is kept in `<state base>/secrets/node/github.json`, mode 0600, beside the projects' secrets and outside
   every repository and the history base. No answer of the API holds it, it is not in the audit, and the node redacts
   it, as a literal, from everything it writes, as it does a project's secret.
+- When GitHub gives a token that expires (8 hours, with a refresh token good for 6 months without use: an OAuth app
+  with expiring user tokens, as GitHub makes every new one from 2027), the node keeps the refresh token beside it and
+  the client id it signed in with, and renews the pair itself, with no client secret (the device flow needs none),
+  within 10 minutes of the end, the first time the token is wanted. Every process of the node renews under one lock
+  beside the file, and the node redacts the new token at once. When GitHub refuses the renewal (the refresh token
+  expired or was revoked), the token kept is used as it is and the call says GitHub refused it: connect GitHub again.
+  A sign-in kept before the node did this has no refresh token: connect GitHub again once.
 - The clone form lists the account's repositories (`GET /v1/node/github/repos`, through the node) and clones the one
   you pick over https with the token. The project then gets a `GITHUB_TOKEN` secret that is a **link** to the node's
   sign-in, given to its agents, so they can push and a plugin that reads the variable has it. A link, not a copy: it

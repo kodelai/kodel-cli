@@ -7,6 +7,7 @@
  */
 import {
   type GitHubCredential,
+  githubToken,
   readGitHubCredential,
   removeGitHubCredential,
   writeGitHubCredential,
@@ -110,7 +111,14 @@ const deviceCodeAnswer = z.object({
 });
 
 const tokenAnswer = z.union([
-  z.object({ access_token: TOKEN, scope: z.string().max(1024).optional() }),
+  z.object({
+    access_token: TOKEN,
+    scope: z.string().max(1024).optional(),
+    // Present when the app's tokens expire (8 hours), with the refresh token that renews them.
+    expires_in: z.number().int().positive().optional(),
+    refresh_token: TOKEN.optional(),
+    refresh_token_expires_in: z.number().int().positive().optional(),
+  }),
   z.object({ error: z.string().max(100), interval: z.number().int().min(1).max(600).optional() }),
 ]);
 
@@ -204,6 +212,9 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
   const credential = (): Promise<GitHubCredential | undefined> =>
     readGitHubCredential(options.base).catch(() => undefined);
 
+  /** The token for a call, renewed first when it is about to expire. */
+  const fresh = () => githubToken(options.base, { fetch: get, now, sleep, web });
+
   const view = async (): Promise<GitHubView> => {
     const [clientId, kept] = await Promise.all([options.clientId(), credential()]);
     return {
@@ -271,12 +282,20 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
         return end("failed", "the node could not reach GitHub");
       }
       if (mine !== generation) return;
+      const at = now();
+      const { expires_in, refresh_token, refresh_token_expires_in } = parsed.data;
       await writeGitHubCredential(options.base, {
         token,
         login,
         scope: parsed.data.scope ?? "",
         set_by: by,
-        set_at: now(),
+        set_at: at,
+        client_id: clientId,
+        ...(expires_in === undefined ? {} : { expires_at: at + expires_in * 1000 }),
+        ...(refresh_token === undefined ? {} : { refresh_token }),
+        ...(refresh_token === undefined || refresh_token_expires_in === undefined
+          ? {}
+          : { refresh_expires_at: at + refresh_token_expires_in * 1000 }),
       });
       await options.changed?.().catch(() => undefined);
       if (mine === generation) flow = undefined;
@@ -340,15 +359,15 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
     },
 
     async repos() {
-      const kept = await credential();
-      if (kept === undefined) return NOT_CONNECTED;
+      const token = await fresh();
+      if (token === undefined) return NOT_CONNECTED;
       const repos: GitHubRepo[] = [];
       let url: string | undefined =
         `${api}/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member`;
       for (let page = 0; url !== undefined && page < MAX_PAGES; page++) {
         let response: Response;
         try {
-          response = await apiGet(url, kept.token);
+          response = await apiGet(url, token);
         } catch {
           return UNREACHABLE;
         }
@@ -383,7 +402,7 @@ export function createGitHubAccount(options: GitHubOptions): GitHubAccount {
       return { ok: true, repos };
     },
 
-    token: async () => (await credential())?.token,
+    token: fresh,
 
     settled: () => flow?.done ?? Promise.resolve(),
   };

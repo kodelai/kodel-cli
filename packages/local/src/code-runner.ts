@@ -19,7 +19,7 @@ import {
   type RunHostEffect,
 } from "@kodel-ai/pipeline-core";
 import { git, readHead } from "./git";
-import { readGitHubCredential } from "./github-credential";
+import { githubToken } from "./github-credential";
 import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
@@ -168,8 +168,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
   const noChecksAfterMs = o.noChecksAfterMs ?? 180_000;
   const credential =
     o.credential ??
-    (async (name: string) =>
-      name === "github" ? (await readGitHubCredential(o.base))?.token : undefined);
+    (async (name: string) => (name === "github" ? await githubToken(o.base) : undefined));
   const openHost =
     o.openHost ??
     ((remoteUrl: string) =>

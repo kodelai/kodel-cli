@@ -17,7 +17,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
 import { ENV_NAME } from "@kodel-ai/pipeline-core/plugins";
-import { readGitHubCredential } from "./github-credential";
+import { githubToken } from "./github-credential";
 
 export const SECRETS_VERSION = 1;
 const MAX_VALUE = 16 * 1024;
@@ -208,7 +208,7 @@ export class ProjectSecrets {
   private async valueOf(s: StoredSecret): Promise<string | undefined> {
     if (s.link === undefined) return s.value;
     if (s.link === "github") {
-      return (await readGitHubCredential(this.base).catch(() => undefined))?.token;
+      return await githubToken(this.base).catch(() => undefined);
     }
     return undefined;
   }
