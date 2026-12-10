@@ -302,6 +302,20 @@ async function recordAll() {
       await take.turn(`Say ok. ${ENGLISH}`);
       scenarios.resume = await take.end();
     }
+    // background: work the turn leaves running (a background subagent, a background command); the turn ends while
+    // they go, and what the engine writes after it (their notices, a turn it starts by itself) is recorded too.
+    {
+      const take = record(uuid());
+      await take.turn(
+        "Start two things in the background and end your turn at once, saying you wait for them: a subagent " +
+          "(the Agent tool with run_in_background: true) that runs `ls` and says how many entries it saw, and the " +
+          "command `sleep 8; echo slept` (the Bash tool with run_in_background: true). When they are done, say in " +
+          `one sentence what each reported. ${ENGLISH}`,
+      );
+      // The engine's own turn after the notices, if it starts one; the recording keeps whatever came meanwhile.
+      await take.until((e) => e.type === "result").catch(() => {});
+      scenarios.background = await take.end();
+    }
   } finally {
     cleanup();
   }

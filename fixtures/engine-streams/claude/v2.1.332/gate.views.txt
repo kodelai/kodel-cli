@@ -1,0 +1,50 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  tool_call: mcp__kodel__pipeline_next_step
+  response: Run `r_0000000000_0000` is done: after you approved step `review`, the …
+## task feed: outside the step
+  pipeline_step: work
+turns: completed, completed
+## session chat
+  turn: Started
+  tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_next_step,mcp__kodel_…
+  tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool: Agent: {"description":"List pipeline attachments","prompt":"Use ToolSea…
+  tool: Write: /work/project/greeting.txt
+  tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_attachment_list"}
+  tool: mcp__kodel__pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
+  tool: mcp__kodel__pipeline_complete_step: {"run_id":"r_0000000000_0000","node…
+  message: Step `write` passed, and run `r_0000000000_0000` now waits for your dec…
+  turn: Turn ok · $0.17
+  turn: Told of a decision
+  tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  message: Run `r_0000000000_0000` is done: after you approved step `review`, the …
+  turn: Turn ok · $0.01
+working: false
+limits: seven_day
+## manager
+  turn: turn 1 started (start)
+  tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_next_step,mcp__kodel_…
+  tool_done: ok
+  tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "node": { "slug": "write", "kind": "agent", "attempt"…
+  tool: Agent: {"description":"List pipeline attachments","prompt":"Use ToolSea…
+  tool: Write: /work/project/greeting.txt
+  tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_attachment_list"}
+  tool_done: ok
+  tool: mcp__kodel__pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "attachments": [] }
+  tool_done: ok: <tools-used-before-summary>mcp__kodel__pipeline_attachment_list</to…
+  tool_done: ok: File created successfully at: /work/project/greeting.txt (file stat…
+  tool: mcp__kodel__pipeline_complete_step: {"run_id":"r_0000000000_0000","node…
+  tool_done: ok: { "ok": true, "advanced": true, "outcome": "passed", "next": { "wai…
+  agent: Step `write` passed, and run `r_0000000000_0000` now waits for your dec…
+  turn_end: turn 1 ok
+  turn: turn 2 started (wake)
+  tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "done": true, "run_status": "completed" }
+  agent: Run `r_0000000000_0000` is done: after you approved step `review`, the …
+  turn_end: turn 2 ok
+turn state: idle (turn 2)
+idle since: event 23

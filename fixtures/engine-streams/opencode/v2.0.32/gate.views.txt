@@ -1,0 +1,43 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  tool_call: kodel_pipeline_next_step
+  response: Done. The run is complete.
+## task feed: outside the step
+  pipeline_step: work
+turns: completed, completed
+## session chat
+  turn: Started
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool: patch: greeting.txt
+  tool: subagent: {"agent":"general","description":"List run attachments","prom…
+  tool: kodel_pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
+  tool: kodel_pipeline_complete_step: {"run_id":"r_0000000000_0000","node_slug"…
+  message: Please decide: **“Is `greeting.txt` fine?”** Summary: - I created `gree…
+  turn: Turn ok · $0.02
+  turn: Told of a decision
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  message: Done. The run is complete.
+  turn: Turn ok · $0.00
+working: false
+## manager
+  turn: turn 1 started (start)
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "node": { "slug": "write", "kind": "agent", "attempt"…
+  tool: patch: greeting.txt
+  tool: subagent: {"agent":"general","description":"List run attachments","prom…
+  tool_done: ok: Success. Updated the following files: A greeting.txt
+  tool: kodel_pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "attachments": [] }
+  tool_done: ok: <subagent sessionID="ses_0002" state="completed"> No attachments fo…
+  tool: kodel_pipeline_complete_step: {"run_id":"r_0000000000_0000","node_slug"…
+  tool_done: ok: { "ok": true, "advanced": true, "outcome": "passed", "next": { "wai…
+  agent: Please decide: **“Is `greeting.txt` fine?”** Summary: - I created `gree…
+  turn_end: turn 1 ok
+  turn: turn 2 started (wake)
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "done": true, "run_status": "completed" }
+  agent: Done. The run is complete.
+  turn_end: turn 2 ok
+turn state: idle (turn 2)
+idle since: event 18

@@ -320,6 +320,13 @@ are built so that one set runs against any version:
   that nothing in a committed stream is left to redact. The unit tests replay **every** version folder of every
   enabled engine with one set of assertions (`fhxb_recorded_streams_replay_for_every_version`): adding a version
   is recording it and committing the folder, with no change of the tests. An enabled engine with no folder fails.
+- **What people see of each stream.** Beside each recording, `<scenario>.views.txt` keeps what the stream becomes
+  once the holder's rules stamp it into a session's feed: the card of the step and its log, the chat of the
+  session, the manager's lines and turn state, and whether the agent counts as stopped
+  (`packages/cli/test/engine-views.test.ts`). `protocol.txt` keeps every kind of message the version sent
+  (`engine-protocol.test.ts`); a kind a newer version adds or drops fails until its note in `REVIEWED` says what
+  kodel does with it. After a new recording, `KODEL_UPDATE_ENGINE_VIEWS=1 bun test packages/cli/test/engine-views.test.ts
+  packages/cli/test/engine-protocol.test.ts` writes both, and their diff against the version before is what to review.
 - **Real engines.** The scenarios with a real agent take the engines from the environment:
   `KODEL_AGENT_ENGINES` (`claude,codex,opencode`; `claude` by default) and the program of each from
   `KODEL_AGENT_CLAUDE_BIN`, `KODEL_AGENT_CODEX_BIN`, `KODEL_AGENT_OPENCODE_BIN` (a path; the engine's name on
