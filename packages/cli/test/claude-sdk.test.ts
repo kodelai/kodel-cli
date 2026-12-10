@@ -46,6 +46,8 @@ describe("fhxb the recorded streams of claude", () => {
     // The words stream in pieces before each whole message; the rest, in order.
     expect(replay.events.filter((e) => e.type === "message.delta").length).toBeGreaterThan(10);
     expect(replay.events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      // Every turn of claude begins with its init: the holder takes it for a turn only when none runs.
+      "turn.begun",
       // claude 2.1.332 defers MCP tools: it looks kodel's up before it calls them.
       "tool.started toolu_01 ToolSearch",
       "tool.completed toolu_01 ok",
@@ -59,6 +61,8 @@ describe("fhxb the recorded streams of claude", () => {
       "tool.completed toolu_05 ok",
       "tool.started toolu_06 mcp__kodel__pipeline_attachment_list",
       "tool.completed toolu_06 ok",
+      // The subagent's end; it never ran in the background, so no start of it was said.
+      "task.completed",
       "tool.completed toolu_03 ok",
       "tool.completed toolu_04 ok",
       "tool.started toolu_07 mcp__kodel__pipeline_complete_step",
@@ -66,6 +70,7 @@ describe("fhxb the recorded streams of claude", () => {
       "message.completed",
       "turn.completed ok",
       // The holder's message after the person's decision: the next turn of the same process.
+      "turn.begun",
       "tool.started toolu_08 mcp__kodel__pipeline_next_step",
       "tool.completed toolu_08 ok",
       "message.completed",
@@ -126,7 +131,9 @@ describe("fhxb the recorded streams of claude", () => {
     // `error_during_execution`), and the next message is a turn of the same process.
     const interrupt = replayClaudeStream(recorded("interrupt")).events;
     expect(interrupt.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      "turn.begun",
       "turn.completed interrupted",
+      "turn.begun",
       "tool.started toolu_13 ToolSearch",
       "tool.completed toolu_13 ok",
       "usage.limits",
@@ -150,6 +157,7 @@ describe("fhxb the recorded streams of claude", () => {
     // Its `total_cost_usd` counts what the conversation cost before: its first turn names no cost.
     const events = replayClaudeStream(resumed, { resumed: true }).events;
     expect(events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      "turn.begun",
       "message.completed",
       "usage.limits",
       "turn.completed ok",
@@ -169,12 +177,14 @@ describe("fhxb the recorded streams of claude", () => {
     expect(replay.permissions).toEqual([]);
     expect(replay.responses).toEqual([]);
     expect(replay.events.filter((e) => e.type !== "message.delta").map(outline)).toEqual([
+      "turn.begun",
       "tool.started toolu_09 Agent",
       "tool.started toolu_10 Read",
       "usage.limits",
       "tool.completed toolu_10 ok",
       "tool.started toolu_11 WebFetch",
       "tool.completed toolu_11 failed",
+      "task.completed",
       "tool.completed toolu_09 ok",
       "tool.started toolu_12 Edit",
       "tool.completed toolu_12 failed",
@@ -206,7 +216,11 @@ describe("fhxb the recorded streams of claude", () => {
       },
     ]);
     // What came after is read as before.
-    expect(replay.events.map(shape)).toEqual(["message.completed Hello.", "turn.completed ok"]);
+    expect(replay.events.map(shape)).toEqual([
+      "turn.begun",
+      "message.completed Hello.",
+      "turn.completed ok",
+    ]);
   });
 });
 
@@ -353,6 +367,7 @@ describe("fhxb the live claude adapter", () => {
       "a line that is not JSON",
     ]);
     expect(heard.events.map((e) => e.type)).toEqual([
+      "turn.begun",
       "message.delta",
       "message.delta",
       "message.completed",

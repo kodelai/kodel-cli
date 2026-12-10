@@ -588,6 +588,13 @@ export function sessionEventLine(event: SessionEvent): { kind: string; text: str
       };
     case "turn.completed":
       return { kind: "turn_end", text: `turn ${event.turn} ${event.status}` };
+    case "task.started":
+      return {
+        kind: "background",
+        text: `${event.kind} started${event.description ? `: ${event.description}` : ""}`,
+      };
+    case "task.completed":
+      return { kind: "background", text: event.status };
     case "error":
       return { kind: "error", text: event.message };
     case "log.truncated":
@@ -598,8 +605,8 @@ export function sessionEventLine(event: SessionEvent): { kind: string; text: str
 }
 
 /**
- * Where a session's turns stand, from its feed: `idle` once the last turn that started has completed (the session waits
- * for a message), `working` while one goes (or none has started yet). `turn` is the last turn seen, so two turn ends
+ * Where a session's turns stand, from its feed: `idle` once the last turn that started has completed and no background
+ * work of the engine runs (the session waits for a message), `working` while one goes (or none has started yet). `turn` is the last turn seen, so two turn ends
  * are told apart.
  */
 export function sessionTurnState(events: readonly SessionEvent[]): {
@@ -608,11 +615,17 @@ export function sessionTurnState(events: readonly SessionEvent[]): {
 } {
   let started = -1;
   let completed = -1;
+  // Background work the engine still runs: it begins a turn of its own when that work ends.
+  const open = new Set<string>();
   for (const event of events) {
     if (event.type === "turn.started") started = Math.max(started, event.turn);
     else if (event.type === "turn.completed") completed = Math.max(completed, event.turn);
+    else if (event.type === "task.started") open.add(event.task);
+    else if (event.type === "task.completed") open.delete(event.task);
   }
-  if (completed >= 0 && completed >= started) return { phase: "idle", turn: completed };
+  if (completed >= 0 && completed >= started && open.size === 0) {
+    return { phase: "idle", turn: completed };
+  }
   return { phase: "working", turn: Math.max(started, 0) };
 }
 

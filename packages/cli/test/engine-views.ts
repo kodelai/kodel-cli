@@ -50,8 +50,10 @@ const sentOf = (line: string): Record<string, unknown> | undefined => {
 
 /**
  * The session's feed the holder would write for a recording: a turn begins where kodel gave the engine a message
- * and none runs; the engine's events go into the turn that runs, or the last one; an engine's turn end with no turn
- * running is dropped, as the holder drops it. Deltas are left out: the views take the finished text.
+ * and none runs, or where the engine says it begins one while none runs (claude after its background work); the
+ * engine's events go into the turn that runs, or the last one; an engine's turn end with no turn running is dropped,
+ * and so is the end of work that never ran in the background, as the holder drops them. Deltas are left out: the
+ * views take the finished text.
  */
 export function stampedSession(
   engine: string,
@@ -78,10 +80,11 @@ export function stampedSession(
     seq++;
     out.push({ v: 2, id: `e${seq}`, seq, ts: T0 + seq * STEP_MS, ...body } as SessionEvent);
   };
-  const begin = () => {
+  const open = new Set<string>();
+  const begin = (origin?: "engine") => {
     turn++;
     inTurn = true;
-    push({ type: "turn.started", turn, origin: turn === 1 ? "start" : "wake" });
+    push({ type: "turn.started", turn, origin: origin ?? (turn === 1 ? "start" : "wake") });
   };
   events.forEach((event, i) => {
     for (const at of begins) if (at === i && !inTurn) begin();
@@ -93,6 +96,16 @@ export function stampedSession(
         if (!inTurn) return;
         inTurn = false;
         push({ ...event, turn });
+        return;
+      case "turn.begun":
+        if (turn > 0 && !inTurn) begin("engine");
+        return;
+      case "task.started":
+        open.add(event.task);
+        push({ ...event });
+        return;
+      case "task.completed":
+        if (open.delete(event.task)) push({ ...event });
         return;
       case "usage.limits":
       case "error":

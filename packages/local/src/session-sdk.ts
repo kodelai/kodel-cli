@@ -106,17 +106,21 @@ type Bare<E> = E extends unknown ? Omit<E, "v" | "id" | "seq" | "ts" | "turn"> :
  * and without the events only the holder makes (`session.started`, `session.status`, `turn.started`,
  * `log.truncated`, `native`). `permission.denied` here is the engine's own refusal (`by: "engine"`).
  */
-export type EngineEvent = Bare<
-  | SessionEventOf<"message.delta">
-  | SessionEventOf<"message.completed">
-  | SessionEventOf<"tool.started">
-  | SessionEventOf<"tool.output.delta">
-  | SessionEventOf<"tool.completed">
-  | SessionEventOf<"permission.denied">
-  | SessionEventOf<"turn.completed">
-  | SessionEventOf<"usage.limits">
-  | SessionEventOf<"error">
->;
+export type EngineEvent =
+  | Bare<
+      | SessionEventOf<"message.delta">
+      | SessionEventOf<"message.completed">
+      | SessionEventOf<"tool.started">
+      | SessionEventOf<"tool.output.delta">
+      | SessionEventOf<"tool.completed">
+      | SessionEventOf<"permission.denied">
+      | SessionEventOf<"turn.completed">
+      | SessionEventOf<"usage.limits">
+      | SessionEventOf<"task.started">
+      | SessionEventOf<"task.completed">
+      | SessionEventOf<"error">
+    > /** The engine begins a turn by itself (claude after its background work ends): a turn of the session when none runs. */
+  | { type: "turn.begun" };
 
 export interface EngineStart {
   /** The engine's program and arguments, as the starter built them. */
@@ -760,7 +764,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   // ── state
   let seq = 0;
   let turn = 0;
-  let inTurn: { origin: "start" | "person" | "wake"; calledKodel: boolean } | undefined;
+  let inTurn: { origin: "start" | "person" | "wake" | "engine"; calledKodel: boolean } | undefined;
+  /** The background work the engine said it started and has not said ended (`task.started`). */
+  const openTasks = new Set<string>();
   const queue: { text: string; shown?: string }[] = [];
   /**
    * Notes of the person's decisions through this session's cards: gathered for `CARD_NOTE_BATCH_MS`, then told after
@@ -1007,6 +1013,30 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       case "turn.completed":
         turnCompleted(event);
         return;
+      case "task.started":
+        openTasks.add(event.task);
+        out({
+          ...head(),
+          type: "task.started",
+          task: label(event.task),
+          kind: label(event.kind),
+          ...(event.description !== undefined ? { description: done(event.description).text } : {}),
+        });
+        return;
+      case "task.completed":
+        // The end of work that never ran in the background (a subagent the turn waited for) says nothing.
+        if (!openTasks.delete(event.task)) return;
+        out({ ...head(), type: "task.completed", task: label(event.task), status: event.status });
+        return;
+      case "turn.begun":
+        // Only after kodel's first turn: claude says a turn begins for every turn, kodel's own included.
+        if (over || !started || turn === 0 || inTurn !== undefined) return;
+        clearIdle();
+        turn++;
+        inTurn = { origin: "engine", calledKodel: false };
+        out({ ...head(), type: "turn.started", turn, origin: "engine" });
+        out({ ...head(), type: "session.status", status: "working" });
+        return;
     }
   };
 
@@ -1028,8 +1058,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     idleCancel = timers.setTimeout(() => {
       idleCancel = undefined;
       if (over || inTurn !== undefined || queue.length > 0) return;
-      // Notes not told yet keep the session: told by its next turn, never lost to its end.
-      if (notes.length > 0) {
+      // Notes not told yet keep the session: told by its next turn, never lost to its end. So does background
+      // work the engine still runs: it begins a turn of its own when that work ends.
+      if (notes.length > 0 || openTasks.size > 0) {
         armIdle();
         return;
       }
@@ -1086,7 +1117,12 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     });
     out({ ...head(), type: "session.status", status: event.status === "error" ? "error" : "idle" });
     if (over) return;
-    if (watcher !== undefined && turnEndsSession(ended.origin, event.status, ended.calledKodel)) {
+    if (
+      watcher !== undefined &&
+      ended.origin !== "engine" &&
+      openTasks.size === 0 &&
+      turnEndsSession(ended.origin, event.status, ended.calledKodel)
+    ) {
       finish({
         code: 1,
         error:

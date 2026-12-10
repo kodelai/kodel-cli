@@ -99,6 +99,9 @@ export type ClaudeItem =
       /** The models `initialize` names (`value`, `displayName`, `description`), at most 64. */
       models?: { id: string; label: string; description?: string }[];
     }
+  /** Work claude left running in the background (a subagent, a command), and its end; `ambient` work is left out. */
+  | { kind: "task"; task: string; taskKind: string; description?: string }
+  | { kind: "task_end"; task: string; status: "completed" | "failed" | "stopped" }
   | { kind: "quiet" }
   | { kind: "unknown"; why: string };
 
@@ -208,6 +211,28 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
   const type = event.type;
   switch (type) {
     case "system": {
+      if (event.subtype === "task_started") {
+        const task = typeof event.task_id === "string" ? event.task_id : undefined;
+        if (task === undefined || event.is_backgrounded !== true || event.ambient === true) {
+          return { kind: "quiet" };
+        }
+        return {
+          kind: "task",
+          task,
+          taskKind: typeof event.task_type === "string" ? event.task_type : "task",
+          ...(typeof event.description === "string" ? { description: event.description } : {}),
+        };
+      }
+      if (event.subtype === "task_notification") {
+        const task = typeof event.task_id === "string" ? event.task_id : undefined;
+        const status = event.status;
+        if (task === undefined) return { kind: "quiet" };
+        return {
+          kind: "task_end",
+          task,
+          status: status === "failed" || status === "stopped" ? status : "completed",
+        };
+      }
       if (event.subtype !== "init") return { kind: "quiet" };
       const tools = Array.isArray(event.tools)
         ? event.tools.filter((t): t is string => typeof t === "string")

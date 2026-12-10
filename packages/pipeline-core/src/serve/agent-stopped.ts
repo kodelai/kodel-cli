@@ -10,19 +10,27 @@ import type { SessionEvent } from "../sessions/events";
 /** How long an agent's session stays idle at an open step before the run reads as waiting for the person. */
 export const AGENT_STOPPED_MS = 20_000;
 
-/** When a session's last turn ended, if no turn started since (it waits for a message); else undefined. */
+/**
+ * When a session's last turn ended, if no turn started since (it waits for a message); else undefined. Background
+ * work the engine still runs keeps it from idle: the engine begins a turn of its own when that work ends. Once the
+ * last of it ended, the session is idle from then, if that is later than the turn's end.
+ */
 export function idleSinceOf(events: readonly SessionEvent[]): number | undefined {
   let started = -1;
   let completed = -1;
   let at: number | undefined;
+  const open = new Set<string>();
+  let lastEnd: number | undefined;
   for (const event of events) {
     if (event.type === "turn.started") started = Math.max(started, event.turn);
     else if (event.type === "turn.completed" && event.turn >= completed) {
       completed = event.turn;
       at = event.ts;
-    }
+    } else if (event.type === "task.started") open.add(event.task);
+    else if (event.type === "task.completed" && open.delete(event.task)) lastEnd = event.ts;
   }
-  return completed >= 0 && completed >= started ? at : undefined;
+  if (completed < 0 || completed < started || open.size > 0 || at === undefined) return undefined;
+  return lastEnd !== undefined && lastEnd > at ? lastEnd : at;
 }
 
 /** When the run last entered a step, by its journal. */

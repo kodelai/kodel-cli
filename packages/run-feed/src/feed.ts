@@ -301,6 +301,8 @@ export function buildFeedView(
   const stepPrompts: FeedView["stepPrompts"] = {};
   const entryStep = new Map<string, { key: string; idx: number }>();
   const chunkOf = new Map<string, number>();
+  // The attempt of the step each step's latest turn was of, where the source says it.
+  const attemptOf = new Map<string, number>();
   // The turn within a step's attempt: 0 is the first; the same message again is the next.
   const turnInChunk = new Map<string, number>();
   const stepLeadEntries: FeedView["stepLeadEntries"] = {};
@@ -351,8 +353,16 @@ export function buildFeedView(
         // message: drawn as a mark, not a second prompt.
         const repeat = started.has(msg);
         started.add(msg);
-        if (stepKey && !repeat) chunkOf.set(stepKey, (chunkOf.get(stepKey) ?? -1) + 1);
-        if (stepKey) turnInChunk.set(stepKey, repeat ? (turnInChunk.get(stepKey) ?? 0) + 1 : 0);
+        // One list of lines per attempt of a step: a later turn of the same attempt (a message, the engine going on
+        // after its background work) adds to it. A source that does not say the attempt gets a list per message.
+        const attempt = typeof p.attempt === "number" ? p.attempt : undefined;
+        const sameAttempt =
+          stepKey !== null && attempt !== undefined && attemptOf.get(stepKey) === attempt;
+        if (stepKey && attempt !== undefined) attemptOf.set(stepKey, attempt);
+        if (stepKey && !repeat && !sameAttempt)
+          chunkOf.set(stepKey, (chunkOf.get(stepKey) ?? -1) + 1);
+        const again = repeat || sameAttempt;
+        if (stepKey) turnInChunk.set(stepKey, again ? (turnInChunk.get(stepKey) ?? 0) + 1 : 0);
         if (stepKey) {
           stepByMessage[msg] = { key: stepKey, idx: Math.max(0, chunkOf.get(stepKey) ?? 0) };
         }
@@ -362,7 +372,7 @@ export function buildFeedView(
         currentPrompt = promptById.get(msg) ?? "";
         // A step's instruction is not a person's message (the node's author and the platform wrote it): it goes
         // to `stepPrompts`, and the step's panel shows it.
-        if (e.run_id && e.node_slug && !repeat) {
+        if (e.run_id && e.node_slug && !again) {
           const key = `${e.run_id}:${e.node_slug}`;
           stepPrompts[key] ??= [];
           stepPrompts[key].push(currentPrompt);

@@ -1,6 +1,7 @@
 ## task feed: the step's card
 step work#1 running
   meta: Waiting for you · the agent stopped (hh:mm)
+  turn_failed: 
   tool_call: ToolSearch
   tool_call: mcp__kodel__pipeline_next_step
   response: `pipeline_next_step` for run `r_0000000000_0000` answered `done` with `…

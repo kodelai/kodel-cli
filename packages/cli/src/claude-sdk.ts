@@ -291,6 +291,20 @@ export class ClaudeStreamReader {
         sink.unknown(item.why);
         return;
       case "init":
+        // Every turn of claude begins with it; one that begins while kodel gave it nothing is claude's own.
+        sink.event({ type: "turn.begun" });
+        return;
+      case "task":
+        sink.event({
+          type: "task.started",
+          task: item.task,
+          kind: item.taskKind,
+          ...(item.description === undefined ? {} : { description: item.description }),
+        });
+        return;
+      case "task_end":
+        sink.event({ type: "task.completed", task: item.task, status: item.status });
+        return;
       case "quiet":
         return;
     }

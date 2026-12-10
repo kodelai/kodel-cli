@@ -141,7 +141,8 @@ const shapes = {
   /** The model of the next turns changed: a person chose it (`setModel`). */
   "session.model": { model: label },
   "session.status": { status: z.enum(["working", "idle", "error"]) },
-  "turn.started": { turn, origin: z.enum(["start", "person", "wake"]) },
+  /** `engine`: the engine began a turn by itself (claude, when background work it started ends). */
+  "turn.started": { turn, origin: z.enum(["start", "person", "wake", "engine"]) },
   /** What a person sent, as the engine was given it (redacted and cut like every completed text); a steer has no turn of its own. */
   "message.person": { turn, text, truncated: z.literal(true).optional() },
   /**
@@ -167,6 +168,12 @@ const shapes = {
     tokens: tokens.optional(),
   },
   "usage.limits": { windows: z.array(usageWindow) },
+  /**
+   * Work the agent left running in the background (a subagent, a command): the session is not idle while one goes,
+   * even with no turn running. `kind` is the engine's word (`local_agent`, `local_bash`, ...).
+   */
+  "task.started": { task: label, kind: label, description: text.optional() },
+  "task.completed": { task: label, status: z.enum(["completed", "failed", "stopped"]) },
   error: { message: text },
   "log.truncated": { dropped: z.number().int().nonnegative() },
   /**
@@ -444,6 +451,10 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[turn ${event.turn}] ${event.status}${event.cost ? ` ($${event.cost.usd.toFixed(2)})` : ""}`;
     case "usage.limits":
       return `[limits] ${event.windows.map((w) => `${w.name} ${Math.round(w.used * 100)}%`).join(", ")}`;
+    case "task.started":
+      return `[background] ${event.kind} started${event.description ? `: ${oneLine(event.description)}` : ""}`;
+    case "task.completed":
+      return `[background] ${event.status}`;
     case "error":
       return `[error] ${oneLine(event.message, 1000)}`;
     case "log.truncated":

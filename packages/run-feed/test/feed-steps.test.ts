@@ -209,6 +209,33 @@ describe("a step handed back to the agent", () => {
     expect(prompts).toEqual(["And the tests?"]);
   });
 
+  test("run_feed_turns_of_one_attempt_share_one_log_and_a_new_attempt_starts_one", () => {
+    // claude goes on by itself after its background work: a new message of the same attempt adds to its log.
+    const stamp = { run_id: "r1", node_slug: "critique" };
+    const view = buildFeedView(
+      state([
+        ev(1, "turn.start", { turn_id: "t1", message_id: "m1", attempt: 2 }, stamp),
+        ev(2, "message", { text: "Critics are working" }, stamp),
+        ev(3, "turn.end", { turn_id: "t1", status: "completed" }, stamp),
+        ev(4, "turn.start", { turn_id: "t2", message_id: "m2", attempt: 2 }, stamp),
+        ev(5, "message", { text: "Got the tests critic" }, stamp),
+        ev(6, "turn.end", { turn_id: "t2", status: "completed" }, stamp),
+        ev(7, "turn.start", { turn_id: "t3", message_id: "m3", attempt: 3 }, stamp),
+        ev(8, "message", { text: "Again" }, stamp),
+        ev(9, "turn.end", { turn_id: "t3", status: "completed" }, stamp),
+      ]),
+      [
+        { id: "m1", turn_index: 0, prompt: "Critique the plan", status: "completed" },
+        { id: "m2", turn_index: 1, prompt: null, status: "completed" },
+        { id: "m3", turn_index: 2, prompt: "Critique it again", status: "completed" },
+      ],
+    );
+    const texts = (idx: number) => chunk(view, "r1:critique", idx).map((e) => e.text);
+    expect(texts(0)).toEqual(["Critics are working", "Got the tests critic"]);
+    expect(texts(1)).toEqual(["Again"]);
+    expect(view.stepPrompts["r1:critique"]).toEqual(["Critique the plan", "Critique it again"]);
+  });
+
   test("run_feed_lead_entries_are_the_first_turn_of_an_attempt_apart_from_the_orchestrator", () => {
     // With a delegate, the first turn is the delegate's work; the same message again is the orchestrator's check.
     const stamp = { run_id: "r1", node_slug: "impl" };

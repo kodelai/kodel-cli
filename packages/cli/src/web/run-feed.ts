@@ -457,7 +457,7 @@ function translateSession(
     if (open.person) return now;
     if (now && (now.node !== open.step?.node || now.attempt !== open.step?.attempt)) {
       const msg = `${open.base}~${now.node}:${now.attempt}`;
-      emit(e, 0, "turn.start", { turn_id: msg, message_id: msg }, now);
+      emit(e, 0, "turn.start", { turn_id: msg, message_id: msg, attempt: now.attempt }, now);
       const row = turns.get(open.turn);
       row?.parts.push({ id: msg, turn_index: 0, prompt: null, status: "running" });
       open.msg = msg;
@@ -482,7 +482,13 @@ function translateSession(
           started_at: iso(e.ts),
           parts: [],
         });
-        emit(e, 1, "turn.start", { turn_id: base, message_id: base }, step);
+        emit(
+          e,
+          1,
+          "turn.start",
+          { turn_id: base, message_id: base, ...(step ? { attempt: step.attempt } : {}) },
+          step,
+        );
         break;
       }
       case "message.person": {

@@ -2,6 +2,12 @@
 step work#1 running
   meta: Waiting for you · the agent stopped (hh:mm)
   tool_call: kodel_pipeline_next_step
+  tool_call: patch
+  tool_call: subagent
+  tool_call: kodel_pipeline_attachment_list
+  tool_call: kodel_pipeline_complete_step
+  response: Please decide: **“Is `greeting.txt` fine?”** Summary: - I created `gree…
+  tool_call: kodel_pipeline_next_step
   response: Done. The run is complete.
 ## task feed: outside the step
   pipeline_step: work

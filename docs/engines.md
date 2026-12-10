@@ -353,8 +353,8 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 
 | | claude | codex | opencode |
 |---|---|---|---|
-| Checked version | 2.1.332 | 0.165.0 | 2.0.32 |
-| Recorded streams | `claude/v2.1.332/`: gate, permission, interrupt, resume; unknown by hand | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
+| Checked version | 2.1.335 | 0.165.0 | 2.0.32 |
+| Recorded streams | `claude/v2.1.335/`: gate, permission, interrupt, resume, background (`v2.1.332/` also, with unknown by hand) | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
 | Mechanisms | `sdk` (default), `terminal`, `print` | `sdk` only | `sdk` only |
 | Protocol | `claude -p` stream-json on stdin and stdout | `codex app-server`, JSON-RPC over a WebSocket on a loopback port, bearer token | `opencode serve --stdio`, HTTP and server-sent events on a loopback port, Basic auth |
 | Conversation id | chosen by kodel (`--session-id`) | named by codex (`agent.json` written by the holder, `source: "observed"`) | chosen by kodel (`ses_<uuid>`) |
