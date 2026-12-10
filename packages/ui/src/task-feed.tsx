@@ -426,7 +426,7 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
       );
     case "response":
       return (
-        <div class={`tf-msg${e.streaming ? " live" : ""}`} data-entry={e.id}>
+        <div class={`tf-msg${e.streaming ? " tf-live" : ""}`} data-entry={e.id}>
           <Markdown text={withoutDecisionHints(e.text ?? "")} />
         </div>
       );

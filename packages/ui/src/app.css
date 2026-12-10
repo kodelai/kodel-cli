@@ -4220,7 +4220,8 @@ body:has(.ws) {
 .tf-ask .tf-key {
   justify-self: start;
 }
-.tf-msg.live {
+/* Not `.live`: that is the page's 6 px dot, and it squeezed the words to a letter a line. */
+.tf-msg.tf-live {
   color: var(--ws-muted);
 }
 .tf-tool {
