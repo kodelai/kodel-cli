@@ -1,19 +1,23 @@
 /** @jsxImportSource preact */
 /**
  * The comments of a gate and the confirmation of its decision. The list shows every comment of the gate (the ones the
- * node recorded and this page's drafts) with its place, the text it quotes and what it says, each opening its file at
- * its place. Send back and Approve on the gate's pin open the confirmation: the comments, an overall comment and "Are
- * you sure?". An Approve with comments says what becomes of them there (sent to the agent of the next step, or
+ * node recorded, among them the person's answers the agent recorded, and this page's drafts) with its place, the text
+ * it quotes and what it says, each opening its file at its place. Send back and Approve on the gate's pin open the
+ * confirmation: the comments, each with a × that takes it out, a field for a comment on the whole gate, an overall
+ * comment and "Are you sure?". An Approve with comments says what becomes of them there (sent to the agent of the next step, or
  * deleted): the node refuses an approval that does not say (`GATE_COMMENTS_UNDECIDED`), so nothing chooses for the
  * person.
  */
 import type { CommentsChoice } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { PLAIN_TEXT } from "./prompt";
-import { type GateComment, placeLabel, shortQuote } from "./review-model";
+import { type GateComment, isWholeGate, placeLabel, removalOf, shortQuote } from "./review-model";
 
-/** The gate's comments, each with its place, quote and text; a press on one opens its file at its place. */
+/**
+ * The gate's comments, each with its place, quote and text; a press on one opens its file at its place (a comment on
+ * the whole gate opens nothing). With `onRemove`, each one that can be taken out has a × beside it.
+ */
 export function CommentList(props: {
   comments: GateComment[];
   onOpen: (c: GateComment) => void;
@@ -21,28 +25,53 @@ export function CommentList(props: {
   id?: string;
   /** A mark at the top of a comment, beside its place. */
   mark?: (c: GateComment) => ComponentChildren;
+  /** Takes a comment out; only those `removalOf` can take out get the ×. */
+  onRemove?: (c: GateComment) => void;
+  busy?: boolean;
 }) {
   return (
     <div class="tf-gclist" {...(props.id === undefined ? {} : { id: props.id })}>
-      {props.comments.map((c) => (
-        <button
-          type="button"
-          key={c.key}
-          class={`tf-gcomment${c.draft ? " draft" : ""}`}
-          data-comment={c.key}
-          data-at={placeLabel(c)}
-          title={`Show it in ${placeLabel(c)}`}
-          onClick={() => props.onOpen(c)}
-        >
-          <span class="tf-gc-top">
-            <span class="tf-gc-at">{placeLabel(c)}</span>
-            {c.draft ? <span class="tf-gc-draft">draft</span> : null}
-            {props.mark?.(c)}
-          </span>
-          {c.quote ? <span class="tf-gc-quote">“{shortQuote(c.quote)}”</span> : null}
-          <span class="tf-gc-text">{c.text}</span>
-        </button>
-      ))}
+      {props.comments.map((c) => {
+        const item = (
+          <button
+            type="button"
+            key={c.key}
+            class={`tf-gcomment${c.draft ? " draft" : ""}${isWholeGate(c) ? " whole" : ""}`}
+            data-comment={c.key}
+            data-at={placeLabel(c)}
+            title={isWholeGate(c) ? undefined : `Show it in ${placeLabel(c)}`}
+            onClick={() => {
+              if (!isWholeGate(c)) props.onOpen(c);
+            }}
+          >
+            <span class="tf-gc-top">
+              <span class="tf-gc-at">{placeLabel(c)}</span>
+              {c.draft ? <span class="tf-gc-draft">draft</span> : null}
+              {props.mark?.(c)}
+            </span>
+            {c.quote ? <span class="tf-gc-quote">“{shortQuote(c.quote)}”</span> : null}
+            <span class="tf-gc-text">{c.text}</span>
+          </button>
+        );
+        const { onRemove } = props;
+        if (onRemove === undefined || removalOf(c) === undefined) return item;
+        return (
+          <div class="tf-gcrow" key={c.key}>
+            {item}
+            <button
+              type="button"
+              class="tf-gc-x"
+              data-remove={c.key}
+              aria-label="Delete the comment"
+              title="Delete the comment"
+              disabled={props.busy}
+              onClick={() => onRemove(c)}
+            >
+              ×
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -72,6 +101,10 @@ export function GateDecisionPanel(props: {
   /** `comments`: what an Approve does with the gate's comments; absent for a Send back or an Approve with none. */
   onConfirm: (comments?: CommentsChoice) => void;
   onCancel: () => void;
+  /** Takes a comment out of the gate: a draft at once, one the node recorded on the node. */
+  onRemove?: (c: GateComment) => void;
+  /** Adds a comment on the whole gate, as a draft that goes with the decision. */
+  onAdd?: (text: string) => void;
   /** Ends every id of the panel, where several can be open on one page (the cards of a conversation). */
   idSuffix?: string;
 }) {
@@ -79,6 +112,12 @@ export function GateDecisionPanel(props: {
   const id = gateIds(props.idSuffix);
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
+  const [adding, setAdding] = useState("");
+  const add = () => {
+    if (adding.trim() === "" || props.onAdd === undefined) return;
+    props.onAdd(adding);
+    setAdding("");
+  };
   const back = decision === "reject";
   const needsText = back && comments.length === 0;
   const said = props.overall.trim() !== "";
@@ -106,8 +145,40 @@ export function GateDecisionPanel(props: {
           comments={comments}
           onOpen={props.onOpen}
           id={id("tf-gate-confirm-comments")}
+          {...(props.onRemove === undefined ? {} : { onRemove: props.onRemove })}
+          busy={props.busy}
         />
       ) : null}
+      {props.onAdd === undefined ? null : (
+        <div class="tf-gc-add">
+          <textarea
+            class="tf-pin-text"
+            id={id("tf-gate-add")}
+            rows={1}
+            value={adding}
+            placeholder="A comment on the whole gate"
+            aria-label="A comment on the whole gate"
+            {...PLAIN_TEXT}
+            onInput={(e) => setAdding((e.target as HTMLTextAreaElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                add();
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="ws-btn"
+            id={id("tf-gate-add-btn")}
+            disabled={props.busy || adding.trim() === ""}
+            title={adding.trim() === "" ? "Write the comment first" : undefined}
+            onClick={add}
+          >
+            Add comment
+          </button>
+        </div>
+      )}
       <label class="tf-pin-label" for={id("tf-gate-overall")}>
         Overall comment{needsText ? "" : " (optional)"}
       </label>

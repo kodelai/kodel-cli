@@ -189,6 +189,8 @@ export interface McpConfigInput {
   waitCommand?: string;
   /** The node drives the agent one step at a time (`--host-drives`, decision V13). */
   hostDrives?: boolean;
+  /** The person decides a gate in the window (`--decide-in-window`): the agent of a `worker: sdk` session. */
+  decideInWindow?: boolean;
   /** The run the agent works (`--run`): its server serves the connectors of that run's steps (TASK-YX58). */
   run?: string;
   /**
@@ -219,6 +221,7 @@ export function workerMcpConfig(input: McpConfigInput): string {
           "--no-decisions",
           ...wait,
           ...(input.hostDrives === true ? ["--host-drives"] : []),
+          ...(input.decideInWindow === true ? ["--decide-in-window"] : []),
           ...(input.run === undefined ? [] : ["--run", input.run]),
           ...(input.manual === undefined
             ? []

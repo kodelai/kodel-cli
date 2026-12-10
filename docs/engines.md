@@ -83,8 +83,11 @@ engines:
   (`docs/serve.md`). Whatever the engine asks for (a permission, a question to you) is refused at once, so no
   turn waits for an answer. It needs no terminal module, only the built kodel on Node or from source.
   At a gate you can ask the agent a question from the run's feed (`POST .../runs/<run>/agent/question`): it goes
-  to the live session as your message, wrapped in what the agent may do (answer, change nothing, hand nothing in, end
-  its turn), and the feed shows your words and its answer under the gate. A person's turn never ends a session. When
+  to the live session as your message, wrapped in what the agent may do (answer, change no file, hand nothing in, end
+  its turn), and the feed shows your words and its answer under the gate. What you answer to the plan's open
+  questions, or ask to change, the agent records as comments of the gate (one per answer, `Q-1` replacing an earlier
+  answer to it); a Send back in the window carries them to the step as its reason. The server of an `sdk` agent is
+  started with `--decide-in-window`, so its answers point the agent at the gate's buttons, not at `kodel gate`. A person's turn never ends a session. When
   the session had ended at the gate (a run the node drives, `docs/daemon.md`), its conversation is continued under the
   same name with the question as your first turn, and it stays at the gate after its answer.
   `kodel agent logs kw-<run>` prints what it does (the feed, `docs/session-formats.md`), and the TUI's card shows

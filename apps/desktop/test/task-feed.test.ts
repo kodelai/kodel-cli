@@ -6,6 +6,7 @@ import { createNodeClient } from "@kodel-ai/node-client";
 import {
   buildFeedView,
   EMPTY_FEED,
+  type FeedEntry,
   type FeedView,
   feedActionsOfAnswer,
   feedReducer,
@@ -27,6 +28,7 @@ import {
   holderLabel,
   openByDefault,
   railOf,
+  reportsKey,
   runChangesOf,
   spanText,
   stoppedAgentStep,
@@ -119,6 +121,35 @@ describe("the task screen's feed", () => {
         "card plan:1",
       ]);
     }
+  });
+
+  test("gate_answers_the_gates_comments_are_read_again_when_the_agent_recorded_one", () => {
+    const call = (id: string, tool: string, pending?: true) =>
+      ({ id, kind: "tool_call", tool_name: tool, ...(pending ? { pending } : {}) }) as FeedEntry;
+    const running = reportsKey({
+      entries: [
+        call("e1", "mcp__kodel__pipeline_next_step"),
+        call("e2", "mcp__kodel__pipeline_report_result", true),
+      ],
+    });
+    const done = reportsKey({
+      entries: [
+        call("e1", "mcp__kodel__pipeline_next_step"),
+        call("e2", "mcp__kodel__pipeline_report_result"),
+      ],
+    });
+    // The key moves when the call has its result, and with each new call; another tool moves nothing.
+    expect(running).not.toBe(done);
+    expect(
+      reportsKey({
+        entries: [
+          call("e2", "mcp__kodel__pipeline_report_result"),
+          call("e3", "pipeline_report_result"),
+        ],
+      }),
+    ).not.toBe(done);
+    expect(reportsKey({ entries: [call("e1", "mcp__kodel__pipeline_next_step")] })).toBe("");
+    expect(reportsKey(undefined)).toBe("");
   });
 
   test("run_feed_a_tool_reads_in_words_and_keeps_its_raw_name_aside", () => {

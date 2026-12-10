@@ -169,8 +169,11 @@ This repository adds these rules:
   (`Kodel run <run>: <what>. Call pipeline_next_step …`): call `pipeline_next_step` with that run id and go on
   from its answer. A turn that message starts and that ends without a call of a kodel tool ends your session.
   While the run waits at a gate the person may ask you a question from the run's feed (`Kodel run <run>: this is
-  the person's question at the gate …`): answer it in words, change no file, call no tool that completes, reports or
-  decides a step, and end your turn. Such a turn never ends your session, and the gate keeps waiting; a session that
+  the person's question at the gate …`): answer it in words, change no file, call no tool that completes or decides
+  a step, and end your turn. The one thing you may write is what the person answers or asks to change: record it as
+  comments of that gate with `pipeline_report_result` (in their words, as the question's text says), and tell them
+  that Send back in the window returns the step with those comments as its reason; never give them a command to
+  decide. Such a turn never ends your session, and the gate keeps waiting; a session that
   had ended at the gate is continued for the question and stays there after it.
   On a node (`kodel daemon`) the host drives such a run one step at a time instead (decision V13, `docs/daemon.md`):
   your first turn and each message of the node (`Kodel run <run>: your next step is …`) are one step each; do it, hand

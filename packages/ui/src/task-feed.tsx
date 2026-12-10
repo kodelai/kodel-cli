@@ -88,6 +88,7 @@ import {
   type RunChanges,
   railOf,
   refusalCode,
+  reportsKey,
   runChangesOf,
   type StepCard,
   spanText,
@@ -1106,6 +1107,8 @@ function GatePin(props: {
   canDecide: boolean;
   notify: Notify;
   onDecided: () => void;
+  /** A comment the node recorded was taken out: the gate's comments are read again. */
+  onCommentsChanged: () => void;
   /** The commit the person is shown: the approval names it. */
   head?: string | undefined;
 }) {
@@ -1119,6 +1122,7 @@ function GatePin(props: {
     comments: props.comments,
     notify: props.notify,
     onDecided: () => props.onDecided(),
+    onCommentsChanged: props.onCommentsChanged,
   });
   const { busy } = flow;
   const cannot = props.canDecide ? undefined : CANNOT_DECIDE;
@@ -1783,7 +1787,10 @@ export function TaskFeedScreen(props: {
   const { me, now } = data;
   const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
     useRunState(project, runId, data);
-  const detail = useDetail(runId, stepsKey);
+  // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
+  // after the person took a recorded comment out.
+  const [commentsTick, setCommentsTick] = useState(0);
+  const detail = useDetail(runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -2146,6 +2153,7 @@ export function TaskFeedScreen(props: {
               canDecide={me.canDecide}
               notify={data.notify}
               onDecided={reload}
+              onCommentsChanged={() => setCommentsTick((t) => t + 1)}
               head={look?.head}
             />
           ) : stopped && agent ? (
@@ -2186,7 +2194,7 @@ export function TaskFeedScreen(props: {
                   : !me.canChat
                     ? "This device may not write to the agent."
                     : atGate
-                      ? "Ask the agent about this step"
+                      ? "Answer the agent or ask about this step"
                       : !agentLive
                         ? "No agent works this run now."
                         : idle
@@ -2201,7 +2209,7 @@ export function TaskFeedScreen(props: {
             <div class="ws-cbar">
               <span class="ws-hint" id="tf-text-hint">
                 {atGate
-                  ? "The agent answers here; it changes nothing, and the gate keeps waiting."
+                  ? "The agent answers here and records your answers as comments; the gate waits for your decision."
                   : idle
                     ? "It wakes the agent: it goes on from what you write."
                     : agentLive

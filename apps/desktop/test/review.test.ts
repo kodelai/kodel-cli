@@ -20,6 +20,7 @@ import {
   editComment,
   gateCommentsOf,
   isEmptyReview,
+  isWholeGate,
   linesOf,
   locationOf,
   markdownBlocksOf,
@@ -34,6 +35,7 @@ import {
   quoteOf,
   type ReviewDraft,
   reasonWith,
+  removalOf,
   reviewArtifactsOf,
   reviewDraftKey,
   reviewFilesOf,
@@ -42,6 +44,7 @@ import {
   sendDrafted,
   spanOfNode,
   touches,
+  wholeGateComment,
 } from "@kodel-ai/ui/review-model";
 import { hashOf, targetOf, workHash } from "@kodel-ai/ui/workspace-model";
 import { FAKE_PLAN, FAKE_PLAN_KEY, FAKE_PLAN_PATH, fakeRunFeed } from "./fake-feed.ts";
@@ -200,6 +203,43 @@ describe("t_review the comments of a gate", () => {
     expect(touches({ from: 2, to: 3 }, { from: 4, to: 9 })).toBe(false);
     expect(touches({}, { from: 1, to: 99 })).toBe(false);
     expect(gateCommentsOf(undefined)).toEqual([]);
+  });
+
+  test("gate_answers_a_comment_on_the_whole_gate_opens_nothing_and_reads_back", () => {
+    const c = wholeGateComment("  Q-3: take option C  ", "w");
+    expect(c).toEqual({ id: "w", path: "(gate)", text: "Q-3: take option C" });
+    expect(isWholeGate(c)).toBe(true);
+    expect(placeLabel(c)).toBe("whole gate");
+    // As the node records it, and as the agent writes it for an answer that is about no place.
+    expect(outgoingOf(draftWith(c)).comments).toEqual([
+      { id: "w", comment: { location: "(gate)", description: "Q-3: take option C" } },
+    ]);
+    const [back] = gateCommentsOf(undefined, [{ location: "(gate)", description: "Q-2: A" }]);
+    expect(back && [placeLabel(back), isWholeGate(back)]).toEqual(["whole gate", true]);
+    // A place of a file, or a file named so with lines, is not the whole gate.
+    expect(isWholeGate({ path: "(gate)", from: 3 })).toBe(false);
+    expect(isWholeGate({ path: "src/cart.js" })).toBe(false);
+  });
+
+  test("gate_answers_a_draft_is_taken_out_of_the_page_and_a_recorded_one_by_its_place", () => {
+    const d = markSent(
+      draftWith(
+        { id: "a", path: "src/cart.js", text: "sent, not listed yet" },
+        { id: "b", path: "(gate)", text: "a draft" },
+      ),
+      ["a"],
+    );
+    const list = gateCommentsOf(d, [
+      { location: "attachment:plan.md@3:41-47", description: "Q-1: B" },
+      { location: "(gate)", description: "Q-4: no" },
+    ]);
+    expect(list.map((c) => [c.key, removalOf(c)])).toEqual([
+      ["n0", { recorded: 0 }],
+      ["n1", { recorded: 1 }],
+      // One this page sent that the node has not listed yet: nothing to take out until it does.
+      ["a", undefined],
+      ["b", { draft: "b" }],
+    ]);
   });
 
   test("t_review_drafts_are_edited_and_deleted_until_sent_and_survive_a_reload", () => {

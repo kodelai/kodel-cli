@@ -230,7 +230,10 @@ describe("the task screen", () => {
     expect(reject.height).toBeLessThan(40);
     await expect($("#tf-gate-review")).not.toBeExisting();
     // While the gate waits the composer asks the agent about the step; it answers in the feed and the gate waits on.
-    await expect($("#tf-text")).toHaveAttribute("placeholder", "Ask the agent about this step");
+    await expect($("#tf-text")).toHaveAttribute(
+      "placeholder",
+      "Answer the agent or ask about this step",
+    );
     await $("#tf-text").setValue("Why round at the end?");
     await browser.keys("Enter");
     await expect($("#tf-feed")).toHaveText(

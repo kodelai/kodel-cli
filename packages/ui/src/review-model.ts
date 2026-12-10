@@ -5,7 +5,13 @@
  * the overall comment of the feed's composer, and what goes to the node on Approve or Send back. Pure, so a test
  * reads it without a browser.
  */
-import { ApiError, type Comment, type NodeClient, type WebDiffRow } from "@kodel-ai/node-client";
+import {
+  ApiError,
+  type Comment,
+  type NodeClient,
+  type WebDiffRow,
+  WHOLE_GATE_LOCATION,
+} from "@kodel-ai/node-client";
 import {
   changeWindowOf,
   type RunFeedChanges,
@@ -76,8 +82,13 @@ export function placeOf(location: string): Pick<ReviewComment, "path" | "from" |
   return { path, from, to: m[3] === undefined ? from : Number(m[3]) };
 }
 
-/** The place of a comment as a person reads it: `plan.md@1:5-7`, `src/cart.js:10`, `src/cart.js`. */
+/** A comment on the gate as a whole, about no place of a file: it opens nothing. */
+export const isWholeGate = (c: Pick<ReviewComment, "path" | "from">): boolean =>
+  c.path === WHOLE_GATE_LOCATION && c.from === undefined;
+
+/** The place of a comment as a person reads it: `plan.md@1:5-7`, `src/cart.js:10`, `src/cart.js`, `whole gate`. */
 export const placeLabel = (c: Pick<ReviewComment, "path" | "from" | "to">): string => {
+  if (isWholeGate(c)) return "whole gate";
   const at = locationOf(c);
   // An attachment's version stays in the stored location; a person reads the name.
   return at.startsWith("attachment:")
@@ -250,6 +261,23 @@ export function gateCommentsOf(
     .map((c): GateComment => ({ ...gateItem(c), key: c.id, draft: c.id }));
   return [...fromNode, ...sentOnly, ...drafts];
 }
+
+/**
+ * Where a comment of a gate's list can be taken out: a draft from the page's draft, one the node recorded by its place
+ * in the node's list (`n<i>`). One this page sent and the node has not listed yet is neither until it does.
+ */
+export function removalOf(c: GateComment): { draft: string } | { recorded: number } | undefined {
+  if (c.draft !== undefined) return { draft: c.draft };
+  const m = /^n(\d+)$/.exec(c.key);
+  return m?.[1] === undefined ? undefined : { recorded: Number(m[1]) };
+}
+
+/** A comment on the whole gate, typed in the confirmation, as a draft of the page. */
+export const wholeGateComment = (text: string, id = commentId()): ReviewComment => ({
+  id,
+  path: WHOLE_GATE_LOCATION,
+  text: text.trim(),
+});
 
 /**
  * The attempt of a gate the person sent back last, before `gate`: its comments on files and its overall comment.

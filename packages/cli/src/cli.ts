@@ -251,6 +251,8 @@ interface McpFlags {
   waitCommand?: string;
   /** `--host-drives`: the node drives the agent one step at a time (decision V13). */
   hostDrives?: boolean;
+  /** `--decide-in-window`: the person decides the gates in the window (the server of a `worker: sdk` agent). */
+  decideInWindow?: boolean;
   /** `--manual-session`: the server of a session a person started by hand (the Worker mode, TS4). */
   manualSession?: boolean;
   /** `--session-task <key>`: the task that session was started on. */
@@ -1191,6 +1193,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       waitCommand?: string;
       /** The host drives the agent one step at a time (`--host-drives`, decision V13). */
       hostDrives?: boolean;
+      /** The person decides the gates in the window (`--decide-in-window`). */
+      decideInWindow?: boolean;
       /** The server of a session a person started by hand, with no run (`--manual-session`, TS4). */
       manualSession?: boolean;
       /** The task that session was started on (`--session-task`). */
@@ -1481,6 +1485,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: settings.waitHint,
         ...(input.waitCommand === undefined ? {} : { waitCommand: input.waitCommand }),
         ...(input.hostDrives === true ? { hostDrives: true } : {}),
+        ...(input.decideInWindow === true ? { decideInWindow: true } : {}),
         ...(sessionTask === undefined ? {} : { sessionTask }),
         ...(watchCommand === undefined ? {} : { monitorCommand: watchCommand }),
         // A read-only server is given no host that decides: no dialog and no decision tool can reach one.
@@ -2034,6 +2039,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "the host drives this server's agent one step at a time: a completion ends its turn (the server of a background agent the node drives)",
     )
     .option(
+      "--decide-in-window",
+      "the person decides the gates in the window: the answers point the agent at the gate's buttons, not a command (the server of a worker: sdk agent)",
+    )
+    .option(
       "--manual-session",
       "the server of a session a person started by hand, with no run (the Worker mode): its agent is offered to create or link a task (agent_hints.suggest_task)",
     )
@@ -2167,6 +2176,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         waitHint: opts.waitHint !== false,
         ...(opts.waitCommand === undefined ? {} : { waitCommand: opts.waitCommand }),
         ...(opts.hostDrives === true ? { hostDrives: true } : {}),
+        ...(opts.decideInWindow === true ? { decideInWindow: true } : {}),
         ...(opts.manualSession === true ? { manualSession: true } : {}),
         ...(opts.sessionTask === undefined ? {} : { sessionTask: opts.sessionTask }),
         monitor: true,

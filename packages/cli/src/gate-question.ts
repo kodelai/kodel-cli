@@ -6,21 +6,43 @@
  * decision V13), its conversation is continued with the question as the first turn, and it stays at the gate after.
  * The agent gets the question wrapped in what it may do: answer, change nothing, hand nothing in, end its turn.
  */
+import { WHOLE_GATE_LOCATION } from "@kodel-ai/node-client";
 import { KodelError, type NextStep, SessionError } from "@kodel-ai/pipeline-core";
 import type { AskInput, WorkerStatus } from "./worker-launcher";
 
-/** What the agent gets: the person's question at the gate, and what it may and may not do with it. */
-export function gateQuestionText(runId: string, gate: string, question: string): string {
+/**
+ * What the agent gets: the person's question at the gate, and what it may and may not do with it. A gate that records
+ * comments (`comments`, the attempt it waits on) lets the agent write the person's answers there: they are what a
+ * Send back in the window carries to the step as its reason, so the person decides with a button, not a command.
+ */
+export function gateQuestionText(
+  runId: string,
+  gate: string,
+  question: string,
+  comments?: { attempt: number },
+): string {
+  const forbidden = comments
+    ? "pipeline_complete_step or any other tool that completes or decides a step"
+    : "pipeline_complete_step, pipeline_report_result or any other tool that completes, reports or decides a step";
   return [
     `Kodel run ${runId}: this is the person's question at the gate "${gate}", which still waits for their decision.`,
-    "Answer it here, in words. Do not change any file, do not run a command that changes anything, do not call " +
-      "pipeline_complete_step, pipeline_report_result or any other tool that completes, reports or decides a step, " +
-      "and do not call pipeline_next_step to go on. Then end your turn: the gate keeps waiting for the person.",
+    `Answer it here, in words. Do not change any file, do not run a command that changes anything, do not call ${forbidden}, and do not call pipeline_next_step to go on.`,
+    ...(comments ? [recordAnswers(runId, gate, comments.attempt)] : []),
+    "Then end your turn: the gate keeps waiting for the person.",
     "",
     "The person's question:",
     question,
   ].join("\n");
 }
+
+const recordAnswers = (runId: string, gate: string, attempt: number) =>
+  "If the person answers the open questions or names something to change, record each answer as a comment of this " +
+  `gate with pipeline_report_result (run_id ${runId}, node_slug ${gate}, attempt ${attempt}): one row per answer, ` +
+  "in their words and never your own findings, with `id` the question's number when it has one (Q-1), so a later " +
+  "answer to it replaces the row, `location` the lines of the question in the plan (attachment:plan.md@<version>:" +
+  `<lines>) or \`${WHOLE_GATE_LOCATION}\` when it is about no place, and \`description\` what they said. Then tell ` +
+  "them what you recorded, and that Send back on the gate in the window returns the step with these comments as " +
+  "its reason, and Approve goes on. Never give them a kodel command to decide, and never decide for them.";
 
 /** The part of a run a question reads; `LocalRun` fits it. */
 export interface QuestionRun {
@@ -60,7 +82,13 @@ export async function askAtGate(
   if (!("waiting" in next) || next.waiting.reason !== "gate") {
     return { ok: false, why: "not_at_gate", reason: `run ${runId} does not wait at a gate` };
   }
-  const text = gateQuestionText(runId, next.waiting.node_slug, question);
+  const { attempt, result_spec } = next.waiting;
+  const text = gateQuestionText(
+    runId,
+    next.waiting.node_slug,
+    question,
+    attempt !== undefined && result_spec !== undefined ? { attempt } : undefined,
+  );
   const latest = (await deps.statuses([runId])).get(runId);
   if (latest === undefined || latest.mode !== "sdk") {
     return {

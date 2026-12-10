@@ -278,6 +278,39 @@ const TELL_STOPPED =
 export const TELL_CHANGES_NOTE =
   " Other branches of the fork were running while this step waited (`changes_note`): tell the person in your message that some of the changed files, listed now or written while they read, may be theirs, as the working tree is one.";
 
+/** How the person decides a gate, in the words of an answer to an agent whose person decides with a command. */
+const DECIDE_BY_COMMAND =
+  "(4) how to decide, with the command in `how_to_decide`. Do not decide for them and do not run that command.";
+
+/**
+ * The same, for an agent whose person decides in the window (the agent of a `worker: sdk` session): the buttons of
+ * the gate, and what a Send back carries.
+ */
+const DECIDE_IN_WINDOW =
+  "(4) how to decide: with Send back or Approve on the gate in the window, where Send back returns the step with " +
+  "the comments recorded at the gate as its reason. Do not give them a command to decide, and do not decide for them.";
+
+/**
+ * An answer for an agent whose person decides in the window: every place that tells it to give the person the
+ * command of a gate tells it to point at the gate's buttons instead. `how_to_decide` stays, for a person at a terminal.
+ */
+export function decidedInWindow<T>(value: T): T {
+  if (typeof value === "string") {
+    return (
+      value.includes(DECIDE_BY_COMMAND)
+        ? value.split(DECIDE_BY_COMMAND).join(DECIDE_IN_WINDOW)
+        : value
+    ) as T;
+  }
+  if (Array.isArray(value)) return value.map((item) => decidedInWindow(item)) as T;
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, inner]) => [key, decidedInWindow(inner)]),
+    ) as T;
+  }
+  return value;
+}
+
 const TELL_AT_GATE =
   "Write to the person, in the language they use, before you end your turn: (1) what they are " +
   "asked to decide (the prompt); (2) a short summary of this run so far: what you did, and what " +
@@ -286,8 +319,9 @@ const TELL_AT_GATE =
   "plainly that the engine could not tell what changed and why, and never write that nothing " +
   "changed; if `changes_omitted` is there, say that more files changed than are listed); " +
   "(3) what they need to do or look at: `instructions`, if there are any (put them in your own " +
-  "words, concretely, and do not leave out a step), and anything else they should check; (4) how to decide, with the command in " +
-  "`how_to_decide`. Do not decide for them and do not run that command. Then end your turn.";
+  "words, concretely, and do not leave out a step), and anything else they should check; " +
+  DECIDE_BY_COMMAND +
+  " Then end your turn.";
 
 /** The command an answer names when the host gives none: the program as the other texts name it. */
 export const DEFAULT_WAIT_COMMAND = "kodel wait {run}";
@@ -340,11 +374,12 @@ function tellToWait(wait: WaitWords | undefined): string {
 }
 
 const TELL_RESULTS =
-  "This step records the person's comments. While you talk, each time they name a problem, " +
-  "add it with pipeline_report_result (node_slug and `attempt` from this answer, one row per " +
-  "comment with the columns in `result_spec`, in their words, never your own findings); it adds to " +
-  "what is there, `results` shows what is recorded, and `replace: true` starts the list over. " +
-  "If they reject without writing anything, the comments go back to the step as the reason.";
+  "This step records the person's comments. While you talk, each time they name a problem or " +
+  "answer an open question, add it with pipeline_report_result (node_slug and `attempt` from this " +
+  "answer, one row per comment with the columns in `result_spec`, in their words, never your own " +
+  "findings; `id` the question's number when it has one, such as Q-1, so a later answer replaces it); " +
+  "it adds to what is there, `results` shows what is recorded, and `replace: true` starts the list " +
+  "over. If they reject without writing anything, the comments go back to the step as the reason.";
 
 const TELL_WHEN_PAUSED =
   "Tell the person, in the language they use: that the run is paused and why (the prompt), what " +

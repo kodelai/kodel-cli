@@ -275,6 +275,9 @@ export interface Comment {
   description: string;
 }
 
+/** The `location` of a comment on the whole gate, about no place of a file: the window shows it as such. */
+export const WHOLE_GATE_LOCATION = "(gate)";
+
 export interface Metrics {
   /** Time the run was not waiting for a person, and time it was. */
   workMs: number;

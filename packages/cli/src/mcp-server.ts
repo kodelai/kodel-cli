@@ -187,6 +187,11 @@ export interface ServerOptions {
   /** The host drives this server's agent one step at a time (`kodel mcp --host-drives`, decision V13). */
   hostDrives?: boolean;
   /**
+   * The person decides a gate in the window (`kodel mcp --decide-in-window`, the server of a `worker: sdk` agent):
+   * the answers point the agent at the gate's buttons instead of a command.
+   */
+  decideInWindow?: boolean;
+  /**
    * The conversation is one a person works in by hand (TS4): the agent is told the task it was started on, or offered
    * to create or link one once. Absent for the agent of a background run and for a manager.
    */
@@ -302,6 +307,7 @@ export function createServer(
     },
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
     ...(options.hostDrives === true ? { hostDrives: true } : {}),
+    ...(options.decideInWindow === true ? { decideInWindow: true } : {}),
   });
   registerPipelineTools(server, service, {
     taskLink,

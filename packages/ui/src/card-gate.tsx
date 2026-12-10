@@ -143,6 +143,7 @@ export function useCardGate(input: {
   const changed = changeOf(session);
   const asks = input.waiting && input.slug !== undefined;
   const [detail, setDetail] = useState<GateDetail | undefined>();
+  const [commentsTick, setCommentsTick] = useState(0);
   useEffect(() => {
     if (!asks) return;
     let on = true;
@@ -153,7 +154,7 @@ export function useCardGate(input: {
     return () => {
       on = false;
     };
-  }, [asks, runId, project, slug, attempt, changed]);
+  }, [asks, runId, project, slug, attempt, changed, commentsTick]);
   const draftKey = reviewDraftKey(project, runId, slug, attempt);
   const [draft] = useGateDraft(draftKey);
   const recorded = detail?.kind === "gate" && detail.node === slug ? detail.comments : undefined;
@@ -183,6 +184,7 @@ export function useCardGate(input: {
     onDecided: (done) => {
       if (done) input.onDecided({ decision: done.decision, sent: done.sent, at: done.at });
     },
+    onCommentsChanged: () => setCommentsTick((t) => t + 1),
   });
   return { flow, comments, files, detail };
 }

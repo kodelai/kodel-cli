@@ -271,6 +271,19 @@ export function toolLabel(raw: string): string {
   return name[0]?.toUpperCase() + name.slice(1);
 }
 
+/**
+ * The comments the agent recorded at a gate, as far as the feed shows them: one mark for each of its calls of
+ * `pipeline_report_result`, which changes when the call has its result. The gate's detail is read again when it changes, so what the agent
+ * wrote while the gate waits shows in its comments without a step of the run changing.
+ */
+export function reportsKey(view: Pick<FeedView, "entries"> | undefined): string {
+  if (view === undefined) return "";
+  return view.entries
+    .filter((e) => e.kind === "tool_call" && /(^|__)pipeline_report_result$/.test(e.tool_name))
+    .map((e) => `${e.id}${e.pending ? "" : "+"}`)
+    .join(",");
+}
+
 /** `2m 40s`, `3s`, `1h 05m`. */
 export function spanText(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";

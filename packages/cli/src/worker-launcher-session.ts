@@ -449,7 +449,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           denied: p.denylist(deps.root, deps.stateBase, { terminal: true }),
         }
       : {
-          mcpConfig: p.mcpConfig(srv),
+          // The person of an sdk agent decides its gates in the window, where the agent's words are shown.
+          mcpConfig: p.mcpConfig(mechanism === "sdk" ? { ...srv, decideInWindow: true } : srv),
           denied: p.denylist(deps.root, deps.stateBase),
         };
   /** The profile of an engine a record names: the launcher's own, or the table's entry; never another one. */
@@ -639,10 +640,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     const { mcpConfig, denied } = hostDrives
       ? {
           ...partsOf(p, mechanism, runServer),
-          mcpConfig: p.mcpConfig({ ...runServer, hostDrives: true }),
+          mcpConfig: p.mcpConfig({ ...runServer, hostDrives: true, decideInWindow: true }),
         }
       : manual !== undefined
-        ? { ...partsOf(p, mechanism), mcpConfig: p.mcpConfig({ ...server, manual }) }
+        ? {
+            ...partsOf(p, mechanism),
+            mcpConfig: p.mcpConfig({ ...server, manual, ...(sdk ? { decideInWindow: true } : {}) }),
+          }
         : partsOf(p, mechanism, runServer);
     const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
     const id: string | undefined =

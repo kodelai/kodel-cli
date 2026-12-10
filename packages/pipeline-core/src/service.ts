@@ -30,6 +30,7 @@ import {
 } from "./history-view";
 import {
   type AgentStep,
+  decidedInWindow,
   MAX_WAIT_S,
   type NextStep,
   type PipelineChange,
@@ -459,6 +460,11 @@ export interface ServiceOptions {
    * answered with the end of its turn in place of the next step, which the host gives as a new turn.
    */
   hostDrives?: boolean;
+  /**
+   * This connection's person decides a gate in the window (the agent of a `worker: sdk` session): the answers tell the
+   * agent to point at the gate's buttons, not to give the person a command.
+   */
+  decideInWindow?: boolean;
 }
 
 /**
@@ -498,6 +504,7 @@ export class PipelineService {
   private readonly surface: ServedSurface | undefined;
   private readonly waitCommand: string | undefined;
   private readonly hostDrives: boolean;
+  private readonly decideInWindow: boolean;
   /**
    * The runs this server worked in this process (started, served a step of, took or completed one): the agent's
    * own runs, the only ones `task_link_run` links.
@@ -517,6 +524,7 @@ export class PipelineService {
     this.surface = options.surface;
     this.waitCommand = options.waitCommand;
     this.hostDrives = options.hostDrives === true;
+    this.decideInWindow = options.decideInWindow === true;
   }
 
   /** What a request for an answer carries when this connection has a wait command of its own. */
@@ -524,11 +532,16 @@ export class PipelineService {
     return this.waitCommand === undefined ? {} : { waitCommand: WAIT_COMMAND_MARK };
   }
 
-  /** The answer with this connection's wait command where the host left the mark. */
+  /**
+   * The answer with this connection's wait command where the host left the mark, and, for a person who decides in
+   * the window, the gate's buttons in place of its command.
+   */
   private spelled<T>(runId: string, answer: T): T {
-    return this.waitCommand === undefined
-      ? answer
-      : withWaitCommand(answer, spellWaitCommand(this.waitCommand, runId));
+    const spelled =
+      this.waitCommand === undefined
+        ? answer
+        : withWaitCommand(answer, spellWaitCommand(this.waitCommand, runId));
+    return this.decideInWindow ? decidedInWindow(spelled) : spelled;
   }
 
   /** Who the transport says is calling, with the role of this server on it. */

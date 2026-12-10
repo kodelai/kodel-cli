@@ -13,12 +13,16 @@ import { useClient } from "./context";
 import { type GateDecision, GateDecisionPanel, gateIds } from "./gate-comments";
 import { readGateDraft, type SetGateDraft, useGateDraft, writeGateDraft } from "./gate-draft";
 import {
+  addComment,
+  dropComment,
   type GateComment,
   markSent,
   outgoingOf,
   type ReviewDraft,
   reasonWith,
+  removalOf,
   sendDrafted,
+  wholeGateComment,
 } from "./review-model";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -51,6 +55,8 @@ export interface GateDecideInput {
   notify: Notify;
   /** After every write the node answered: `done` when it decided the gate. */
   onDecided: (done: GateDone | undefined) => void;
+  /** After a comment the node recorded was taken out: the screen reads the gate's comments again. */
+  onCommentsChanged?: () => void;
   /** `card:<ui.show event id>` when a manager's card decides: the node tells that manager. The gate pin has none. */
   via?: string;
   /**
@@ -78,6 +84,10 @@ export interface GateDecideFlow {
   anyway: () => void;
   draft: ReviewDraft;
   setDraft: SetGateDraft;
+  /** Takes a comment out of the gate: a draft at once, one the node recorded on the node. */
+  remove: (c: GateComment) => Promise<void>;
+  /** A comment on the whole gate, kept as a draft until a decision sends it. */
+  add: (text: string) => void;
 }
 
 export function useGateDecide(input: GateDecideInput): GateDecideFlow {
@@ -168,6 +178,27 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
       setBusy(false);
     }
   };
+  const remove = async (c: GateComment) => {
+    const how = removalOf(c);
+    if (how === undefined) return;
+    if ("draft" in how) {
+      setDraft((d) => dropComment(d, how.draft));
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.deleteComment(runId, input.slug, attempt, how.recorded, project);
+      input.onCommentsChanged?.();
+    } catch (e) {
+      notify(e instanceof ApiError ? e.message : String(e), false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const add = (text: string) => {
+    if (text.trim() === "") return;
+    setDraft((d) => addComment(d, wholeGateComment(text)));
+  };
   const anyway = () => {
     if (!confirm) return;
     setBusy(true);
@@ -187,6 +218,8 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
     anyway,
     draft,
     setDraft,
+    remove,
+    add,
   };
 }
 
@@ -238,6 +271,8 @@ export function GateConfirm(props: {
       unseen={flow.unseen}
       onConfirm={(choice) => void flow.decide(opening, choice)}
       onCancel={flow.close}
+      onRemove={(c) => void flow.remove(c)}
+      onAdd={flow.add}
       {...(props.idSuffix === undefined ? {} : { idSuffix: props.idSuffix })}
     />
   );

@@ -5004,6 +5004,57 @@ button.tf-art:hover {
 .tf-gcomment.draft {
   border-left-style: dashed;
 }
+/* A comment on the whole gate opens no file. */
+.tf-gcomment.whole {
+  cursor: default;
+}
+.tf-gcomment.whole:hover {
+  background: var(--ws-bg);
+}
+/* A comment of the confirmation with its ×, which takes it out of the gate. */
+.tf-gcrow {
+  position: relative;
+  min-width: 0;
+}
+.tf-gcrow .tf-gcomment {
+  padding-right: 28px;
+}
+.tf-gc-x {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tf-gc-x:hover:not(:disabled) {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+/* A comment on the whole gate, added in the confirmation: the field and its button on one line. */
+.tf-gc-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.tf-gc-add .tf-pin-text {
+  flex: 1;
+  min-width: 0;
+}
+.tf-gc-add .ws-btn {
+  flex: none;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
 .tf-gc-top {
   display: flex;
   gap: 8px;

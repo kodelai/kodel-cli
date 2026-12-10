@@ -235,12 +235,13 @@ describe("fhxb the launcher starts an sdk worker", () => {
       mcpServers: { kodel: { command: string; args: string[]; env?: Record<string, string> } };
     };
     const server = config.mcpServers.kodel;
-    expect(server.args.slice(-7)).toEqual([
+    expect(server.args.slice(-8)).toEqual([
       "mcp",
       "--role",
       "worker",
       "--no-decisions",
       "--no-wait-hint",
+      "--decide-in-window",
       "--run",
       RUN,
     ]);
@@ -287,6 +288,11 @@ describe("fhxb the launcher starts an sdk worker", () => {
       expect(waiting).toContain('"waiting"');
       expect(waiting).not.toContain("kodel wait");
       expect(waiting).not.toContain(" wait ");
+      // Its person decides in the window: the agent points at the gate's buttons, never at the command.
+      const said = (JSON.parse(waiting) as { waiting: { tell_the_person: string } }).waiting
+        .tell_the_person;
+      expect(said).toContain("Send back or Approve on the gate in the window");
+      expect(said).not.toContain("the command in `how_to_decide`");
     } finally {
       await client.close();
     }

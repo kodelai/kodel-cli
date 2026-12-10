@@ -755,8 +755,8 @@ export function createNodeClient(options: NodeClientOptions) {
     },
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
-    deleteComment: (id: string, node: string, attempt: number, index: number) =>
-      call<{ ok: true }>("DELETE", `${run(id)}/comments`, { node, attempt, index }),
+    deleteComment: (id: string, node: string, attempt: number, index: number, project?: string) =>
+      call<{ ok: true }>("DELETE", `${run(id, project)}/comments`, { node, attempt, index }),
     check: (
       id: string,
       ref: DecisionRef,

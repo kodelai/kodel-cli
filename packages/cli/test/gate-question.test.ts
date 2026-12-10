@@ -63,6 +63,34 @@ describe("t_gate_question a person's question at a gate", () => {
     expect(text.endsWith("The person's question:\nWhy round here?")).toBe(true);
   });
 
+  test("t_gate_question_at_a_gate_that_records_comments_the_answers_go_there", () => {
+    const text = gateQuestionText(RUN, "review", "Q-1 B", { attempt: 2 });
+    expect(text).toContain(`pipeline_report_result (run_id ${RUN}, node_slug review, attempt 2)`);
+    expect(text).toContain("in their words and never your own findings");
+    expect(text).toContain("`(gate)`");
+    expect(text).toContain("Send back on the gate in the window");
+    expect(text).toContain("Never give them a kodel command to decide");
+    // Recording is the one thing it may do: completing and deciding stay forbidden.
+    expect(text).toContain(
+      "do not call pipeline_complete_step or any other tool that completes or decides",
+    );
+    expect(text).not.toContain("pipeline_complete_step, pipeline_report_result");
+    expect(text.endsWith("The person's question:\nQ-1 B")).toBe(true);
+    // A gate that records none: reporting stays forbidden too.
+    expect(gateQuestionText(RUN, "review", "Why?")).toContain(
+      "pipeline_complete_step, pipeline_report_result",
+    );
+  });
+
+  test("t_gate_question_the_gates_attempt_reaches_the_agent", async () => {
+    const step = {
+      waiting: { reason: "gate", node_slug: "review", attempt: 3, result_spec: { columns: {} } },
+    } as unknown as NextStep;
+    const w = world({ step, latest: status() });
+    await askAtGate(w.deps, { runId: RUN, question: "Q-2 A", via: "web" });
+    expect(w.sent[0]?.text).toBe(gateQuestionText(RUN, "review", "Q-2 A", { attempt: 3 }));
+  });
+
   test("t_gate_question_a_live_agent_gets_it_as_a_persons_message_and_the_gate_waits", async () => {
     const w = world({ latest: status() });
     const done = await askAtGate(w.deps, { runId: RUN, question: " Why? ", via: "web" });

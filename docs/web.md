@@ -777,11 +777,15 @@ the lines of the source the selection covers (in drawn Markdown, the blocks it s
 Comments are marked where they are, and a press on a mark shows them, to edit or delete; the window's bar counts
 them, and a comment in the card's list opens its file at its place. They stay a draft in the page's storage until a
 decision. Send back and Approve on the gate's pin first open a confirmation: every comment of the gate (each opening
-its place), an optional overall comment (required for a Send back when no file has a comment) and "Are you sure?". An
+its place, with a × that takes it out: a draft at once, a recorded one on the node), a field that adds a comment on
+the whole gate (location `(gate)`, shown as "whole gate", opening no file), an optional overall comment (required for
+a Send back when no file has a comment) and "Are you sure?". An
 Approve with comments is confirmed with "Approve and send the comments to the agent" or "Approve and delete the
 comments"; the drafts are recorded at the gate when the person confirms. While the gate waits, the composer of the
 feed asks the run's agent about the step (`POST .../agent/question`, `docs/engines.md`): it answers in the feed, under
-the gate's card, changes nothing, and the gate keeps waiting. The old address of the review screen
+the gate's card, changes no file, and the gate keeps waiting. What the person answers there (the plan's open
+questions) the agent records as comments of the gate, which show in the card's list as soon as its call is done; a
+Send back then carries them to the step as its reason. The old address of the review screen
 (`#/work/<project>/<run>/review/<gate>`) opens the run's feed.
 
 The client keeps the project the screen has open (`setProject`): every call but the node's own (`/v1/projects`,
