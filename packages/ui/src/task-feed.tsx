@@ -1845,12 +1845,38 @@ export function TaskFeedScreen(props: {
     [run, view, changes],
   );
 
-  // The feed follows what comes, unless the person scrolled up to read.
+  // The feed follows what comes, unless the person scrolled up to read: by its height, not its items, so the log of
+  // the card that runs, the words being written and a card opened all keep it at the bottom. A jump, never an animated
+  // scroll (see `scrollTo`). Scrolled up, the person is shown that something came below.
   const pinned = useRef(true);
-  useEffect(() => {
+  const column = useRef<HTMLDivElement>(null);
+  const [behind, setBehind] = useState(false);
+  const toEnd = () => {
     const box = feedBox.current;
-    if (box && pinned.current) box.scrollTop = box.scrollHeight;
+    if (box) box.scrollTop = box.scrollHeight;
+  };
+  useEffect(() => {
+    if (pinned.current) toEnd();
   }, [items.length, items.at(-1)?.kind === "card" ? items.at(-1) : undefined]);
+  const hasColumn = run !== undefined;
+  useEffect(() => {
+    const col = column.current;
+    if (!col || typeof ResizeObserver === "undefined") return;
+    let height = col.offsetHeight;
+    const watch = new ResizeObserver(() => {
+      const grew = col.offsetHeight > height;
+      height = col.offsetHeight;
+      if (pinned.current) toEnd();
+      else if (grew) setBehind(true);
+    });
+    watch.observe(col);
+    return () => watch.disconnect();
+  }, [hasColumn]);
+  const follow = () => {
+    pinned.current = true;
+    setBehind(false);
+    toEnd();
+  };
   // A gate that comes shows its card from the top: what to decide, then the files.
   useEffect(() => {
     if (gateCard === undefined) return;
@@ -2016,9 +2042,10 @@ export function TaskFeedScreen(props: {
         onScroll={(e) => {
           const b = e.currentTarget as HTMLDivElement;
           pinned.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+          if (pinned.current) setBehind(false);
         }}
       >
-        <div class="tf-col">
+        <div class="tf-col" ref={column}>
           {items.length === 0 ? <p class="ws-faint">Nothing yet.</p> : null}
           {items.map((item) => {
             if (item.kind === "system") {
@@ -2088,6 +2115,13 @@ export function TaskFeedScreen(props: {
           ))}
         </div>
       </div>
+      {behind ? (
+        <div class="tf-follow-at">
+          <button type="button" class="tf-follow" id="tf-follow" onClick={follow}>
+            ↓ Latest
+          </button>
+        </div>
+      ) : null}
       <div class="ws-composer tf-dock">
         <div class="ws-comp">
           {session?.need === "hand_edit" ? (
