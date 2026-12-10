@@ -28,6 +28,7 @@ import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
 import { AGENT_TEXT_LIMIT } from "../src/web/agent";
 import { ADMIN_ROUTES, SCOPE } from "../src/web/scope";
+import { byVersion } from "./engine-protocol";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -237,9 +238,9 @@ describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
       }
       const versions = readdirSync(join(REPO, "fixtures/engine-streams", engine));
       expect(versions.length, engine).toBeGreaterThan(0);
-      for (const version of versions) {
-        expect(row("Checked version")[i], engine).toBe(version.replace(/^v/, ""));
-      }
+      // The version the table names is the newest recorded one.
+      const newest = [...versions].sort(byVersion).at(-1) ?? "";
+      expect(row("Checked version")[i], engine).toBe(newest.replace(/^v/, ""));
     }
     const engines = flat(enginesText);
     for (const word of [

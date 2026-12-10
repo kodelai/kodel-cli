@@ -42,6 +42,8 @@ export type FakeEngineStep =
   | { kind: "unknown"; why?: string }
   | { kind: "usage"; windows: { name: string; used: number; resets_at?: number }[] }
   | { kind: "error"; message: string }
+  /** Any event the adapter would say, as it is: a turn end in the middle of the steps, background work, a turn begun. */
+  | { kind: "event"; event: EngineEvent }
   | { kind: "wait"; ms: number }
   /** Waits until the turn is interrupted. */
   | { kind: "hang" }
@@ -227,6 +229,9 @@ export class FakeEngineAdapter implements EngineAdapter {
             break;
           case "error":
             emit({ type: "error", message: step.message });
+            break;
+          case "event":
+            emit(step.event);
             break;
           case "wait":
             await Promise.race([

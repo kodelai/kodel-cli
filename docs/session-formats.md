@@ -423,13 +423,16 @@ What the folder holds besides the common files:
   type, read and written through one codec (`decodeEvents`, `encodeEvent` in
   `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
   engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
-  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`; `wake` is a turn kodel began: the holder's watcher after a
-  decision, or the host's step to an agent it drives), `message.person` (the
+  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person`, `wake` or `engine`; `wake` is a turn kodel began: the holder's watcher after a
+  decision, or the host's step to an agent it drives; `engine` is one the engine began by itself while none ran,
+  claude when background work it started ends), `message.person` (the
   text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when
   the engine took it there), `message.kodel` (kodel's own words to a manager, never the person's: the notes of what
   the person did through its cards, at the head of the turn that tells them), `message.completed`,
-  `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
-  `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
+  `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `task.started` and
+  `task.completed` (work the engine left running in the background, a subagent or a command, by the engine's id:
+  while one is open the session is not idle, its idle time does not end it, and a turn that ends meanwhile does not
+  end it either; the end of work that never ran in the background is not written), `error`, `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
   so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine
   counts the turns before it too. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
   go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then

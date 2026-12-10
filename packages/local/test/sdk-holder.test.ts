@@ -37,6 +37,7 @@ import {
   type SdkWelcome,
   type SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { idleSinceOf } from "@kodel-ai/pipeline-core/serve";
 import { FakeEngineAdapter, type FakeEngineScript } from "../../testkit/src/fake-engine-adapter";
 import { AttachServer } from "../src/attach-server";
 import { type HolderInput, runHolder } from "../src/session-holder";
@@ -778,6 +779,62 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     // ended by its holder: exited with 0, and no stop record (nobody asked for a stop)
     expect(readStatus(dir)).toMatchObject({ state: "exited", exitCode: 0 });
     expect(existsSync(join(dir, "stop.json"))).toBe(false);
+  });
+
+  test("background_work_keeps_the_session_and_the_engines_own_turn_is_a_turn", async () => {
+    // claude: the turn ends while a background subagent works; when it ends, claude begins a turn by itself.
+    const timers = new ManualTimers();
+    const world = start(
+      {
+        turns: [
+          {
+            steps: [
+              { kind: "event", event: { type: "turn.begun" } },
+              {
+                kind: "event",
+                event: {
+                  type: "task.started",
+                  task: "t1",
+                  kind: "local_agent",
+                  description: "critic",
+                },
+              },
+              { kind: "message", text: "The critic works; I wait for it." },
+              { kind: "event", event: { type: "turn.completed", status: "ok" } },
+              { kind: "wait", ms: 30 },
+              { kind: "event", event: { type: "task.completed", task: "t1", status: "completed" } },
+              { kind: "event", event: { type: "turn.begun" } },
+              { kind: "message", text: "The critic is done." },
+            ],
+          },
+        ],
+      },
+      { timers, sdk: { idle_stop_ms: 60_000 }, input: { timeoutMs: 3_600_000 } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    // Idle by its turns, but the background work holds it: its idle time does not end it.
+    expect(idleSinceOf(world.feed())).toBeUndefined();
+    timers.advance(61_000);
+    expect((readStatus(dir) as { state: string }).state).toBe("running");
+    // The holder writes its feed on its timers: they go on while the engine works.
+    await eventually(() => {
+      timers.advance(10);
+      return ofType(world.feed(), "turn.completed").length === 2;
+    });
+    const feed = world.feed();
+    expect(ofType(feed, "turn.started").map((e) => [e.turn, e.origin])).toEqual([
+      [1, "start"],
+      [2, "engine"],
+    ]);
+    expect(ofType(feed, "turn.completed").map((e) => e.turn)).toEqual([1, 2]);
+    expect(ofType(feed, "message.completed").at(-1)).toMatchObject({
+      turn: 2,
+      text: "The critic is done.",
+    });
+    expect(ofType(feed, "task.completed")).toMatchObject([{ task: "t1", status: "completed" }]);
+    expect(idleSinceOf(feed)).toBe(ofType(feed, "turn.completed")[1]?.ts);
+    world.signal();
+    await world.done;
   });
 
   test("fhxb_sdk_permission_request_is_refused_not_awaited: in this process", async () => {

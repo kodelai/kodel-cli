@@ -119,7 +119,9 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
               ? "A message from a person"
               : e.origin === "wake"
                 ? "Told of a decision"
-                : "Started",
+                : e.origin === "engine"
+                  ? "Went on after its background work"
+                  : "Started",
         },
         { working: true },
       );
@@ -190,6 +192,21 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       lines[callAt] = card;
       return { ...state, lines };
     }
+    case "task.started":
+      return add({
+        key: `task:${e.task}`,
+        kind: "note",
+        text: `In the background: ${e.description ? short(e.description) : e.kind}`,
+      });
+    case "task.completed":
+      return {
+        ...state,
+        lines: state.lines.map((l) =>
+          l.kind !== "card" && l.key === `task:${e.task}`
+            ? { ...l, ok: e.status === "completed" }
+            : l,
+        ),
+      };
     case "permission.denied":
       return add({
         key,

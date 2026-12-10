@@ -1,6 +1,7 @@
 ## task feed: the step's card
 step work#1 running
   meta: Waiting for you · the agent stopped (hh:mm)
+  turn_failed: 
   response: I’ll run the requested delay, then invoke the specified pipeline step o…
   tool_call: shell
   response: I’ve incorporated your added formatting requirement. The delay is still…
