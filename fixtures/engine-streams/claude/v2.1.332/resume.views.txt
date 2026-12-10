@@ -8,7 +8,7 @@ turns: completed
 ## session chat
   turn: Started
   message: Ok.
-  turn: Turn ok · $0.08
+  turn: Turn ok · $n
 working: false
 limits: seven_day
 ## manager

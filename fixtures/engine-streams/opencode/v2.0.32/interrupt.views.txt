@@ -15,7 +15,7 @@ turns: canceled, completed
   tool: shell: sleep 8
   tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
   message: I ran `sleep 8`. Then `pipeline_next_step` for `r_0000000000_0000` answ…
-  turn: Turn ok · $0.00
+  turn: Turn ok · $n
 working: false
 ## manager
   turn: turn 1 started (start)

@@ -227,5 +227,6 @@ export function viewsText(events: readonly SessionEvent[]): string {
   out.push(`turn state: ${state.phase} (turn ${state.turn})`);
   const idle = idleSinceOf(events);
   out.push(`idle since: ${idle === undefined ? "no" : `event ${(idle - T0) / STEP_MS}`}`);
-  return `${out.join("\n")}\n`;
+  // What a turn cost changes with every recording and says nothing of what a person is shown: masked.
+  return `${out.join("\n").replace(/\$\d+(?:\.\d+)?/g, "$n")}\n`;
 }

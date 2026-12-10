@@ -1,8 +1,6 @@
-(not JSON)
 assistant:text
 assistant:thinking
 assistant:tool_use
-control_request
 control_response
 rate_limit_event
 result:error_during_execution
@@ -26,6 +24,5 @@ system:task_progress
 system:task_started
 system:task_updated
 system:thinking_tokens
-tool_progress
 user:text
 user:tool_result

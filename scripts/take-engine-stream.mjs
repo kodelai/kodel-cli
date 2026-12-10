@@ -175,6 +175,8 @@ async function recordAll() {
       ...(resumed ? { resume: session } : { sessionId: session }),
     });
     argv[0] = bin;
+    // The person's own `language` setting would win over a request in the prompt: settings given here rank above it.
+    argv.push("--settings", JSON.stringify({ language: "English" }));
     return argv;
   };
 

@@ -1,4 +1,3 @@
-(not JSON)
 agent.updated
 command.updated
 integration.updated
@@ -16,7 +15,6 @@ session.created
 session.execution.interrupted
 session.execution.started
 session.execution.succeeded
-session.future.feature
 session.inbox.delivered
 session.inbox.enqueued
 session.instructions.updated

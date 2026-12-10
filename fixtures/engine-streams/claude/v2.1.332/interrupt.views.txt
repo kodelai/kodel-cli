@@ -9,12 +9,12 @@ step work#1 running
 turns: canceled, completed
 ## session chat
   turn: Started
-  turn (failed): Turn interrupted · $0.06
+  turn (failed): Turn interrupted · $n
   turn: Told of a decision
   tool: ToolSearch: {"query":"select:mcp__kodel__pipeline_next_step"}
   tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
   message: I called `pipeline_next_step` once for run `r_0000000000_0000`. It answ…
-  turn: Turn ok · $0.07
+  turn: Turn ok · $n
 working: false
 limits: seven_day
 ## manager

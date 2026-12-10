@@ -1,4 +1,3 @@
-(not JSON)
 account/rateLimits/updated
 account/updated
 configWarning
@@ -21,10 +20,8 @@ item/started:userMessage
 mcpServer/startupStatus/updated
 remoteControl/status/changed
 request:item/commandExecution/requestApproval
-request:item/tool/call
 response
 serverRequest/resolved
-thread/futureFeature/updated
 thread/goal/cleared
 thread/readState/changed
 thread/settings/updated

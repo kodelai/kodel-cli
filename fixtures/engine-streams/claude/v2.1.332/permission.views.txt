@@ -18,7 +18,7 @@ turns: completed
   message: I couldn't do either step. Both were blocked by permission settings, an…
   denied: WebFetch refused by the engine: {"url":"https://example.com","prompt":"…
   denied: Edit refused by the engine: /work/project/.kodel/config.yaml
-  turn: Turn ok · $0.08
+  turn: Turn ok · $n
 working: false
 limits: seven_day
 ## manager

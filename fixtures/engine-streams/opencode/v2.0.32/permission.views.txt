@@ -15,7 +15,7 @@ turns: completed
   denied: patch refused by the engine: Permission denied: edit
   tool: read: {"path":".kodel/config.yaml","offset":1,"limit":200}
   message: 1) `echo asked-by-kodel` was rejected by the environment; 2) `.kodel/co…
-  turn: Turn ok · $0.02
+  turn: Turn ok · $n
 working: false
 ## manager
   turn: turn 1 started (start)

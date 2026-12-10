@@ -18,7 +18,25 @@ const UPDATE = process.env.KODEL_UPDATE_ENGINE_VIEWS === "1";
  * What was looked at when a version changed the protocol: `<engine>/<version>` to each signature it added (or, with a
  * leading `-`, stopped sending) and what kodel does with it.
  */
-const REVIEWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {};
+const REVIEWED: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "claude/v2.1.335": {
+    "system:background_tasks_changed":
+      "Not read (the reader keeps only system:init). Like system:task_*, it tells of background work kodel does not " +
+      "see yet: an agent that ended its turn while that work goes reads as stopped (background.views.txt).",
+  },
+};
+
+/** The scenarios a person wrote by hand (`hand_written` of meta.json): what kodel was given, not what the engine sends. */
+const handWritten = (folder: string): Set<string> => {
+  try {
+    const meta = JSON.parse(readFileSync(join(folder, "meta.json"), "utf8")) as {
+      hand_written?: unknown;
+    };
+    return new Set(Array.isArray(meta.hand_written) ? meta.hand_written.map(String) : []);
+  } catch {
+    return new Set();
+  }
+};
 
 const versionsOf = (engine: string): string[] => {
   const dir = join(ENGINE_STREAMS, engine);
@@ -32,7 +50,10 @@ const versionsOf = (engine: string): string[] => {
 const protocolOfVersion = (engine: string, version: string): Set<string> => {
   const folder = join(ENGINE_STREAMS, engine, version);
   const out = new Set<string>();
-  for (const file of readdirSync(folder).filter((f) => f.endsWith(".jsonl"))) {
+  const byHand = handWritten(folder);
+  for (const file of readdirSync(folder).filter(
+    (f) => f.endsWith(".jsonl") && !byHand.has(f.slice(0, -".jsonl".length)),
+  )) {
     for (const s of protocolOf(engine, readFileSync(join(folder, file), "utf8"))) out.add(s);
   }
   return out;

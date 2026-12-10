@@ -16,11 +16,11 @@ turns: completed, completed
   tool: mcp__kodel__pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
   tool: mcp__kodel__pipeline_complete_step: {"run_id":"r_0000000000_0000","node…
   message: Step `write` passed, and run `r_0000000000_0000` now waits for your dec…
-  turn: Turn ok · $0.17
+  turn: Turn ok · $n
   turn: Told of a decision
   tool: mcp__kodel__pipeline_next_step: {"run_id":"r_0000000000_0000"}
   message: Run `r_0000000000_0000` is done: after you approved step `review`, the …
-  turn: Turn ok · $0.01
+  turn: Turn ok · $n
 working: false
 limits: seven_day
 ## manager

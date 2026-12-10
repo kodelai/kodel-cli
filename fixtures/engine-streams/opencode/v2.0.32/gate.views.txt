@@ -14,11 +14,11 @@ turns: completed, completed
   tool: kodel_pipeline_attachment_list: {"run_id":"r_0000000000_0000"}
   tool: kodel_pipeline_complete_step: {"run_id":"r_0000000000_0000","node_slug"…
   message: Please decide: **“Is `greeting.txt` fine?”** Summary: - I created `gree…
-  turn: Turn ok · $0.02
+  turn: Turn ok · $n
   turn: Told of a decision
   tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
   message: Done. The run is complete.
-  turn: Turn ok · $0.00
+  turn: Turn ok · $n
 working: false
 ## manager
   turn: turn 1 started (start)

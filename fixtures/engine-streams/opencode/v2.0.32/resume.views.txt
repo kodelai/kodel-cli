@@ -8,7 +8,7 @@ turns: completed
 ## session chat
   turn: Started
   message: ok
-  turn: Turn ok · $0.00
+  turn: Turn ok · $n
 working: false
 ## manager
   turn: turn 1 started (start)
