@@ -3,7 +3,7 @@
 
 import type { Me } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { type NodeData, useNodeData } from "./node-data";
 import { pairCodeOf } from "./pair-link";
@@ -139,13 +139,27 @@ function NodeSource(props: { node: string | undefined; onData: (got: Got) => voi
 
 export function App(props: AppProps = {}) {
   const [got, setGot] = useState<Got | undefined>();
-  const data = props.notice === undefined && got?.node === props.node ? got?.data : undefined;
+  const fresh = props.notice === undefined && got?.node === props.node ? got?.data : undefined;
+  // What was read of this node while it answered stays while it does not (a restart after an update, the network):
+  // the screens, the panels and the words typed in them keep their places under the notice, and once the node answers
+  // again they stay until it has said who this device is. A node that refuses the device, or has no project now, is
+  // shown as it is.
+  const shown = useRef<Got | undefined>(undefined);
+  if (fresh?.me) shown.current = { node: props.node, data: fresh };
+  const last = shown.current;
+  const kept = last !== undefined && last.node === props.node ? last.data : undefined;
+  const settled = fresh !== undefined && (fresh.me !== undefined || fresh.noProject);
+  const keep = kept !== undefined && !settled;
   return (
     <>
       {props.notice === undefined ? (
         <NodeSource key={props.node ?? ""} node={props.node} onData={setGot} />
       ) : null}
-      <Screens node={props.node} data={data} notice={props.notice} />
+      {keep ? (
+        <Screens node={props.node} data={kept} notice={undefined} offline={props.notice} />
+      ) : (
+        <Screens node={props.node} data={fresh} notice={props.notice} />
+      )}
     </>
   );
 }
@@ -157,6 +171,8 @@ function Screens(props: {
   node: string | undefined;
   data: NodeData | undefined;
   notice: ComponentChildren | undefined;
+  /** The node does not answer and `data` is what it said last: this goes over the middle. */
+  offline?: ComponentChildren;
 }) {
   const { node, data, notice } = props;
   const wide = useWide();
@@ -191,5 +207,5 @@ function Screens(props: {
     return wide && framed ? <Workspace node={node} pending={LOADING} /> : LOADING;
   }
   if (me === null) return <PairScreen onPaired={whoami} />;
-  return <Workspace node={node} data={{ ...data, me }} />;
+  return <Workspace node={node} data={{ ...data, me }} offline={props.offline} />;
 }

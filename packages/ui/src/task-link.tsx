@@ -6,6 +6,7 @@
  */
 import type { RunLinkView, TaskDraftView, TaskLinkInput } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
+import { useDraft } from "./draft";
 import { PLAIN_TEXT } from "./prompt";
 import { Modal } from "./ui";
 
@@ -51,8 +52,8 @@ export function TaskLinkDialog(props: {
 }) {
   const { what, ops, mode } = props;
   const [key, setKey] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [title, setTitle] = useDraft(`task-link.title.${what}`, "", (v) => v === "");
+  const [body, setBody] = useDraft(`task-link.body.${what}`, "", (v) => v === "");
   const [loading, setLoading] = useState(mode === "create");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -64,8 +65,9 @@ export function TaskLinkDialog(props: {
       .draft()
       .then((d) => {
         if (!live) return;
-        setTitle(d.title);
-        setBody(d.body);
+        // What the person typed before (kept as a draft) wins over the agent's draft.
+        if (title === "") setTitle(d.title);
+        if (body === "") setBody(d.body);
       })
       .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)))
       .finally(() => live && setLoading(false));
@@ -89,6 +91,8 @@ export function TaskLinkDialog(props: {
         setError(answer.result.reason);
         return;
       }
+      setTitle("");
+      setBody("");
       props.onDone(linkNotice(answer, what));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

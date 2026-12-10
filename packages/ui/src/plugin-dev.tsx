@@ -17,6 +17,7 @@ import {
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ClientContext, useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
+import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
 import {
   abilityLines,
@@ -495,7 +496,7 @@ function PluginConversation(props: {
 /** The first message of a conversation about a plugin: to start one, or a new one beside the others. */
 function StartConversation(props: { id: string; first: boolean; onCancel?: () => void }) {
   const api = useClient();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`plugin-dev.start.${props.id}`, "", (v) => v === "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -506,6 +507,7 @@ function StartConversation(props: { id: string; first: boolean; onCancel?: () =>
     setError(undefined);
     try {
       const s = await api.startPluginSession(props.id, text.trim());
+      setText("");
       location.hash = pluginHash(props.id, s.id);
     } catch (e) {
       setError(problemOf(e));
@@ -607,7 +609,7 @@ function VersionCard(props: { id: string; turns: number }) {
   const [connectors, setConnectors] = useState<NodeConnectorView[] | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useDraft(`plugin-dev.note.${id}`, "", (v) => v === "");
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState<DevPluginVersionView | undefined>(undefined);
   const load = async () => {

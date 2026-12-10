@@ -157,3 +157,33 @@ test("a switch with no notice between still shows nothing of the node before", a
   expect(managers()).toEqual(["m-b"]);
   expect(body.find("ws-left")).toBe(left);
 });
+
+test("a node that stops answering keeps what was on screen under its notice, and gets it back in place", async () => {
+  const a = fakeClient("a");
+  shell("a", a);
+  await settle();
+  expect(managers()).toEqual(["m-a"]);
+  const before = frame();
+  const middle = before.center?.childNodes.at(-1);
+  expect(middle).toBeDefined();
+
+  // The node restarts: the frame and the middle stay the same elements, the notice goes over them.
+  const gone = h("p", { id: "test-gone" }, "The node does not answer");
+  shell("a", a, gone);
+  await settle();
+  const during = frame();
+  for (const key of Object.keys(before) as (keyof typeof before)[]) {
+    expect(during[key]).toBe(before[key]);
+  }
+  expect(body.find("#ws-offline")?.find("#test-gone")).toBeDefined();
+  expect(during.ws?.hasAttribute("data-pending")).toBe(false);
+  expect(during.center?.childNodes.at(-1)).toBe(middle);
+  expect(managers()).toEqual(["m-a"]);
+
+  // It answers again: the notice goes, the same middle stays.
+  shell("a", a);
+  await settle();
+  expect(body.find("#ws-offline")).toBeUndefined();
+  expect(frame().center?.childNodes.at(-1)).toBe(middle);
+  expect(managers()).toEqual(["m-a"]);
+});

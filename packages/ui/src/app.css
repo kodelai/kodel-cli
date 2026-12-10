@@ -2094,6 +2094,48 @@ button.ws-sproj:hover {
 }
 /* The workspace while its node is asked (workspace.tsx): the frame stays, the middle holds the notice, and what the
    node fills in stands as muted rows of its shape. */
+/* The node stopped answering while a screen was open: a bar over the middle, with what was on screen kept under it. */
+.ws-offline {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex: none;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ws-line);
+  background: color-mix(in srgb, var(--ws-wait) 14%, var(--ws-bg));
+  color: var(--ws-ink);
+  font-size: 12.5px;
+}
+.ws .ws-offline .pair {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px 10px;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.ws .ws-offline .pair h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws .ws-offline .pair p {
+  margin: 0;
+}
+.ws .ws-offline .pair .btn {
+  margin: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.ws .ws-offline .node-notice-details,
+.ws .ws-offline .node-notice-foot {
+  display: none;
+}
 .ws-pending {
   flex: 1;
   display: flex;
