@@ -152,7 +152,7 @@ first three need no engine and no sign-in; the last two run the real program and
 
 | Level | What runs | Where |
 |---|---|---|
-| unit | the recorded streams of every checked version (`fixtures/engine-streams/<engine>/v<version>/`), replayed with one set of assertions; the fake engine adapter of `@kodel-ai/testkit` | `packages/cli/test/engine-streams.test.ts`, `claude-sdk.test.ts`, `codex-worker.test.ts`, `opencode-worker.test.ts`; `packages/local/test/sdk-*.test.ts`, `config-engines.test.ts` |
+| unit | the recorded streams of every checked version (`fixtures/engine-streams/<engine>/v<version>/`), replayed with one set of assertions; the fake engine adapter of `@kodel-ai/testkit` | `packages/cli/test/engine-streams.test.ts`, `engine-views.test.ts`, `engine-protocol.test.ts`, `claude-sdk.test.ts`, `codex-worker.test.ts`, `opencode-worker.test.ts`; `packages/local/test/sdk-*.test.ts`, `config-engines.test.ts` |
 | e2e | the built kodel with a fake program that speaks the engine's protocol (`writeFakeClaudeStream`, `writeFakeCodexServer`, `writeFakeOpencodeServer`) | `tests/e2e/sdk-worker.test.ts`; the real holder with a fake engine in `packages/cli/test/codex-holder.test.ts`, `opencode-holder.test.ts`, `web-chat.test.ts` |
 | pty | `kodel agent attach` on an sdk agent on a real terminal, fake programs | `tests/pty/sdk-handover.test.ts` |
 | real agent | the real engine drives a run through a gate; the engine's own checks of what holds it (`docs/decisions.md`) | `tests/agents/sdk-engines.test.ts` |
@@ -199,7 +199,9 @@ never show in the person's `kodel agent ls`, TUI or web UI. No scenario runs a p
 made through the host as `kodel gate` makes them.
 
 To record the streams of a new version, outside a sandbox: `bun scripts/take-engine-stream.mjs --engine <name>
-[--bin <path>]` (opencode also `[--model provider/model]`), then commit the folder it writes. It masks ids, paths,
+[--bin <path>]` (opencode also `[--model provider/model]`), write its views and protocol
+(`KODEL_UPDATE_ENGINE_VIEWS=1 bun test packages/cli/test/engine-views.test.ts packages/cli/test/engine-protocol.test.ts`),
+review their diff against the version before, then commit the folder. It masks ids, paths,
 tokens and the account and runs every string through the redaction of the history;
 `fhxb_committed_engine_streams_hold_no_secret` checks the result. Not shown by any test: `permissions: auto` against a
 dangerous command (X-8), and that codex's ChatGPT sign-in survives (checked by hand).

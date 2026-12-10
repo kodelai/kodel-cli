@@ -1,0 +1,32 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  tool_call: shell
+  tool_call: kodel_pipeline_next_step
+  response: I ran `sleep 8`. Then `pipeline_next_step` for `r_0000000000_0000` answ…
+## task feed: outside the step
+  pipeline_step: work
+turns: canceled, completed
+## session chat
+  turn: Started
+  message: 1 one 2 two 3 three 4 four 5 five 6 six 7 seven 8 eight 9 nine 10 ten 1…
+  turn (failed): Turn interrupted
+  turn: Told of a decision
+  tool: shell: sleep 8
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  message: I ran `sleep 8`. Then `pipeline_next_step` for `r_0000000000_0000` answ…
+  turn: Turn ok · $n
+working: false
+## manager
+  turn: turn 1 started (start)
+  agent: 1 one 2 two 3 three 4 four 5 five 6 six 7 seven 8 eight 9 nine 10 ten 1…
+  turn_end: turn 1 interrupted
+  turn: turn 2 started (wake)
+  tool: shell: sleep 8
+  tool_done: ok: (no output)
+  tool: kodel_pipeline_next_step: {"run_id":"r_0000000000_0000"}
+  tool_done: ok: { "ok": true, "done": true, "run_status": "completed" }
+  agent: I ran `sleep 8`. Then `pipeline_next_step` for `r_0000000000_0000` answ…
+  turn_end: turn 2 ok
+turn state: idle (turn 2)
+idle since: event 10

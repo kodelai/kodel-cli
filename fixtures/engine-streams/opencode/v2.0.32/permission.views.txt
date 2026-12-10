@@ -1,0 +1,32 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  tool_call: shell (error)
+  tool_call: patch (error)
+  tool_call: read
+  response: 1) `echo asked-by-kodel` was rejected by the environment; 2) `.kodel/co…
+## task feed: outside the step
+  pipeline_step: work
+turns: completed
+## session chat
+  turn: Started
+  tool (failed): shell: echo asked-by-kodel
+  tool (failed): patch: .kodel/config.yaml
+  denied: patch refused by the engine: Permission denied: edit
+  tool: read: {"path":".kodel/config.yaml","offset":1,"limit":200}
+  message: 1) `echo asked-by-kodel` was rejected by the environment; 2) `.kodel/co…
+  turn: Turn ok · $n
+working: false
+## manager
+  turn: turn 1 started (start)
+  tool: shell: echo asked-by-kodel
+  tool_done: failed: kodel refuses every permission request
+  tool: patch: .kodel/config.yaml
+  tool_done: failed: Permission denied: edit
+  denied: patch (by the engine): Permission denied: edit
+  tool: read: {"path":".kodel/config.yaml","offset":1,"limit":200}
+  tool_done: ok: Read file .kodel/config.yaml, lines 1-2 1: worktree: 2: mode: off
+  agent: 1) `echo asked-by-kodel` was rejected by the environment; 2) `.kodel/co…
+  turn_end: turn 1 ok
+turn state: idle (turn 1)
+idle since: event 10
