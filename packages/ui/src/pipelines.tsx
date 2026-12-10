@@ -19,6 +19,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import type { NodeData } from "./node-data";
 import {
   changeDraft,
@@ -827,7 +828,11 @@ function AskAgent(props: {
   id?: string;
 }) {
   const api = useClient();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(
+    `pipeline-ask.${props.project}.${props.id ?? props.placeholder}`,
+    "",
+    (v) => v === "",
+  );
   const [busy, setBusy] = useState(false);
   const send = async () => {
     const words = text.trim();
@@ -1167,7 +1172,11 @@ function ReviewView(props: {
 }) {
   const api = useClient();
   const { project, name, s, data } = props;
-  const [summary, setSummary] = useState("");
+  const [summary, setSummary] = useDraft(
+    `pipeline-summary.${project}.${name}`,
+    "",
+    (v) => v === "",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const text = s.draft?.text ?? "";
@@ -1190,6 +1199,7 @@ function ReviewView(props: {
         return;
       }
       dropDraft(project, name);
+      setSummary("");
       data.notify(`${saved.name} is saved.`, true);
       await loadPipeline(api, project, saved.name);
       if (saved.name !== name) location.hash = pipelineHash(project, saved.name);

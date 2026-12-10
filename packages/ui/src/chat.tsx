@@ -9,6 +9,7 @@ import type { SessionEvent } from "@kodel-ai/pipeline-core";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { Markdown } from "./md";
 import { PLAIN_TEXT } from "./prompt";
 
@@ -24,7 +25,7 @@ export function ChatPanel(props: {
   const api = useClient();
   const [agent, setAgent] = useState<AgentView | undefined>();
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`chat.${props.runId}`, "", (v) => v === "");
   const [busy, setBusy] = useState(false);
   const body = useRef<HTMLDivElement>(null);
 

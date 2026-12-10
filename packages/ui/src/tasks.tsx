@@ -7,6 +7,7 @@
 import type { ActionAnswer, Me, StartResultView, TaskRow, TasksLoad } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
@@ -47,8 +48,8 @@ function NewTaskSheet(props: {
   notify: Notify;
 }) {
   const api = useClient();
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [title, setTitle] = useDraft("new-task.title", "", (v) => v === "");
+  const [body, setBody] = useDraft("new-task.body", "", (v) => v === "");
   const [priority, setPriority] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -61,6 +62,8 @@ function NewTaskSheet(props: {
         ...(priority === undefined ? {} : { priority }),
       });
       props.notify(`Created ${key}`, true);
+      setTitle("");
+      setBody("");
       props.onMade(key);
     } catch (e) {
       props.notify((e as Error).message, false);

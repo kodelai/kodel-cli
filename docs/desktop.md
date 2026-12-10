@@ -616,7 +616,10 @@ configuration a release build adds: the dmg, and the updater with its key), `man
 `/Applications/Kodel.app` with it. `--no-pull`, `--no-box` and `--no-desktop` leave a part out. The build is versioned
 `<x.y.z>-dev.<commits>.g<sha>`, so the node and the window say which commit they run; a node started with
 `--self-update` shows the npm release of its channel as older than it. Installing restarts the node: a desktop
-connected to it reconnects, and what was typed into it but not sent is lost.
+connected to it keeps what it showed under a bar that says the node does not answer, and reconnects in place. What was
+typed into a field and not sent is kept in the page's storage by the place it was typed in (a run, a session, a
+form), so it also comes back after the person went elsewhere, a reload or an update of the app; the open panels are
+kept per node the same way.
 
 ### A release from this machine
 

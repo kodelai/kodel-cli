@@ -16,6 +16,8 @@ import { type InboxView, type ProjectView, projectToOpen } from "./projects";
 
 /** The project this device opened last; a page that cannot keep it opens the first one. */
 const PROJECT_KEY = "kodel.project";
+/** How long after the node stopped answering an empty list of projects reads as the node coming back up. */
+const COMING_BACK_MS = 60_000;
 function rememberedProject(): string | undefined {
   try {
     return localStorage.getItem(PROJECT_KEY) ?? undefined;
@@ -61,6 +63,12 @@ export interface NodeData {
 export function useNodeData(): NodeData {
   const api = useClient();
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  // When the node last stopped answering: an empty answer soon after is the node coming back up (its projects not
+  // read yet), not a node with none (a person removed the last one).
+  const lostAt = useRef<number | undefined>(undefined);
+  const lost = () => {
+    lostAt.current = Date.now();
+  };
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [project, setCurrent] = useState<string | undefined>();
   const [runs, setRuns] = useState<RunsByProject>(new Map());
@@ -103,6 +111,12 @@ export function useNodeData(): NodeData {
 
   const whoami = useCallback(() => {
     const nothingToOpen = () => {
+      // A node that had a project open and answers with none is coming back up (its projects not read yet): it is
+      // asked again, and what was on screen stays.
+      if (me && lostAt.current !== undefined && Date.now() - lostAt.current < COMING_BACK_MS) {
+        setUnreachable(true);
+        return;
+      }
       setUnreachable(false);
       setMe(undefined);
       setNoProject(true);
@@ -122,16 +136,20 @@ export function useNodeData(): NodeData {
           setUnreachable(false);
           setMe(m);
         } catch (e) {
-          // The node answered for the project and refused it (it broke after the list was read): the same.
-          if (e instanceof ApiError && e.status !== 401) return nothingToOpen();
+          // The node answered for the project and refused it (it broke after the list was read): the same. A node
+          // that fails (5xx: a proxy before a node that restarts) is not answering yet.
+          if (e instanceof ApiError && e.status !== 401 && e.status < 500) return nothingToOpen();
           throw e;
         }
       })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 401) setMe(null);
-        else setUnreachable(true);
+        else {
+          lost();
+          setUnreachable(true);
+        }
       });
-  }, [api, project, choose]);
+  }, [api, project, choose, me]);
   useEffect(whoami, []);
 
   // The last read asked of each project: an answer to an older one, which may come later, is dropped.
@@ -207,6 +225,7 @@ export function useNodeData(): NodeData {
       open: () => setLive(true),
       error: () => {
         setLive(false);
+        lost();
         // A device revoked meanwhile gets the pairing screen, not a stream that keeps failing.
         whoami();
       },

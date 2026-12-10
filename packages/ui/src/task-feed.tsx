@@ -43,6 +43,7 @@ import {
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
 import { CommentList } from "./gate-comments";
 import { CANNOT_DECIDE, GateConfirm, useGateDecide } from "./gate-decide";
@@ -1200,7 +1201,11 @@ function HandEditPin(props: {
 }) {
   const api = useClient();
   const [shown, setShown] = useState<{ flow: number; look: HandEditLook } | undefined>();
-  const [note, setNote] = useState("");
+  const [note, setNote] = useDraft(
+    `hand-edit.${props.project}.${props.runId}`,
+    "",
+    (v) => v === "",
+  );
   const [busy, setBusy] = useState(false);
   const look = async () => {
     setBusy(true);
@@ -1218,6 +1223,7 @@ function HandEditPin(props: {
     try {
       await api.ack(props.runId, shown.flow, note.trim(), props.project);
       props.notify(`Accepted the state of ${props.runId} as it is now`, true);
+      setNote("");
       setShown(undefined);
       props.onAccepted();
     } catch (e) {
@@ -1795,7 +1801,7 @@ export function TaskFeedScreen(props: {
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [tech, setTech] = useTech();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`run.${project}.${runId}`, "", (v) => v === "");
   const [sending, setSending] = useState(false);
   const [canceling, setCanceling] = useState<Canceling | undefined>();
   const feedBox = useRef<HTMLDivElement>(null);

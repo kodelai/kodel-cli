@@ -95,6 +95,22 @@ import {
 import { FilesPanel, HistoryPanel, WorkspaceFileView } from "./workspace-windows";
 
 /** The width of the left column, as a person drags it; kept on this device. The panels keep their own widths. */
+/** The panels kept for a node, or none when what is kept is not a layout (another version wrote it, or nothing). */
+function readLayout(key: string): Layout {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return EMPTY;
+    const kept = JSON.parse(raw) as Partial<Layout>;
+    const ok =
+      Array.isArray(kept.cols) &&
+      typeof kept.seq === "number" &&
+      kept.cols.every((c) => Array.isArray((c as { panels?: unknown }).panels));
+    return ok ? (kept as Layout) : EMPTY;
+  } catch {
+    return EMPTY;
+  }
+}
+
 const WIDTHS_KEY = "kodel.workspace.widths";
 const LEFT = { initial: 256, min: 180, max: 480 };
 const clampTo = (limits: { min: number; max: number }, value: number) =>
@@ -980,6 +996,8 @@ export function Workspace(props: {
   empty?: boolean;
   node?: string | undefined;
   pending?: ComponentChildren;
+  /** The node stopped answering: what was read stays, and this says so over the middle. */
+  offline?: ComponentChildren;
 }) {
   const { data } = props;
   const nodeKey = props.node ?? "";
@@ -1042,10 +1060,21 @@ export function Workspace(props: {
       : window.innerWidth <= 1000
         ? Math.max(PANEL_MIN, Math.floor(window.innerWidth * 0.92))
         : window.innerWidth - widthsRef.current.left - CENTER_MIN;
+  // The panels open on this node are kept in the page's storage: a reload, an update of the app or a screen folded
+  // to the phone's opens them again. The window the address names is shown among them.
+  const layoutKey = `kodel.panels.${props.node ?? ""}`;
   const [layout, setLayout] = useState<Layout>(() => {
+    const kept = readLayout(layoutKey);
     const first = windowOf(start);
-    return first === undefined ? EMPTY : openFromMain(EMPTY, first, {}, roomNow());
+    return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  useEffect(() => {
+    try {
+      localStorage.setItem(layoutKey, JSON.stringify(layout));
+    } catch {
+      // Kept for this page only.
+    }
+  }, [layout, layoutKey]);
   const [filter, setFilterState] = useState<ProjectFilter>({ all: true });
   const routeRef = useRef(route);
   routeRef.current = route;
@@ -1240,6 +1269,11 @@ export function Workspace(props: {
       <Left data={data} node={props.node} route={route} filter={filter} onFilter={setFilter} />
       {phone ? null : <Resizer onWidth={setWidth} />}
       <main class="ws-center" aria-label="Place">
+        {props.offline && data ? (
+          <div class="ws-offline" id="ws-offline" role="status">
+            {props.offline}
+          </div>
+        ) : null}
         {brokenOpen ? (
           <div class="ws-view ws-ap-place">
             <BrokenProject project={brokenOpen} onRemoved={() => setFilter({ all: true })} />

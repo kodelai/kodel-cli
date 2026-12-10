@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatCard } from "./cards";
 import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { useIdLinker } from "./id-links";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
@@ -114,7 +115,7 @@ export function Conversation<V extends ConversationView>(props: {
   const [view, setView] = useState<V | undefined>(listed);
   const [missing, setMissing] = useState<string | undefined>();
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`conversation.${kind}.${id}`, "", (v) => v === "");
   const field = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(field, text);
   const [busy, setBusy] = useState(false);
