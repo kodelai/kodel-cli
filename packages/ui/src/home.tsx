@@ -38,7 +38,7 @@ import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
 import { type PluginBanner, pluginBanner } from "./plugins-model";
 import { isServed } from "./projects";
-import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
+import { PromptBox } from "./prompt-box";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
 import { useWide } from "./wide";
@@ -493,14 +493,17 @@ function Composer(props: {
   engines: readonly ManagerEngine[] | undefined;
   engine: string | undefined;
   setEngine: (name: string) => void;
-  onManager: (id: string) => void;
+  /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the engine. */
+  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  /** A worker's session was opened with these words. */
+  onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const api = useClient();
   const { data, filter, mode, setMode, refs, engines, engine } = props;
   const served = data.projects.filter(isServed);
   const [project, setProject] = useState(filter.all ? "" : filter.project);
   // What was typed survives a node that drops and a reload (draft.ts); sending clears it.
-  const [text, setText] = useDraft("composer", "", (t) => t.trim() === "");
+  const [text, setText] = useDraft(COMPOSER_DRAFT, "", (t) => t.trim() === "");
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   // A project picked on the left is the one a new session is about, until the person picks another here.
@@ -517,9 +520,10 @@ function Composer(props: {
     text.trim(),
     data.notify,
     (opened) => {
+      const words = text.trim();
       setText("");
       data.refreshWorkers(project);
-      location.hash = workerHash(project, opened.wid);
+      props.onWorkerOpened(project, opened.wid, words);
     },
     workerEngine,
   );
@@ -540,24 +544,11 @@ function Composer(props: {
           ? "Starts a manager session about the picked tasks."
           : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
 
-  useAutoGrow(field, text);
-
-  const send = async () => {
+  const send = () => {
     if (!canSend) return;
-    setBusy(true);
-    try {
-      if (worker) {
-        session.open();
-      } else {
-        const manager = await api.startManager(text.trim(), [...refs], engine);
-        setText("");
-        props.onManager(manager.id);
-      }
-    } catch (e) {
-      data.notify((e as Error).message, false);
-    } finally {
-      setBusy(false);
-    }
+    // The words stay in the field's draft until the session exists: a start that fails gives them back.
+    if (worker) session.open();
+    else props.onStartManager(text.trim(), refs, engine);
   };
 
   return (
@@ -615,57 +606,45 @@ function Composer(props: {
             onChange={setProject}
           />
         </div>
-        <div class={`ws-cbox m-${mode}`}>
-          {!worker && refs.length > 0 ? (
-            <div class="ws-ctxrow" id="ws-new-refs">
-              {refs.map((r) => (
-                <span
-                  key={`${r.project}:${r.task}`}
-                  class="ws-ctxchip"
-                  data-ref={`${r.project}/${r.task}`}
-                >
-                  <span class="ws-mono">{r.task}</span>
-                  <span class="ws-faint">{r.project}</span>
-                  <button
-                    type="button"
-                    class="ws-x"
-                    aria-label={`Take ${r.task} out of the context`}
-                    onClick={() => props.onUnpick(r)}
+        <PromptBox
+          id="ws-new-text"
+          sendId="ws-new-send"
+          field={field}
+          boxClass={`m-${mode}`}
+          value={text}
+          onInput={setText}
+          onSend={send}
+          canSend={canSend}
+          placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
+          label={worker ? "Task for a worker" : "Message to the manager"}
+          sendLabel={worker ? "Create the task" : "Start a manager session"}
+          hintId="ws-new-hint"
+          hint={hint}
+          above={
+            !worker && refs.length > 0 ? (
+              <div class="ws-ctxrow" id="ws-new-refs">
+                {refs.map((r) => (
+                  <span
+                    key={`${r.project}:${r.task}`}
+                    class="ws-ctxchip"
+                    data-ref={`${r.project}/${r.task}`}
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          ) : null}
-          <textarea
-            ref={field}
-            id="ws-new-text"
-            rows={2}
-            value={text}
-            placeholder={worker ? "What should the worker do?" : "Ask the manager…"}
-            aria-label={worker ? "Task for a worker" : "Message to the manager"}
-            {...PLAIN_TEXT}
-            onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-            onKeyDown={sendOnEnter(() => void send())}
-          />
-          <div class="ws-cbar">
-            <span class="ws-hint" id="ws-new-hint">
-              {hint}
-            </span>
-            <button
-              type="button"
-              id="ws-new-send"
-              class="ws-send"
-              aria-label={worker ? "Create the task" : "Start a manager session"}
-              title={SEND_KEYS}
-              disabled={!canSend}
-              onClick={() => void send()}
-            >
-              ↑
-            </button>
-          </div>
-        </div>
+                    <span class="ws-mono">{r.task}</span>
+                    <span class="ws-faint">{r.project}</span>
+                    <button
+                      type="button"
+                      class="ws-x"
+                      aria-label={`Take ${r.task} out of the context`}
+                      onClick={() => props.onUnpick(r)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null
+          }
+        />
       </div>
     </div>
   );
@@ -806,7 +785,15 @@ function PluginBanners(props: { projects: readonly string[] }) {
   );
 }
 
-export function Home(props: { data: NodeData; filter: ProjectFilter }) {
+/** The draft of the field that starts a session. */
+export const COMPOSER_DRAFT = "composer";
+
+export function Home(props: {
+  data: NodeData;
+  filter: ProjectFilter;
+  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  onWorkerOpened: (project: string, wid: string, text: string) => void;
+}) {
   const { data, filter } = props;
   const projects = data.projects
     .filter((p) => isServed(p) && (filter.all || p.id === filter.project))
@@ -897,10 +884,8 @@ export function Home(props: { data: NodeData; filter: ProjectFilter }) {
         engines={engines}
         engine={engine}
         setEngine={setEngine}
-        onManager={(id) => {
-          setRefs([]);
-          location.hash = `#/manager/${encodeURIComponent(id)}`;
-        }}
+        onStartManager={props.onStartManager}
+        onWorkerOpened={props.onWorkerOpened}
       />
     </div>
   );

@@ -9,28 +9,48 @@ import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
 
-export function ManagerScreen(props: { id: string; data: NodeData }) {
+/**
+ * `id` absent: the manager is being started from the start of a session, whose first words (`seed`) show at once; the
+ * same screen reads the manager once its id is there (`session-place.tsx`).
+ */
+export function ManagerScreen(props: { id: string | undefined; data: NodeData; seed?: string }) {
   const api = useClient();
   const { id, data } = props;
   const ops = useMemo<ConversationOps<ManagerView>>(
-    () => ({
-      events: (handlers) => api.managerEvents(id, handlers),
-      get: () => api.manager(id),
-      send: (text) => api.managerSend(id, text),
-      setModel: (model) => api.managerModel(id, model),
-      interrupt: () => api.managerInterrupt(id),
-    }),
+    () =>
+      id === undefined
+        ? NOT_YET
+        : {
+            events: (handlers) => api.managerEvents(id, handlers),
+            get: () => api.manager(id),
+            send: (text) => api.managerSend(id, text),
+            setModel: (model) => api.managerModel(id, model),
+            interrupt: () => api.managerInterrupt(id),
+          },
     [api, id],
   );
   return (
     <Conversation
       kind="manager"
-      id={id}
-      listed={data.managers?.find((m) => m.id === id)}
+      id={id ?? "starting"}
+      listed={id === undefined ? undefined : data.managers?.find((m) => m.id === id)}
       ops={ops}
       data={data}
       fallback="Manager"
       whom="the manager"
+      {...(props.seed === undefined ? {} : { seed: props.seed })}
+      starting={id === undefined}
     />
   );
 }
+
+const notYet = () => Promise.reject(new Error("the manager is still being started"));
+
+/** What a conversation can do before its session exists: nothing to read, nothing to send to. */
+const NOT_YET: ConversationOps<ManagerView> = {
+  events: () => ({ close: () => undefined }),
+  get: notYet,
+  send: notYet,
+  setModel: notYet,
+  interrupt: notYet,
+};

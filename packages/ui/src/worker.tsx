@@ -13,7 +13,12 @@ import { WhereLine } from "./where";
 import { sessionWorkspace } from "./where-model";
 import { taskHash } from "./workspace-model";
 
-export function WorkerScreen(props: { project: string; wid: string; data: NodeData }) {
+export function WorkerScreen(props: {
+  project: string;
+  wid: string;
+  data: NodeData;
+  seed?: string;
+}) {
   const api = useClient();
   const { project, wid, data } = props;
   const ops = useMemo<ConversationOps<WorkerView & { id: string }>>(
@@ -61,6 +66,7 @@ export function WorkerScreen(props: { project: string; wid: string; data: NodeDa
         ops={ops}
         data={data}
         fallback="Session"
+        {...(props.seed === undefined ? {} : { seed: props.seed })}
         under={<WhereLine project={project} ws={sessionWorkspace(wid)} />}
         whom="the agent"
         extra={(view) => (
