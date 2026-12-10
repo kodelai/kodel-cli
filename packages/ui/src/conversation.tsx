@@ -22,7 +22,7 @@ import { useIdLinker } from "./id-links";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
-import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
+import { PromptBox } from "./prompt-box";
 
 const MAX_TEXT = 16_000;
 /** The longest title the header shows; the rest is cut with "…". */
@@ -36,7 +36,7 @@ const TITLE_CHARS = 80;
  * The last line of the feed while the agent's turn goes on: that it works, for how long, and the tool it runs now. A
  * turn that only thinks shows nothing else, so without this the person sees no sign of life.
  */
-export function Working(props: { chat: ChatState; pre: string }) {
+export function Working(props: { chat: ChatState; pre: string; doing?: string }) {
   const [since] = useState(() => Date.now());
   const [now, setNow] = useState(since);
   useEffect(() => {
@@ -47,7 +47,7 @@ export function Working(props: { chat: ChatState; pre: string }) {
   const time = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   const last = props.chat.lines.at(-1);
   const tool = last?.kind === "tool" && last.ok === undefined ? last.text : undefined;
-  const doing = props.chat.live ? "Writing" : tool ? "Running" : "Working";
+  const doing = props.doing ?? (props.chat.live ? "Writing" : tool ? "Running" : "Working");
   return (
     <div class="ws-working" id={`${props.pre}-working`} role="status" aria-live="polite">
       <span class="ws-working-dots" aria-hidden="true">
@@ -62,12 +62,16 @@ export function Working(props: { chat: ChatState; pre: string }) {
   );
 }
 
-function titleOf(view: ConversationView | undefined, chat: ChatState, fallback: string): string {
+function titleOf(
+  view: ConversationView | undefined,
+  chat: ChatState,
+  fallback: string,
+  seed?: string,
+): string {
   const title = view?.title.trim() ?? "";
   if (title !== "" && title !== "…") return title;
-  const first = chat.lines
-    .find((l) => l.kind === "person")
-    ?.text.replace(/\s+/g, " ")
+  const first = (chat.lines.find((l) => l.kind === "person")?.text ?? seed)
+    ?.replace(/\s+/g, " ")
     .trim();
   if (first === undefined || first === "") return fallback;
   return first.length > TITLE_CHARS ? `${first.slice(0, TITLE_CHARS - 1)}…` : first;
@@ -110,14 +114,23 @@ export function Conversation<V extends ConversationView>(props: {
   project?: string;
   /** Called each time a turn of the agent ends: what it changed may be read again. */
   onTurnEnd?: () => void;
+  /**
+   * The first words of a session started from this screen: shown at once, before the session exists and until its
+   * feed has them, so a send never leaves the screen empty.
+   */
+  seed?: string;
+  /** The session is being started: there is no stream to read and nothing to send to yet. */
+  starting?: boolean;
 }) {
   const { kind, id, ops, data, listed } = props;
   const [view, setView] = useState<V | undefined>(listed);
   const [missing, setMissing] = useState<string | undefined>();
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
+  // The first words stay on screen until the feed has the person's own line.
+  const seeding =
+    props.seed !== undefined && props.seed !== "" && !chat.lines.some((l) => l.kind === "person");
   const [text, setText] = useDraft(`conversation.${kind}.${id}`, "", (v) => v === "");
   const field = useRef<HTMLTextAreaElement>(null);
-  useAutoGrow(field, text);
   const [busy, setBusy] = useState(false);
   /** Counts the continuations: the stream of a session that was over ended, and a new one is opened. */
   const [round, setRound] = useState(0);
@@ -129,7 +142,7 @@ export function Conversation<V extends ConversationView>(props: {
   const canStream = useClient().canStream;
 
   useEffect(() => {
-    if (!canStream) return;
+    if (!canStream || props.starting) return;
     setChat(EMPTY_CHAT);
     setMissing(undefined);
     const stream = ops.events({
@@ -163,7 +176,7 @@ export function Conversation<V extends ConversationView>(props: {
       },
     });
     return () => stream.close();
-  }, [id, round]);
+  }, [id, round, props.starting]);
 
   const wasWorking = useRef(false);
   useEffect(() => {
@@ -224,7 +237,7 @@ export function Conversation<V extends ConversationView>(props: {
           role="img"
           aria-label={state}
         />
-        <h1>{titleOf(current, chat, props.fallback)}</h1>
+        <h1>{titleOf(current, chat, props.fallback, props.seed)}</h1>
         {props.extra?.(current)}
         {current?.capabilities.setModel && chat.models !== undefined && chat.models.length > 0 ? (
           <Picker
@@ -268,8 +281,13 @@ export function Conversation<V extends ConversationView>(props: {
       {props.under}
       <div class="ws-homebody ws-feed" ref={body} id={`${pre}-feed`}>
         {missing ? <p class="ws-bad">{missing}</p> : null}
-        {!missing && chat.lines.length === 0 && chat.live === undefined ? (
+        {!missing && chat.lines.length === 0 && chat.live === undefined && !seeding ? (
           <p class="ws-faint">Nothing yet.</p>
+        ) : null}
+        {seeding ? (
+          <div class="ws-msg ws-msg-person" id={`${pre}-seed`}>
+            {props.seed}
+          </div>
         ) : null}
         {chat.lines.map((l) =>
           l.kind === "card" ? (
@@ -289,45 +307,34 @@ export function Conversation<V extends ConversationView>(props: {
           ),
         )}
         {chat.live ? <div class="ws-msg ws-msg-agent ws-msg-live">{chat.live.text}</div> : null}
-        {chat.working ? <Working chat={chat} pre={pre} /> : null}
+        {chat.working ? (
+          <Working chat={chat} pre={pre} />
+        ) : seeding ? (
+          <Working chat={chat} pre={pre} doing="Starting" />
+        ) : null}
       </div>
-      {controls?.send || asleep ? (
+      {controls?.send || asleep || props.starting ? (
         <div class="ws-composer">
           <div class="ws-comp">
-            <div class={`ws-cbox m-${kind}`}>
-              <textarea
-                ref={field}
-                id={`${pre}-text`}
-                rows={2}
-                maxLength={MAX_TEXT}
-                value={text}
-                placeholder={
-                  asleep
-                    ? `Write to continue with ${props.whom}`
-                    : chat.working && controls?.queued
-                      ? `It waits for the end of ${props.whom}'s turn`
-                      : `Write to ${props.whom}`
-                }
-                aria-label={`Message to ${props.whom}`}
-                {...PLAIN_TEXT}
-                onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-                onKeyDown={sendOnEnter(send)}
-              />
-              <div class="ws-cbar">
-                <span class="ws-sp" />
-                <button
-                  type="button"
-                  id={`${pre}-send`}
-                  class="ws-send"
-                  aria-label="Send"
-                  title={SEND_KEYS}
-                  disabled={busy || text.trim() === ""}
-                  onClick={send}
-                >
-                  ↑
-                </button>
-              </div>
-            </div>
+            <PromptBox
+              id={`${pre}-text`}
+              sendId={`${pre}-send`}
+              field={field}
+              boxClass={`m-${kind}`}
+              maxLength={MAX_TEXT}
+              value={text}
+              onInput={setText}
+              onSend={send}
+              canSend={!busy && !props.starting && text.trim() !== ""}
+              placeholder={
+                asleep
+                  ? `Write to continue with ${props.whom}`
+                  : chat.working && controls?.queued
+                    ? `It waits for the end of ${props.whom}'s turn`
+                    : `Write to ${props.whom}`
+              }
+              label={`Message to ${props.whom}`}
+            />
           </div>
         </div>
       ) : null}

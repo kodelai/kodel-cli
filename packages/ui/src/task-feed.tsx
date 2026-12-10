@@ -51,7 +51,8 @@ import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
-import { PLAIN_TEXT, SEND_KEYS, sendOnEnter, useAutoGrow } from "./prompt";
+import { PLAIN_TEXT } from "./prompt";
+import { PromptBox } from "./prompt-box";
 import {
   approvalComments,
   canSendBack,
@@ -1831,7 +1832,6 @@ export function TaskFeedScreen(props: {
   );
   // While a gate waits the composer asks the run's agent a question about the step; the gate keeps waiting.
   const atGate = gate !== null && draftKey !== undefined;
-  useAutoGrow(field, text);
   const look = useMemo<GateLook | undefined>(() => {
     if (!run || !gateStep) return undefined;
     return {
@@ -2187,54 +2187,43 @@ export function TaskFeedScreen(props: {
               reason={run ? stopReasonOf(cardLog(run, view, idle), view.bodies) : undefined}
             />
           ) : null}
-          <div class={`ws-cbox tf-cbox${atGate ? " gate" : ""}`}>
-            <textarea
-              ref={field}
-              id="tf-text"
-              rows={1}
-              value={text}
-              disabled={!(atGate || agentLive) || !me.canChat}
-              placeholder={
-                !live
-                  ? "The run is over."
-                  : !me.canChat
-                    ? "This device may not write to the agent."
-                    : atGate
-                      ? "Answer the agent or ask about this step"
-                      : !agentLive
-                        ? "No agent works this run now."
-                        : idle
-                          ? "Tell the agent what to do next…"
-                          : "Message the agent…"
-              }
-              aria-label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
-              {...PLAIN_TEXT}
-              onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-              onKeyDown={sendOnEnter(() => void send())}
-            />
-            <div class="ws-cbar">
-              <span class="ws-hint" id="tf-text-hint">
-                {atGate
-                  ? "The agent answers here and records your answers as comments; the gate waits for your decision."
-                  : idle
-                    ? "It wakes the agent: it goes on from what you write."
-                    : agentLive
-                      ? "It reaches the agent at the end of its turn."
-                      : ""}
-              </span>
-              <button
-                type="button"
-                id="tf-send"
-                class="ws-send"
-                aria-label={atGate ? "Ask" : "Send"}
-                title={SEND_KEYS}
-                disabled={!canSend}
-                onClick={() => void send()}
-              >
-                ↑
-              </button>
-            </div>
-          </div>
+          <PromptBox
+            id="tf-text"
+            sendId="tf-send"
+            field={field}
+            boxClass={`tf-cbox${atGate ? " gate" : ""}`}
+            rows={1}
+            value={text}
+            onInput={setText}
+            onSend={() => void send()}
+            canSend={canSend}
+            disabled={!(atGate || agentLive) || !me.canChat}
+            placeholder={
+              !live
+                ? "The run is over."
+                : !me.canChat
+                  ? "This device may not write to the agent."
+                  : atGate
+                    ? "Answer the agent or ask about this step"
+                    : !agentLive
+                      ? "No agent works this run now."
+                      : idle
+                        ? "Tell the agent what to do next…"
+                        : "Message the agent…"
+            }
+            label={atGate ? "Question to the run's agent" : "Message to the run's agent"}
+            sendLabel={atGate ? "Ask" : "Send"}
+            hintId="tf-text-hint"
+            hint={
+              atGate
+                ? "The agent answers here and records your answers as comments; the gate waits for your decision."
+                : idle
+                  ? "It wakes the agent: it goes on from what you write."
+                  : agentLive
+                    ? "It reaches the agent at the end of its turn."
+                    : ""
+            }
+          />
         </div>
       </div>
     </div>

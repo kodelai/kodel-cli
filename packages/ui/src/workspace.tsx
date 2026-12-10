@@ -12,9 +12,8 @@ import { AddProject, BrokenProject } from "./add-project";
 import { useProjectMe } from "./card-gate";
 import { usePlatform } from "./context";
 import { FileWindow } from "./file-window";
-import { Home, useTasks } from "./home";
+import { useTasks } from "./home";
 import { Icon } from "./icons";
-import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { type PanelHead, Panels, type RefWords } from "./panels";
 import {
@@ -45,6 +44,7 @@ import { PluginScreen, PluginsScreen, usePluginProposalCount } from "./plugin-de
 import { isServed, isWaiting } from "./projects";
 import { ReadinessScreen } from "./readiness";
 import { nameOf, RunScreen, StepScreen } from "./run";
+import { SessionPlace } from "./session-place";
 import { ProjectSettingsScreen } from "./settings";
 import { projectSection } from "./settings-menu";
 import {
@@ -68,7 +68,6 @@ import {
   workspaceTitle,
 } from "./where-model";
 import { useWide, WIDE_QUERY } from "./wide";
-import { WorkerScreen } from "./worker";
 
 import {
   dotOf,
@@ -639,8 +638,11 @@ function Center(props: {
   }, [runProject, project]);
 
   switch (route.kind) {
+    // One place for the start of a session and the sessions themselves: a session started there goes on there.
     case "home":
-      return <Home data={data} filter={props.filter} />;
+    case "manager":
+    case "worker":
+      return <SessionPlace route={route} data={data} filter={props.filter} />;
     case "run":
     case "step": {
       if (runProject !== undefined && runProject !== project) {
@@ -678,17 +680,6 @@ function Center(props: {
           runId={route.run}
           data={data}
           runWindow={props.runWindow}
-        />
-      );
-    case "manager":
-      return <ManagerScreen key={route.id} id={route.id} data={data} />;
-    case "worker":
-      return (
-        <WorkerScreen
-          key={`${route.project}/${route.wid}`}
-          project={route.project}
-          wid={route.wid}
-          data={data}
         />
       );
     case "tasks":
