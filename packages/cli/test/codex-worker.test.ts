@@ -404,6 +404,8 @@ async function startFake(
     model?: string;
     version?: string;
     foreignServers?: string[];
+    configReadFails?: boolean;
+    readOnly?: true;
     env?: Record<string, string>;
   } = {},
 ) {
@@ -413,6 +415,7 @@ async function startFake(
     turns,
     ...(options.version === undefined ? {} : { version: options.version }),
     ...(options.foreignServers === undefined ? {} : { foreignServers: options.foreignServers }),
+    ...(options.configReadFails === true ? { configReadFails: true } : {}),
     threadId: "019a0000-0000-7000-8000-000000000001",
   });
   const sessionDir = join(dir, "session");
@@ -457,6 +460,7 @@ async function startFake(
       },
       permissions: options.permissions ?? "dontAsk",
       ...(options.model === undefined ? {} : { model: options.model }),
+      ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
       ...(options.resume === undefined ? {} : { resume: options.resume }),
     },
     listener,
@@ -513,6 +517,21 @@ describe("fhxb the live codex adapter", () => {
     });
     session.end();
     await until(() => heard.exit !== undefined || logged(fake, "closed").length > 0);
+  });
+
+  nodeTest("mgro_a_read_only_codex_without_its_config_starts_no_thread", async () => {
+    // a worker goes on (kodel's sandbox is around it); a manager has only this list to turn the person's servers off
+    const worker = await startFake([{ steps: [{ say: "hi" }] }], { configReadFails: true });
+    await worker.session.ready;
+    worker.session.end();
+    const failed = (async () => {
+      const { session } = await startFake([{ steps: [{ say: "hi" }] }], {
+        configReadFails: true,
+        readOnly: true,
+      });
+      await session.ready;
+    })();
+    await expect(failed).rejects.toThrow();
   });
 
   nodeTest("fhxb_codex_start_is_read_only_and_every_turn_carries_the_sandbox", async () => {

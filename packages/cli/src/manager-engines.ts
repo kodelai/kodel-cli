@@ -22,7 +22,12 @@ import {
   claudeManagerArgvProblem,
   claudeManagerMcpConfig,
 } from "./manager-claude";
-import { codexManagerArgv, codexManagerArgvProblem, probeCodexModels } from "./manager-codex";
+import {
+  codexManagerArgv,
+  codexManagerArgvProblem,
+  codexManagerVersionProblem,
+  probeCodexModels,
+} from "./manager-codex";
 import {
   DEBUG_SLEEP_TOOL,
   MANAGER_NODE_TOOL_NAMES,
@@ -43,6 +48,7 @@ import {
   type ManagerSettingsChange,
   type ManagerSettingsData,
 } from "./manager-service";
+import { opencodeModel } from "./opencode-worker";
 import { sessionIdleStopMs } from "./session-idle";
 import { findOnPath } from "./worker-launcher-session";
 
@@ -117,6 +123,19 @@ export function managerIdleStopMs(
 const VERSION = /(?<![\d.])\d+\.\d+\.\d+(?![\d.])/;
 const VERSION_TIMEOUT_MS = 10_000;
 
+/** The version a program prints with `--version`; none when it printed none in time. */
+async function programVersion(
+  program: string,
+  deps: NodeManagersDeps,
+): Promise<string | undefined> {
+  try {
+    const printed = await deps.exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS });
+    return VERSION.exec(printed.stdout)?.[0];
+  } catch {
+    return undefined;
+  }
+}
+
 /** What the node knows of an engine's program: on its PATH, the version it prints, signed in. Only for showing. */
 async function engineFacts(
   name: string,
@@ -127,13 +146,7 @@ async function engineFacts(
   if ((await findOnPath(program, deps.environment)) === undefined) {
     return { installed: false, signed_in: "unknown" };
   }
-  let version: string | undefined;
-  try {
-    const printed = await deps.exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS });
-    version = VERSION.exec(printed.stdout)?.[0];
-  } catch {
-    version = undefined;
-  }
+  const version = await programVersion(program, deps);
   let signedIn: EngineFacts["signed_in"] = "unknown";
   if (profile !== undefined && profile.signIn === undefined) {
     const probe = await profile.authProbe(deps.exec, deps.clock ?? Date.now).catch(() => undefined);
@@ -152,6 +165,7 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   return {
     name: "codex",
     namesItsConversation: true,
+    efforts: ["minimal", "low", "medium", "high", "xhigh"],
     unavailable: async () => {
       if (profile === undefined || profile.managerReady !== true) {
         return "a real run of the manager on codex is not recorded yet (docs/engines.md)";
@@ -163,6 +177,9 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
       if ((await findOnPath("codex", deps.environment)) === undefined) {
         return "the program codex is not on the PATH of the node";
       }
+      const version = await programVersion("codex", deps);
+      const versionProblem = codexManagerVersionProblem(version);
+      if (versionProblem !== undefined) return versionProblem;
       const probe = await profile.authProbe(deps.exec, clock);
       if (probe.known && !probe.loggedIn) return `codex is not signed in: ${profile.auth.login}`;
       return undefined;
@@ -219,6 +236,13 @@ export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef 
   return {
     name: "opencode",
     conversationId: (uuid) => profile?.conversationId?.(uuid) ?? uuid,
+    needsModel: true,
+    // its models have no efforts kodel can set
+    efforts: [],
+    modelProblem: (model) =>
+      opencodeModel(model) === undefined
+        ? "opencode names a model as provider/model (openai/gpt-5)"
+        : undefined,
     unavailable: async () => {
       if (profile === undefined || profile.managerReady !== true) {
         return "a real run of the manager on opencode is not recorded yet (docs/engines.md)";
@@ -291,6 +315,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   const clock = deps.clock ?? Date.now;
   return {
     name: "claude",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
     facts: () => engineFacts("claude", deps, profile),
     // the manager's own program with no server and no tool, asked `initialize` only
     models: async (): Promise<ModelChoice[] | undefined> => {

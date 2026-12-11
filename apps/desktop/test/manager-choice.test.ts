@@ -49,14 +49,10 @@ describe("mgro the choice a new manager conversation starts with", () => {
       engine: "claude",
       model: "haiku",
     });
-    // an engine whose list is not known yet keeps the saved model and effort
+    // an engine whose list is not known yet: nothing the person cannot see is sent
     expect(
       resolveChoice(ENGINES, { engine: "codex", model: "gpt-5.4", effort: "minimal" }),
-    ).toEqual({
-      engine: "codex",
-      model: "gpt-5.4",
-      effort: "minimal",
-    });
+    ).toEqual({ engine: "codex" });
     expect(resolveChoice([], { engine: "claude" })).toEqual({});
   });
 

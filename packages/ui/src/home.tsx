@@ -556,7 +556,9 @@ function Composer(props: {
       : noEngine
         ? "This node has no engine to start a manager with."
         : modelMissing
-          ? `Pick a model for ${choice.engine}: it starts with none of its own.`
+          ? (engines?.find((e) => e.name === choice.engine)?.models ?? []).length > 0
+            ? `Pick a model for ${choice.engine}: it starts with none of its own.`
+            : `${choice.engine} starts with no model of its own and has not listed its models: check it in Settings → Manager.`
           : refs.length > 0
             ? "Starts a manager session about the picked tasks."
             : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";

@@ -3,13 +3,14 @@
  * as long as the node still offers it, else the first ready engine with the model it starts with when it is given none.
  * Pure but for the device's storage, so a test reads it without a browser.
  */
-import type { Effort, ModelChoice } from "@kodel-ai/pipeline-core";
+import { EFFORTS, type Effort, type ModelChoice } from "@kodel-ai/pipeline-core";
 
 /** The engines as the node lists them (`ManagerEngine` of the contract), what this choice reads of them. */
 export interface EngineOffer {
   name: string;
   default?: true;
   ready: boolean;
+  needs_model?: true;
   models?: ModelChoice[];
 }
 
@@ -30,7 +31,9 @@ export function readChoice(): ManagerChoice {
     return {
       ...(typeof raw.engine === "string" ? { engine: raw.engine } : {}),
       ...(typeof raw.model === "string" ? { model: raw.model } : {}),
-      ...(typeof raw.effort === "string" ? { effort: raw.effort as Effort } : {}),
+      ...((EFFORTS as readonly unknown[]).includes(raw.effort)
+        ? { effort: raw.effort as Effort }
+        : {}),
     };
   } catch {
     return {};
@@ -46,7 +49,10 @@ export function keepChoice(choice: ManagerChoice): void {
 }
 
 /** The model a choice stands on: the one picked, else the one the engine starts with (its `default` entry). */
-export function modelOf(engine: EngineOffer | undefined, model: string | undefined) {
+export function modelOf(
+  engine: { models?: readonly ModelChoice[] | undefined } | undefined,
+  model: string | undefined,
+): ModelChoice | undefined {
   const models = engine?.models ?? [];
   return models.find((m) => m.id === model) ?? models.find((m) => m.default === true);
 }
@@ -68,18 +74,15 @@ export function resolveChoice(
   const engine =
     ready.find((e) => e.name === saved.engine) ?? ready.find((e) => e.default) ?? ready[0];
   if (engine === undefined) return {};
-  // a list the engine has not said yet keeps the saved model: it is checked when the list comes
-  const listed = engine.models === undefined || engine.models.length === 0;
+  // nothing is kept that cannot be checked or seen: with no list, neither picker shows, so neither is sent
   const keepsModel =
     engine.name === saved.engine &&
     saved.model !== undefined &&
-    (listed || engine.models?.some((m) => m.id === saved.model) === true);
+    engine.models?.some((m) => m.id === saved.model) === true;
   const model = keepsModel ? saved.model : undefined;
   const efforts = effortsOf(engine, model);
   const keepsEffort =
-    engine.name === saved.engine &&
-    saved.effort !== undefined &&
-    (listed || efforts.includes(saved.effort));
+    engine.name === saved.engine && saved.effort !== undefined && efforts.includes(saved.effort);
   return {
     engine: engine.name,
     ...(model === undefined ? {} : { model }),
@@ -90,8 +93,11 @@ export function resolveChoice(
 /** The engine lists models and none it starts with by itself (opencode): a conversation must name one. */
 export function needsModel(engines: readonly EngineOffer[], choice: ManagerChoice): boolean {
   const engine = engines.find((e) => e.name === choice.engine);
-  const models = engine?.models ?? [];
-  return choice.model === undefined && models.length > 0 && !models.some((m) => m.default === true);
+  if (engine === undefined || choice.model !== undefined) return false;
+  const models = engine.models ?? [];
+  return (
+    engine.needs_model === true || (models.length > 0 && !models.some((m) => m.default === true))
+  );
 }
 
 /**

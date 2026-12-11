@@ -50,6 +50,9 @@ export function ManagerOptions(props: {
   const models = props.models ?? [];
   const efforts = props.efforts ?? [];
   const defaultModel = models.find((m) => m.default === true);
+  // a level the model does not take (set before the model changed) is not shown as if it were set
+  const effort =
+    props.effort !== undefined && efforts.includes(props.effort) ? props.effort : undefined;
   return (
     <span class="ws-cbar-opts" id={`${pre}-options`}>
       {"shown" in props.engine ? (
@@ -97,9 +100,9 @@ export function ManagerOptions(props: {
           class="ws-opt ws-opt-chip"
           label="Effort"
           title={props.when ? `How hard it reasons ${props.when}` : "How hard it reasons"}
-          value={props.effort ?? ""}
+          value={effort ?? ""}
           options={[
-            ...(props.noDefault === true && props.effort !== undefined
+            ...(props.noDefault === true && effort !== undefined
               ? []
               : [{ value: "", label: "Default", note: "The engine's own" }]),
             ...efforts.map((e) => ({ value: e, label: effortLabel(e) })),

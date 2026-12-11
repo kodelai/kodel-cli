@@ -19,6 +19,7 @@ import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-mod
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { useIdLinker } from "./id-links";
+import { modelOf } from "./manager-choice";
 import { ManagerOptions } from "./manager-options";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
@@ -346,12 +347,16 @@ export function Conversation<V extends ConversationView>(props: {
                           : { model: picked ?? chat.model })}
                         onModel={(model) => {
                           setPicked(model);
-                          void act(() => ops.setModel(model));
+                          void act(() =>
+                            ops.setModel(model).catch((error: unknown) => {
+                              setPicked(undefined);
+                              throw error;
+                            }),
+                          );
                         }}
                         efforts={
-                          ops.setEffort !== undefined
-                            ? (chat.models?.find((m) => m.id === (picked ?? chat.model))?.efforts ??
-                              chat.models?.find((m) => m.default === true)?.efforts ??
+                          ops.setEffort !== undefined && current.capabilities.setEffort === true
+                            ? (modelOf({ models: chat.models }, picked ?? chat.model)?.efforts ??
                               [])
                             : []
                         }
@@ -362,7 +367,14 @@ export function Conversation<V extends ConversationView>(props: {
                         onEffort={(effort) => {
                           if (effort === undefined || ops.setEffort === undefined) return;
                           setPickedEffort(effort);
-                          void act(() => ops.setEffort?.(effort) ?? Promise.resolve());
+                          void act(() =>
+                            (ops.setEffort?.(effort) ?? Promise.resolve()).catch(
+                              (error: unknown) => {
+                                setPickedEffort(undefined);
+                                throw error;
+                              },
+                            ),
+                          );
                         }}
                         disabled={busy}
                         when="from the next turn"

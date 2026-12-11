@@ -8,7 +8,9 @@
  *   which it calls MCP tools, so it stays on) has no file system, no process and no network;
  * - every turn read-only (`sdk.readOnly`): the `apply_patch` that code mode still offers is refused by the sandbox
  *   (`include_apply_patch_tool=false` takes it off the top level only);
- * - web search, images, the browser, computer use, sleep, skills, tool suggestions, goals and multi-agent off;
+ * - web search, images, the browsers, computer use, local automation, sleep, skills and their installs, tool
+ *   suggestions, goals, multi-agent, remote plugins, workspace dependencies and shell snapshots off;
+ * - only a codex of a checked version (`CODEX_MANAGER_VERSIONS`): a newer one may bring a tool on by default;
  * - the person's hooks, notify, plugins and apps off (`CODEX_ISOLATION`), and every MCP server of the person's config
  *   off for the thread, as for a worker; `approvalPolicy: never`: what codex still asks is refused by the holder.
  *
@@ -43,7 +45,29 @@ export const CODEX_MANAGER_CLOSURE: readonly string[] = [
   "features.goals=false",
   "features.multi_agent=false",
   "features.multi_agent_v2=false",
+  "features.in_app_browser=false",
+  "features.in_app_local_automation=false",
+  "features.browser_use_external=false",
+  "features.browser_use_full_cdp_access=false",
+  "features.workspace_dependencies=false",
+  "features.skill_mcp_dependency_install=false",
+  "features.remote_plugin=false",
+  "features.shell_snapshot=false",
 ];
+
+/**
+ * The versions of codex the closure was checked against (`major.minor`): the closure switches named features off, so a
+ * codex that adds one on by default could hand a manager a tool. Another version is refused until it is checked.
+ */
+export const CODEX_MANAGER_VERSIONS: readonly string[] = ["0.165"];
+
+/** Why a codex of this version cannot be a manager; none when its closure was checked against it. */
+export function codexManagerVersionProblem(version: string | undefined): string | undefined {
+  if (version === undefined) return "the version of codex could not be read";
+  const minor = version.split(".").slice(0, 2).join(".");
+  if (CODEX_MANAGER_VERSIONS.includes(minor)) return undefined;
+  return `codex ${version} is not a version the manager's closure was checked against (${CODEX_MANAGER_VERSIONS.map((v) => `${v}.x`).join(", ")}): docs/engines.md`;
+}
 
 const CODEX_SERVE = ["app-server", "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token"];
 

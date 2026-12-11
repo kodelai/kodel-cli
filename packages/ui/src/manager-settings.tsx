@@ -161,6 +161,7 @@ export function ManagerSettingsSection() {
           <textarea
             {...PLAIN_TEXT}
             id="ws-mgs-text"
+            aria-label="Instructions for every manager conversation"
             class="ws-ap-input ws-mgs-text"
             rows={4}
             value={draft.instructions}

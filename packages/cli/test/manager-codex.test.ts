@@ -4,6 +4,7 @@ import {
   CODEX_MANAGER_CLOSURE,
   codexManagerArgv,
   codexManagerArgvProblem,
+  codexManagerVersionProblem,
   codexModelsOf,
 } from "../src/manager-codex";
 
@@ -53,6 +54,26 @@ describe("mgro a manager of the node over codex", () => {
     expect(codexManagerArgvProblem(worker)).toContain("not a manager's");
     expect(codexManagerArgvProblem(["sh", ...argv.slice(1)])).toContain("the program");
     expect(CODEX_MANAGER_CLOSURE.length).toBeGreaterThan(5);
+  });
+
+  test("mgro_codex_on_by_default_tools_are_off_and_only_a_checked_version_manages", () => {
+    // what codex 0.165.0 `features list` has on by default and could hand a manager a tool
+    for (const key of [
+      "in_app_browser",
+      "in_app_local_automation",
+      "browser_use_external",
+      "browser_use_full_cdp_access",
+      "workspace_dependencies",
+      "skill_mcp_dependency_install",
+      "remote_plugin",
+      "shell_snapshot",
+    ]) {
+      expect(CODEX_MANAGER_CLOSURE).toContain(`features.${key}=false`);
+    }
+    expect(codexManagerVersionProblem("0.165.0")).toBeUndefined();
+    expect(codexManagerVersionProblem("0.165.3")).toBeUndefined();
+    expect(codexManagerVersionProblem("0.166.0")).toContain("not a version");
+    expect(codexManagerVersionProblem(undefined)).toContain("could not be read");
   });
 
   test("mgro_codex_models_come_from_model_list_with_their_efforts_and_default", () => {

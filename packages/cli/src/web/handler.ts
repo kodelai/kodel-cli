@@ -2481,9 +2481,7 @@ export function createHandler(options: HandlerOptions): Handler {
           const said =
             body.instructions === undefined
               ? []
-              : [
-                  `instructions (${Buffer.byteLength(body.instructions)} bytes, sha256 ${createHash("sha256").update(body.instructions).digest("hex").slice(0, 12)})`,
-                ];
+              : [`instructions (${Buffer.byteLength(body.instructions)} bytes)`];
           const what = [
             ...said,
             ...(body.idle_stop_s === undefined ? [] : ["the sleep after idle"]),
@@ -2526,8 +2524,10 @@ export function createHandler(options: HandlerOptions): Handler {
         case "POST /v1/managers/{manager}/options": {
           const body = parse(managerOptionsBody, request.body);
           if (!body) return fail(400, "bad_request", "That is not a model or an effort.");
-          if (body.model !== undefined) await service.setModel(id, body.model);
-          if (body.effort !== undefined) await service.setEffort(id, body.effort);
+          await service.setOptions(id, {
+            ...(body.model === undefined ? {} : { model: body.model }),
+            ...(body.effort === undefined ? {} : { effort: body.effort }),
+          });
           const what = [
             body.model === undefined ? "" : "model",
             body.effort === undefined ? "" : "effort",

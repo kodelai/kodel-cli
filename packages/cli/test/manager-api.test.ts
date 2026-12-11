@@ -87,6 +87,10 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
     setEffort: async (id, effort) => {
       calls.push(`effort ${id} ${effort}`);
     },
+    setOptions: async (id, options) => {
+      if (options.model !== undefined) calls.push(`model ${id} ${options.model}`);
+      if (options.effort !== undefined) calls.push(`effort ${id} ${options.effort}`);
+    },
     interrupt: async (id) => {
       calls.push(`interrupt ${id}`);
       throw new ManagerError("not_running", "not running");
@@ -212,11 +216,9 @@ describe("jegn the managers API of the node (stage 4)", () => {
       settings: { instructions: "Answer in Russian, secret-word", idle_stop_s: 3600, wake: false },
     });
     expect(audit.join("\n")).not.toContain("secret-word");
-    expect(
-      audit.some((line) =>
-        /set the manager's instructions \(\d+ bytes, sha256 [0-9a-f]{12}\)/.test(line),
-      ),
-    ).toBe(true);
+    expect(audit.some((line) => /set the manager's instructions \(\d+ bytes\)/.test(line))).toBe(
+      true,
+    );
     for (const bad of [
       { idle_stop_s: 5 },
       { wake: "no" },

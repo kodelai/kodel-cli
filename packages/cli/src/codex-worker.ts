@@ -1110,9 +1110,20 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
+        // only by this list, so a config codex did not give means no thread.
         const config = await client
           .request("config/read", { cwd: request.cwd })
-          .catch(() => ({}) as Json);
+          .catch((error: unknown) => {
+            if (request.readOnly === true) throw error;
+            return {} as Json;
+          });
+        if (
+          request.readOnly === true &&
+          !(isObject(config.config) && isObject(config.config.mcp_servers ?? {}))
+        ) {
+          throw new Error("codex did not say which MCP servers its config has");
+        }
         const thread = {
           cwd: request.cwd,
           ...approval,

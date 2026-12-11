@@ -29,8 +29,9 @@ export const windowLabel = (name: string): string =>
   WINDOW_NAMES[name] ?? name.replaceAll("_", " ");
 const SHORT: Record<string, string> = { five_hour: "5 h", seven_day: "week" };
 
-const tokens = (n: number): string =>
-  n >= 1_000_000
+// 999,500 rounds to a thousand thousands: it is said in millions, as 1,000,000 is
+export const tokens = (n: number): string =>
+  n >= 999_500
     ? `${(n / 1_000_000).toFixed(1)}M`
     : n >= 1000
       ? `${Math.round(n / 1000)}k`
@@ -78,7 +79,10 @@ export function usageParts(
   return { parts, ...(top === undefined ? {} : { top }) };
 }
 
-const tone = (used: number): string => (used >= FULL ? "fail" : used >= WARN ? "wait" : "off");
+/** The whole percent the person reads: the tone follows it, so "80%" is never grey and "95%" never amber. */
+const percent = (used: number): number => Math.round(used * 100);
+export const tone = (used: number): string =>
+  percent(used) >= FULL * 100 ? "fail" : percent(used) >= WARN * 100 ? "wait" : "off";
 
 export function UsageRing(props: {
   id: string;
@@ -94,15 +98,24 @@ export function UsageRing(props: {
     const outside = (e: PointerEvent) => {
       if (!box.current?.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      box.current?.querySelector<HTMLButtonElement>("button.ws-ring")?.focus();
+    };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
   const { parts, top } = usageParts(props.context, props.limits);
   if (top === undefined) return null;
   const used = top.part.used;
   const r = 7;
   const length = 2 * Math.PI * r;
-  const loud = used >= WARN;
+  const loud = percent(used) >= WARN * 100;
   const limits = parts.filter((p) => p.label !== "Context");
   const context = parts.find((p) => p.label === "Context");
   return (

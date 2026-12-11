@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { usageParts, windowLabel } from "../../../packages/ui/src/usage-ring.tsx";
+import { tokens, tone, usageParts, windowLabel } from "../../../packages/ui/src/usage-ring.tsx";
 
 describe("mgro how full a conversation is", () => {
   test("mgro_the_ring_takes_the_fullest_of_the_context_and_the_windows", () => {
@@ -24,5 +24,15 @@ describe("mgro how full a conversation is", () => {
     expect(usageParts({ used: 300_000, window: 200_000 }, []).top?.part.used).toBe(1);
     expect(windowLabel("seven_day_opus")).toBe("Week, Opus");
     expect(windowLabel("2d")).toBe("2d");
+  });
+});
+
+describe("mgro the ring says what the person reads", () => {
+  test("mgro_the_tone_follows_the_rounded_percent_and_a_million_is_said_in_millions", () => {
+    expect(tone(0.796)).toBe("wait");
+    expect(tone(0.794)).toBe("off");
+    expect(tone(0.946)).toBe("fail");
+    expect(tokens(999_600)).toBe("1.0M");
+    expect(tokens(999_400)).toBe("999k");
   });
 });

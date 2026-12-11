@@ -422,7 +422,7 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
 
 /** What a model is named by: an engine's own id or alias (`sonnet`, `claude-opus-5-5`, `openai/gpt-5`), never more. */
-export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,127}$/;
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@+[\]-]{0,127}$/;
 
 export const encodeSetModel = (model: string): Uint8Array =>
   encodeFrame(FRAME.SET_MODEL, json({ model }));

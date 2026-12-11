@@ -649,6 +649,8 @@ export interface ManagerEngine {
   /** Only for showing. */
   version?: string;
   signed_in: "yes" | "no" | "unknown";
+  /** It has no model of its own (opencode): a conversation on it names one. */
+  needs_model?: true;
   /** The models it lists, with the efforts each takes and the one it starts with; absent until it said them. */
   models?: ModelChoice[];
   /** When it said them (ms). */

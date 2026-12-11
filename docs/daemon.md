@@ -79,8 +79,8 @@ again at every look, and the sandbox at every start.
 An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
 to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
 (how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
-Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited without
-the words of the instructions). The engine, the model and the effort are not in it: they are chosen per conversation
+Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited with the length of
+the instructions only). The engine, the model and the effort are not in it: they are chosen per conversation
 in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
 it is yours):
 
