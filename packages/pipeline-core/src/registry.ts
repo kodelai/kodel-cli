@@ -733,6 +733,8 @@ export const agentCheck: CheckHandler = {
   feature: "agent_check",
   rounds: true,
   long: true,
+  // The reviewer reads what the step changed since the run started: the run's first tree is kept for it.
+  baseline: () => "run",
   shape: {
     prompt: nonEmpty.describe(
       "What the reviewer checks; {{task}} and {{task.slug}} are filled in.",

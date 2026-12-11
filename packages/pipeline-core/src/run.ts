@@ -563,6 +563,11 @@ export interface RunState {
    */
   baseBranch?: string;
   /**
+   * The coding agent that drives the run (`claude`, `codex`, `opencode`), as the host knew it at the start: the
+   * engine of a check of kind `agent` that names none (TASK-F8Y4). Updated when another engine goes on with it.
+   */
+  driverEngine?: string;
+  /**
    * The pipeline file of this run, relative to the repository root. Like `workdir` it lives in the
    * state and not in `meta.json`, which an agent can write.
    */
@@ -790,6 +795,8 @@ export type RunEvent =
       baseCommit?: string;
       /** The branch that commit was taken from, and that the work goes back into. */
       baseBranch?: string;
+      /** The coding agent that drives the run, when the host knows it (`RunState.driverEngine`). */
+      driverEngine?: string;
     }
   | {
       type: "agent_completed";
@@ -4374,6 +4381,7 @@ export function decide(
     draft.specHash = event.specHash;
     if (event.workdir !== undefined) draft.workdir = event.workdir;
     if (event.baseBranch !== undefined) draft.baseBranch = event.baseBranch;
+    if (event.driverEngine !== undefined) draft.driverEngine = event.driverEngine;
     if (event.pipelineFile !== undefined) draft.pipelineFile = event.pipelineFile;
     if (event.taskKey !== undefined) draft.taskKey = event.taskKey;
     if (event.history !== undefined) draft.history = event.history;

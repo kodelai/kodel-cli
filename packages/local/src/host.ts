@@ -8,7 +8,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
@@ -64,6 +64,7 @@ import {
   effectsOf,
   engineOutcome,
   evaluateAttachment,
+  type FindingReply,
   foldSessionName,
   type GateAttachments,
   type HistoryConfig,
@@ -157,6 +158,7 @@ import {
 import { type CommandOptions, type CommandResult, runCommand } from "./command";
 import { loadAgentHints, loadConfig, type WorktreeConfig } from "./config";
 import { configEngineResolver, launchHash, literalRules } from "./engines";
+import { ENGINES_ONLY_AS_COMMITTED, enginesAgainstHead } from "./engines-head";
 import {
   type BuildInfo,
   type ExecutorContext,
@@ -204,6 +206,24 @@ import {
 } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import {
+  builtinReviewerCommand,
+  copyOfTree,
+  DEFAULT_REVIEW_TIMEOUT_S,
+  extractReport,
+  MAX_REVIEW_OUTPUT_BYTES,
+  MAX_REVIEW_PATCH_BYTES,
+  MAX_REVIEW_PROMPT_BYTES,
+  numberRows,
+  profileReviewerCommand,
+  REVIEW_DIR,
+  REVIEWER_ENGINES,
+  type ReviewerEngine,
+  readRoundReport,
+  reviewPrompt,
+  reviewReportName,
+  writeReviewFile,
+} from "./reviewer";
 import { commandSandbox } from "./sandbox";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
 import { suppliedIn, withheldIn } from "./session-env";
@@ -532,6 +552,14 @@ export function engineEnv(
   if (step.workdir !== undefined) env.KODEL_WORKDIR = step.workdir;
   return env;
 }
+
+/** What an agent says about the rounds of the checks judged in them when it hands a step in (TASK-F8Y4). */
+export interface StepRounds {
+  recheck?: boolean;
+  replies?: FindingReply[];
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** `<host>:<pid>` of this process. */
 export const processOwnerId = (): string => `${hostname()}:${process.pid}`;
@@ -3670,6 +3698,7 @@ export class LocalRun {
         report: await store.readReport(this.runId, effect.node, effect.attempt),
       };
     }
+    if (gathered && effect.kind === "agent") return this.reviewFacts(effect, signal);
     const runner = this.host.checkRunners[effect.kind];
     if (!runner) {
       return {
@@ -3687,6 +3716,174 @@ export class LocalRun {
         cwd,
       }),
     };
+  }
+
+  /**
+   * A round of a check of kind `agent` (TASK-F8Y4): a reviewer on a copy of the tree as it is now (the step has
+   * just handed it in), without the project's agent settings, MCP servers or `.git`. Anything short of a usable
+   * report is `broken`: no round, and the run waits for a person.
+   */
+  private async reviewFacts(effect: RunCheckEffect, signal: AbortSignal): Promise<LoopCheckFacts> {
+    const broken = (reason: string): LoopCheckFacts => ({ kind: "broken", reason });
+    const { store } = this.host;
+    const params = effect.params;
+    const round = effect.round ?? 1;
+    const snapshotter = await this.snapshotter();
+    if (snapshotter instanceof MultiSnapshotter) {
+      return broken(
+        "a check of kind agent does not run yet in a workspace of several repositories",
+      );
+    }
+    const state = await store.readState(this.runId);
+    const engine = typeof params.engine === "string" ? params.engine : state?.driverEngine;
+    if (engine === undefined) {
+      return broken(
+        "the check names no engine and the engine that drives the run is not known; give the check engine:",
+      );
+    }
+    // A profile counts only as committed: the reviewer is the judge, and a judge from an edited config is the
+    // author's (the reason engine steps are off in this build).
+    const storeRoot = this.host.options.storeRoot ?? `${this.host.options.root}/.kodel`;
+    let found: Awaited<ReturnType<typeof enginesAgainstHead>>;
+    try {
+      found = await enginesAgainstHead({ root: this.host.options.root, storeRoot });
+    } catch (error) {
+      return broken(`the project config could not be read for the reviewer: ${errorText(error)}`);
+    }
+    const profile = found.engines?.[engine];
+    if (profile !== undefined && found.state !== "committed") {
+      return broken(
+        `the engine ${engine} of the reviewer is a profile of engines:, ${ENGINES_ONLY_AS_COMMITTED}`,
+      );
+    }
+    if (profile === undefined && !(REVIEWER_ENGINES as readonly string[]).includes(engine)) {
+      return broken(
+        `there is no engine ${engine} to review with (known: ${REVIEWER_ENGINES.join(", ")})`,
+      );
+    }
+    let tree: string;
+    try {
+      tree = await snapshotter.snapshot();
+    } catch (error) {
+      return broken(`the work could not be copied for the reviewer: ${errorText(error)}`);
+    }
+    let copy: string;
+    try {
+      copy = await copyOfTree(snapshotter.root, tree, signal);
+    } catch (error) {
+      return broken(`the work could not be copied for the reviewer: ${errorText(error)}`);
+    }
+    try {
+      const reportsDir = join(store.runDir(this.runId), "reports");
+      const patchOf = async (from: string, name: string): Promise<string | undefined> => {
+        const out = await snapshotter.patchBetween(from, tree, {
+          maxBytes: MAX_REVIEW_PATCH_BYTES,
+        });
+        if (out.patch.length === 0) return undefined;
+        return writeReviewFile(copy, name, redactText(out.patch.toString("utf8"), this.host.rules));
+      };
+      const base = (await store.readSnapshots(this.runId)).run;
+      const changeFile = base === undefined ? undefined : await patchOf(base, "change.patch");
+      let carried: Parameters<typeof reviewPrompt>[0]["carried"];
+      const carriedIds = new Set<string>();
+      if (params.carry_findings === true && round > 1) {
+        const last = await readRoundReport(reportsDir, effect.node, effect.index, round - 1);
+        const checkId = `${effect.node}/agent#${effect.index + 1}`;
+        const journal = await store.readJournal(this.runId);
+        const handIn = [...journal]
+          .reverse()
+          .find((r) => r.event === "agent_completed" && r.node === effect.node);
+        const replies = (Array.isArray(handIn?.replies) ? handIn.replies : [])
+          .filter(
+            (r): r is { check: string; finding: string; status: string; reason?: string } =>
+              typeof r === "object" && r !== null && (r as { check?: unknown }).check === checkId,
+          )
+          .map(({ finding, status, reason }) => ({
+            finding,
+            status,
+            ...(reason === undefined ? {} : { reason }),
+          }));
+        if (last !== undefined) {
+          for (const row of last.rows) if (typeof row.id === "string") carriedIds.add(row.id);
+          const sinceFile =
+            last.tree === undefined
+              ? undefined
+              : await patchOf(last.tree, "since-last-round.patch");
+          carried = {
+            findings: last.rows,
+            replies,
+            ...(sinceFile === undefined ? {} : { sinceFile }),
+          };
+        }
+      }
+      const prompt = reviewPrompt({
+        prompt: String(params.prompt ?? ""),
+        task: state?.task ?? "",
+        columns: (params.columns ?? {}) as Record<string, unknown>,
+        round,
+        ...(changeFile === undefined ? {} : { changeFile }),
+        ...(carried === undefined ? {} : { carried }),
+      });
+      if (Buffer.byteLength(prompt) > MAX_REVIEW_PROMPT_BYTES) {
+        return broken(
+          `the reviewer's prompt is over ${MAX_REVIEW_PROMPT_BYTES / 1024} KiB (the findings carried over are too many)`,
+        );
+      }
+      const promptFile = join(copy, REVIEW_DIR, "prompt.md");
+      const outFile = join(copy, REVIEW_DIR, "last-message.txt");
+      await writeFile(promptFile, redactText(prompt, this.host.rules));
+      const model = typeof params.model === "string" ? params.model : undefined;
+      const command =
+        profile !== undefined
+          ? profileReviewerCommand(profile, { prompt: promptFile }, model)
+          : builtinReviewerCommand(
+              engine as ReviewerEngine,
+              { prompt: promptFile, out: outFile },
+              model,
+            );
+      const timeout =
+        typeof params.timeout === "number" ? params.timeout : DEFAULT_REVIEW_TIMEOUT_S;
+      const output = await this.host.runner(
+        command,
+        this.commandOptions(signal, timeout, effect, copy, MAX_REVIEW_OUTPUT_BYTES),
+        {
+          runId: this.runId,
+          node: effect.node,
+          attempt: effect.attempt,
+          source: "check",
+          checkIndex: effect.index,
+          restart: effect.restart,
+        },
+      );
+      if (output.aborted) return broken("the reviewer was stopped");
+      if (output.timedOut) return broken(`the reviewer took longer than ${timeout} s`);
+      if (output.exit !== 0) {
+        return broken(
+          `the reviewer (${engine}) exited with ${output.exit}: ${output.tail.slice(-2000)}`,
+        );
+      }
+      const text =
+        profile === undefined && engine === "codex"
+          ? await readFile(outFile, "utf8").catch(() => output.tail)
+          : output.tail;
+      const found = extractReport(text);
+      if (found === undefined) {
+        return broken(
+          `the reviewer (${engine}) printed no JSON report with rows: ${text.slice(-1000)}`,
+        );
+      }
+      const report = numberRows(found, round, carriedIds);
+      await mkdir(reportsDir, { recursive: true });
+      await writeFile(
+        join(reportsDir, reviewReportName(effect.node, effect.attempt, effect.index, round)),
+        `${JSON.stringify({ v: 1, round, engine, tree, report }, null, 1)}\n`,
+      );
+      return { kind: "review", report };
+    } catch (error) {
+      return broken(`the reviewer could not run: ${errorText(error)}`);
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -4220,6 +4417,7 @@ export class LocalRun {
     outcome?: string,
     caller?: Caller,
     claimToken?: string,
+    rounds?: StepRounds,
   ) {
     await this.assertOurs();
     // A change of the pipeline that waits for a person is met here: what the step is judged by may be
@@ -4316,6 +4514,8 @@ export class LocalRun {
         ...(recorded.changesError === undefined ? {} : { changesError: recorded.changesError }),
         ...(recorded.tree === undefined ? {} : { tree: recorded.tree }),
         ...(recorded.changesNote === undefined ? {} : { changesNote: recorded.changesNote }),
+        ...(rounds?.recheck === undefined ? {} : { recheck: rounds.recheck }),
+        ...(rounds?.replies === undefined ? {} : { replies: rounds.replies }),
       });
     } catch (error) {
       // A file no event points to is of no use to anyone.
