@@ -159,7 +159,8 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   opencode), `send` says `no_manager_engine` and the history stays readable.
 - **The engines.** `GET /v1/managers/engines` lists each engine kodel knows (claude, codex, opencode) as this node has
   it: `ready` (a conversation can start on it) or `why` not, whether its program is `installed`, its `version` and
-  whether it is `signed_in` (`yes`, `no`, `unknown`), and the `models` it lists, each with the `efforts` it takes and
+  whether it is `signed_in` (`yes`, `no`, `unknown`), the `limits` of its subscription as a conversation on it said them
+  last (the account's windows, shared by every session of it), and the `models` it lists, each with the `efforts` it takes and
   `default` on the one the engine starts with when it is given none. The models come from the newest `session.started`
   of a conversation on that engine, else from asking the engine itself without a turn (claude: its manager's program,
   with no server and no tool, answers `initialize` and is ended; no message is sent, no token spent). A list is kept a

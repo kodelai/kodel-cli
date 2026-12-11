@@ -23,6 +23,7 @@ import { ManagerOptions } from "./manager-options";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PromptBox } from "./prompt-box";
+import { UsageRing } from "./usage-ring";
 
 const MAX_TEXT = 16_000;
 /** The longest title the header shows; the rest is cut with "…". */
@@ -321,7 +322,17 @@ export function Conversation<V extends ConversationView>(props: {
                     : `Write to ${props.whom}`
               }
               label={`Message to ${props.whom}`}
-              tools={props.composerTools}
+              tools={
+                <>
+                  <UsageRing
+                    id={`${pre}-usage`}
+                    {...(chat.context === undefined ? {} : { context: chat.context })}
+                    {...(chat.limits === undefined ? {} : { limits: chat.limits })}
+                    {...(current?.engine === undefined ? {} : { engine: current.engine })}
+                  />
+                  {props.composerTools}
+                </>
+              }
               {...(current === undefined
                 ? {}
                 : {

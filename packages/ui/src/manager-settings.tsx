@@ -12,6 +12,7 @@ import { Picker } from "./picker";
 import { PLAIN_TEXT } from "./prompt";
 import { InfoTip, SectionHead } from "./settings-frame";
 import { Switch } from "./ui";
+import { resetsText, windowLabel } from "./usage-ring";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -270,6 +271,22 @@ function EngineRow(props: { engine: ManagerEngine }) {
         {e.ready && e.models !== undefined ? (
           <span class="ws-mgs-why">{e.models.length} models</span>
         ) : null}
+        {(e.limits ?? []).map((w) => (
+          <span
+            key={w.name}
+            class="ws-mgs-limit"
+            title={`${windowLabel(w.name)}: ${Math.round(w.used * 100)}% used${resetsText(w.resets_at)}`}
+          >
+            {windowLabel(w.name)}
+            <span class="ws-ring-bar">
+              <i
+                class={`t-${w.used >= 0.95 ? "fail" : w.used >= 0.8 ? "wait" : "off"}`}
+                style={{ width: `${Math.round(w.used * 100)}%` }}
+              />
+            </span>
+            {Math.round(w.used * 100)}%
+          </span>
+        ))}
       </div>
     </div>
   );

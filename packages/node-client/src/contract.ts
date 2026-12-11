@@ -653,6 +653,10 @@ export interface ManagerEngine {
   models?: ModelChoice[];
   /** When it said them (ms). */
   models_at?: number;
+  /** Its subscription's windows (0 to 1 used), as a session of it said them last: shared by the whole account. */
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** When they were said (ms). */
+  limits_at?: number;
 }
 
 /** What the person set for the manager conversations of the node (`GET /v1/node/manager`). */

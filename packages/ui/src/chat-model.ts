@@ -69,7 +69,9 @@ export interface ChatState {
   /** The text the agent writes now, as the holder released it; replaced by the message when it is complete. */
   live?: { turn: number; text: string };
   working: boolean;
-  limits?: { name: string; used: number }[];
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** How full the context of the session is after its last turn, as the engine said it. */
+  context?: { used: number; window?: number };
   /** The models the engine offers to switch to, as its latest session said them. */
   models?: ModelChoice[];
   /** The model of the next turns: a person's choice, else the one the session started with. */
@@ -224,6 +226,7 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       return {
         ...rest,
         working: false,
+        ...(e.context === undefined ? {} : { context: e.context }),
         lines: [
           ...state.lines,
           { key, kind: "turn" as const, text: `Turn ${e.status}${cost}`, ok: e.status === "ok" },
@@ -231,7 +234,14 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       };
     }
     case "usage.limits":
-      return { ...state, limits: e.windows.map((w) => ({ name: w.name, used: w.used })) };
+      return {
+        ...state,
+        limits: e.windows.map((w) => ({
+          name: w.name,
+          used: w.used,
+          ...(w.resets_at === undefined ? {} : { resets_at: w.resets_at }),
+        })),
+      };
     case "error":
       return add({ key, kind: "error", text: short(e.message, 1000) });
     case "log.truncated":

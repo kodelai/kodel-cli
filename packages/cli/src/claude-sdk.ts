@@ -267,6 +267,7 @@ export class ClaudeStreamReader {
           status,
           ...(cost === undefined ? {} : { cost: { usd: cost } }),
           ...(item.tokens === undefined ? {} : { tokens: item.tokens }),
+          ...(item.context === undefined ? {} : { context: item.context }),
         });
         return;
       }

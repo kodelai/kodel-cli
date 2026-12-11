@@ -707,3 +707,27 @@ describe("mgro the person's standing instructions", () => {
     expect(fake.started[1]?.sdk?.prompt).not.toContain("standing instructions");
   });
 });
+
+describe("mgro the limits of an engine's subscription", () => {
+  test("mgro_the_newest_limits_a_session_said_are_the_engines", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const view = await service.start({ text: "hi" });
+    const row = fake.rows.get(view.id) as Row;
+    row.feed.push({
+      v: 2,
+      id: "00000000-0000-7000-8000-000000000000",
+      seq: 50,
+      ts: 5_000,
+      type: "usage.limits",
+      windows: [{ name: "five_hour", used: 0.34, resets_at: 9_000 }],
+    } as SessionEvent);
+    await service.get(view.id);
+    const later = make(fake);
+    await later.list();
+    expect((await later.engines())[0]).toMatchObject({
+      limits: [{ name: "five_hour", used: 0.34, resets_at: 9_000 }],
+      limits_at: 5_000,
+    });
+  });
+});

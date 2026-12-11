@@ -303,6 +303,11 @@ describe("fhxb the recorded streams of codex", () => {
     });
     const ends = replay.events.filter((e) => e.type === "turn.completed");
     expect(ends[0]).toMatchObject({ tokens: { input: 13900, output: 843, cache_read: 153600 } });
+    // how full the context is: the turn's last call, and the window codex says for its model
+    expect((ends[0] as { context?: { used: number; window?: number } }).context?.window).toBe(
+      258400,
+    );
+    expect((ends[0] as { context?: { used: number } }).context?.used).toBeGreaterThan(0);
     // The native channel: finished values only, never a delta.
     expect(replay.whole).toBeGreaterThan(0);
     expect(replay.heldBack).toBeGreaterThan(replay.whole);

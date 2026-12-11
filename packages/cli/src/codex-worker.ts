@@ -527,6 +527,8 @@ export class CodexStreamReader {
   turn: string | undefined;
   private interruptAsked = false;
   private usage: Usage | undefined;
+  /** How full the context is after the last call of the turn (`tokenUsage.last`, `modelContextWindow`). */
+  private context: { used: number; window?: number } | undefined;
   private errorSaid = false;
 
   constructor(private readonly sink: CodexReaderSink) {}
@@ -665,6 +667,15 @@ export class CodexStreamReader {
         used.cacheWrite += number(last.cacheWriteInputTokens) ?? 0;
         used.output += number(last.outputTokens) ?? 0;
         this.usage = used;
+        // the last call holds the whole conversation: that is how full the context is
+        const total = number(last.totalTokens) ?? input + (number(last.outputTokens) ?? 0);
+        const window = isObject(params.tokenUsage)
+          ? number(params.tokenUsage.modelContextWindow)
+          : undefined;
+        this.context = {
+          used: Math.round(total),
+          ...(window === undefined || window <= 0 ? {} : { window: Math.round(window) }),
+        };
         return;
       }
       case "account/rateLimits/updated": {
@@ -712,6 +723,7 @@ export class CodexStreamReader {
               ? "ok"
               : "error";
         const used = this.usage;
+        const context = this.context;
         this.interruptAsked = false;
         this.usage = undefined;
         this.errorSaid = false;
@@ -729,6 +741,7 @@ export class CodexStreamReader {
                   ...(used.cacheWrite > 0 ? { cache_write: used.cacheWrite } : {}),
                 },
               }),
+          ...(context === undefined ? {} : { context }),
         });
         return;
       }

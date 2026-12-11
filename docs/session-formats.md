@@ -433,7 +433,10 @@ What the folder holds besides the common files:
   `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `task.started` and
   `task.completed` (work the engine left running in the background, a subagent or a command, by the engine's id:
   while one is open the session is not idle, its idle time does not end it, and a turn that ends meanwhile does not
-  end it either; the end of work that never ran in the background is not written), `error`, `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
+  end it either; the end of work that never ran in the background is not written), `error`, `log.truncated`. A
+`turn.completed` may say how full the conversation's `context` is after it (`{used, window?}`: the tokens of the turn's
+last call to the model, and the model's window; claude: `usage.iterations` and `modelUsage.contextWindow` of its
+`result`; codex: `tokenUsage.last` and `modelContextWindow`). The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
   so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine
   counts the turns before it too. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
   go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then

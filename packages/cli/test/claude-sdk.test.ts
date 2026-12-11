@@ -88,6 +88,8 @@ describe("fhxb the recorded streams of claude", () => {
       status: "ok",
       cost: { usd: 0.1663421 },
       tokens: { input: 12, output: 1089, cache_read: 136613, cache_write: 18798 },
+      // the last call of the turn, and the window of the model that did most of it
+      context: { used: 32849, window: 1_000_000 },
     });
     expect(ends[1]?.type === "turn.completed" && ends[1].cost?.usd).toBeCloseTo(0.010396, 6);
     expect(
@@ -168,6 +170,7 @@ describe("fhxb the recorded streams of claude", () => {
       type: "turn.completed",
       status: "ok",
       tokens: { input: 4, output: 6, cache_read: 30386, cache_write: 345 },
+      context: { used: 30741, window: 1_000_000 },
     });
   });
 

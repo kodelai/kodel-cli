@@ -191,6 +191,17 @@ const shapes = {
     status: z.enum(["ok", "error", "interrupted"]),
     cost: z.object({ usd: z.number().nonnegative() }).strict().optional(),
     tokens: tokens.optional(),
+    /**
+     * How full the conversation's context is after the turn: what its last call to the model held, and the model's
+     * window when the engine says it.
+     */
+    context: z
+      .object({
+        used: z.number().int().nonnegative(),
+        window: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
   },
   "usage.limits": { windows: z.array(usageWindow) },
   /**

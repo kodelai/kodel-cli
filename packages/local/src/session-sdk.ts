@@ -1131,6 +1131,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       status: event.status,
       ...(event.cost !== undefined ? { cost: event.cost } : {}),
       ...(event.tokens !== undefined ? { tokens: event.tokens } : {}),
+      ...(event.context !== undefined ? { context: event.context } : {}),
     });
     out({ ...head(), type: "session.status", status: event.status === "error" ? "error" : "idle" });
     if (over) return;

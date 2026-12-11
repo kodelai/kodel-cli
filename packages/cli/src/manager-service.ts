@@ -114,6 +114,10 @@ export interface ManagerEngineChoice extends EngineFacts {
   models?: ModelChoice[];
   /** When it said them. */
   models_at?: number;
+  /** The windows of its subscription as a session of it said them last (shared by every session of the account). */
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** When they were said. */
+  limits_at?: number;
 }
 
 /** One engine a manager can run on; the claude one is `claudeManagerEngine`. */
@@ -277,6 +281,11 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
 
   /** The models each engine listed, by engine: from a probe, or a `session.started` of one of its sessions. */
   const listedModels = new Map<string, { models: ModelChoice[]; at: number; version?: string }>();
+  /** The subscription's windows of each engine, as the newest `usage.limits` read of a session of it said them. */
+  const knownLimits = new Map<
+    string,
+    { windows: { name: string; used: number; resets_at?: number }[]; at: number }
+  >();
   const probedAt = new Map<string, number>();
   const noteModels = (engine: string, models: ModelChoice[], version?: string): void => {
     if (models.length === 0) return;
@@ -317,6 +326,12 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
           ...(why === undefined ? {} : { why }),
           ...facts,
           ...(listed === undefined ? {} : { models: listed.models, models_at: listed.at }),
+          ...(knownLimits.get(engine.name) === undefined
+            ? {}
+            : {
+                limits: knownLimits.get(engine.name)?.windows ?? [],
+                limits_at: knownLimits.get(engine.name)?.at ?? 0,
+              }),
         };
       }),
     );
@@ -396,8 +411,16 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     } catch {
       return [];
     }
-    // A session that started says the models its engine lists: the newest one read is the engine's list.
+    // A session that started says the models its engine lists: the newest one read is the engine's list. Its limits
+    // are the account's: the newest said by any session of that engine.
+    let engineOfFeed: string | undefined;
     for (const event of feed) {
+      if (event.type === "session.started") engineOfFeed = event.engine;
+      if (event.type === "usage.limits" && engineOfFeed !== undefined) {
+        const known = knownLimits.get(engineOfFeed);
+        if (known === undefined || known.at < event.ts)
+          knownLimits.set(engineOfFeed, { windows: event.windows, at: event.ts });
+      }
       if (event.type !== "session.started" || event.models === undefined) continue;
       const known = listedModels.get(event.engine);
       if (known === undefined || known.at < event.ts) {
