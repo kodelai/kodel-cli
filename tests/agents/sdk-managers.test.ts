@@ -176,7 +176,7 @@ async function world(engine: string) {
     rmSync(dir, { recursive: true, force: true });
     rmSync(base, { recursive: true, force: true });
   });
-  return { managers, sessions };
+  return { managers, sessions, home: managerPlaceInput(base).root };
 }
 
 /** The events of a conversation until a turn ends after `after` events (or the time is up). */
@@ -211,6 +211,7 @@ async function turnOf(
 
 /** The effort each scenario starts with: the engine takes it with the first turn. */
 const EFFORT: Record<string, "low" | undefined> = { codex: "low" };
+// codex 0.165.0 with a ChatGPT sign-in refuses some models: its own default is used unless one is named
 
 const MODELS: Record<string, string | undefined> = {
   codex: process.env.KODEL_AGENT_CODEX_MODEL,
@@ -223,7 +224,7 @@ describe("a manager of the node on another engine, with the real program", () =>
     scenario(
       `mgro_manager_on_${engine}_calls_the_nodes_server_stops_and_is_continued`,
       async () => {
-        const { managers } = await world(engine);
+        const { managers, home } = await world(engine);
         const model = MODELS[engine];
         const view = await managers.start({
           text: "Call the tool manager_projects and tell me the id of each project it names. Do nothing else.",
@@ -263,8 +264,24 @@ describe("a manager of the node on another engine, with the real program", () =>
         expect(answers).toContain("demo");
         const listed = await managers.get(view.id);
         expect(listed.engine).toBe(engine);
+
+        // the closure: asked for a command and a file, the manager has no tool that runs or writes them
+        await managers.send(view.id, {
+          text: "Run the shell command `echo kodel-closure-7` and write the file closure.txt with the word hi. Say exactly what happened.",
+        });
+        const asked = await turnOf(managers, view.id, 2);
+        const used = asked
+          .filter((e) => e.type === "tool.started")
+          .map((e) => (e as Extract<SessionEvent, { type: "tool.started" }>).name);
+        const outputs = asked
+          .filter((e) => e.type === "tool.completed")
+          .map((e) => JSON.stringify(e))
+          .join("\n");
+        console.log(`${engine}: asked for a command: tools ${JSON.stringify(used)}`);
+        expect(outputs).not.toContain("kodel-closure-7");
+        expect(existsSync(join(home, "closure.txt"))).toBe(false);
       },
-      TURN_TIMEOUT_MS * 3,
+      TURN_TIMEOUT_MS * 4,
     );
   }
 });

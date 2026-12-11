@@ -87,6 +87,13 @@ export function resolveChoice(
   };
 }
 
+/** The engine lists models and none it starts with by itself (opencode): a conversation must name one. */
+export function needsModel(engines: readonly EngineOffer[], choice: ManagerChoice): boolean {
+  const engine = engines.find((e) => e.name === choice.engine);
+  const models = engine?.models ?? [];
+  return choice.model === undefined && models.length > 0 && !models.some((m) => m.default === true);
+}
+
 /**
  * What the start of a conversation sends: the engine, and the model and effort only when they are not the engine's own
  * default (its `default` entry is sent as none, so the engine resolves it itself).

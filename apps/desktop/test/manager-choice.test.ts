@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type EngineOffer,
   effortsOf,
+  needsModel,
   resolveChoice,
   startOptions,
 } from "../../../packages/ui/src/manager-choice.ts";
@@ -70,5 +71,20 @@ describe("mgro the choice a new manager conversation starts with", () => {
       engine: "claude",
       model: "opus",
     });
+  });
+
+  test("mgro_an_engine_without_a_default_model_needs_one_picked", () => {
+    const opencode: EngineOffer = {
+      name: "opencode",
+      ready: true,
+      models: [{ id: "openai/gpt-5.4-mini", label: "openai/gpt-5.4-mini" }],
+    };
+    expect(needsModel([opencode], { engine: "opencode" })).toBe(true);
+    expect(needsModel([opencode], { engine: "opencode", model: "openai/gpt-5.4-mini" })).toBe(
+      false,
+    );
+    expect(needsModel(ENGINES, { engine: "claude" })).toBe(false);
+    // a list not known yet asks nothing: the node says what is missing at the start
+    expect(needsModel(ENGINES, { engine: "codex" })).toBe(false);
   });
 });

@@ -30,6 +30,11 @@ import {
   managerTestSleepFrom,
 } from "./manager-node-server";
 import {
+  opencodeManagerArgv,
+  opencodeManagerArgvProblem,
+  probeOpencodeModels,
+} from "./manager-opencode";
+import {
   createManagerService,
   type EngineFacts,
   type ManagerEngineDef,
@@ -138,22 +143,6 @@ async function engineFacts(
 }
 
 /**
- * An engine kodel knows but cannot run a manager on yet (its closure is not built, `docs/engines.md`): listed so the
- * window says what is on the node and why it is not offered, never started.
- */
-export function pendingManagerEngine(name: string, deps: NodeManagersDeps): ManagerEngineDef {
-  const profile = (deps.profile ?? agentProfile)(name);
-  return {
-    name,
-    unavailable: async () => `a manager on ${name} is not part of this kodel yet`,
-    facts: () => engineFacts(name, deps, profile),
-    spec: async () => {
-      throw new Error(`a manager on ${name} is not part of this kodel yet`);
-    },
-  };
-}
-
-/**
  * The engine definition of codex: its own tools switched off (`manager-codex.ts`), every turn read-only, the node's
  * manager server its only MCP server. codex names the conversation (a thread) itself.
  */
@@ -216,6 +205,81 @@ export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
               }),
         },
         agent: { engine: "codex" },
+      };
+    },
+  };
+}
+
+/**
+ * The engine definition of opencode: the rules of its session deny everything but the node's manager server's tools,
+ * its one MCP server (`manager-opencode.ts`). opencode needs a model (`provider/model`): a conversation names one.
+ */
+export function opencodeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
+  const profile = (deps.profile ?? agentProfile)("opencode");
+  return {
+    name: "opencode",
+    conversationId: (uuid) => profile?.conversationId?.(uuid) ?? uuid,
+    unavailable: async () => {
+      if (profile === undefined || profile.managerReady !== true) {
+        return "a real run of the manager on opencode is not recorded yet (docs/engines.md)";
+      }
+      const registry = await deps.registry();
+      if (registry.managerProblem !== undefined) {
+        return `the manager: block of projects.yaml is not used (${registry.managerProblem})`;
+      }
+      if ((await findOnPath("opencode", deps.environment)) === undefined) {
+        return "the program opencode is not on the PATH of the node";
+      }
+      return undefined;
+    },
+    facts: () => engineFacts("opencode", deps, profile),
+    models: () => probeOpencodeModels({ env: deps.environment, cwd: ensureManagerHome(deps.base) }),
+    spec: async (input) => {
+      if (input.model === undefined) {
+        throw new Error(
+          "opencode needs a model (provider/model): pick one under the message field",
+        );
+      }
+      const settings = (await deps.registry()).manager;
+      const mcpConfig = claudeManagerMcpConfig({
+        exec: deps.self.exec,
+        args: deps.self.args,
+        env: passedEnv(deps.environment, deps.base),
+      });
+      const served = [
+        ...MANAGER_NODE_TOOL_NAMES,
+        ...(await managerConnectorTools(deps.base, deps.environment)),
+        ...(managerTestSleepFrom(deps.environment) === undefined ? [] : [DEBUG_SLEEP_TOOL]),
+      ];
+      const argv = opencodeManagerArgv({ mcpConfig, served });
+      const problem = opencodeManagerArgvProblem(argv, served);
+      if (problem !== undefined)
+        throw new Error(`the manager's command was not started: ${problem}`);
+      return {
+        argv,
+        env: profile?.env(deps.environment) ?? {},
+        sdk: {
+          engine: "opencode",
+          permissions: "dontAsk",
+          readOnly: true,
+          model: input.model,
+          prompt: input.prompt,
+          personText: input.personText,
+          ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
+          idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
+          ...(input.resume === undefined ? {} : { resume: input.resume }),
+          ...(settings?.wake === false
+            ? {}
+            : {
+                wake: {
+                  argv: [deps.self.exec, ...deps.self.args, "manager-children"],
+                  env: { ...passedEnv(deps.environment, deps.base) },
+                  kind: "children" as const,
+                },
+              }),
+        },
+        agent: { engine: "opencode" },
       };
     },
   };
@@ -328,11 +392,11 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const home = ensureManagerHome(deps.base);
   const claude = claudeManagerEngine(deps);
   const codex = codexManagerEngine(deps);
-  const pending = ["opencode"].map((name) => pendingManagerEngine(name, deps));
+  const opencode = opencodeManagerEngine(deps);
   const service = createManagerService({
     sessions: deps.sessions,
     home,
-    engines: [claude, codex, ...pending],
+    engines: [claude, codex, opencode],
     startNew: (sessions, spec) => startManagerSession(sessions, spec),
     projects: async () => (await deps.registry()).projects.map(({ id }) => ({ id })),
     taskExists: async (project, key) => {

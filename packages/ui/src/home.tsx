@@ -37,6 +37,7 @@ import {
   effortsOf,
   keepChoice,
   type ManagerChoice,
+  needsModel,
   readChoice,
   resolveChoice,
   startOptions,
@@ -540,8 +541,12 @@ function Composer(props: {
   // An older node has no manager sessions (`null`): its input says so and sends nothing.
   const noEngine = engines !== undefined && engines.length === 0;
   const managers = data.managers !== null && !noEngine;
+  const modelMissing = !worker && needsModel(engines ?? [], choice);
   const canSend =
-    !busy && !session.busy && text.trim() !== "" && (worker ? project !== "" : managers);
+    !busy &&
+    !session.busy &&
+    text.trim() !== "" &&
+    (worker ? project !== "" : managers && !modelMissing);
   const hint = worker
     ? project === ""
       ? "Pick a project for the worker."
@@ -550,9 +555,11 @@ function Composer(props: {
       ? "This node has no manager sessions yet: update kodel, or write to a worker."
       : noEngine
         ? "This node has no engine to start a manager with."
-        : refs.length > 0
-          ? "Starts a manager session about the picked tasks."
-          : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
+        : modelMissing
+          ? `Pick a model for ${choice.engine}: it starts with none of its own.`
+          : refs.length > 0
+            ? "Starts a manager session about the picked tasks."
+            : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
 
   const send = () => {
     if (!canSend) return;

@@ -127,6 +127,8 @@ export interface ManagerEngineDef {
   unavailable(): Promise<string | undefined>;
   /** The engine names a new conversation itself (codex): kodel gives it no id and learns the one it says. */
   namesItsConversation?: true;
+  /** The id of a new conversation as the engine wants it spelled (opencode: `ses_…`), from a uuid. */
+  conversationId?(uuid: string): string;
   /** Its program: found, its version, signed in. Absent: nothing is known (a test's engine). */
   facts?(): Promise<EngineFacts>;
   /** The models it lists, asked without a turn (no tokens spent); nothing when it cannot say. */
@@ -570,7 +572,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   }): Promise<StartResult> => {
     const sessionId =
       input.resume === undefined && input.engine.namesItsConversation !== true
-        ? deps.uuid()
+        ? (input.engine.conversationId?.(deps.uuid()) ?? deps.uuid())
         : undefined;
     // A continued conversation keeps its model: the one a person chose while it slept, else the one it ran with last.
     let model: string | undefined = input.model;
