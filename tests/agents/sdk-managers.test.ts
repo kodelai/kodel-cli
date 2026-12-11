@@ -210,7 +210,7 @@ async function turnOf(
 }
 
 /** The effort each scenario starts with: the engine takes it with the first turn. */
-const EFFORT: Record<string, "low" | undefined> = { codex: "low" };
+const EFFORT: Record<string, "low" | undefined> = { claude: "low", codex: "low" };
 // codex 0.165.0 with a ChatGPT sign-in refuses some models: its own default is used unless one is named
 
 const MODELS: Record<string, string | undefined> = {
