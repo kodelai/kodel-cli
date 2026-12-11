@@ -10,7 +10,7 @@
  *   writes its own storage folder, with only the variables its manifest declares, from the secrets by those names.
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -31,6 +31,7 @@ import { defaultPluginHost } from "../plugins/host-script";
 import { PluginProcess } from "../plugins/process";
 import { PluginStore } from "../plugins/store";
 import { copyTree, hashTree, type InspectedPlugin, inspectPlugin } from "../plugins/tree";
+import { realPath } from "../real-path";
 import type { McpConnection } from "./client";
 
 type PluginTransport = Extract<CatalogEntry["transport"], { kind: "plugin" }>;
@@ -276,7 +277,7 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
     const v = input.env?.[name];
     if (v !== undefined) env[name] = v;
   }
-  const area = await realpath(await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
+  const area = await realPath(await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
   const sandbox = input.sandbox;
   try {
     const root = join(area, "plugin");

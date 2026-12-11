@@ -239,6 +239,8 @@ async function currentHead(
   try {
     now = await run.head();
   } catch {
+    // Nothing was shown, so there is nothing to tie the approval to: the state's own checks decide.
+    if (shown === undefined) return undefined;
     throw new DecisionRefused(HEAD_UNREADABLE);
   }
   if (shown !== undefined && now === undefined) throw new DecisionRefused(HEAD_UNREADABLE);
