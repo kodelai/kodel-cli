@@ -40,7 +40,7 @@ describe("lsok the docs and the agents", () => {
     // What is open, what is closed, and what is written down.
     for (const closed of [
       "`POST /v1/pair` answers 404",
-      "(`/mcp`) answers 401",
+      "(`/v1/node/mcp`) answers 401",
       "`local`",
       "no switch for it yet",
       "Do not forward this socket",
