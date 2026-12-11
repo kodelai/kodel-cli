@@ -64,6 +64,9 @@ export const CODEX_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   steer: true,
   usageLimits: true,
+  // `turn/start` takes the model and the effort of each turn: a change is the next turn's
+  setModel: true,
+  setEffort: true,
   nativeAttach: "sequential",
 });
 
@@ -356,6 +359,8 @@ export const codexProfile: AgentProfile = {
   namesConversation: true,
   auth: { status: "codex login status", login: "codex login" },
   wait: "background",
+  // a manager's closure (`manager-codex.ts`) and a real run of its scenario are recorded (docs/engines.md)
+  managerReady: true,
   workerArgv: codexWorkerArgv,
   sessionArgv: () => {
     throw new Error(
@@ -1053,8 +1058,16 @@ export class CodexSdkAdapter implements EngineAdapter {
 
     const approval = codexApproval(request.permissions);
     // Under kodel's sandbox codex's own would nest (`sandbox-exec` refuses to run inside another): kodel's holds.
+    // A session that may write nothing (a manager) is read-only on every turn, whatever else holds it.
     const sandbox = () =>
-      request.wrap === undefined ? codexSandboxPolicy(request.cwd) : { type: "dangerFullAccess" };
+      request.readOnly === true
+        ? { type: "readOnly" }
+        : request.wrap === undefined
+          ? codexSandboxPolicy(request.cwd)
+          : { type: "dangerFullAccess" };
+    // The model and the effort of the next turns: a person's change is taken by the next `turn/start`.
+    let model = request.model;
+    let effort = request.effort;
 
     const ready = new Promise<EngineReady>((resolveReady, rejectReady) => {
       let settled = false;
@@ -1163,6 +1176,8 @@ export class CodexSdkAdapter implements EngineAdapter {
             cwd: request.cwd,
             ...approval,
             sandboxPolicy: sandbox(),
+            ...(model === undefined ? {} : { model }),
+            ...(effort === undefined ? {} : { effort }),
           })
           .then((answer) => {
             const result = isObject(answer.result) ? answer.result : undefined;
@@ -1194,6 +1209,12 @@ export class CodexSdkAdapter implements EngineAdapter {
       interrupt: () => {
         reader.interrupting();
         interruptNow();
+      },
+      setModel: (next) => {
+        model = next;
+      },
+      setEffort: (next) => {
+        effort = next;
       },
       end: () => {
         rpc?.close();

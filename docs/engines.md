@@ -366,8 +366,8 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 | `steer` (a message enters a running turn) | no: it waits for the turn's end | yes (`turn/steer`) | yes, at the next step of the turn |
 | `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
 | `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
-| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | no | no |
-| `setEffort` | yes (`apply_flag_settings` with `effortLevel`; the levels are those `initialize` lists for each model; `--effort` at the start) | no | no |
+| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | yes (the `model` of the next `turn/start`; the models are those of `model/list`) | no |
+| `setEffort` | yes (`apply_flag_settings` with `effortLevel`; the levels are those `initialize` lists for each model; `--effort` at the start) | yes (the `effort` of the next `turn/start`) | no |
 | `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
 | What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
 | `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |
@@ -544,10 +544,10 @@ engines that are not offered are listed all the same, with the reason (`GET /v1/
 | Engine | Closure | Offered |
 | --- | --- | --- |
 | claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **ready**: a real run is recorded (Claude Code 2.1.335, 2026-12-03, macOS, outside the sandbox): a conversation started with a text that asks for `manager_projects`; the node's server found its holder and answered with the registry's project; a second message was answered; `stop` killed the session; the next message continued the conversation in a new session (`--resume`), and the feed showed the person's three messages through the chain. |
-| codex | not built in this build | no |
+| codex | `codex app-server`, the person's hooks, notify, plugins, apps and MCP servers off, `features.shell_tool`, `features.unified_exec`, web search, images, the browser, computer use, sleep, skills, tool suggestions, goals and multi-agent off; every turn read-only (`sdk.readOnly`), `approvalPolicy: never`; the node's manager server its only MCP server; `thread/resume` to continue; the argv is read back before the start. codex calls MCP tools through its code mode, which stays on: tried (2026-12-11), its `exec` had no shell, no file system and no network, and the `apply_patch` it still offers was refused by the read-only sandbox, for a sub-agent too | **ready**: a real run is recorded (codex 0.165.0, 2026-12-11, macOS, outside the sandbox, `tests/agents/sdk-managers.test.ts`): a conversation started with effort `low` and a text that asks for `manager_projects`; the server answered with the registry's project; `stop` ended the session; the next message continued the conversation, which answered from what was said before. The models come from `model/list` (with the efforts of each and its default); the model and the effort go with every `turn/start`, so they change from the next turn. |
 | opencode | not built in this build | no |
 
 What the closure leaves, said plainly: the user's own claude settings are not turned off by a flag this build can rely on
 (`--setting-sources` was not checked against the installed claude), so hooks and `CLAUDE.md` of the user may reach a
-conversation that decides in every project; codex's shell and opencode's tools are not part of this build. The manager's
+conversation that decides in every project; opencode's tools are not part of this build; codex keeps its collaboration tools (a sub-agent gets the same switches and the read-only sandbox). The manager's
 folder is empty (`<state base>/manager-home`).

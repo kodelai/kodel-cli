@@ -65,6 +65,7 @@ const holderInputSchema = z.object({
       permissions: z.enum(["dontAsk", "auto"]),
       model: z.string().min(1).max(256).optional(),
       effort: effortSchema.optional(),
+      readOnly: z.literal(true).optional(),
       prompt: z.string(),
       /** What the person said in the first turn, when the prompt holds more (a manager's rules and recap). */
       personText: z.string().optional(),

@@ -22,6 +22,7 @@ import {
   claudeManagerArgvProblem,
   claudeManagerMcpConfig,
 } from "./manager-claude";
+import { codexManagerArgv, codexManagerArgvProblem, probeCodexModels } from "./manager-codex";
 import {
   DEBUG_SLEEP_TOOL,
   MANAGER_NODE_TOOL_NAMES,
@@ -152,6 +153,74 @@ export function pendingManagerEngine(name: string, deps: NodeManagersDeps): Mana
   };
 }
 
+/**
+ * The engine definition of codex: its own tools switched off (`manager-codex.ts`), every turn read-only, the node's
+ * manager server its only MCP server. codex names the conversation (a thread) itself.
+ */
+export function codexManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
+  const profile = (deps.profile ?? agentProfile)("codex");
+  const clock = deps.clock ?? Date.now;
+  return {
+    name: "codex",
+    namesItsConversation: true,
+    unavailable: async () => {
+      if (profile === undefined || profile.managerReady !== true) {
+        return "a real run of the manager on codex is not recorded yet (docs/engines.md)";
+      }
+      const registry = await deps.registry();
+      if (registry.managerProblem !== undefined) {
+        return `the manager: block of projects.yaml is not used (${registry.managerProblem})`;
+      }
+      if ((await findOnPath("codex", deps.environment)) === undefined) {
+        return "the program codex is not on the PATH of the node";
+      }
+      const probe = await profile.authProbe(deps.exec, clock);
+      if (probe.known && !probe.loggedIn) return `codex is not signed in: ${profile.auth.login}`;
+      return undefined;
+    },
+    facts: () => engineFacts("codex", deps, profile),
+    models: () => probeCodexModels({ env: deps.environment, cwd: ensureManagerHome(deps.base) }),
+    spec: async (input) => {
+      const settings = (await deps.registry()).manager;
+      const mcpConfig = claudeManagerMcpConfig({
+        exec: deps.self.exec,
+        args: deps.self.args,
+        env: passedEnv(deps.environment, deps.base),
+      });
+      const argv = codexManagerArgv({ mcpConfig });
+      const problem = codexManagerArgvProblem(argv);
+      if (problem !== undefined)
+        throw new Error(`the manager's command was not started: ${problem}`);
+      return {
+        argv,
+        env: profile?.env(deps.environment) ?? {},
+        sdk: {
+          engine: "codex",
+          permissions: "dontAsk",
+          readOnly: true,
+          ...(input.model === undefined ? {} : { model: input.model }),
+          ...(input.effort === undefined ? {} : { effort: input.effort }),
+          prompt: input.prompt,
+          personText: input.personText,
+          ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
+          idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
+          ...(input.resume === undefined ? {} : { resume: input.resume }),
+          ...(settings?.wake === false
+            ? {}
+            : {
+                wake: {
+                  argv: [deps.self.exec, ...deps.self.args, "manager-children"],
+                  env: { ...passedEnv(deps.environment, deps.base) },
+                  kind: "children" as const,
+                },
+              }),
+        },
+        agent: { engine: "codex" },
+      };
+    },
+  };
+}
+
 /** The engine definition of claude: closed to the manager server's tools, no built-in tool. */
 export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   const profile = (deps.profile ?? agentProfile)("claude");
@@ -258,11 +327,12 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
 export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const home = ensureManagerHome(deps.base);
   const claude = claudeManagerEngine(deps);
-  const pending = ["codex", "opencode"].map((name) => pendingManagerEngine(name, deps));
+  const codex = codexManagerEngine(deps);
+  const pending = ["opencode"].map((name) => pendingManagerEngine(name, deps));
   const service = createManagerService({
     sessions: deps.sessions,
     home,
-    engines: [claude, ...pending],
+    engines: [claude, codex, ...pending],
     startNew: (sessions, spec) => startManagerSession(sessions, spec),
     projects: async () => (await deps.registry()).projects.map(({ id }) => ({ id })),
     taskExists: async (project, key) => {

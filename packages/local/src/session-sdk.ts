@@ -133,6 +133,8 @@ export interface EngineStart {
   permissions: SdkPermissions;
   model?: string;
   effort?: Effort;
+  /** The engine may write nothing: its own sandbox, where it has one, is read-only on every turn. */
+  readOnly?: true;
   /** A new conversation with this id, or one to continue. */
   session?: string;
   resume?: string;
@@ -1608,6 +1610,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           permissions: sdk.permissions,
           ...(sdk.model !== undefined ? { model: sdk.model } : {}),
           ...(sdk.effort !== undefined ? { effort: sdk.effort } : {}),
+          ...(sdk.readOnly === true ? { readOnly: true as const } : {}),
           ...(sdk.session !== undefined ? { session: sdk.session } : {}),
           ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
           dir: input.dir,

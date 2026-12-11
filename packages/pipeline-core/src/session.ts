@@ -172,6 +172,11 @@ export interface SessionSdk {
   model?: string;
   /** How hard it reasons; none: the engine's own default. */
   effort?: Effort;
+  /**
+   * The engine may write nothing (a manager of the node): where it has a sandbox of its own, every turn runs in it
+   * read-only and without the network.
+   */
+  readOnly?: true;
   /** The text of the first turn. */
   prompt: string;
   /**
@@ -241,6 +246,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     permissions,
     model,
     effort,
+    readOnly,
     prompt,
     personText,
     kodelText,
@@ -264,6 +270,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
     return "sdk.effort is not valid";
   }
+  if (readOnly !== undefined && readOnly !== true) return "sdk.readOnly is not valid";
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
   if (personText !== undefined && typeof personText !== "string") {
     return "sdk.personText is not a string";
