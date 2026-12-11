@@ -30,6 +30,7 @@ export const RUN_CORE: readonly string[] = [
 export const DECISION_TOOLS: readonly string[] = [
   "pipeline_decide_gate",
   "pipeline_accept_change",
+  "pipeline_answer_question",
   "manager_cancel_run",
 ];
 

@@ -150,6 +150,9 @@ export const SCOPE = [
   { method: "DELETE", path: `${R}/comments`, auth: "device" },
   { method: "POST", path: `${R}/decisions/check`, auth: "device" },
   { method: "POST", path: `${R}/decisions`, auth: "device" },
+  // The person's answer to a question a step asks (TASK-F8Y4), checked then written; not `ask`, the other way round.
+  { method: "POST", path: `${R}/answers/check`, auth: "device" },
+  { method: "POST", path: `${R}/answers`, auth: "device" },
   // A state changed outside kodel, shown and accepted by the person as `kodel ack` does.
   { method: "POST", path: `${R}/ack/check`, auth: "device" },
   { method: "POST", path: `${R}/ack`, auth: "device" },

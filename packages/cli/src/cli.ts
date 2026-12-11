@@ -304,6 +304,7 @@ const NO_AGENT_DECISIONS = {
   startTask: false,
   stopAgent: false,
   exec: false,
+  answerQuestion: false,
 };
 
 /** How long `wait` looks for the journal record of a change it has seen in the state. */
@@ -1291,6 +1292,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         agentDecisions: {
           gate: config.decisions.agent.gate,
           pipelineChange: config.decisions.agent.pipeline_change,
+          answerQuestion: config.decisions.agent.answer_question,
           // NE3N: a cancel is a manager's only, never a server with no role.
           cancelRun: config.decisions.agent.cancel_run && role === "manager",
           startTask: config.decisions.agent.start_task,
@@ -1329,6 +1331,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 startTask: true,
                 stopAgent: true,
                 exec: true,
+                answerQuestion: true,
               },
             }
           : { waitHint, ...fromConfig };
@@ -1622,6 +1625,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: env.platform ?? process.platform,
         }),
       };
+    }
+    // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
+    {
+      const { createAnswerTools } = await import("./web/answer");
+      api = { ...api, ...createAnswerTools(h) };
     }
     // Stop after the step: the same engine call as `kodel run stop`.
     api = {

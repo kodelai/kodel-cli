@@ -12,6 +12,7 @@ import type {
   ActionAnswer,
   AddPluginInput,
   AgentView,
+  AnswerCheck,
   AskRef,
   AskThread,
   AutostartPause,
@@ -76,6 +77,7 @@ import type {
   ProjectSettingsView,
   ProjectView,
   PublishedTask,
+  QuestionAnswerInput,
   ReadinessGroup,
   RepositoryView,
   RestartResultView,
@@ -1161,6 +1163,18 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${worker(wid, project)}/interrupt`, {}),
     workerStop: (wid: string, project?: string) =>
       call<{ ok: true }>("POST", `${worker(wid, project)}/stop`, {}),
+    /** What the node makes of the person's answer to a question a step asks (TASK-F8Y4); nothing is written yet. */
+    checkAnswer: (id: string, answer: QuestionAnswerInput, project?: string) =>
+      call<{ flow: number; result: AnswerCheck }>(
+        "POST",
+        `${run(id, project)}/answers/check`,
+        answer,
+      ),
+    /** Sends the answer that `checkAnswer` checked under `flow`. */
+    answer: (id: string, flow: number, project?: string) =>
+      call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/answers`, { flow }).then(
+        (r) => r.outcome,
+      ),
     decide: (id: string, flow: number, project?: string, via?: string, head?: string) =>
       call<{ outcome: DecisionOutcome }>("POST", `${run(id, project)}/decisions`, {
         flow,

@@ -77,6 +77,8 @@ const DIALOG_RULE =
 export interface AgentDecisionFlags {
   gate?: boolean;
   pipelineChange?: boolean;
+  /** `decisions.agent.answer_question`: answer a step's question for the person (TASK-F8Y4). */
+  answerQuestion?: boolean;
   /** `manager_cancel_run` (NE3N): a manager's server only. */
   cancelRun?: boolean;
   /** `decisions.agent.start_task`: the manager may start a task. */
@@ -313,6 +315,7 @@ export function serverInstructions(options: InstructionOptions = {}): string {
   const decisions: AgentDecisionFlags = {
     gate: options.decisions?.gate === true && has("pipeline_decide_gate"),
     pipelineChange: options.decisions?.pipelineChange === true && has("pipeline_accept_change"),
+    answerQuestion: options.decisions?.answerQuestion === true && has("pipeline_answer_question"),
     cancelRun: options.decisions?.cancelRun === true && has("manager_cancel_run"),
     startTask: options.decisions?.startTask === true && has("manager_start_task"),
     stopAgent: options.decisions?.stopAgent === true && has("manager_stop_agent"),

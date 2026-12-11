@@ -43,6 +43,7 @@ export function agentKeysOfText(text: string): ManagerRights | undefined {
     startTask: on("start_task"),
     stopAgent: on("stop_agent"),
     exec: on("exec"),
+    answerQuestion: on("answer_question"),
   };
 }
 

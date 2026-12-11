@@ -19,7 +19,8 @@
     "./task-feed-model": "./src/task-feed-model.ts",
     "./review-model": "./src/review-model.ts",
     "./theme-model": "./src/theme-model.ts",
-    "./where-model": "./src/where-model.ts"
+    "./where-model": "./src/where-model.ts",
+    "./question-model": "./src/question-model.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",

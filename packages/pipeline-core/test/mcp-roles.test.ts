@@ -79,8 +79,9 @@ const decider: AgentDecider = {
   decideGate: async () => ({ ok: true }),
   acceptChange: async () => ({ ok: true }),
   cancelRun: async () => ({ ok: true }),
+  answerQuestion: async () => ({ ok: true }),
 };
-const BOTH = { gate: true, pipelineChange: true };
+const BOTH = { gate: true, pipelineChange: true, answerQuestion: true };
 /** `manager_cancel_run` (NE3N): a manager's server only, under its key; never one with no role. */
 const CANCEL = "manager_cancel_run";
 /** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
@@ -217,6 +218,7 @@ describe("5m9d the role tables", () => {
         "pipeline_attachment_list",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "manager_start_task",
         "manager_stop_agent",
@@ -433,6 +435,7 @@ describe("5m9d the marks", () => {
         "pipeline_propose_plugin",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "pipeline_attachment_write",
         "pipeline_ci_rerun",

@@ -159,6 +159,8 @@ pub const ROUTES: &[Route] = &[
     json("DELETE", "/v1/projects/{id}/runs/{run}/comments"),
     json("POST", "/v1/projects/{id}/runs/{run}/decisions/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/decisions"),
+    json("POST", "/v1/projects/{id}/runs/{run}/answers/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/answers"),
     json("POST", "/v1/projects/{id}/runs/{run}/ack/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/ack"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),

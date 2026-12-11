@@ -32,6 +32,7 @@ export const WORKER_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "A
 export const WORKER_DENIED = [
   "mcp__kodel__pipeline_decide_gate",
   "mcp__kodel__pipeline_accept_change",
+  "mcp__kodel__pipeline_answer_question",
   "mcp__kodel__manager_cancel_run",
 ] as const;
 

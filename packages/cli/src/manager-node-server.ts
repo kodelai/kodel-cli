@@ -167,9 +167,13 @@ export const PROJECT_TOOLS: readonly ToolDescriptor[] = [
   ...toolsFor({ attachments: true, role: "manager" }).filter((tool) =>
     PIPELINE_TOOL_NAMES.includes(tool.name),
   ),
-  ...decisionTools({ gate: true, pipelineChange: true, cancelRun: true }, SCHEMAS_ONLY, {
-    lookWith: "manager_inbox",
-  }),
+  ...decisionTools(
+    { gate: true, pipelineChange: true, cancelRun: true, answerQuestion: true },
+    SCHEMAS_ONLY,
+    {
+      lookWith: "manager_inbox",
+    },
+  ),
 ];
 
 /** The key of `decisions.agent` that lets the manager of this machine call a tool, for those that need one. */
@@ -177,6 +181,7 @@ const LOCAL_KEY: Readonly<Record<string, { right: keyof ManagerRights; key: stri
   pipeline_decide_gate: { right: "gate", key: "gate" },
   pipeline_accept_change: { right: "pipelineChange", key: "pipeline_change" },
   manager_cancel_run: { right: "cancelRun", key: "cancel_run" },
+  pipeline_answer_question: { right: "answerQuestion", key: "answer_question" },
 };
 
 /** The group of `mcp-rights.ts` a tool of this server belongs to; nothing for one that is never served over HTTP. */
@@ -269,6 +274,7 @@ const rightsLine = (rights: ManagerRights): Record<string, boolean> => ({
   start_task: rights.startTask,
   stop_agent: rights.stopAgent,
   exec: rights.exec,
+  answer_question: rights.answerQuestion,
 });
 
 /** The tools the node's manager server serves. A fixed list: a project's rights are checked at each call. */

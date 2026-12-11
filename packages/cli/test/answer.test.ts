@@ -179,3 +179,42 @@ describe("TASK-F8Y4 kodel answer", () => {
     expect(JSON.parse(out.trim()).last_decision.what).toBe('question answered at "impl"');
   });
 });
+
+describe("TASK-F8Y4 a manager answers for the person", () => {
+  test("key_manager_answers_only_when_allowed", async () => {
+    const { createAgentDecider } = await import("../src/agent-decisions");
+    const { newDialogState } = await import("../src/elicit");
+    const { PipelineService } = await import("@kodel-ai/pipeline-core");
+    const { decisionTools } = await import("@kodel-ai/pipeline-core/mcp");
+    const run = await asking();
+    const state = newDialogState();
+    const decider = createAgentDecider({ open: async () => run }, state, {
+      lookWith: "manager_inbox",
+    });
+    // the tool exists only under the key
+    expect(decisionTools({ gate: true }, decider).map((t) => t.name)).not.toContain(
+      "pipeline_answer_question",
+    );
+    expect(
+      decisionTools({ answerQuestion: true }, decider, { lookWith: "manager_inbox" }).map(
+        (t) => t.name,
+      ),
+    ).toContain("pipeline_answer_question");
+    const host = new LocalPipelineHost({ root: dir, heartbeatMs: 0 });
+    const service = new PipelineService(host);
+    const done = await decider.answerQuestion?.(service, {
+      run_id: run.runId,
+      node_slug: "impl",
+      question_id: "q-1-1-1",
+      answers: [{ question: "Q-1", option: "B" }],
+      instruction: "answer B",
+    });
+    expect(done?.ok).toBe(true);
+    const answered = (await run.journal()).find((r) => r.event === "question_answered");
+    expect(answered).toMatchObject({ decided_by: "agent", instruction: "answer B" });
+    expect(answered?.answers).toMatchObject([
+      { question: "Q-1", option: "B", by: "agent" },
+      { question: "Q-2", option: "B", by: "default" },
+    ]);
+  });
+});

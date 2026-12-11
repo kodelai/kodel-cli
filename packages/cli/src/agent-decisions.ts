@@ -241,6 +241,29 @@ export function createAgentDecider(
       return after(service, input.run_id, { accepted: found.hash }, lookWith);
     },
 
+    async answerQuestion(service, input) {
+      if (dialog.open > 0) return dialogOpen();
+      const run = await humans.open(input.run_id);
+      if (!run) return failure("UNKNOWN_RUN", `there is no run ${plain(input.run_id)}`);
+      const foreign = await foreignRefusal(run, input.run_id);
+      if (foreign) return foreign;
+      const reply = input.reply?.trim() ?? "";
+      const done = await run.answerQuestion({
+        node: input.node_slug,
+        question: input.question_id,
+        ...(reply === "" ? {} : { reply }),
+        answers: input.answers ?? [],
+        byAgent: { instruction: input.instruction, ...via },
+      });
+      if (!done.ok) return failure(done.error.code, done.error.message);
+      return after(
+        service,
+        input.run_id,
+        { answered: input.question_id, node_slug: input.node_slug },
+        lookWith,
+      );
+    },
+
     ...(cancel === undefined
       ? {}
       : {

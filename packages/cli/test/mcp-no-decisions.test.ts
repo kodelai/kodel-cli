@@ -431,6 +431,7 @@ describe("t47 the server of a worker", () => {
         expect(decisions.sort()).toEqual([
           "manager_cancel_run",
           "pipeline_accept_change",
+          "pipeline_answer_question",
           "pipeline_decide_gate",
         ]);
         for (const tool of decisions) expect(tools, tool).not.toContain(tool);
