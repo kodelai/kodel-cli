@@ -114,7 +114,7 @@ function fakeFetch(
     asked.push(url);
     if (url === `${REGISTRY}/@kodel-ai%2fkodel`) return Response.json(document);
     for (const [v, bytes] of Object.entries(packages)) {
-      if (url === tarballOf(v)) return new Response(bytes);
+      if (url === tarballOf(v)) return new Response(new Uint8Array(bytes).buffer as ArrayBuffer);
     }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
