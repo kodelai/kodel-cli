@@ -37,7 +37,7 @@ export function FileWindow(props: {
 }) {
   const { project, file, data } = props;
   const { run, stepsKey, gate } = useRunState(project, file.run, data);
-  const since = isAttachmentKey(file.path) ? undefined : file.since;
+  const since = file.since;
   const diff = useFullDiff(file.run, file.path, since, { version: stepsKey });
   const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
 

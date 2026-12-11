@@ -586,3 +586,33 @@ export const isMarkdownPath = (path: string): boolean => /\.(md|markdown|mdx)(@\
 
 export const isImagePath = (path: string): boolean =>
   /\.(png|jpe?g|gif|webp|svg)(@\d+)?$/i.test(path);
+
+/**
+ * The visit of a gate a waiting gate shows the run's attachments against: the gate the person looked at before (the
+ * one its changed files count from), else this visit, where nothing has changed yet. Not the version before: what the
+ * steps between two looks wrote is one change to the person. A step's own version opens without one: its change.
+ */
+export function attachmentsSinceOf(
+  files: ReviewFiles | undefined,
+  gate: { slug: string; attempt: number },
+): { node: string; attempt: number } {
+  return files?.since
+    ? { node: files.since.node, attempt: files.since.attempt }
+    : { node: gate.slug, attempt: gate.attempt };
+}
+
+/**
+ * What a comment's file is read over when it opens from a gate: a project file changed since the gate before over
+ * those changes, an attachment from where the gate shows it (`attachmentsSinceOf`), anything else from the run's start.
+ */
+export function commentSinceOf(
+  path: string,
+  files: ReviewFiles | undefined,
+  attachmentsSince: { node: string; attempt: number } | undefined,
+): { node: string; attempt: number } | undefined {
+  if (isAttachmentKey(path)) return attachmentsSince;
+  const recent = files?.since && files.files.some((f) => f.path === path && !f.earlier);
+  return recent && files?.since
+    ? { node: files.since.node, attempt: files.since.attempt }
+    : undefined;
+}

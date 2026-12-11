@@ -10,7 +10,9 @@ import { readDraft, writeDraft } from "@kodel-ai/ui/draft-store";
 import {
   addComment,
   approvalComments,
+  attachmentsSinceOf,
   canSendBack,
+  commentSinceOf,
   commentsOfFile,
   commentsQuestion,
   descriptionOf,
@@ -617,5 +619,38 @@ describe("run_feed the fake node receives a review", () => {
       comments: "drop",
     });
     await setFakeNode(node.socket, { feeds: "reset" });
+  });
+});
+
+describe("an attachment at a gate is shown against the person's look before", () => {
+  const changed = (since?: { node: string; attempt: number }) => ({
+    ...(since ? { since: { ...since, label: since.node } } : {}),
+    files: [
+      { path: "src/cart.js", status: "modified" as const },
+      { path: "old.js", status: "modified" as const, earlier: true },
+    ],
+  });
+  test("t45_gate_attachment_counts_from_the_gate_before_else_from_this_visit", () => {
+    const gate = { slug: "plan-approval", attempt: 2 };
+    // Sent back once: the plan is shown against what the person saw at that visit.
+    expect(attachmentsSinceOf(changed({ node: "plan-approval", attempt: 1 }), gate)).toEqual({
+      node: "plan-approval",
+      attempt: 1,
+    });
+    // The first look: against this visit, so nothing the steps before it wrote is marked.
+    expect(attachmentsSinceOf(changed(), { slug: "plan-approval", attempt: 1 })).toEqual({
+      node: "plan-approval",
+      attempt: 1,
+    });
+    expect(attachmentsSinceOf(undefined, gate)).toEqual({ node: "plan-approval", attempt: 2 });
+  });
+  test("t45_a_comment_opens_its_file_over_what_the_gate_shows", () => {
+    const files = changed({ node: "plan-approval", attempt: 1 });
+    const base = { node: "plan-approval", attempt: 1 };
+    expect(commentSinceOf(FAKE_PLAN_KEY, files, base)).toEqual(base);
+    expect(commentSinceOf("src/cart.js", files, base)).toEqual(base);
+    // A file changed only earlier in the run, and an attachment away from a gate, count from the start or their step.
+    expect(commentSinceOf("old.js", files, base)).toBeUndefined();
+    expect(commentSinceOf(FAKE_PLAN_KEY, files, undefined)).toBeUndefined();
   });
 });
