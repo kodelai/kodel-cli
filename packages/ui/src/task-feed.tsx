@@ -55,7 +55,9 @@ import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
 import {
   approvalComments,
+  attachmentsSinceOf,
   canSendBack,
+  commentSinceOf,
   type GateComment,
   gateCommentsOf,
   isAttachmentKey,
@@ -643,6 +645,8 @@ export interface GateLook {
   files: ReviewFiles | undefined;
   /** What the run's steps kept with it that can be read (a plan), the latest of each name. */
   artifacts: { name: string; fileId: string }[];
+  /** The visit of a gate the attachments are shown against (`attachmentsSinceOf`). */
+  artifactsSince: { node: string; attempt: number };
   /** The attempt of this gate the person sent back last, with what they said then. */
   previous?: { attempt: number; comments: GateComment[]; overall?: string };
   /** The commit the run is at: what an approval names. */
@@ -702,19 +706,11 @@ export function openComment(
   runId: string,
   c: GateComment,
   files: ReviewFiles | undefined,
+  /** Where a waiting gate shows the attachments from (`GateLook.artifactsSince`). */
+  artifactsSince?: { node: string; attempt: number },
 ) {
-  // A file changed since the gate before opens over those changes, as the card's list opens it.
-  const recent =
-    !isAttachmentKey(c.path) &&
-    files?.since &&
-    files.files.some((f) => f.path === c.path && !f.earlier);
-  const ref: FileRef = {
-    run: runId,
-    path: c.path,
-    ...(recent && files?.since
-      ? { since: { node: files.since.node, attempt: files.since.attempt } }
-      : {}),
-  };
+  const since = commentSinceOf(c.path, files, artifactsSince);
+  const ref: FileRef = { run: runId, path: c.path, ...(since ? { since } : {}) };
   openFileWindow(project, ref);
   showFilePlace({
     winId: fileWinId(ref),
@@ -737,7 +733,9 @@ function GateComments(props: { project: string; runId: string; look: GateLook })
       ) : (
         <CommentList
           comments={comments}
-          onOpen={(c) => openComment(props.project, props.runId, c, props.look.files)}
+          onOpen={(c) =>
+            openComment(props.project, props.runId, c, props.look.files, props.look.artifactsSince)
+          }
         />
       )}
     </div>
@@ -811,7 +809,7 @@ function GateReviewView(props: { project: string; runId: string; look: GateLook 
         <>
           <div class="tf-rh">Artifacts</div>
           <ArtifactChips
-            at={{ project: props.project, runId: props.runId }}
+            at={{ project: props.project, runId: props.runId, since: look.artifactsSince }}
             artifacts={look.artifacts}
           />
         </>
@@ -1941,18 +1939,20 @@ export function TaskFeedScreen(props: {
   const atGate = gate !== null && draftKey !== undefined;
   const look = useMemo<GateLook | undefined>(() => {
     if (!run || !gateStep) return undefined;
+    const files = windows.read
+      ? reviewFilesOf(
+          windows.changes,
+          { slug: gateStep.slug, attempt: gateStep.attempt },
+          run,
+          changes?.files,
+        )
+      : undefined;
     return {
       notes: gateReviewOf(run, view, gate, detail)?.notes ?? [],
       comments: gateComments,
-      files: windows.read
-        ? reviewFilesOf(
-            windows.changes,
-            { slug: gateStep.slug, attempt: gateStep.attempt },
-            run,
-            changes?.files,
-          )
-        : undefined,
+      files,
       artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
+      artifactsSince: attachmentsSinceOf(files, gateStep, run.steps),
       ...previousOf(run.steps, gateStep),
       ...(detail?.kind === "gate" && detail.node === gateStep.slug && detail.head !== undefined
         ? { head: detail.head }
@@ -2271,7 +2271,7 @@ export function TaskFeedScreen(props: {
               decision={ref}
               draftKey={draftKey}
               comments={gateComments}
-              onOpen={(c) => openComment(project, runId, c, look?.files)}
+              onOpen={(c) => openComment(project, runId, c, look?.files, look?.artifactsSince)}
               canDecide={me.canDecide}
               notify={data.notify}
               onDecided={reload}

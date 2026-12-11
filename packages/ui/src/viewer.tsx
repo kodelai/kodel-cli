@@ -586,6 +586,8 @@ export function Viewer(props: {
   bare?: boolean;
   /** The diff, read by the caller; without it the viewer reads it. */
   diff?: WebDiff | undefined;
+  /** The name of the step `since` names, for the line that says what the changes count from. */
+  sinceLabel?: string | undefined;
   /** A place to show: scrolled to and flashed each time its `seq` changes. */
   place?: { from?: number; to?: number; seq: number } | undefined;
   aside?: ComponentChildren;
@@ -597,11 +599,13 @@ export function Viewer(props: {
   const [mode, setMode] = useState<Mode>(md ? "rendered" : "diff");
   useEffect(() => setMode(md ? "rendered" : "diff"), [path]);
   const since = "earlier" in file && file.earlier ? undefined : props.since;
-  const read = useFullDiff(props.runId, path, isAttachmentKey(path) ? undefined : since, {
+  const read = useFullDiff(props.runId, path, since, {
     skip: "diff" in props,
   });
   const diff = "diff" in props ? props.diff : read;
   const lines = useMemo(() => (diff?.kind === "rows" ? linesOf(diff.rows) : undefined), [diff]);
+  const changed =
+    diff?.kind === "rows" && diff.rows.some((r) => r.kind === "add" || r.kind === "del");
   const body = useRef<HTMLDivElement>(null);
   useShowPlace(body, props.place, diff?.kind === "rows", mode, () => setMode("file"));
   const modes: [Mode, string][] = md
@@ -671,6 +675,11 @@ export function Viewer(props: {
       {since && !isAttachmentKey(path) ? (
         <div class="rv-since ws-faint tf-small">
           Changes since the run reached the gate before; line numbers are of the file as it is now.
+        </div>
+      ) : since && changed ? (
+        <div class="rv-since ws-faint tf-small" id="rv-since-gate">
+          Changes since the run reached {props.sinceLabel ?? since.node}
+          {since.attempt > 1 ? `, attempt ${since.attempt}` : ""}.
         </div>
       ) : null}
       {at.canComment && diff?.kind === "rows" && at.comments.length === 0 ? (

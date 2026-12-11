@@ -9,7 +9,7 @@ import type { ComponentChildren, JSX } from "preact";
 export type Block = (
   | { kind: "heading"; level: number; text: string }
   | { kind: "para"; text: string }
-  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "list"; ordered: boolean; items: string[]; start?: number }
   | { kind: "code"; text: string }
   | { kind: "quote"; text: string }
   | { kind: "rule" }
@@ -18,7 +18,7 @@ export type Block = (
 
 type Shape = Block extends infer B ? (B extends Block ? Omit<B, "from" | "to"> : never) : never;
 
-const LIST = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/;
+export const LIST = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/;
 
 export type Align = "left" | "center" | "right" | undefined;
 
@@ -242,7 +242,7 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
       return b.level <= 2 ? <h3>{inline(b.text, linker)}</h3> : <h4>{inline(b.text, linker)}</h4>;
     case "list":
       return b.ordered ? (
-        <ol>
+        <ol {...(b.start === undefined ? {} : { start: b.start })}>
           {b.items.map((it, j) => (
             <li key={j}>{inline(it, linker)}</li>
           ))}
@@ -268,7 +268,7 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
               <tr>
                 {b.head.map((c, k) => (
                   <th key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
-                    {inline(c, linker)}
+                    <div class="md-cell">{inline(c, linker)}</div>
                   </th>
                 ))}
               </tr>
@@ -278,7 +278,7 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
                 <tr key={j}>
                   {r.map((c, k) => (
                     <td key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
-                      {inline(c, linker)}
+                      <div class="md-cell">{inline(c, linker)}</div>
                     </td>
                   ))}
                 </tr>

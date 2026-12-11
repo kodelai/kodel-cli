@@ -18,7 +18,7 @@ import {
   type RunStep,
   type RunView,
 } from "@kodel-ai/run-feed";
-import { type Block, blocksOf } from "./md";
+import { type Block, blocksOf, LIST } from "./md";
 
 /**
  * One comment of a review: on lines of a file (`from`/`to`) or on the file as a whole, with the text the person
@@ -571,13 +571,43 @@ export interface SourceBlock {
 
 /** A Markdown file drawn block by block: a comment on a block is a comment on its lines of the source. */
 export function markdownBlocksOf(lines: readonly FileLine[]): SourceBlock[] {
-  return blocksOf(lines.map((l) => l.text).join("\n")).map((block) => {
-    const own = lines.slice(block.from, block.to + 1);
+  return blocksOf(lines.map((l) => l.text).join("\n"))
+    .flatMap((block): Block[] => (block.kind === "list" ? itemsOf(block, lines) : [block]))
+    .map((block) => {
+      const own = lines.slice(block.from, block.to + 1);
+      return {
+        block,
+        from: own[0]?.n ?? block.from + 1,
+        to: own.at(-1)?.n ?? block.to + 1,
+        added: own.some((l) => l.added),
+      };
+    });
+}
+
+/**
+ * A list as one block per item, each over its own lines, so a comment, a mark and a change are of the item, as in
+ * the source. An ordered list keeps its numbers. A list whose items cannot be told by their lines stays whole.
+ */
+function itemsOf(
+  list: Extract<Block, { kind: "list" }>,
+  lines: readonly FileLine[],
+): Extract<Block, { kind: "list" }>[] {
+  const starts: number[] = [];
+  for (let i = list.from; i <= list.to; i++) if (LIST.test(lines[i]?.text ?? "")) starts.push(i);
+  if (starts.length !== list.items.length) return [list];
+  // An ordered list counts on from its first number, whatever the others say (`1.` on every item is common).
+  const first = Number(LIST.exec(lines[starts[0] ?? list.from]?.text ?? "")?.[2] ?? 1);
+  return list.items.map((text, k) => {
+    const from = starts[k] ?? list.from;
+    let to = (starts[k + 1] ?? list.to + 1) - 1;
+    while (to > from && (lines[to]?.text ?? "").trim() === "") to--;
     return {
-      block,
-      from: own[0]?.n ?? block.from + 1,
-      to: own.at(-1)?.n ?? block.to + 1,
-      added: own.some((l) => l.added),
+      kind: "list",
+      ordered: list.ordered,
+      items: [text],
+      ...(list.ordered ? { start: first + k } : {}),
+      from,
+      to,
     };
   });
 }
@@ -586,3 +616,38 @@ export const isMarkdownPath = (path: string): boolean => /\.(md|markdown|mdx)(@\
 
 export const isImagePath = (path: string): boolean =>
   /\.(png|jpe?g|gif|webp|svg)(@\d+)?$/i.test(path);
+
+/**
+ * The visit of a gate a waiting gate shows the run's attachments against: the gate the person looked at before (the
+ * one its changed files count from), else the attempt of this gate before, else this visit, where nothing has changed
+ * yet. Not the version before: what the steps between two looks wrote is one change to the person. The steps are
+ * enough without the change windows (a project without git, windows not read yet): attachments need no git. A step's
+ * own version opens without one: its change.
+ */
+export function attachmentsSinceOf(
+  files: ReviewFiles | undefined,
+  gate: { slug: string; attempt: number },
+  steps: readonly RunStep[] = [],
+): { node: string; attempt: number } {
+  if (files?.since) return { node: files.since.node, attempt: files.since.attempt };
+  const before = steps.findLast(
+    (s) => s.slug === gate.slug && s.attempt < gate.attempt && s.status !== "waiting",
+  );
+  return { node: gate.slug, attempt: before?.attempt ?? gate.attempt };
+}
+
+/**
+ * What a comment's file is read over when it opens from a gate: a project file changed since the gate before over
+ * those changes, an attachment from where the gate shows it (`attachmentsSinceOf`), anything else from the run's start.
+ */
+export function commentSinceOf(
+  path: string,
+  files: ReviewFiles | undefined,
+  attachmentsSince: { node: string; attempt: number } | undefined,
+): { node: string; attempt: number } | undefined {
+  if (isAttachmentKey(path)) return attachmentsSince;
+  const recent = files?.since && files.files.some((f) => f.path === path && !f.earlier);
+  return recent && files?.since
+    ? { node: files.since.node, attempt: files.since.attempt }
+    : undefined;
+}

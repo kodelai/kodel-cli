@@ -4852,13 +4852,26 @@ export class LocalRun {
   async attachmentDiff(
     name: string,
     version?: number,
-    options: { full?: boolean } = {},
+    options: { full?: boolean; since?: { node: string; attempt: number } } = {},
   ): Promise<{ text: string; truncated: boolean } | undefined> {
-    const history = attachmentHistory(await this.attachmentRecords(), name);
+    const journal = await this.host.store.readJournal(this.runId);
+    const history = attachmentHistory(attachmentRecords(journal), name);
     const at =
       version === undefined ? history.length - 1 : history.findIndex((r) => r.version === version);
     const record = history[at];
     if (record === undefined || record.type !== "text") return undefined;
+    // From the version the person was shown when the run reached the gate `since`, not from the version before:
+    // what changed since they looked there, whichever steps wrote it.
+    let base = history[at - 1];
+    if (options.since) {
+      const { node, attempt } = options.since;
+      const reached = journal.find(
+        (r) => r.event === "gate_waiting" && r.node === node && r.attempt === attempt,
+      );
+      // A visit the journal does not have: the version before, rather than nothing to read.
+      if (reached !== undefined)
+        base = history.slice(0, at + 1).findLast((r) => r.seq < reached.seq);
+    }
     const verified = async (of: AttachmentRecord | undefined): Promise<string | undefined> => {
       if (of === undefined || of.type !== "text") return undefined;
       const file = await this.host.store.readAttachmentFile(this.runId, of);
@@ -4867,7 +4880,7 @@ export class LocalRun {
     const now = await verified(record);
     if (now === undefined) return undefined;
     const git = this.host.options.attachmentHooks?.git;
-    return diffTexts(await verified(history[at - 1]), now, {
+    return diffTexts(await verified(base), now, {
       name,
       ...(git === undefined ? {} : { git }),
       ...(options.full ? { context: FULL_CONTEXT } : {}),

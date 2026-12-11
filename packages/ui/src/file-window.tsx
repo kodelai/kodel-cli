@@ -37,7 +37,7 @@ export function FileWindow(props: {
 }) {
   const { project, file, data } = props;
   const { run, stepsKey, gate } = useRunState(project, file.run, data);
-  const since = isAttachmentKey(file.path) ? undefined : file.since;
+  const since = file.since;
   const diff = useFullDiff(file.run, file.path, since, { version: stepsKey });
   const stat = diff?.kind === "rows" ? diffStat(diff.rows) : undefined;
 
@@ -109,7 +109,13 @@ export function FileWindow(props: {
               type="button"
               class="ws-btn"
               data-open-latest={older.latestPath}
-              onClick={() => openFileWindow(project, { run: file.run, path: older.latestPath })}
+              onClick={() =>
+                openFileWindow(project, {
+                  run: file.run,
+                  path: older.latestPath,
+                  ...(file.since ? { since: file.since } : {}),
+                })
+              }
             >
               Open the latest
             </button>
@@ -119,6 +125,7 @@ export function FileWindow(props: {
           runId={file.run}
           file={{ path: file.path, artifact: true }}
           since={since}
+          sinceLabel={since ? run?.steps.find((s) => s.slug === since.node)?.name : undefined}
           diff={diff}
           bare
           at={at}

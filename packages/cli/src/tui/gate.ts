@@ -67,7 +67,7 @@ export interface GateRun {
   attachmentDiff?(
     name: string,
     version?: number,
-    options?: { full?: boolean },
+    options?: { full?: boolean; since?: { node: string; attempt: number } },
   ): Promise<{ text: string; truncated: boolean } | undefined>;
   reportResult?(
     node: string,
@@ -610,6 +610,7 @@ export async function loadDiff(
       ? version &&
         (await run?.attachmentDiff?.(version.name, version.version, {
           ...(options.full ? { full: true } : {}),
+          ...(options.since ? { since: options.since } : {}),
         }))
       : await run?.diffOf?.(path, options);
     return found
