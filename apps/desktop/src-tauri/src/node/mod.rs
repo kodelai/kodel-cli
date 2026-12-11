@@ -215,10 +215,12 @@ impl Node {
     }
 }
 
-/// One open stream: the task that reads it, and the word that makes it end with an `error` the reader sees.
+/// One stream of the window: the node it comes from and, once open, the task that reads it and the word that makes it
+/// end with an `error` the reader sees. A reserved stream holds its place before it is open, so streams being opened
+/// count against [`MAX_STREAMS`], and a close of all (a new page, a forgotten node) reaches them before they open.
 struct OpenStream {
-    task: tokio::task::AbortHandle,
-    cut: tokio::sync::oneshot::Sender<()>,
+    node: String,
+    reading: Option<(tokio::task::AbortHandle, tokio::sync::oneshot::Sender<()>)>,
 }
 
 /// The open streams by id; closing one stops the task that reads it, which drops its connection.
@@ -229,39 +231,85 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// A new id, or `None` when [`MAX_STREAMS`] are open.
-    pub fn reserve(&self) -> Option<u32> {
-        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+    /// A new id for a stream of `node`, which holds its place until [`Self::insert`] or [`Self::release`], or `None`
+    /// when [`MAX_STREAMS`] are open.
+    pub fn reserve(&self, node: &str) -> Option<u32> {
+        let mut open = self.lock();
         if open.len() >= MAX_STREAMS {
             return None;
         }
-        Some(self.next.fetch_add(1, Ordering::Relaxed) + 1)
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        open.insert(
+            id,
+            OpenStream {
+                node: node.to_owned(),
+                reading: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// Gives back the place of a stream that did not open.
+    pub fn release(&self, id: u32) {
+        let mut open = self.lock();
+        if open.get(&id).is_some_and(|s| s.reading.is_none()) {
+            open.remove(&id);
+        }
     }
 
     /// Registers the task that reads stream `id`; `cut` tells it to end with an `error` (see [`Self::close_all`]).
+    /// A stream closed while it opened is not kept: `false`, and the caller ends it.
     pub fn insert(
         &self,
         id: u32,
         task: tokio::task::AbortHandle,
         cut: tokio::sync::oneshot::Sender<()>,
-    ) {
-        self.lock().insert(id, OpenStream { task, cut });
+    ) -> bool {
+        match self.lock().get_mut(&id) {
+            Some(stream) if stream.reading.is_none() => {
+                stream.reading = Some((task, cut));
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Stops the stream `id`; an id that is not open (closed already, ended by the node) is no error.
     pub fn close(&self, id: u32) {
-        if let Some(open) = self.lock().remove(&id) {
-            open.task.abort();
+        if let Some(OpenStream {
+            reading: Some((task, _)),
+            ..
+        }) = self.lock().remove(&id)
+        {
+            task.abort();
         }
     }
 
     /// Ends every stream (a new page in the window) with an `error` on its channel rather than in silence, so a
     /// reader that is still there sees it end and opens it again.
     pub fn close_all(&self) {
-        for (_, open) in self.lock().drain() {
-            if open.cut.send(()).is_err() {
-                open.task.abort();
-            }
+        let ending: Vec<OpenStream> = self.lock().drain().map(|(_, s)| s).collect();
+        ending.into_iter().for_each(Self::cut);
+    }
+
+    /// Ends the streams of `node` (it is forgotten, or paired again), each with an `error` on its channel.
+    pub fn close_for(&self, node: &str) {
+        let mut open = self.lock();
+        let ids: Vec<u32> = open
+            .iter()
+            .filter(|(_, s)| s.node == node)
+            .map(|(id, _)| *id)
+            .collect();
+        let ending: Vec<OpenStream> = ids.into_iter().filter_map(|id| open.remove(&id)).collect();
+        drop(open);
+        ending.into_iter().for_each(Self::cut);
+    }
+
+    fn cut(stream: OpenStream) {
+        if let Some((task, cut)) = stream.reading
+            && cut.send(()).is_err()
+        {
+            task.abort();
         }
     }
 
@@ -359,16 +407,49 @@ mod tests {
         rt.block_on(async {
             let streams = Streams::default();
             for _ in 0..MAX_STREAMS {
-                let id = streams.reserve().expect("room");
+                let id = streams.reserve(LOCAL_ID).expect("room");
                 let task = tokio::spawn(std::future::pending::<()>());
-                streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0);
+                assert!(streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0));
             }
-            assert_eq!(streams.reserve(), None);
+            assert_eq!(streams.reserve(LOCAL_ID), None);
             streams.close(1);
-            assert!(streams.reserve().is_some());
+            let reserved = streams.reserve(LOCAL_ID).expect("a place again");
             streams.close(999);
+            // A reserved stream holds its place until it opens or is given back.
+            assert_eq!(streams.len(), MAX_STREAMS);
+            assert_eq!(streams.reserve(LOCAL_ID), None);
+            streams.release(reserved);
             assert_eq!(streams.len(), MAX_STREAMS - 1);
             streams.close_all();
+            assert!(streams.is_empty());
+        });
+    }
+
+    #[test]
+    fn review_streams_of_a_node_end_and_one_closed_while_it_opened_is_not_kept() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let streams = Streams::default();
+            let a = streams.reserve("box").unwrap();
+            let (cut, mut cut_off) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(std::future::pending::<()>());
+            assert!(streams.insert(a, task.abort_handle(), cut));
+            let b = streams.reserve(LOCAL_ID).unwrap();
+            let opening = streams.reserve("box").unwrap();
+            streams.close_for("box");
+            // The open stream of the node is told to end; the local one stays.
+            assert!(cut_off.try_recv().is_ok());
+            assert_eq!(streams.len(), 1);
+            let late = tokio::spawn(std::future::pending::<()>());
+            assert!(!streams.insert(
+                opening,
+                late.abort_handle(),
+                tokio::sync::oneshot::channel().0
+            ));
+            streams.release(b);
             assert!(streams.is_empty());
         });
     }

@@ -480,13 +480,15 @@ export function Shell() {
   }, []);
 
   // A click on a notification of a run opens it, on its node; Rust has brought the window back already.
-  const opening = useRef({ current: currentId, choose });
-  opening.current = { current: currentId, choose };
+  const known = list?.nodes.map((n) => n.id);
+  const opening = useRef({ current: currentId, choose, known });
+  opening.current = { current: currentId, choose, known };
   useEffect(() => {
     const channel = new Channel<NoteTarget>();
     channel.onmessage = (target) => {
       openTarget(target, {
         current: opening.current.current,
+        known: opening.current.known,
         select: (node) => void opening.current.choose(node),
         go: (hash) => {
           location.hash = hash;
@@ -613,7 +615,9 @@ export function Shell() {
         }
         const { port } = await forwardTunnel(current.id, project, id);
         const link = new URL(url);
-        await openExternal(`http://ws-${id}.localhost:${port}${link.pathname}${link.search}`);
+        await openExternal(
+          `http://ws-${id}.localhost:${port}${link.pathname}${link.search}${link.hash}`,
+        );
       },
       sideFooter: (
         <>

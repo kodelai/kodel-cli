@@ -106,12 +106,19 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Standard base64, with or without its padding. A length no encoder makes (one letter past a group of four), more
+/// than two `=`, padding on an incomplete group, or bits left over that are not zero are refused rather than read as
+/// something shorter.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim_end_matches('=');
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let body = text.trim_end_matches('=');
+    let padding = text.len() - body.len();
+    if body.len() % 4 == 1 || padding > 2 || (padding > 0 && !text.len().is_multiple_of(4)) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
     let mut acc: u32 = 0;
     let mut bits = 0;
-    for c in text.bytes() {
+    for c in body.bytes() {
         let v = B64.iter().position(|&x| x == c)? as u32;
         acc = (acc << 6) | v;
         bits += 6;
@@ -121,7 +128,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
             acc &= (1 << bits) - 1;
         }
     }
-    Some(out)
+    (acc == 0).then_some(out)
 }
 
 /// A frame of the client: always masked (RFC 6455, 5.3).
@@ -417,67 +424,147 @@ pub async fn carry(
     deliver(VoiceMessage::Closed { code });
 }
 
-/// The voices the window holds open: by id, the way to send to each and the task that carries it.
+/// One voice of the window: the node it speaks to and, once the node took the upgrade, the way to send to it and the
+/// task that carries it. A reserved voice holds its place before it is open, so voices being opened count against
+/// [`MAX_VOICES`] too, and a close of all (a new page, a forgotten node) reaches them before they open.
+struct Voice {
+    node: String,
+    carried: Option<(mpsc::UnboundedSender<Outgoing>, tokio::task::AbortHandle)>,
+}
+
+/// The voices the window holds open: by id, the node each speaks to, the way to send to it and the task that carries
+/// it.
 #[derive(Default)]
 pub struct Voices {
     next: AtomicU32,
-    open: Mutex<HashMap<u32, (mpsc::UnboundedSender<Outgoing>, tokio::task::AbortHandle)>>,
+    open: Mutex<HashMap<u32, Voice>>,
 }
 
 impl Voices {
-    /// An id for a new voice, unless the window holds as many as it may.
-    pub fn reserve(&self) -> Result<u32, CommandError> {
+    /// An id for a new voice to `node`, which holds its place until [`Self::insert`] or [`Self::release`], unless
+    /// the window holds as many as it may.
+    pub fn reserve(&self, node: &str) -> Result<u32, CommandError> {
         let mut open = self.open.lock().map_err(poisoned)?;
-        open.retain(|_, (_, task)| !task.is_finished());
+        open.retain(|_, voice| {
+            voice
+                .carried
+                .as_ref()
+                .is_none_or(|(_, task)| !task.is_finished())
+        });
         if open.len() >= MAX_VOICES {
             return Err(CommandError::new(
                 NODE_REQUEST_INVALID,
                 format!("the window holds {MAX_VOICES} voices already"),
             ));
         }
-        Ok(self.next.fetch_add(1, Ordering::Relaxed) + 1)
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        open.insert(
+            id,
+            Voice {
+                node: node.to_owned(),
+                carried: None,
+            },
+        );
+        Ok(id)
     }
 
+    /// Gives back the place of a voice that did not open.
+    pub fn release(&self, id: u32) {
+        if let Ok(mut open) = self.open.lock()
+            && open.get(&id).is_some_and(|voice| voice.carried.is_none())
+        {
+            open.remove(&id);
+        }
+    }
+
+    /// The voice `id` is open. A voice closed while it was opening (a new page, its node forgotten) is not kept: its
+    /// task is stopped, and the window is told the voice is gone.
     pub fn insert(
         &self,
         id: u32,
         send: mpsc::UnboundedSender<Outgoing>,
         task: tokio::task::AbortHandle,
     ) -> Result<(), CommandError> {
-        self.open.lock().map_err(poisoned)?.insert(id, (send, task));
-        Ok(())
+        let mut open = match self.open.lock() {
+            Ok(open) => open,
+            Err(e) => {
+                task.abort();
+                return Err(poisoned(e));
+            }
+        };
+        match open.get_mut(&id) {
+            Some(voice) if voice.carried.is_none() => {
+                voice.carried = Some((send, task));
+                Ok(())
+            }
+            _ => {
+                task.abort();
+                Err(CommandError::new(
+                    NODE_UNREACHABLE,
+                    "the voice was closed while it opened",
+                ))
+            }
+        }
     }
 
     pub fn send(&self, id: u32, message: Outgoing) -> Result<(), CommandError> {
         let open = self.open.lock().map_err(poisoned)?;
-        let Some((send, _)) = open.get(&id) else {
+        let Some((send, _)) = open.get(&id).and_then(|voice| voice.carried.as_ref()) else {
             return Err(CommandError::new(NODE_REQUEST_INVALID, "no such voice"));
         };
         send.send(message)
             .map_err(|_| CommandError::new(NODE_UNREACHABLE, "the voice is closed"))
     }
 
-    /// Closes a voice: a close frame first, and the task stops once it is written or after a moment.
+    /// Closes a voice: a close frame first, and the task stops once it is written or after a moment. Callable from
+    /// any thread: a sync command of Tauri runs where there is no Tokio runtime.
     pub fn close(&self, id: u32) -> Result<(), CommandError> {
-        let Some((send, task)) = self.open.lock().map_err(poisoned)?.remove(&id) else {
+        let Some(voice) = self.open.lock().map_err(poisoned)?.remove(&id) else {
             return Ok(());
         };
-        if send.send(Outgoing::Close(1000)).is_err() {
-            task.abort();
-            return Ok(());
-        }
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            task.abort();
-        });
+        Self::end(voice);
         Ok(())
     }
 
-    /// Ends every voice (the app quits, or the node is forgotten or changed).
+    fn end(voice: Voice) {
+        let Some((send, task)) = voice.carried else {
+            return;
+        };
+        if send.send(Outgoing::Close(1000)).is_err() {
+            task.abort();
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            task.abort();
+        });
+    }
+
+    /// Closes every voice to `node` (the node is forgotten or paired again), each with its close frame.
+    pub fn close_for(&self, node: &str) {
+        let ending: Vec<Voice> = match self.open.lock() {
+            Ok(mut open) => {
+                let ids: Vec<u32> = open
+                    .iter()
+                    .filter(|(_, voice)| voice.node == node)
+                    .map(|(id, _)| *id)
+                    .collect();
+                ids.into_iter().filter_map(|id| open.remove(&id)).collect()
+            }
+            Err(_) => return,
+        };
+        for voice in ending {
+            Self::end(voice);
+        }
+    }
+
+    /// Ends every voice at once (the app quits, or the page that held them is gone).
     pub fn close_all(&self) {
         if let Ok(mut open) = self.open.lock() {
-            for (_, (_, task)) in open.drain() {
-                task.abort();
+            for (_, voice) in open.drain() {
+                if let Some((_, task)) = voice.carried {
+                    task.abort();
+                }
             }
         }
     }
@@ -678,13 +765,13 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             for _ in 0..MAX_VOICES {
-                let id = voices.reserve().unwrap();
+                let id = voices.reserve("local").unwrap();
                 let (send, _keep) = mpsc::unbounded_channel();
                 let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
                 voices.insert(id, send, task).unwrap();
                 std::mem::forget(_keep);
             }
-            assert!(voices.reserve().is_err());
+            assert!(voices.reserve("local").is_err());
             assert!(voices.send(999, Outgoing::Text("x".into())).is_err());
             voices.close_all();
         });

@@ -16,7 +16,7 @@ use kodel_desktop::error::{
 use kodel_desktop::kodel::Kodel;
 use kodel_desktop::node::client::Outgoing as Request;
 use kodel_desktop::node::remote::{self, Address, Paired};
-use kodel_desktop::node::remotes::{NODES_FILE, Remotes};
+use kodel_desktop::node::remotes::{LOCAL_ID, NODES_FILE, Remotes};
 use kodel_desktop::node::tunnel::Tunnels;
 use kodel_desktop::node::voice::{self, MAX_VOICES, Outgoing, VoiceMessage, Voices};
 use kodel_desktop::node::{Node, Target};
@@ -486,37 +486,58 @@ async fn review_a_closed_voice_frees_its_place() {
     let voices = Voices::default();
     let mut ids = Vec::new();
     for _ in 0..MAX_VOICES {
-        let id = voices.reserve().unwrap();
+        let id = voices.reserve("box").unwrap();
         let (send, keep) = tokio::sync::mpsc::unbounded_channel();
         std::mem::forget(keep);
         let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
         voices.insert(id, send, task).unwrap();
         ids.push(id);
     }
-    assert!(voices.reserve().is_err());
+    assert!(voices.reserve("box").is_err());
     voices.close(ids[0]).unwrap();
     // Closing one that is gone is no error, and a closed one takes no more messages.
     voices.close(ids[0]).unwrap();
     assert!(voices.send(ids[0], Outgoing::Text("x".into())).is_err());
-    let id = voices.reserve().expect("a place again");
+    let id = voices.reserve("box").expect("a place again");
     assert!(!ids.contains(&id), "ids are not reused");
     voices.close_all();
 }
 
-// Bug (review 2026-12-11): Voices::reserve does not hold the slot until insert, so voice_open calls in flight all pass the limit; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): reserve does not hold the slot; enable with the fix"]
 fn review_reserving_a_voice_holds_its_place() {
     let voices = Voices::default();
     for _ in 0..MAX_VOICES {
-        voices.reserve().unwrap();
+        voices.reserve("box").unwrap();
     }
-    assert!(voices.reserve().is_err());
+    assert!(voices.reserve("box").is_err());
 }
 
-// Bug (review 2026-12-11): base64_decode silently takes a truncated input (a length of 1 mod 4); enable with the fix.
+#[tokio::test]
+async fn review_a_voice_closed_while_it_opens_is_not_kept_and_a_node_s_voices_end() {
+    let voices = Voices::default();
+    let opening = voices.reserve("box").unwrap();
+    let other = voices.reserve("local").unwrap();
+    // A place given back is free again.
+    voices.release(other);
+    let other = voices.reserve("local").unwrap();
+    voices.close_for("box");
+    let (send, _keep) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(std::future::pending::<()>());
+    assert!(voices.insert(opening, send, task.abort_handle()).is_err());
+    assert!(
+        task.await.unwrap_err().is_cancelled(),
+        "the late voice is stopped"
+    );
+    // The other node's voice opens.
+    let (send, mut outgoing) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(std::future::pending::<()>());
+    voices.insert(other, send, task.abort_handle()).unwrap();
+    voices.close_for("local");
+    assert!(matches!(outgoing.recv().await, Some(Outgoing::Close(1000))));
+    voices.close_all();
+}
+
 #[test]
-#[ignore = "Bug (review 2026-12-11): base64_decode takes truncated input; enable with the fix"]
 fn review_base64_refuses_a_truncated_input() {
     assert_eq!(voice::base64_decode("Z"), None);
     assert_eq!(voice::base64_decode("Zm9vY"), None);
@@ -753,9 +774,7 @@ fn review_the_voice_of_a_paired_remote_node_through_the_window() {
     assert!(!f.channel(9).iter().any(|m| m.to_string().contains("cred")));
 }
 
-// Bug (review 2026-12-11): voice_close is a sync command that calls tokio::spawn, which panics with no reactor where Tauri runs sync commands; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): voice_close panics outside a Tokio runtime; enable with the fix"]
 fn review_closing_a_voice_from_the_window_ends_it() {
     let f = fixture();
     let id = f.pair();
@@ -821,9 +840,7 @@ fn review_a_remote_node_refusing_the_voice_leaves_the_window_its_places() {
     );
 }
 
-// Bug (review 2026-12-11): node_forget leaves the node's tunnels listening with the forgotten credential; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): forget does not close the node's tunnels; enable with the fix"]
 fn review_forgetting_a_node_closes_its_tunnels() {
     let f = fixture();
     let id = f.pair();
@@ -839,9 +856,7 @@ fn review_forgetting_a_node_closes_its_tunnels() {
     assert!(f.block(stops_listening(port)), "the tunnel still listens");
 }
 
-// Bug (review 2026-12-11): a node paired again keeps its tunnels on the old credential; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): a re-paired node keeps tunnels with the old credential; enable with the fix"]
 fn review_pairing_a_node_again_moves_its_tunnels_to_the_new_credential() {
     let f = fixture();
     let id = f.pair();
@@ -863,9 +878,7 @@ fn review_pairing_a_node_again_moves_its_tunnels_to_the_new_credential() {
     assert_eq!(f.block(through_tunnel(port, b"after")), b"after");
 }
 
-// Bug (review 2026-12-11): node_forget leaves the node's voices open; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): forget does not close the node's voices; enable with the fix"]
 fn review_forgetting_a_node_closes_its_voices() {
     let f = fixture();
     let id = f.pair();
@@ -939,10 +952,22 @@ fn review_an_unreadable_node_list_is_refused_and_never_overwritten() {
         );
     }
     std::fs::write(&file, "{ not json").unwrap();
-    let _ = remotes.open(&dir.0, Secrets::new(MemoryStore::new()));
-    // A pairing after that keeps the person's file as it was.
+    let store = Arc::new(MemoryStore::new());
+    let _ = remotes.open(&dir.0, Secrets::new(Arc::clone(&store)));
+    // A pairing after that is refused, not kept in memory alone, and the person's file stays as it was.
     let address = Address::parse("https://node.example.com").unwrap();
-    block(remotes.add(&address, None, paired("d1", "d1.secret"))).unwrap();
+    let err = block(remotes.add(&address, None, paired("d1", "d1.secret"))).unwrap_err();
+    assert_eq!(err.code, NODES_STORE_FAILED);
+    assert!(err.message.contains(NODES_FILE), "{}", err.message);
+    assert!(remotes.list().is_empty());
+    assert_eq!(
+        store
+            .get(&NodeId::parse("node-example-com").unwrap())
+            .unwrap_err()
+            .code,
+        SECRET_NOT_FOUND
+    );
+    assert!(remotes.select(LOCAL_ID).is_ok());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
 
     // The control: a list that opened is written on a pairing, so the file above was kept by the refusal alone.
@@ -1036,9 +1061,7 @@ impl SecretStore for Overlapping {
     }
 }
 
-// Bug (review 2026-12-11): Remotes::add picks the id outside the lock, so two pairings at once on one host take one id and one replaces the other; enable with the fix.
 #[test]
-#[ignore = "Bug (review 2026-12-11): Remotes::add picks the id outside the lock; enable with the fix"]
 fn review_two_pairings_at_once_keep_two_nodes() {
     let store = Overlapping {
         inner: MemoryStore::new(),

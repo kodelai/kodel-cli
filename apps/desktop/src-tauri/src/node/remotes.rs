@@ -55,6 +55,12 @@ struct Inner {
     secrets: Secrets,
     /// The credentials read from the keychain once, so a call does not ask it again.
     credentials: HashMap<String, String>,
+    /// The pairings being kept (their credential on its way to the keychain): the id each took and its address, so
+    /// two pairings at once never take one id.
+    pending: Vec<(String, String)>,
+    /// Why `nodes.json` could not be read: a pairing then is refused rather than kept in memory alone and lost when
+    /// the app quits (the person's file is never overwritten).
+    unreadable: Option<CommandError>,
 }
 
 /// The remote nodes and the one that is open. Made in memory, then [`Remotes::open`]ed in the app's data folder
@@ -139,6 +145,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Takes a pairing out of [`Inner::pending`] when it ends, kept or not (the call dropped included).
+struct Pending<'a> {
+    remotes: &'a Remotes,
+    id: String,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.remotes.lock();
+        if let Some(at) = inner.pending.iter().position(|(id, _)| *id == self.id) {
+            inner.pending.remove(at);
+        }
+    }
+}
+
 impl Remotes {
     /// A list kept in memory, with secrets in `secrets`.
     pub fn in_memory(secrets: Secrets) -> Self {
@@ -151,6 +172,8 @@ impl Remotes {
                 },
                 secrets,
                 credentials: HashMap::new(),
+                pending: Vec::new(),
+                unreadable: None,
             }),
         }
     }
@@ -158,36 +181,54 @@ impl Remotes {
     /// Reads the list from `<dir>/nodes.json` (none yet is an empty list) and keeps it there from now on.
     pub fn open(&self, dir: &Path, secrets: Secrets) -> Result<(), CommandError> {
         let file = dir.join(NODES_FILE);
-        let stored = match std::fs::read_to_string(&file) {
+        let read = Self::read(&file);
+        let mut inner = self.lock();
+        let pending = std::mem::take(&mut inner.pending);
+        let (stored, unreadable) = match read {
+            Ok(stored) => (stored, None),
+            Err(e) => (
+                Stored {
+                    v: VERSION,
+                    ..Stored::default()
+                },
+                Some(e),
+            ),
+        };
+        *inner = Inner {
+            // Never written over while it cannot be read.
+            file: unreadable.is_none().then_some(file),
+            stored,
+            secrets,
+            credentials: HashMap::new(),
+            pending,
+            unreadable: unreadable.clone(),
+        };
+        unreadable.map_or(Ok(()), Err)
+    }
+
+    fn read(file: &Path) -> Result<Stored, CommandError> {
+        match std::fs::read_to_string(file) {
             Ok(text) => {
                 let stored: Stored =
-                    serde_json::from_str(&text).map_err(|e| failed("read", &file, e))?;
+                    serde_json::from_str(&text).map_err(|e| failed("read", file, e))?;
                 if stored.v != VERSION {
                     return Err(failed(
                         "read",
-                        &file,
+                        file,
                         format!(
                             "it is version {}; this app reads version {VERSION}",
                             stored.v
                         ),
                     ));
                 }
-                stored
+                Ok(stored)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stored {
                 v: VERSION,
                 ..Stored::default()
-            },
-            Err(e) => return Err(failed("read", &file, e)),
-        };
-        let mut inner = self.lock();
-        *inner = Inner {
-            file: Some(file),
-            stored,
-            secrets,
-            credentials: HashMap::new(),
-        };
-        Ok(())
+            }),
+            Err(e) => Err(failed("read", file, e)),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -299,32 +340,62 @@ impl Remotes {
         name: Option<&str>,
         paired: Paired,
     ) -> Result<RemoteNode, CommandError> {
+        secrets::check_secret(&paired.credential)?;
         let (node, secrets) = {
-            let inner = self.lock();
+            let mut inner = self.lock();
+            if let Some(e) = &inner.unreadable {
+                return Err(CommandError::new(
+                    e.code,
+                    format!(
+                        "{}; the app pairs no node until that file is fixed or moved away",
+                        e.message
+                    ),
+                ));
+            }
+            let origin = address.origin().to_owned();
             let known = inner
                 .stored
                 .remotes
                 .iter()
-                .find(|r| r.address == address.origin());
-            let taken: Vec<String> = inner.stored.remotes.iter().map(|r| r.id.clone()).collect();
+                .find(|r| r.address == origin)
+                .map(|r| (r.id.clone(), Some(r.name.clone())))
+                .or_else(|| {
+                    inner
+                        .pending
+                        .iter()
+                        .find(|(_, at)| *at == origin)
+                        .map(|(id, _)| (id.clone(), None))
+                });
+            let taken: Vec<String> = inner
+                .stored
+                .remotes
+                .iter()
+                .map(|r| r.id.clone())
+                .chain(inner.pending.iter().map(|(id, _)| id.clone()))
+                .collect();
             let name = name
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| n.chars().take(80).collect::<String>())
-                .or_else(|| known.map(|k| k.name.clone()))
+                .or_else(|| known.as_ref().and_then(|(_, name)| name.clone()))
                 .unwrap_or_else(|| address.host());
             let node = RemoteNode {
                 id: known
-                    .map(|k| k.id.clone())
+                    .map(|(id, _)| id)
                     .unwrap_or_else(|| id_for(&address.host(), &taken)),
                 name,
-                address: address.origin().to_owned(),
+                address: origin.clone(),
                 device: paired.device.clone(),
                 paired_at: now_ms(),
             };
+            // Held under the lock until this pairing is kept or fails.
+            inner.pending.push((node.id.clone(), origin));
             (node, inner.secrets.clone())
         };
-        secrets::check_secret(&paired.credential)?;
+        let _pending = Pending {
+            remotes: self,
+            id: node.id.clone(),
+        };
         let key = NodeId::parse(&node.id)?;
         let credential = paired.credential.clone();
         secrets::blocking(&secrets, move |store| store.set(&key, &credential)).await?;

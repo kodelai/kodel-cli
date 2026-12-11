@@ -352,8 +352,7 @@ test("review_open_forward_on_a_remote_node_goes_through_the_app_s_tunnel_with_it
   expect(opened).toEqual(["http://ws-f1.localhost:49152/forward/f1/app/page?x=1&y=2"]);
 });
 
-// Bug (review 2026-12-11): openForward on a remote node drops the link's #fragment; enable with the fix
-test.skip("review_open_forward_on_a_remote_node_keeps_the_link_s_fragment", async () => {
+test("review_open_forward_on_a_remote_node_keeps_the_link_s_fragment", async () => {
   const fake = fakeShellIpc([LOCAL, REMOTE], REMOTE.id);
   render(h(Shell, null), root);
   await until("the remote node opened", () => platform?.remoteNode === REMOTE.address);
@@ -416,8 +415,7 @@ test("review_notification_click_on_another_node_opens_that_node_on_the_run", asy
   await until("the remote node open", () => platform?.remoteNode === REMOTE.address);
 });
 
-// Bug (review 2026-12-11): a click on a notification of a forgotten node sets the run's address on the open node; enable with the fix
-test.skip("review_notification_click_on_a_forgotten_node_leaves_the_window_as_it_is", async () => {
+test("review_notification_click_on_a_forgotten_node_leaves_the_window_as_it_is", async () => {
   const fake = fakeShellIpc([LOCAL], "local");
   render(h(Shell, null), root);
   await until("the node ready", () => state() === "ready");

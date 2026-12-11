@@ -8,7 +8,8 @@
 //
 // --channel     alpha (default): the next free alpha of the branch `alpha`; beta or stable: --version is required and
 //               the release is built from `main` (as by hand in CI), for Apple silicon and Intel
-// --ref         what to build instead of origin/alpha or origin/main; to publish it must be on GitHub already
+// --ref         what to build instead of origin/alpha or origin/main: a commit of that branch; to publish it must be on
+//               GitHub already
 // --dry-run     build and put the release together in the output folder; publish nothing
 // --no-linux    no Linux build (no Docker needed); the release then has no Linux assets
 //
@@ -486,6 +487,11 @@ async function main(): Promise<void> {
   run("git", ["fetch", "--quiet", "origin", branch]);
   const ref = options.ref ?? `origin/${branch}`;
   const sha = read("git", ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
+  // A channel is released from its own branch: --ref may pick an earlier commit of it, never one from elsewhere.
+  if (!succeeds("git", ["merge-base", "--is-ancestor", sha, `origin/${branch}`]))
+    fail(
+      `${sha} (${ref}) is not on origin/${branch}: a ${options.channel} is released from ${branch}`,
+    );
   if (!options.dryRun && read("git", ["branch", "-r", "--contains", sha]).trim() === "")
     fail(`${sha} is not on GitHub: push it first`);
   const repo = read("gh", [
@@ -545,8 +551,14 @@ async function main(): Promise<void> {
       step(`Linux: building in Docker (log: ${join(home, "out", `linux-${version}.log`)})`);
       linux = startLinux(src, out, version, sign);
     }
-    for (const target of macArches(options.channel))
-      buildMac(src, home, out, version, target, config, sign);
+    try {
+      for (const target of macArches(options.channel))
+        buildMac(src, home, out, version, target, config, sign);
+    } catch (error) {
+      // No release follows: the Linux build stops too rather than run on for nothing.
+      linux?.kill();
+      throw error;
+    }
     if (linux) {
       step("Linux: waiting for the build");
       const code = await waitFor(linux);

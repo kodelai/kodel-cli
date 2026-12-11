@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{CommandError, NODE_REQUEST_INVALID};
 use crate::node::Node;
+use crate::node::remotes::LOCAL_ID;
 use crate::node::voice::{self, Outgoing, VoiceMessage, Voices};
 
 /// The largest message the window sends: one piece of the microphone, or an event of the page.
@@ -22,8 +23,16 @@ pub async fn voice_open(
     path: String,
     channel: Channel<VoiceMessage>,
 ) -> Result<u32, CommandError> {
+    let id = voices.reserve(node.as_deref().unwrap_or(LOCAL_ID))?;
+    // Gives the place back if the voice does not open, the call is dropped included; an open voice keeps it.
+    struct Release<'a>(&'a Voices, u32);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.release(self.1);
+        }
+    }
+    let _release = Release(&voices, id);
     let target = state.target(node.as_deref()).await?;
-    let id = voices.reserve()?;
     let io = voice::connect(&target, &path).await?;
     let (send, outgoing) = mpsc::unbounded_channel();
     let pongs = send.clone();

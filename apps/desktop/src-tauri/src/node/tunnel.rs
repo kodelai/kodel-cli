@@ -17,10 +17,19 @@ use crate::node::remote::{Address, describe, http};
 /// The word of the upgrade, as the node takes it.
 pub const TUNNEL_PROTOCOL: &str = "kodel-tunnel";
 
-/// The open tunnels, by node, project and forward: the port each listens on and the task that accepts.
+/// One open tunnel: the node's address it leads to, the credential it carries, the port it listens on, and the task
+/// that accepts. That task owns the connections it carries, so stopping it ends them too.
+struct Tunnel {
+    origin: String,
+    credential: String,
+    port: u16,
+    task: tokio::task::AbortHandle,
+}
+
+/// The open tunnels, by node, project and forward.
 #[derive(Default)]
 pub struct Tunnels {
-    open: Mutex<HashMap<String, (u16, tokio::task::AbortHandle)>>,
+    open: Mutex<HashMap<String, Tunnel>>,
 }
 
 /// A project's id on a node and a forward's id, as the node makes them: nothing that could change the path.
@@ -46,7 +55,8 @@ pub fn check_ids(project: &str, forward: &str) -> Result<(), CommandError> {
 }
 
 impl Tunnels {
-    /// The port of this machine's loopback that leads to the forward, opened the first time it is asked for.
+    /// The port of this machine's loopback that leads to the forward with `credential`, opened the first time it is
+    /// asked for. A tunnel of the forward that carries another credential (the node was paired again) is replaced.
     pub async fn open(
         &self,
         address: Address,
@@ -56,10 +66,11 @@ impl Tunnels {
     ) -> Result<u16, CommandError> {
         check_ids(project, forward)?;
         let key = format!("{}/{project}/{forward}", address.origin());
-        if let Some((port, task)) = self.open.lock().map_err(poisoned)?.get(&key)
-            && !task.is_finished()
+        if let Some(tunnel) = self.open.lock().map_err(poisoned)?.get(&key)
+            && !tunnel.task.is_finished()
+            && tunnel.credential == credential
         {
-            return Ok(*port);
+            return Ok(tunnel.port);
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| {
             CommandError::new(
@@ -72,30 +83,88 @@ impl Tunnels {
             .map_err(|e| CommandError::new(NODE_UNREACHABLE, e.to_string()))?
             .port();
         let target = address.url(&format!("/v1/projects/{project}/forwards/{forward}/tunnel"));
+        let kept = credential.clone();
         let task = tokio::spawn(async move {
-            while let Ok((mut browser, _)) = listener.accept().await {
-                let target = target.clone();
-                let credential = credential.clone();
-                tokio::spawn(async move {
-                    if let Ok(mut node) = connect(&target, &credential).await {
-                        let _ = tokio::io::copy_bidirectional(&mut browser, &mut node).await;
+            // Dropped with this task, the set aborts every connection still carried: a closed tunnel carries nothing
+            // more with the credential it was opened with.
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut browser, _)) = accepted else { return };
+                        let target = target.clone();
+                        let credential = credential.clone();
+                        connections.spawn(async move {
+                            if let Ok(mut node) = connect(&target, &credential).await {
+                                let _ = tokio::io::copy_bidirectional(&mut browser, &mut node).await;
+                            }
+                        });
                     }
-                });
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
+                }
             }
         })
         .abort_handle();
-        self.open
-            .lock()
-            .map_err(poisoned)?
-            .insert(key, (port, task));
+        let tunnel = Tunnel {
+            origin: address.origin().to_owned(),
+            credential: kept,
+            port,
+            task,
+        };
+        let mut open = match self.open.lock() {
+            Ok(open) => open,
+            Err(e) => {
+                tunnel.task.abort();
+                return Err(poisoned(e));
+            }
+        };
+        // Two calls at once for one forward with one credential: the first tunnel kept is the one both get.
+        if let Some(other) = open.get(&key)
+            && !other.task.is_finished()
+            && other.credential == tunnel.credential
+        {
+            tunnel.task.abort();
+            return Ok(other.port);
+        }
+        if let Some(replaced) = open.insert(key, tunnel) {
+            replaced.task.abort();
+        }
         Ok(port)
     }
 
-    /// Ends every tunnel (the app quits, or the node is forgotten).
+    /// Ends the tunnels to the node at `origin` that carry a credential other than `credential`, the one the app
+    /// holds for it now.
+    pub fn close_stale(&self, origin: &str, credential: &str) {
+        if let Ok(mut open) = self.open.lock() {
+            open.retain(|_, tunnel| {
+                let keep = tunnel.origin != origin || tunnel.credential == credential;
+                if !keep {
+                    tunnel.task.abort();
+                }
+                keep
+            });
+        }
+    }
+
+    /// Ends the tunnels to the node at `origin` (it is forgotten, or paired again with a new credential), and the
+    /// connections they carry.
+    pub fn close_for(&self, origin: &str) {
+        if let Ok(mut open) = self.open.lock() {
+            open.retain(|_, tunnel| {
+                let keep = tunnel.origin != origin;
+                if !keep {
+                    tunnel.task.abort();
+                }
+                keep
+            });
+        }
+    }
+
+    /// Ends every tunnel (the app quits).
     pub fn close_all(&self) {
         if let Ok(mut open) = self.open.lock() {
-            for (_, (_, task)) in open.drain() {
-                task.abort();
+            for (_, tunnel) in open.drain() {
+                tunnel.task.abort();
             }
         }
     }
@@ -212,6 +281,53 @@ mod tests {
         assert!(head.starts_with(&format!(
             "get /v1/projects/etude/forwards/{forward}/tunnel "
         )));
+        tunnels.close_all();
+    }
+
+    /// Whether nothing listens on `port` any more, within a moment.
+    async fn closed(port: u16) -> bool {
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_err()
+            {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn review_a_tunnel_is_kept_only_for_the_credential_it_carries() {
+        let address = Address::parse("http://127.0.0.1:9").unwrap();
+        let tunnels = Tunnels::default();
+        let forward = "b".repeat(32);
+        let old = tunnels
+            .open(address.clone(), "old".into(), "etude", &forward)
+            .await
+            .unwrap();
+        // Asked again with the node's new credential, the forward gets a tunnel of its own, and the old one ends.
+        let new = tunnels
+            .open(address.clone(), "new".into(), "etude", &forward)
+            .await
+            .unwrap();
+        assert_ne!(old, new);
+        assert!(
+            closed(old).await,
+            "the tunnel with the old credential still listens"
+        );
+        // Ending what carries another credential than the current one keeps the current tunnel.
+        tunnels.close_stale(address.origin(), "new");
+        assert_eq!(
+            tunnels
+                .open(address.clone(), "new".into(), "etude", &forward)
+                .await
+                .unwrap(),
+            new
+        );
+        tunnels.close_stale(address.origin(), "newer");
+        assert!(closed(new).await, "a stale tunnel still listens");
         tunnels.close_all();
     }
 

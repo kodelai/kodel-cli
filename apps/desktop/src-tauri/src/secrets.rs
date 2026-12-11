@@ -500,14 +500,15 @@ mod platform {
             // No default collection: the service runs but has no keyring to keep the item in, and could not
             // ask the person to create one.
             E::Unavailable | E::NoResult => Some(SECRET_STORE_UNAVAILABLE),
+            // A service that did not answer in time or dropped the call (`NoReply`, `Disconnected`) is there but
+            // failed this once: that is no reason to keep a credential in the file in plain text from now on, so
+            // it falls to "failed" below.
             E::Dbus(e) => match e.name() {
                 // No bus, or nothing on it that serves org.freedesktop.secrets.
                 Some(
                     "org.freedesktop.DBus.Error.ServiceUnknown"
                     | "org.freedesktop.DBus.Error.NoServer"
                     | "org.freedesktop.DBus.Error.FileNotFound"
-                    | "org.freedesktop.DBus.Error.NoReply"
-                    | "org.freedesktop.DBus.Error.Disconnected"
                     | "org.freedesktop.DBus.Error.NotSupported"
                     | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
                     | "org.freedesktop.DBus.Error.Spawn.ChildExited",
@@ -764,6 +765,18 @@ mod tests {
             keyring_error(&a, wrap(Error::Parse)).code,
             SECRET_STORE_FAILED
         );
+        // A service that is there but did not answer this once is not one that is missing: no fallback to the file.
+        for name in [
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.Disconnected",
+        ] {
+            let transient = dbus::Error::new_custom(name, "later");
+            assert_eq!(
+                keyring_error(&a, wrap(Error::Dbus(transient))).code,
+                SECRET_STORE_FAILED,
+                "{name}"
+            );
+        }
     }
 
     /// Against the real keychain of this machine, under a service of its own. Runs only with

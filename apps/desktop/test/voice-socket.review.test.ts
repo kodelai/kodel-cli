@@ -120,8 +120,7 @@ test("review_voice_socket_sends_nothing_before_the_open_is_answered", async () =
   expect(socket.readyState).toBe(1);
 });
 
-// Bug (review 2026-12-11): a socket closed before its open, whose close Rust then refuses, never calls onclose; enable with the fix
-test.skip("review_voice_socket_closed_before_open_tells_its_close_even_when_rust_refuses_it", async () => {
+test("review_voice_socket_closed_before_open_tells_its_close_even_when_rust_refuses_it", async () => {
   const fake = fakeBridge({ closeFails: true });
   const socket = new IpcVoiceSocket("/v1/managers/m1/voice", fake.calls);
   const codes: number[] = [];

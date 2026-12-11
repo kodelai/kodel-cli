@@ -406,10 +406,11 @@ test.skip("review_release_local_an_alpha_runs_the_tests_before_it_is_built", () 
   const run = release(["--dry-run", "--no-linux"]);
   expect(run.code).toBe(0);
   expect(run.calls).toContain("bun test");
+  const firstBuild = run.calls.findIndex((c) => c.includes("build -- --ci"));
+  expect(run.calls.indexOf("bun test")).toBeLessThan(firstBuild);
 });
 
-// Bug (review 2026-12-11): the channel is not bound to its branch: --ref may build a beta from a commit not on main; enable with the fix
-test.skip("review_release_local_a_ref_outside_the_channel_s_branch_is_refused", () => {
+macTest("review_release_local_a_ref_outside_the_channel_s_branch_is_refused", () => {
   const run = release(
     [
       "--channel",
@@ -424,5 +425,7 @@ test.skip("review_release_local_a_ref_outside_the_channel_s_branch_is_refused", 
     { FAKE_MERGE_BASE_EXIT: "1" },
   );
   expect(run.code).toBe(1);
+  expect(run.out).toContain("is not on origin/main");
+  expect(run.calls.some((c) => c.startsWith("git archive"))).toBe(false);
   expect(built(run.calls)).toEqual([]);
 });
