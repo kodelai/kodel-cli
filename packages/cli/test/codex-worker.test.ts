@@ -508,6 +508,8 @@ describe("fhxb the live codex adapter", () => {
       type: "turn.completed",
       status: "ok",
       tokens: { input: 6, output: 5, cache_read: 4 },
+      // the last call's tokens; the fake names no window
+      context: { used: 15 },
     });
     session.end();
     await until(() => heard.exit !== undefined || logged(fake, "closed").length > 0);
