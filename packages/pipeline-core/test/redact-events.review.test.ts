@@ -4,7 +4,14 @@
  * assignment rule reads as secret.
  */
 import { describe, expect, test } from "bun:test";
-import { type RunEvent, redactRunEvent, redactText, secretShapeOf } from "../src";
+import {
+  assertNoSecrets,
+  isSecretFieldName,
+  type RunEvent,
+  redactRunEvent,
+  redactText,
+  secretShapeOf,
+} from "../src";
 
 const SECRET = "sekret-abc123xyz";
 const rules = [{ name: "token", pattern: /sekret-[a-z0-9]+/g }];
@@ -83,6 +90,21 @@ describe("review_redact every free-text field of an event", () => {
     expect(origin.agent_instruction).toContain(SECRET);
   });
 
+  test("review_redact_what_a_code_host_reported_is_redacted_and_its_keys_kept", () => {
+    const out = redactRunEvent(
+      event({
+        type: "work_finished",
+        node: "pr",
+        result: { url: `https://x/${SECRET}`, checks: [{ name: `ci ${SECRET}`, state: "ok" }] },
+      }),
+      rules,
+    ) as unknown as { result: { url: string; checks: { name: string; state: string }[] } };
+    expect(out.result).toEqual({
+      url: `https://x/${REDACTED}`,
+      checks: [{ name: `ci ${REDACTED}`, state: "ok" }],
+    });
+  });
+
   test("review_redact_the_built_in_rules_apply_without_project_rules", () => {
     const token = `ghp_${"a1B2c3D4".repeat(5)}`;
     const out = redactRunEvent(event({ type: "work_finished", reason: `push with ${token}` }), []);
@@ -106,8 +128,7 @@ describe("review_redact names of an assignment", () => {
     }
   });
 
-  // Bug (review 2026-12-11): a fused name with no separator or camel case (SECRETKEY, AUTHKEY) is not redacted; enable with the fix
-  test.skip("review_redact_fused_secret_names_are_redacted", () => {
+  test("review_redact_fused_secret_names_are_redacted", () => {
     for (const text of [
       "SECRETKEY=hunter2hunter2",
       "AUTHKEY=hunter2hunter2",
@@ -115,6 +136,26 @@ describe("review_redact names of an assignment", () => {
     ]) {
       expect(redactText(text)).not.toContain("hunter2hunter2");
       expect(secretShapeOf(text)).toBe("assignment");
+    }
+  });
+
+  test("review_redact_a_fused_name_that_goes_on_into_another_word_is_not_a_secret", () => {
+    for (const text of [
+      "tokenizer=hunter2hunter2",
+      "AUTHORKEY=hunter2hunter2",
+      "secretkeyring=abcdefgh",
+    ]) {
+      expect(redactText(text)).toBe(text);
+    }
+  });
+
+  test("review_redact_a_record_field_with_a_fused_secret_name_is_refused", () => {
+    for (const name of ["SECRETKEY", "authkey", "accessKey", "signingkey"]) {
+      expect(isSecretFieldName(name)).toBe(true);
+      expect(() => assertNoSecrets({ [name]: "x" }, "a record")).toThrow(name);
+    }
+    for (const name of ["tokens", "max_tokens", "token_hash", "keyring"]) {
+      expect(isSecretFieldName(name)).toBe(false);
     }
   });
 });

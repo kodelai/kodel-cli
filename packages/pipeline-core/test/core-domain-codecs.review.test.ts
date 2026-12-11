@@ -76,10 +76,9 @@ describe("review provenance of a task", () => {
     expect(codeOf(() => parseTaskProvenance(text))).toBe("CONFIG_INVALID");
   });
 
-  // Bug (review 2026-12-11): taskProvenanceText writes any field it is given, so a record it wrote can be unreadable; enable with the fix
-  test.skip("review_provenance_text_refuses_what_parse_would_refuse", () => {
+  test("review_provenance_text_refuses_what_parse_would_refuse", () => {
     const bad = { ...full, trusted: true } as TaskProvenanceRecord;
-    expect(codeOf(() => taskProvenanceText(bad))).toBeDefined();
+    expect(codeOf(() => taskProvenanceText(bad))).toBe("INVALID_ARGUMENTS");
   });
 });
 
@@ -95,6 +94,16 @@ describe("review move of a published task", () => {
     expect(parseTaskMove(taskMoveText(move))).toEqual(move);
     expect(parseTaskMove(taskMoveText({ ...move, by: "agent" })).by).toBe("agent");
     expect(taskMoveText(move)).toContain(`v: ${TASK_MOVE_VERSION}`);
+  });
+
+  test("review_task_move_text_refuses_what_parse_would_refuse", () => {
+    for (const bad of [
+      { ...move, extra: 1 },
+      { ...move, by: "manager" },
+      { ...move, from: { source: "", key: "K-1" } },
+    ] as TaskMove[]) {
+      expect(codeOf(() => taskMoveText(bad))).toBe("INVALID_ARGUMENTS");
+    }
   });
 
   test("review_task_move_refuses_a_newer_format_as_unsupported", () => {
@@ -186,15 +195,13 @@ describe("review the node's record of a workspace", () => {
     expect(decodeWorkspaceRecord("null")).toBeUndefined();
   });
 
-  // Bug (review 2026-12-11): a record of a newer format decodes as undefined like a broken one, so the caller cannot say "upgrade kodel" and drops the sandbox layer; enable with the fix
-  test.skip("review_workspace_record_of_a_newer_format_says_upgrade", () => {
+  test("review_workspace_record_of_a_newer_format_says_upgrade", () => {
     const raw = JSON.parse(encodeWorkspaceRecord(record())) as Record<string, unknown>;
     const newer = JSON.stringify({ ...raw, v: WORKSPACE_RECORD_VERSION + 1 });
     expect(() => decodeWorkspaceRecord(newer)).toThrow(/upgrade kodel/);
   });
 
-  // Bug (review 2026-12-11): clone_path is not checked, so `..` or an absolute path reaches the clean-up of the folder; enable with the fix
-  test.skip("review_workspace_record_refuses_a_clone_path_outside_the_workspace", () => {
+  test("review_workspace_record_refuses_a_clone_path_outside_the_workspace", () => {
     const base = record().repos[0];
     if (base === undefined) throw new Error("no repo");
     for (const clone_path of ["..", "../other", "/etc", "a/../../b", "C:\\x"]) {

@@ -78,6 +78,37 @@ describe("TASK-FGVA: the task_linked event", () => {
   test("task_fgva_an_empty_key_is_refused", () => {
     expect(run(START, link("  ")).results[1]?.ok).toBe(false);
   });
+
+  test("task_fgva_a_key_that_is_not_one_word_is_refused", () => {
+    for (const key of ["KDL-1\nforged: line", "KDL 1", "K\u0007", "K".repeat(65)]) {
+      const { results, state } = run(START, link(key));
+      expect(results[1]?.ok).toBe(false);
+      expect(state?.taskKey).toBeUndefined();
+    }
+  });
+});
+
+describe("review 2026-12-11: a repository added to a run's workspace", () => {
+  const added = (base_branch?: string): RunEvent => ({
+    type: "repo_added",
+    name: "api",
+    ...(base_branch === undefined ? {} : { base_branch }),
+  });
+
+  test("review_repo_added_journals_a_branch_git_allows", () => {
+    const { journal } = run(START, added("release/1"), added());
+    expect(journal.filter((r) => r.event === "repo_added")).toEqual([
+      expect.objectContaining({ name: "api", base_branch: "release/1" }),
+      expect.objectContaining({ name: "api" }),
+    ]);
+  });
+
+  test("review_repo_added_with_a_branch_git_refuses_is_not_journaled", () => {
+    for (const branch of ["--upload-pack=x", "a..b", "main\nforged", "x".repeat(201), ""]) {
+      const { journal } = run(START, added(branch));
+      expect(journal.filter((r) => r.event === "repo_added")).toEqual([]);
+    }
+  });
 });
 
 describe("TASK-FGVA: the draft of a task made from the history", () => {

@@ -11,7 +11,7 @@ import type { RunStatus } from "../run";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
 import { rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
-import { autostartAdmits, type SourceAutostart } from "../task-autostart";
+import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
 import { type AdmissionPoint, personApproval } from "./points";
 import {
@@ -202,8 +202,9 @@ export interface ServeInput {
   hold?: string;
   /**
    * The `autostart` of each task source by its name, as the node keeps it (`task-autostart.ts`): a task its source's
-   * policy does not take is not started and stays in the backlog. A source it does not name, and a task that names
-   * no source, keep every task (one source, an older port).
+   * policy does not take is not started and stays in the backlog. A source it does not name has the default of a
+   * source the person did not set (`defaultAutostart`: the local tracker's tasks start, another's do not); a task that
+   * names no source, and a port that gives no map, keep every task (one source, an older port).
    */
   autostart?: Readonly<Record<string, SourceAutostart>>;
   runs: ServeRunView[];
@@ -584,14 +585,16 @@ export function matchesRule(
   return true;
 }
 
-/** The autostart of the source of a task, when the node named one for it. */
+/** The autostart of the source of a task: the node's for it, the default for a source it did not name. */
 export const autostartOf = (
   autostart: Readonly<Record<string, SourceAutostart>> | undefined,
   task: Pick<ServeTaskView, "source">,
 ): SourceAutostart | undefined =>
-  autostart === undefined || task.source === undefined || !Object.hasOwn(autostart, task.source)
+  autostart === undefined || task.source === undefined
     ? undefined
-    : autostart[task.source];
+    : Object.hasOwn(autostart, task.source)
+      ? autostart[task.source]
+      : defaultAutostart(task.source);
 
 /** The first rule whose match fits the task: it decides whether and with which pipeline the task starts. */
 export function ruleFor(

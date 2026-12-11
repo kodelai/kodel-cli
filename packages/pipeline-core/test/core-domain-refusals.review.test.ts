@@ -31,8 +31,7 @@ describe("review secret paths of a workspace", () => {
     }
   });
 
-  // Bug (review 2026-12-11): common secret files are missing from SECRET_PATH_GLOBS; enable with the fix
-  test.skip("review_secret_paths_refuse_more_credential_files", () => {
+  test("review_secret_paths_refuse_more_credential_files", () => {
     for (const path of [
       ".git-credentials",
       "infra/terraform.tfstate",

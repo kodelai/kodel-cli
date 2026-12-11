@@ -145,12 +145,15 @@ function checkProperty(at: string, value: unknown, issues: string[]): void {
     return;
   }
   unknownKeys(at, value, ARRAY_KEYS, issues);
+  let items: Record<string, unknown> | undefined;
   if (!isRecord(value.items)) {
     issues.push(`${at}: items must be a schema of a string, number, integer or boolean`);
   } else if (value.items.type === "array" || value.items.type === "object") {
     issues.push(`${at}.items: lists hold strings, numbers, integers or booleans only`);
   } else {
+    const before = issues.length;
     checkScalar(`${at}.items`, value.items, issues);
+    if (issues.length === before) items = value.items;
   }
   for (const key of ["minItems", "maxItems"] as const) {
     if (value[key] !== undefined && !isCount(value[key])) {
@@ -160,6 +163,30 @@ function checkProperty(at: string, value: unknown, issues: string[]): void {
   if (value.description !== undefined && typeof value.description !== "string") {
     issues.push(`${at}: description must be text`);
   }
+  if (value.default !== undefined) {
+    const problem = checkList(value as unknown as ArraySchema, items, value.default);
+    if (problem) issues.push(`${at}: default ${problem}`);
+  }
+}
+
+/** What is wrong with a list against its schema; `items` only when its schema fits the subset. */
+function checkList(
+  schema: ArraySchema,
+  items: Record<string, unknown> | undefined,
+  value: unknown,
+): string | undefined {
+  if (!Array.isArray(value)) return "must be a list";
+  const most = isCount(schema.maxItems) ? schema.maxItems : OPTION_LIMITS.items;
+  if (value.length > most) return "has too many items";
+  if (isCount(schema.minItems) && value.length < schema.minItems) {
+    return `needs at least ${schema.minItems} items`;
+  }
+  if (items === undefined) return undefined;
+  for (const [i, item] of value.entries()) {
+    const problem = checkValue(items as unknown as ScalarSchema, item);
+    if (problem) return `[${i}] ${problem}`;
+  }
+  return undefined;
 }
 
 /** Problems of a schema against the subset, empty when it fits. */
@@ -244,11 +271,14 @@ export function validateOptions(
   const properties = schema?.properties ?? {};
   const issues: string[] = [];
   const out: Record<string, unknown> = {};
+  // Own keys only: a key of Object.prototype (`constructor`, `__proto__`) is no option, given or declared.
   for (const key of Object.keys(given)) {
-    if (!(key in properties)) issues.push(`options.${key} is not an option of this plugin`);
+    if (!Object.hasOwn(properties, key)) {
+      issues.push(`options.${key} is not an option of this plugin`);
+    }
   }
   for (const [name, prop] of Object.entries(properties)) {
-    const v = given[name] ?? prop.default;
+    const v = (Object.hasOwn(given, name) ? given[name] : undefined) ?? prop.default;
     if (v === undefined) {
       if (schema?.required?.includes(name)) issues.push(`options.${name} is required`);
       continue;

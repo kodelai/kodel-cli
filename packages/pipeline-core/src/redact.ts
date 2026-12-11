@@ -88,10 +88,14 @@ export const BUILTIN_RULES: RedactRule[] = [
 const SECRET_WORD =
   /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
 
+/** What may follow a secret word in the same run of letters and still name the secret (SECRETKEY, authkey). */
+const FUSED_SECRET_TAIL = /^(?:keys?|values?|ids?)$/i;
+
 /**
  * Whether the name of an assignment holds a secret word as a word of its own: where the word ends, the name ends,
- * goes on past a separator or a plural `s`, or starts a camel-case part (githubToken, authKey). A word that goes on
- * in letters is another word ("Co-Authored-By", "author", "tokenizer", "secretary") and names no secret.
+ * goes on past a separator or a plural `s`, starts a camel-case part (githubToken, authKey), or is fused with a
+ * word that still names the secret (SECRETKEY, AUTHKEY, secretvalue). A word that goes on in other letters is
+ * another word ("Co-Authored-By", "author", "tokenizer", "secretary") and names no secret.
  */
 function namesASecret(head: string): boolean {
   const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
@@ -101,6 +105,11 @@ function namesASecret(head: string): boolean {
     if (next === undefined || !/[A-Za-z]/.test(next)) return true;
     if (/[A-Z]/.test(next) && /[a-z]/.test(m[0].at(-1) ?? "")) return true;
     if ((next === "s" || next === "S") && !/[A-Za-z]/.test(name[end + 1] ?? "")) return true;
+    // The letters up to the next separator or camel-case part.
+    const tail = /^[a-z]+|^[A-Z]+(?![a-z])|^[A-Z][a-z]+/.exec(name.slice(end))?.[0] ?? "";
+    if (FUSED_SECRET_TAIL.test(tail) && !/[A-Za-z]/.test(name[end + tail.length] ?? "")) {
+      return true;
+    }
   }
   return false;
 }

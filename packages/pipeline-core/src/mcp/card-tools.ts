@@ -368,6 +368,17 @@ async function tasksCard(args: CardArgs<"show_tasks">, reads: CardReads): Promis
       );
     }
   } else {
+    // One list per source and status, each a call of the tracker: their number is bounded before the first one.
+    // Several priorities are one list, filtered here, so they do not multiply the calls.
+    const calls = (args.source?.length ?? 1) * (args.status?.length ?? 1);
+    if (calls > CARD_LIMITS.values) {
+      return fail(
+        failure(
+          "INVALID_ARGUMENTS",
+          `${calls} lists of the tracker for one project are too many (at most ${CARD_LIMITS.values}): name fewer sources or statuses`,
+        ),
+      );
+    }
     // Closed: a status or a priority is a name of the tracker, checked where the tracker can say.
     let checkable = 0;
     const statuses = new Set<string>();
@@ -416,6 +427,10 @@ async function tasksCard(args: CardArgs<"show_tasks">, reads: CardReads): Promis
         );
       }
     }
+    // One priority is the tracker's filter, as it matches it; several are matched here by name.
+    const onePriority = args.priority?.length === 1 ? args.priority[0] : undefined;
+    const asked =
+      args.priority !== undefined && args.priority.length > 1 ? new Set(args.priority) : undefined;
     for (const project of on) {
       const service = project.tasks as TaskService;
       const byKey = new Map<string, TaskCardRow>();
@@ -426,25 +441,28 @@ async function tasksCard(args: CardArgs<"show_tasks">, reads: CardReads): Promis
       );
       for (const source of sources) {
         for (const status of args.status ?? [undefined]) {
-          for (const priority of args.priority ?? [undefined]) {
-            const answer = await service.list({
-              // A status names its own state: the tasks that are done are listed when asked for by status.
-              state: status === undefined ? ["todo", "progress"] : [...TASK_STATES],
-              limit: TASK_LIMITS.listMax,
-              ...(status === undefined ? {} : { status }),
-              ...(priority === undefined ? {} : { priority }),
-              ...(source === undefined ? {} : { source }),
-              ...(args.parent === undefined ? {} : { parent: args.parent }),
-            });
-            if (!answer.ok) {
-              failed = answer.message;
-              continue;
-            }
-            if (answer.truncated === true || answer.next !== undefined) truncated = true;
-            for (const task of (Array.isArray(answer.tasks) ? answer.tasks : []) as Obj[]) {
-              const row = taskRowOf(task);
-              if (row !== undefined) byKey.set(row.key, row);
-            }
+          if (reads.signal?.aborted === true) {
+            return fail(failure("TASK_ADAPTER_FAILED", "the call was cancelled"));
+          }
+          const answer = await service.list({
+            // A status names its own state: the tasks that are done are listed when asked for by status.
+            state: status === undefined ? ["todo", "progress"] : [...TASK_STATES],
+            limit: TASK_LIMITS.listMax,
+            ...(status === undefined ? {} : { status }),
+            ...(onePriority === undefined ? {} : { priority: onePriority }),
+            ...(source === undefined ? {} : { source }),
+            ...(args.parent === undefined ? {} : { parent: args.parent }),
+          });
+          if (!answer.ok) {
+            failed = answer.message;
+            continue;
+          }
+          if (answer.truncated === true || answer.next !== undefined) truncated = true;
+          for (const task of (Array.isArray(answer.tasks) ? answer.tasks : []) as Obj[]) {
+            const row = taskRowOf(task);
+            if (row === undefined) continue;
+            if (asked !== undefined && !asked.has(row.priority ?? "")) continue;
+            byKey.set(row.key, row);
           }
         }
       }

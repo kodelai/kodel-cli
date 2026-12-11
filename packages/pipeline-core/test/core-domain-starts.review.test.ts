@@ -64,16 +64,14 @@ describe("review the host's queue never goes over the executor's limit", () => {
     expect(queue.report("a", { working: 0, wanted: -4 })).toMatchObject({ granted: 0, max: 0 });
   });
 
-  // Bug (review 2026-12-11): a second report before the granted agents count as working erases the pending places, so the limit is exceeded; enable with the fix
-  test.skip("review_host_queue_a_repeated_report_does_not_hand_out_the_same_places_twice", () => {
+  test("review_host_queue_a_repeated_report_does_not_hand_out_the_same_places_twice", () => {
     const queue = new HostQueue(() => 2);
     expect(queue.report("a", { working: 0, wanted: 2 }).granted).toBe(2);
     // The two agents are still starting: the next cycle reports none working yet.
     expect(queue.report("a", { working: 0, wanted: 2 }).granted).toBe(0);
   });
 
-  // Bug (review 2026-12-11): a project's report erases a start by hand (`claim`) not yet in its `working`, and another project takes that place; enable with the fix
-  test.skip("review_host_queue_a_claim_survives_the_claiming_project_report", () => {
+  test("review_host_queue_a_claim_survives_the_claiming_project_report", () => {
     const queue = new HostQueue(() => 1);
     queue.claim("b");
     queue.report("b", { working: 0, wanted: 0 });
@@ -203,8 +201,7 @@ describe("review autostart of a source", () => {
     ).toEqual(["GH-1"]);
   });
 
-  // Bug (review 2026-12-11): a source missing from the node's autostart map starts every task ("all") instead of its default; enable with the fix
-  test.skip("review_autostart_a_tracker_missing_from_the_map_starts_nothing", () => {
+  test("review_autostart_a_tracker_missing_from_the_map_starts_nothing", () => {
     const list = [task("GH-1", { source: "github" }), task("KDL-1", { source: "local" })];
     expect(
       started(
@@ -213,8 +210,7 @@ describe("review autostart of a source", () => {
     ).toEqual(["KDL-1"]);
   });
 
-  // Bug (review 2026-12-11): TaskService answers "all" for a tracker source with no autostart instead of defaultAutostart(kind); enable with the fix
-  test.skip("review_autostart_task_service_defaults_a_tracker_to_off", () => {
+  test("review_autostart_task_service_defaults_a_tracker_to_off", () => {
     const service = new TaskService([
       { name: "local", adapter: adapter("local") },
       { name: "github", adapter: adapter("plugin:github") },

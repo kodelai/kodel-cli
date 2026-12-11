@@ -68,8 +68,15 @@ interface Held {
   working: number;
   wanted: number;
   cap?: number;
-  /** Places handed out since its last report, not yet in its `working`. */
+  /** Places handed out at its last report. */
+  granted: number;
+  /**
+   * Places handed out (at a report or by `claim`) and not yet in its `working`. A report keeps them until its
+   * `working` grows by as many, so a report made while those agents still start gives them out no second time.
+   */
   pending: number;
+  /** Looks of the host since a place was last handed out: past `SLOT_REPORT_LOOKS`, one never started is free. */
+  pendingAge: number;
   /** Looks of the host since the report. */
   age: number;
 }
@@ -105,20 +112,25 @@ export class HostQueue {
     const warming =
       this.looks <= SLOT_REPORT_LOOKS && [...this.expected].some((id) => !this.reported.has(id));
     const others = this.othersWorking(project);
+    const before = this.held.get(project);
+    const started = before === undefined ? 0 : Math.max(0, report.working - before.working);
     const own: Held = {
       working: report.working,
       wanted: Math.max(0, report.wanted),
       ...(report.cap === undefined ? {} : { cap: report.cap }),
-      pending: 0,
+      granted: 0,
+      pending: before === undefined ? 0 : Math.max(0, before.pending - started),
+      pendingAge: before?.pendingAge ?? 0,
       age: 0,
     };
     this.held.set(project, own);
-    const free = Math.max(0, max - others - own.working);
-    const room = own.cap === undefined ? own.wanted : Math.max(0, own.cap - own.working);
+    const free = Math.max(0, max - others - own.working - own.pending);
+    const room =
+      own.cap === undefined ? own.wanted : Math.max(0, own.cap - own.working - own.pending);
     const wants = (held: Held): number => {
       const capRoom =
         held.cap === undefined ? Number.POSITIVE_INFINITY : held.cap - held.working - held.pending;
-      return Math.max(0, Math.min(held.wanted - held.pending, capRoom));
+      return Math.max(0, Math.min(held.wanted - held.granted, capRoom));
     };
     const demands = [...this.held.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -129,8 +141,12 @@ export class HostQueue {
       ...(this.last === undefined ? {} : { after: this.last }),
     }).get(project);
     const granted = warming ? 0 : Math.min(own.wanted, room, turn ?? 0);
-    own.pending = granted;
-    if (granted > 0) this.last = project;
+    own.granted = granted;
+    own.pending += granted;
+    if (granted > 0) {
+      own.pendingAge = 0;
+      this.last = project;
+    }
     const short =
       granted >= own.wanted
         ? undefined
@@ -153,10 +169,18 @@ export class HostQueue {
   claim(project: string, count = 1): void {
     const held = this.held.get(project);
     if (held === undefined) {
-      this.held.set(project, { working: 0, wanted: 0, pending: count, age: 0 });
+      this.held.set(project, {
+        working: 0,
+        wanted: 0,
+        granted: 0,
+        pending: count,
+        pendingAge: 0,
+        age: 0,
+      });
       return;
     }
     held.pending += count;
+    held.pendingAge = 0;
   }
 
   /** The project no longer reports (it was turned off or taken away): its places are free. */
@@ -170,6 +194,8 @@ export class HostQueue {
     this.looks += 1;
     for (const [id, held] of this.held) {
       held.age += 1;
+      held.pendingAge += 1;
+      if (held.pendingAge > SLOT_REPORT_LOOKS) held.pending = 0;
       if (held.age > SLOT_REPORT_LOOKS) this.held.delete(id);
     }
   }

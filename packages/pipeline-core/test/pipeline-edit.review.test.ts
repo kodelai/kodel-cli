@@ -71,8 +71,7 @@ describe("review_pe values", () => {
     ]);
   });
 
-  // Bug (review 2026-12-11): a multi-line value whose first line starts with spaces is written as `|-` with no indentation indicator, which is not YAML; enable with the fix
-  test.skip("review_pe_a_multi_line_value_that_starts_indented_stays_yaml", () => {
+  test("review_pe_a_multi_line_value_that_starts_indented_stays_yaml", () => {
     const value = "  indented\nnext";
     const out = editPipelineText(TEXT, [{ op: "set", path: ["nodes", 0, "prompt"], value }]);
     expect(nodesOf(out)[0]?.prompt).toBe(value);
@@ -87,8 +86,7 @@ describe("review_pe values", () => {
 });
 
 describe("review_pe keys", () => {
-  // Bug (review 2026-12-11): a new key is written as it is, unescaped: a key with `:`, `#` or a line break breaks the YAML or adds another key; enable with the fix
-  test.skip("review_pe_a_key_with_yaml_syntax_is_escaped_or_refused", () => {
+  test("review_pe_a_key_with_yaml_syntax_is_escaped_or_refused", () => {
     for (const key of ["x: y", "a #b", "model: m\n    command"]) {
       let out: string | undefined;
       try {
@@ -103,8 +101,7 @@ describe("review_pe keys", () => {
     }
   });
 
-  // Bug (review 2026-12-11): the keys of a mapping value are written unescaped in flow style (`{ a: b: c }`); enable with the fix
-  test.skip("review_pe_the_keys_of_a_mapping_value_are_escaped", () => {
+  test("review_pe_the_keys_of_a_mapping_value_are_escaped", () => {
     const out = editPipelineText(TEXT, [
       { op: "set", path: ["nodes", 0, "env"], value: { "a: b": "c", "d#e": "f" } },
     ]);

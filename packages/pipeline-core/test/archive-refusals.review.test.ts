@@ -7,10 +7,12 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  decide,
   decodeProjectArchive,
   encodeProjectArchive,
   KodelError,
   type ProjectArchive,
+  parsePipeline,
   readArchiveManifest,
 } from "../src";
 
@@ -20,6 +22,24 @@ const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 const UUID = "0190a000-0000-7000-8000-000000000001";
 const RUN = "r_0mx5ybxva_3npn";
 const SESSION = "a_0mx5ybxva_0001";
+
+/** The state of a run as the engine writes it. */
+function runState(edit: (state: Record<string, unknown>) => void = () => {}): string {
+  const spec = parsePipeline(
+    "name: p\nnodes:\n  - { slug: a, kind: agent, prompt: x }\nedges: []\n",
+  );
+  const started = decide(
+    spec,
+    undefined,
+    { type: "start", runId: RUN, task: "t", specHash: "h" },
+    1_000,
+  );
+  if (!started.ok) throw started.error;
+  if (started.encoded === undefined) throw new Error("the start wrote no state");
+  const state = structuredClone(started.encoded.state) as unknown as Record<string, unknown>;
+  edit(state);
+  return JSON.stringify(state);
+}
 
 const settings = (uuid = UUID, epoch = 2) =>
   text(
@@ -75,7 +95,7 @@ function fixture(): ProjectArchive {
       ],
       tasks: [{ path: "WID-1.yaml", bytes: text("key: WID-1\ntitle: Do it\n") }],
       runs: [
-        { path: `${RUN}/state.json`, bytes: text(`{"v":3,"project":"${UUID}","epoch":2}`) },
+        { path: `${RUN}/state.json`, bytes: text(runState()) },
         { path: `${RUN}/journal.jsonl`, bytes: text(`${journal}\n`) },
         { path: `${RUN}/changes/write-1.patch`, bytes: text("--- a\n+++ b\n") },
         { path: "sessions.jsonl", bytes: text("") },
@@ -306,13 +326,40 @@ describe("review_arch the reader of an archive refuses", () => {
     expect(messageOf(() => encodeProjectArchive(feed, sha256))).toContain("without an id");
   });
 
-  // Bug (review 2026-12-11): the state.json of a run is not decoded on import: a workdir of "/" and an epoch past the archive's pass; enable with the fix
-  test.skip("review_arch_a_run_state_that_does_not_decode_is_refused", () => {
+  test("review_arch_a_run_state_that_does_not_decode_is_refused", () => {
     const state = fixture();
     state.sections.runs[0] = {
       path: `${RUN}/state.json`,
       bytes: text(`{"v":3,"project":"${UUID}","epoch":99,"workdir":"/"}`),
     };
     expect(codeOf(() => encodeProjectArchive(state, sha256))).toBe("ARCHIVE_INVALID");
+  });
+
+  test("review_arch_a_run_state_is_held_to_its_run_epoch_and_places", () => {
+    const cases: [(state: Record<string, unknown>) => void, string][] = [
+      [(state) => (state.epoch = 99), "epoch 99 is past the archive's epoch 2"],
+      [(state) => (state.workdir = "/"), "folder to work in"],
+      [(state) => (state.workdir = "relative/dir"), "folder to work in"],
+      [(state) => (state.workdir = "/w/../etc"), "folder to work in"],
+      [(state) => (state.pipelineFile = "../outside.yaml"), "pipeline file"],
+      [(state) => (state.runId = "r_0mx5ybxva_zzzz"), "state of run r_0mx5ybxva_zzzz"],
+    ];
+    for (const [edit, says] of cases) {
+      const archive = fixture();
+      archive.sections.runs[0] = { path: `${RUN}/state.json`, bytes: text(runState(edit)) };
+      expect(codeOf(() => encodeProjectArchive(archive, sha256))).toBe("ARCHIVE_INVALID");
+      expect(messageOf(() => encodeProjectArchive(archive, sha256))).toContain(says);
+    }
+    const fine = fixture();
+    fine.sections.runs[0] = {
+      path: `${RUN}/state.json`,
+      bytes: text(
+        runState((state) => {
+          state.workdir = "/work/r";
+          state.pipelineFile = ".kodel/pipelines/dev.yaml";
+        }),
+      ),
+    };
+    expect(() => encodeProjectArchive(fine, sha256)).not.toThrow();
   });
 });

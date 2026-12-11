@@ -6,10 +6,12 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   ARCHIVE_SECTIONS,
+  decide,
   decodeProjectArchive,
   encodeProjectArchive,
   KodelError,
   type ProjectArchive,
+  parsePipeline,
   readArchiveManifest,
 } from "../src";
 
@@ -19,6 +21,24 @@ const text = (value: string): Uint8Array => new TextEncoder().encode(value);
 const UUID = "0190a000-0000-7000-8000-000000000001";
 const RUN = "r_0mx5ybxva_3npn";
 const SESSION = "a_0mx5ybxva_0001";
+
+/** The state of a run as the engine writes it. */
+function runState(edit: (state: Record<string, unknown>) => void = () => {}): string {
+  const spec = parsePipeline(
+    "name: p\nnodes:\n  - { slug: a, kind: agent, prompt: x }\nedges: []\n",
+  );
+  const started = decide(
+    spec,
+    undefined,
+    { type: "start", runId: RUN, task: "t", specHash: "h" },
+    1_000,
+  );
+  if (!started.ok) throw started.error;
+  if (started.encoded === undefined) throw new Error("the start wrote no state");
+  const state = structuredClone(started.encoded.state) as unknown as Record<string, unknown>;
+  edit(state);
+  return JSON.stringify(state);
+}
 
 const settings = (uuid = UUID, epoch = 2) =>
   text(
@@ -74,7 +94,7 @@ function fixture(): ProjectArchive {
       ],
       tasks: [{ path: "WID-1.yaml", bytes: text("key: WID-1\ntitle: Do it\n") }],
       runs: [
-        { path: `${RUN}/state.json`, bytes: text(`{"v":3,"project":"${UUID}","epoch":2}`) },
+        { path: `${RUN}/state.json`, bytes: text(runState()) },
         { path: `${RUN}/journal.jsonl`, bytes: text(`${journal}\n`) },
         { path: `${RUN}/changes/write-1.patch`, bytes: text("--- a\n+++ b\n") },
         { path: "sessions.jsonl", bytes: text("") },

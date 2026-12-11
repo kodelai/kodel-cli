@@ -97,8 +97,7 @@ describe("options: the schema subset", () => {
     expect(at({ type: "boolean", default: "true" })[0]).toContain("default must be true or false");
   });
 
-  // Bug (review 2026-12-11): the default of an array property is not checked against its items; enable with the fix
-  test.skip("review_options_schema_checks_an_array_default", () => {
+  test("review_options_schema_checks_an_array_default", () => {
     expect(
       checkOptionsSchema({
         type: "object",
@@ -290,16 +289,14 @@ describe("options: checked before every start", () => {
     );
   });
 
-  // Bug (review 2026-12-11): a key of Object.prototype passes the `in` check and is dropped in silence; enable with the fix
-  test.skip("review_validate_options_refuses_object_prototype_keys", () => {
+  test("review_validate_options_refuses_object_prototype_keys", () => {
     for (const key of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
       const given = JSON.parse(`{"name":"ab","${key}":1}`) as Record<string, unknown>;
       expect(validateOptions(schema, given).ok).toBe(false);
     }
   });
 
-  // Bug (review 2026-12-11): an optional option named `constructor` reads Object.prototype.constructor when absent; enable with the fix
-  test.skip("review_validate_options_an_absent_option_named_constructor_is_absent", () => {
+  test("review_validate_options_an_absent_option_named_constructor_is_absent", () => {
     const s = JSON.parse(
       '{"type":"object","properties":{"constructor":{"type":"string"}}}',
     ) as ObjectSchema;
@@ -504,8 +501,7 @@ describe("sources: the from of a plugin", () => {
     }
   });
 
-  // Bug (review 2026-12-11): parseFrom accepts a user:token pair in an scp-style git url; enable with the fix
-  test.skip("review_parse_from_refuses_a_token_in_an_scp_style_url", () => {
+  test("review_parse_from_refuses_a_token_in_an_scp_style_url", () => {
     expect(codeOf(() => parseFrom(`git:me:ghp_secret@git.example.com:t/p.git#${COMMIT}`))).toBe(
       "CONFIG_INVALID",
     );

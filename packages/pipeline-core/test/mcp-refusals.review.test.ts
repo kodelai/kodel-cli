@@ -40,20 +40,25 @@ function hostWith(run: Partial<RunHandle>): PipelineHost {
   };
 }
 
+/** The server works the run: it served the run's step, as `pipeline_next_step` does before anything else. */
+async function working(run: Partial<RunHandle>): Promise<PipelineService> {
+  const service = new PipelineService(hostWith({ nextStep: async () => ({}) as never, ...run }));
+  await service.nextStep({ run_id: RUN });
+  return service;
+}
+
 const forward = (port: number): PortForward =>
   ({ id: "f".repeat(32), port, visibility: "owner", state: "open" }) as unknown as PortForward;
 
 describe("mcp: run-scoped tools", () => {
   test("review_open_port_never_widens_the_visibility_an_agent_asks_for", async () => {
     const asked: unknown[] = [];
-    const service = new PipelineService(
-      hostWith({
-        openPort: async (input) => {
-          asked.push(input);
-          return forward(input.port);
-        },
-      }),
-    );
+    const service = await working({
+      openPort: async (input) => {
+        asked.push(input);
+        return forward(input.port);
+      },
+    });
     const tools = toolsFor({ code: true });
     const open = await invokeTool(
       service,
@@ -90,14 +95,12 @@ describe("mcp: run-scoped tools", () => {
 
   test("review_close_port_takes_exactly_one_of_port_and_forward_id", async () => {
     const closed: unknown[] = [];
-    const service = new PipelineService(
-      hostWith({
-        closePort: async (input) => {
-          closed.push(input);
-          return forward(input.port ?? 1);
-        },
-      }),
-    );
+    const service = await working({
+      closePort: async (input) => {
+        closed.push(input);
+        return forward(input.port ?? 1);
+      },
+    });
     expect(await service.closePort({ run_id: RUN })).toMatchObject({
       ok: false,
       code: "INVALID_ARGUMENTS",
@@ -126,18 +129,16 @@ describe("mcp: run-scoped tools", () => {
 
   test("review_run_scoped_tools_refuse_an_unknown_run_and_a_bad_repository_name", async () => {
     const reached: string[] = [];
-    const service = new PipelineService(
-      hostWith({
-        ciLogs: async () => {
-          reached.push("logs");
-          return { head_sha: "a".repeat(40), logs: [] };
-        },
-        addRepo: async (input) => {
-          reached.push(`add:${input.name}`);
-          return { added: true, repos: [] } as never;
-        },
-      }),
-    );
+    const service = await working({
+      ciLogs: async () => {
+        reached.push("logs");
+        return { head_sha: "a".repeat(40), logs: [] };
+      },
+      addRepo: async (input) => {
+        reached.push(`add:${input.name}`);
+        return { added: true, repos: [] } as never;
+      },
+    });
     // The handle can answer, so only the unknown run makes this a refusal.
     expect(await service.ciLogs({ run_id: RUN })).toMatchObject({ ok: true });
     expect(await service.ciLogs({ run_id: "r_000000009_zzzz" })).toMatchObject({ ok: false });
@@ -155,11 +156,9 @@ describe("mcp: run-scoped tools", () => {
   });
 
   test("review_add_repo_left_to_the_person_names_their_command", async () => {
-    const service = new PipelineService(
-      hostWith({
-        addRepo: async () => ({ added: false, command: "kodel workspace add-repo x api" }) as never,
-      }),
-    );
+    const service = await working({
+      addRepo: async () => ({ added: false, command: "kodel workspace add-repo x api" }) as never,
+    });
     const answer = await service.addRepo({ run_id: RUN, name: "api" });
     expect(answer).toMatchObject({ ok: true, added: false });
     expect(String((answer as { tell_the_person?: string }).tell_the_person)).toContain(
@@ -184,8 +183,7 @@ describe("mcp: run-scoped tools", () => {
     expect(linked).toBe(false);
   });
 
-  // Bug (review 2026-12-11): the run-scoped CODE_TOOLS act on any run_id, not only a run this server worked; enable with the fix
-  test.skip("review_run_scoped_code_tools_refuse_a_run_this_server_did_not_work", async () => {
+  test("review_run_scoped_code_tools_refuse_a_run_this_server_did_not_work", async () => {
     const acted: string[] = [];
     const service = new PipelineService(
       hostWith({
@@ -205,13 +203,55 @@ describe("mcp: run-scoped tools", () => {
           acted.push("close");
           return forward(1);
         },
+        ciLogs: async () => {
+          acted.push("logs");
+          return { head_sha: "a".repeat(40), logs: [] };
+        },
+        listPorts: async () => {
+          acted.push("ports");
+          return [forward(1)];
+        },
       }),
     );
     expect((await service.ciRerun({ run_id: RUN })).ok).toBe(false);
     expect((await service.addRepo({ run_id: RUN, name: "api" })).ok).toBe(false);
     expect((await service.openPort({ run_id: RUN, port: 80 })).ok).toBe(false);
     expect((await service.closePort({ run_id: RUN, port: 80 })).ok).toBe(false);
+    // What another run's checks said and which ports it opened are not read either.
+    expect(await service.ciLogs({ run_id: RUN })).toMatchObject({
+      ok: false,
+      code: "INVALID_ARGUMENTS",
+    });
+    expect(await service.listPorts({ run_id: RUN })).toMatchObject({
+      ok: false,
+      code: "INVALID_ARGUMENTS",
+    });
     expect(acted).toEqual([]);
+  });
+
+  test("review_run_scoped_code_tools_act_on_the_run_this_server_works", async () => {
+    const acted: string[] = [];
+    const service = await working({
+      ciRerun: async () => {
+        acted.push("rerun");
+        return { head_sha: "a".repeat(40), rerun: 1, used: 1, limit: 2 };
+      },
+      linkTask: async () => {
+        acted.push("link");
+        return { decision: { ok: true, noop: false }, key: "TASK-1" } as never;
+      },
+      listPorts: async () => {
+        acted.push("ports");
+        return [];
+      },
+    });
+    expect((await service.listPorts({ run_id: RUN })).ok).toBe(true);
+    expect((await service.ciRerun({ run_id: RUN })).ok).toBe(true);
+    expect(await service.linkTask({ run_id: RUN, task_key: "TASK-1" })).toMatchObject({
+      ok: true,
+      task_key: "TASK-1",
+    });
+    expect(acted).toEqual(["ports", "rerun", "link"]);
   });
 
   test("review_manager_is_served_no_run_scoped_action_and_cannot_call_one", async () => {

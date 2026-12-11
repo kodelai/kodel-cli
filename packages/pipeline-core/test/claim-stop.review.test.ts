@@ -81,8 +81,7 @@ describe("review_claim a run marked to stop", () => {
     expect(h.state.nodes.a?.claim?.tokenHash).toBe("t1");
   });
 
-  // Bug (review 2026-12-11): claim() ignores stop_after_step: another worker takes the step the mark set aside; enable with the fix
-  test.skip("review_claim_a_step_set_aside_by_the_mark_is_not_taken", () => {
+  test("review_claim_a_step_set_aside_by_the_mark_is_not_taken", () => {
     const h = marked();
     const take = h.send({ type: "step_claimed", node: "b", token: "t2", ttlMs: TTL }, 2_000);
     expect(take.ok && take.noop === true).toBe(true);
@@ -92,8 +91,7 @@ describe("review_claim a run marked to stop", () => {
     expect(h.state.nodes.b?.claim).toBeUndefined();
   });
 
-  // Bug (review 2026-12-11): claim() ignores stop_after_step: a step whose claim lapsed is taken by a new worker; enable with the fix
-  test.skip("review_claim_a_lapsed_step_is_not_taken_after_the_mark", () => {
+  test("review_claim_a_lapsed_step_is_not_taken_after_the_mark", () => {
     const h = marked();
     const take = h.send(
       { type: "step_claimed", node: "a", token: "t3", ttlMs: TTL },
@@ -101,6 +99,31 @@ describe("review_claim a run marked to stop", () => {
     );
     expect(take.ok && take.noop === true).toBe(true);
     expect(h.state.nodes.a?.claim?.tokenHash).not.toBe("t3");
+    const next = h.send({ type: "step_claimed", token: "t4", ttlMs: TTL }, 1_000 + 2 * TTL);
+    expect(next.ok && next.noop === true).toBe(true);
+    expect(h.state.nodes.a?.claim?.tokenHash).toBe("t1");
+  });
+
+  test("review_claim_the_holder_takes_its_step_back_after_its_claim_lapsed", () => {
+    const h = marked();
+    const later = 1_000 + 2 * TTL;
+    // Only by naming its step: asked for the next free one, it is handed none.
+    const any = h.send({ type: "step_claimed", token: "t1", ttlMs: TTL }, later);
+    expect(any.ok && any.noop === true).toBe(true);
+    const back = h.send({ type: "step_claimed", node: "a", token: "t1", ttlMs: TTL }, later);
+    expect(back.ok && back.noop !== true).toBe(true);
+    expect(h.state.nodes.a?.claim).toMatchObject({ tokenHash: "t1", until: later + TTL });
+    // The step the mark set aside is not its to take.
+    expect(
+      h.send({ type: "step_claimed", node: "b", token: "t1", ttlMs: TTL }, later).ok &&
+        h.state.nodes.b?.claim === undefined,
+    ).toBe(true);
+    const done = h.send(
+      { type: "agent_completed", node: "a", attempt: 1, claimToken: "t1" },
+      later + 1,
+    );
+    expect(done.ok).toBe(true);
+    expect(h.state.nodes.a?.status).toBe("passed");
   });
 
   test("review_claim_a_run_paused_by_the_mark_refuses_a_take", () => {

@@ -9,7 +9,7 @@
 import { z } from "zod";
 import { KodelError } from "./errors";
 import { SESSION_WID_PATTERN } from "./manager-view";
-import { UUID_PATTERN } from "./project";
+import { REPOSITORY_NAME, UUID_PATTERN } from "./project";
 import { RUN_ID_PATTERN } from "./run-id";
 import {
   TEMPLATE_SLUG,
@@ -82,7 +82,8 @@ const absolute = z
 
 const repo = z
   .object({
-    clone_path: z.string().min(1).max(200),
+    // `.` or the name of one folder in the workspace: never a path that leaves it (the clean-up removes it).
+    clone_path: z.union([z.literal("."), z.string().regex(REPOSITORY_NAME)]),
     branch: z.string().regex(/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/),
     base_commit: z
       .string()
@@ -116,13 +117,24 @@ const record = z
 export const encodeWorkspaceRecord = (value: WorkspaceRecord): string =>
   `${JSON.stringify(record.parse(value), null, 2)}\n`;
 
-/** A record from its text; `undefined` for one that is not a record of this format ("cannot read"). */
+/**
+ * A record from its text; `undefined` for one that is not a record of this format ("cannot read"). A record of a
+ * newer format is refused with `UNSUPPORTED_FORMAT` ("upgrade kodel"): it is there, and it may narrow the sandbox in a
+ * way this kodel does not know.
+ */
 export function decodeWorkspaceRecord(text: string): WorkspaceRecord | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
     return undefined;
+  }
+  const v = (raw as { v?: unknown } | null)?.v;
+  if (typeof v === "number" && Number.isInteger(v) && v > WORKSPACE_RECORD_VERSION) {
+    throw new KodelError(
+      "UNSUPPORTED_FORMAT",
+      `a workspace record of format ${v} was written by a newer kodel (this one reads ${WORKSPACE_RECORD_VERSION}); upgrade kodel`,
+    );
   }
   const parsed = record.safeParse(raw);
   return parsed.success ? (parsed.data as WorkspaceRecord) : undefined;

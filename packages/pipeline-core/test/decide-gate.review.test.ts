@@ -220,8 +220,7 @@ describe("review_gate carry and drop", () => {
     expect(h.decided()).toEqual([]);
   });
 
-  // Bug (review 2026-12-11): a rejection after an approval keeps the earlier approvedHead, so a merge can stand on it; enable with the fix
-  test.skip("review_gate_a_rejection_after_an_approval_clears_the_approved_head", async () => {
+  test("review_gate_a_rejection_after_an_approval_clears_the_approved_head", async () => {
     const twice = parsePipeline(
       [
         "name: g2",

@@ -17,8 +17,10 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { KodelError } from "./errors";
+import { readRunState } from "./formats/registry";
 import { parseProjectSettings } from "./node/project-settings";
 import { isUuid, type ProjectIdentity, projectIdentitySchema, type Repository } from "./project";
+import type { RunState } from "./run";
 import { isRunId } from "./run-id";
 import { secretProblem } from "./secret-fields";
 import { isLocalSessionId } from "./session";
@@ -273,6 +275,8 @@ function scanEntry(section: ArchiveSection, entry: ArchiveEntry, facts: ScanFact
       throw invalid(`${at}: is not JSON`);
     }
     refuse(secretProblem(value), at);
+    const runState = section === "runs" ? /^(r_[^/]+)\/state\.json$/.exec(entry.path) : null;
+    if (runState) checkRunState(text, runState[1] as string, facts, at);
     return;
   }
   if (name.endsWith(".yaml") || name.endsWith(".yml")) {
@@ -288,6 +292,44 @@ function scanEntry(section: ArchiveSection, entry: ArchiveEntry, facts: ScanFact
     return;
   }
   refuse(secretProblem(text), at);
+}
+
+/**
+ * The state of a run reads by the codec of its format, is the state of the run whose folder holds it, has no epoch
+ * past the archive's, and names a place to work and a pipeline file the next host can take: an absolute folder that is
+ * not the root of the disk, and a file inside the repository.
+ */
+function checkRunState(text: string, runId: string, facts: ScanFacts, at: string): void {
+  let state: RunState;
+  try {
+    state = readRunState(text, runId);
+  } catch (error) {
+    throw invalid(`${at}: ${(error as Error).message}`);
+  }
+  if (state.runId !== runId) throw invalid(`${at}: is the state of run ${state.runId}`);
+  if (state.epoch > facts.epoch) {
+    throw invalid(`${at}: epoch ${state.epoch} is past the archive's epoch ${facts.epoch}`);
+  }
+  if (state.workdir !== undefined && !isWorkFolder(state.workdir)) {
+    throw invalid(`${at}: the run's folder to work in must be an absolute folder below the root`);
+  }
+  if (state.pipelineFile !== undefined && pathProblem(state.pipelineFile) !== undefined) {
+    throw invalid(`${at}: the run's pipeline file must be a path inside the repository`);
+  }
+}
+
+/** An absolute folder (`/a/b`, `C:\\a`) with no `.` or `..` part, and not the root of its disk. */
+function isWorkFolder(path: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (path.length > 4096 || /[\u0000-\u001f\u007f]/.test(path)) return false;
+  const rest = path.startsWith("/")
+    ? path.slice(1)
+    : /^[A-Za-z]:[\\/]/.test(path)
+      ? path.slice(3)
+      : undefined;
+  if (rest === undefined) return false;
+  const parts = rest.split(/[\\/]/).filter((part) => part !== "");
+  return parts.length > 0 && parts.every((part) => part !== "." && part !== "..");
 }
 
 const repositoryFields = (repo: Repository): Repository => ({
