@@ -1189,6 +1189,111 @@ function IdlePin(props: { step: RunStep; reason: string | undefined }) {
 }
 
 /**
+ * A run that stopped and waits for the person to go on: why, as the engine says it, and Resume, the same decision as
+ * `kodel resume` (asked first, then confirmed).
+ */
+function PausePin(props: {
+  project: string;
+  runId: string;
+  pause: DecisionRef;
+  canDecide: boolean;
+  notify: (text: string, ok: boolean) => void;
+  onResumed: () => void;
+}) {
+  const api = useClient();
+  const [asked, setAsked] = useState<{ flow: number; questions: string[] } | undefined>();
+  const [busy, setBusy] = useState(false);
+  const ask = async () => {
+    setBusy(true);
+    try {
+      const { flow, result } = await api.check(
+        props.runId,
+        props.pause,
+        "resume",
+        undefined,
+        undefined,
+        props.project,
+      );
+      if (!result.ok) {
+        props.notify(result.message, false);
+        return;
+      }
+      setAsked({ flow, questions: result.questions });
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const resume = async () => {
+    if (!asked) return;
+    setBusy(true);
+    try {
+      const outcome = await api.decide(props.runId, asked.flow, props.project);
+      props.notify(outcome.message, outcome.ok);
+      setAsked(undefined);
+      props.onResumed();
+    } catch (e) {
+      props.notify((e as Error).message, false);
+      setAsked(undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="tf-pin" id="tf-pin-pause">
+      <div class="tf-pin-top">
+        <span class="tf-st waiting">‖</span>
+        <b>The run is paused</b>
+      </div>
+      {props.pause.prompt ? <div class="tf-pin-why">{props.pause.prompt}</div> : null}
+      {asked && asked.questions.length > 0 ? (
+        <ul class="tf-pin-why tf-pin-q" id="tf-resume-questions">
+          {asked.questions.map((q) => (
+            <li key={q}>{q}</li>
+          ))}
+        </ul>
+      ) : null}
+      <div class="tf-pin-acts">
+        {!props.canDecide ? (
+          <span class="tf-note">This device may not resume the run.</span>
+        ) : asked ? (
+          <>
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={busy}
+              onClick={() => setAsked(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-resume-confirm"
+              disabled={busy}
+              onClick={() => void resume()}
+            >
+              Resume now
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-resume"
+            disabled={busy}
+            onClick={() => void ask()}
+          >
+            Resume
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
  * A run whose state was changed outside kodel: nothing moves it until a person accepts the state as it is now
  * (`kodel ack`). The pin says so; "Show and accept the changes" shows the state as it reads now and accepts it.
  */
@@ -1794,6 +1899,8 @@ export function TaskFeedScreen(props: {
   const { me, now } = data;
   const { load, run, start, view, reload, live, stepsKey, agent, session, gate, stopped } =
     useRunState(project, runId, data);
+  // The run stopped and waits for the person to go on (a step that failed too often, a stop asked for): Resume.
+  const pause = session?.decisions?.find((d) => d.kind === "pause");
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
@@ -2145,6 +2252,15 @@ export function TaskFeedScreen(props: {
               canAck={me.canDecide && me.canAck === true}
               notify={data.notify}
               onAccepted={reload}
+            />
+          ) : pause ? (
+            <PausePin
+              project={project}
+              runId={runId}
+              pause={pause}
+              canDecide={me.canDecide}
+              notify={data.notify}
+              onResumed={reload}
             />
           ) : gate && ref && draftKey ? (
             <GatePin
