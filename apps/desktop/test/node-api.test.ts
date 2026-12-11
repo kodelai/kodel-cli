@@ -66,6 +66,25 @@ test("an answer without Kodel-Api is another API, with no version to name", asyn
   });
 });
 
+test("a proxy's 502 without Kodel-Api is a node that is away, not another API", async () => {
+  // Tailscale serve in front of a node that restarts: the address answers, nothing behind it does.
+  for (const status of [502, 503, 504]) {
+    const fake: Fetch = async () => new Response("Bad Gateway", { status });
+    expect(await probeNode("https://box", fake)).toEqual({
+      kind: "unreachable",
+      where: "https://box",
+      detail: `the address answers ${status}: no node behind it`,
+    });
+  }
+  // Another answer without the header is still something that is not this node's API.
+  const other: Fetch = async () => new Response("<html></html>", { status: 404 });
+  expect(await probeNode("https://box", other)).toEqual({
+    kind: "api_mismatch",
+    where: "https://box",
+    got: null,
+  });
+});
+
 test("a node of another API version says which", async () => {
   node.mode = "other-version";
   expect(await probeNode(node.socket, overSocket(node.socket))).toEqual({
