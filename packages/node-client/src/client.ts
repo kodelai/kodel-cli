@@ -7,6 +7,7 @@
  * but the node's own is about that one.
  */
 
+import type { Effort } from "@kodel-ai/pipeline-core";
 import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
@@ -939,12 +940,19 @@ export function createNodeClient(options: NodeClientOptions) {
      * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
      * `managerEngines()`, `model` one of its models (none: the engine's own default).
      */
-    startManager: (text: string, refs: ManagerRef[] = [], engine?: string, model?: string) =>
+    startManager: (
+      text: string,
+      refs: ManagerRef[] = [],
+      engine?: string,
+      model?: string,
+      effort?: Effort,
+    ) =>
       call<{ manager: ManagerView }>("POST", "/v1/managers", {
         text,
         refs,
         ...(engine === undefined ? {} : { engine }),
         ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
@@ -955,9 +963,12 @@ export function createNodeClient(options: NodeClientOptions) {
     managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
       call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
-    /** The model of the conversation from its next turn on; one that sleeps takes it when it is continued. */
-    managerModel: (id: string, model: string) =>
-      call<{ ok: true }>("POST", `${managerApi(id)}/model`, { model }),
+    /**
+     * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
+     * it is continued.
+     */
+    managerOptions: (id: string, options: { model?: string; effort?: Effort }) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/options`, options),
     managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
     agentSession: (id: string) =>

@@ -21,7 +21,12 @@ import {
   type EngineStart,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type ModelChoice, type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import {
+  type Effort,
+  type ModelChoice,
+  type SdkCapabilities,
+  sdkCapabilities,
+} from "@kodel-ai/pipeline-core";
 
 export type FakeEngineStep =
   /** Streamed text of the turn's message. */
@@ -87,6 +92,7 @@ export type FakeEngineCall =
   | { kind: "steer"; text: string; taken: boolean }
   | { kind: "interrupt" }
   | { kind: "model"; model: string }
+  | { kind: "effort"; effort: Effort }
   | { kind: "end" };
 
 const DEFAULT_TURN: FakeEngineTurn = {
@@ -299,6 +305,7 @@ export class FakeEngineAdapter implements EngineAdapter {
         abort?.();
       },
       setModel: (model: string) => record({ kind: "model", model }),
+      setEffort: (effort: Effort) => record({ kind: "effort", effort }),
       end: () => {
         record({ kind: "end" });
         if (!gone) child.kill("SIGTERM");

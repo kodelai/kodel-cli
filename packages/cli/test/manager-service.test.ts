@@ -156,6 +156,7 @@ const engine = (over: Partial<ManagerEngineDef> = {}): ManagerEngineDef => ({
       ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
       ...(input.model === undefined ? {} : { model: input.model }),
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
     },
     agent: { engine: "claude" },
   }),
@@ -307,6 +308,44 @@ describe("jegn manager conversations (stage 4)", () => {
     await service.send(one.id, { text: "third words" });
     expect((fake.started[2] as SessionSpec).sdk?.model).toBe("haiku");
     await expect(service.setModel(one.id, "not a model")).rejects.toMatchObject({
+      code: "bad_request",
+    });
+  });
+
+  test("mgro_effort_is_the_persons_at_start_and_kept_through_a_continuation", async () => {
+    const fake = new Fake();
+    const efforts: { id: string; effort: string }[] = [];
+    fake.api.setEffort = async (id, effort) => {
+      efforts.push({ id, effort });
+    };
+    const service = make(fake);
+    const one = await service.start({ text: "first words", model: "opus", effort: "low" });
+    expect(fake.started[0]?.sdk).toMatchObject({ model: "opus", effort: "low" });
+    // a running session whose engine declares it is told at once
+    const first = fake.rows.get(one.id) as Row;
+    const started = first.feed.find((e) => e.type === "session.started");
+    if (started?.type === "session.started") {
+      started.capabilities = { ...started.capabilities, setEffort: true };
+      started.model = "opus";
+      started.effort = "low";
+    }
+    await service.setEffort(one.id, "high");
+    expect(efforts).toEqual([{ id: one.id, effort: "high" }]);
+    // one that cannot is refused while it runs
+    if (started?.type === "session.started") {
+      started.capabilities = { ...started.capabilities, setEffort: false };
+    }
+    await expect(service.setEffort(one.id, "max")).rejects.toMatchObject({ code: "not_supported" });
+    // asleep: the choice waits for the continuation, and the view says it
+    first.state = "exited";
+    await service.setEffort(one.id, "xhigh");
+    expect((await service.get(one.id)).effort).toBe("xhigh");
+    await service.send(one.id, { text: "second words" });
+    expect((fake.started[1] as SessionSpec).sdk).toMatchObject({ model: "opus", effort: "xhigh" });
+    await expect(service.setEffort(one.id, "turbo" as "high")).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    await expect(service.start({ text: "x", effort: "turbo" as "high" })).rejects.toMatchObject({
       code: "bad_request",
     });
   });

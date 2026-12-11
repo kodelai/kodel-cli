@@ -108,11 +108,11 @@ node and acts in each with the rights of the manager of that project. The window
 ```
 GET  /v1/managers/engines          every engine kodel can run a manager on, ready or not (below)
 GET  /v1/managers                  the conversations, finished ones too
-POST /v1/managers                  {text, refs?: [{project, task}], engine?, model?}   start one
+POST /v1/managers                  {text, refs?: [{project, task}], engine?, model?, effort?}   start one
 GET  /v1/managers/{id}             one conversation
 GET  /v1/managers/{id}/events      server-sent events through every session of the conversation, id: <session>:<seq>
 POST /v1/managers/{id}/send        {text, refs?}   a message; it continues a conversation that is over
-POST /v1/managers/{id}/model       {model}   the model from the next turn on; kept for a continuation when none runs
+POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; kept for a continuation when none runs
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
 GET  /v1/events                    also `event: managers` when the list changed
@@ -157,12 +157,14 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   with no server and no tool, answers `initialize` and is ended; no message is sent, no token spent). A list is kept a
   day, or until the program's version changes; a failed ask is not repeated within a minute. `default` marks the first
   ready engine, claude first: where a conversation starts when the window names none.
-- **Engine and model.** The engine is chosen when a conversation starts (`engine`), and so may be its model (`model`;
-  none: the engine's own default); the window keeps the last choice on the device. The model can be changed at any
-  time (`/model`): a session that runs takes it from its next turn (claude: the `set_model` request of its protocol,
-  with the models its `initialize` names, which the feed's `session.started` lists), and a conversation that sleeps
-  takes it when it is continued. A continuation keeps the model the conversation ran with last. Only engines that
-  declare `setModel` can change it (claude in this build).
+- **Engine, model and effort.** The engine is chosen when a conversation starts (`engine`), and so may be its model
+  (`model`) and how hard it reasons (`effort`: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, as the model lists
+  them); none: the engine's own default. The window keeps the last choice on the device. The model and the effort can
+  be changed at any time (`/options`): a session that runs takes them from its next turn (claude: the `set_model`
+  request of its protocol, with the models its `initialize` names, which the feed's `session.started` lists, and
+  `apply_flag_settings` with `effortLevel` for the effort; the feed says `session.model`, `session.effort`), and a
+  conversation that sleeps takes them when it is continued. A continuation keeps what the conversation ran with last.
+  Only engines that declare `setModel` and `setEffort` can change them while they run (claude in this build).
 - **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`
   in the node's environment changes it, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
   and the next message continues it as above. A conversation is kept while an agent it started still works (a run that

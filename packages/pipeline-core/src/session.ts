@@ -11,7 +11,7 @@ import { ENGINE_PROFILE_NAME } from "./registry";
 import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
-import type { SessionEvent } from "./sessions/events";
+import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
 export const SESSION_FORMAT_VERSION = 2;
 
@@ -170,6 +170,8 @@ export interface SessionSdk {
   engine: string;
   permissions: SdkPermissions;
   model?: string;
+  /** How hard it reasons; none: the engine's own default. */
+  effort?: Effort;
   /** The text of the first turn. */
   prompt: string;
   /**
@@ -238,6 +240,7 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     engine,
     permissions,
     model,
+    effort,
     prompt,
     personText,
     kodelText,
@@ -257,6 +260,9 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (permissions !== "dontAsk" && permissions !== "auto") return "sdk.permissions is not valid";
   if (model !== undefined && (typeof model !== "string" || model === "" || model.length > 256)) {
     return "sdk.model is not valid";
+  }
+  if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    return "sdk.effort is not valid";
   }
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
   if (personText !== undefined && typeof personText !== "string") {
@@ -766,6 +772,11 @@ export interface SessionAdapter {
    * next one on (`MODEL_NAME`). The holder says it in the feed (`session.model`).
    */
   setModel?(id: string, model: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setEffort`: the effort of the turns from
+   * the next one on. The holder says it in the feed (`session.effort`).
+   */
+  setEffort?(id: string, effort: Effort): Promise<void>;
   /**
    * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
    * feed kept, then the text an open stream has released so far, then each new event as it comes).

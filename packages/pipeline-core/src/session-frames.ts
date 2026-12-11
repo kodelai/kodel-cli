@@ -14,6 +14,8 @@ import {
 import {
   type DecodeEventResult,
   decodeEvent,
+  EFFORTS,
+  type Effort,
   encodeEvent,
   type SdkCapabilities,
   SESSION_EVENT_VERSION,
@@ -40,6 +42,8 @@ export const FRAME = {
   UI_SHOW: 0x08,
   /** sdk: what the person did through a card of this session (the node's facts); the holder tells its agent. */
   CARD_NOTE: 0x09,
+  /** sdk: the effort of the next turns (an engine whose `setEffort` is declared). */
+  SET_EFFORT: 0x0a,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -65,6 +69,7 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.INTERRUPT,
   FRAME.NATIVE_ASK,
   FRAME.SET_MODEL,
+  FRAME.SET_EFFORT,
   FRAME.UI_SHOW,
   FRAME.CARD_NOTE,
 ]);
@@ -427,6 +432,15 @@ export const parseSetModel = (payload: Uint8Array): string | undefined => {
   const value = parse(payload);
   const model = (value as { model?: unknown } | null | undefined)?.model;
   return typeof model === "string" && MODEL_NAME.test(model) ? model : undefined;
+};
+
+export const encodeSetEffort = (effort: Effort): Uint8Array =>
+  encodeFrame(FRAME.SET_EFFORT, json({ effort }));
+
+/** The effort a `SET_EFFORT` names, or `undefined` for a payload that does not name one kodel knows. */
+export const parseSetEffort = (payload: Uint8Array): Effort | undefined => {
+  const effort = (parse(payload) as { effort?: unknown } | null | undefined)?.effort;
+  return (EFFORTS as readonly unknown[]).includes(effort) ? (effort as Effort) : undefined;
 };
 
 /**

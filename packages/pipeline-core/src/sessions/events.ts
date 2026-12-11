@@ -23,11 +23,12 @@ import { assertNoSecrets } from "../secret-fields";
 
 export const SESSION_EVENT_VERSION = 2;
 
-/** The ten keys every `session.started` carries (D-12), in this order. */
+/** The eleven keys every `session.started` carries (D-12), in this order. */
 export const SDK_CAPABILITY_KEYS = [
   "interrupt",
   "steer",
   "setModel",
+  "setEffort",
   "rewind",
   "fork",
   "compact",
@@ -41,6 +42,7 @@ const capabilitiesShape = {
   interrupt: z.boolean(),
   steer: z.boolean(),
   setModel: z.boolean(),
+  setEffort: z.boolean(),
   rewind: z.boolean(),
   fork: z.boolean(),
   compact: z.boolean(),
@@ -52,13 +54,14 @@ const capabilitiesShape = {
 const capabilitiesSchema = z.object(capabilitiesShape).strict();
 /**
  * On read a key that is missing or has a value this build does not know is "not there" (fail closed: nothing is
- * offered that was not declared), so the model always has all ten.
+ * offered that was not declared), so the model always has all eleven.
  */
 const capabilitiesRead = z
   .object({
     interrupt: z.boolean().catch(false),
     steer: z.boolean().catch(false),
     setModel: z.boolean().catch(false),
+    setEffort: z.boolean().catch(false),
     rewind: z.boolean().catch(false),
     fork: z.boolean().catch(false),
     compact: z.boolean().catch(false),
@@ -71,12 +74,13 @@ const capabilitiesRead = z
 
 export type SdkCapabilities = z.infer<typeof capabilitiesSchema>;
 
-/** All ten keys: what an engine does not declare is off, and its native TUI attaches only between turns. */
+/** All eleven keys: what an engine does not declare is off, and its native TUI attaches only between turns. */
 export const sdkCapabilities = (declared: Partial<SdkCapabilities> = {}): SdkCapabilities => {
   const all: SdkCapabilities = {
     interrupt: false,
     steer: false,
     setModel: false,
+    setEffort: false,
     rewind: false,
     fork: false,
     compact: false,
@@ -149,6 +153,8 @@ const shapes = {
     nativeId: label,
     permissions: z.enum(["dontAsk", "auto"]),
     model: label.optional(),
+    /** How hard it reasons, as the person chose; none: the engine's own default. */
+    effort: effortSchema.optional(),
     /** Only for showing: no decision is made from it (D-8). */
     engineVersion: label.optional(),
     capabilities: capabilitiesSchema,
@@ -157,6 +163,8 @@ const shapes = {
   },
   /** The model of the next turns changed: a person chose it (`setModel`). */
   "session.model": { model: label },
+  /** The effort of the next turns changed: a person chose it (`setEffort`). */
+  "session.effort": { effort: effortSchema },
   "session.status": { status: z.enum(["working", "idle", "error"]) },
   /** `engine`: the engine began a turn by itself (claude, when background work it started ends). */
   "turn.started": { turn, origin: z.enum(["start", "person", "wake", "engine"]) },
@@ -481,6 +489,16 @@ export function eventText(event: SessionEvent): string | undefined {
     default:
       return undefined;
   }
+}
+
+/** The effort a session's feed says it ran with last: the latest `session.effort`, else that of `session.started`. */
+export function effortOfFeed(events: readonly SessionEvent[]): Effort | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i] as SessionEvent;
+    if (event.type === "session.effort") return event.effort;
+    if (event.type === "session.started") return event.effort;
+  }
+  return undefined;
 }
 
 /**

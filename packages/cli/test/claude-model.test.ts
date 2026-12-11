@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { encodeSetModel, MODEL_NAME, parseSetModel } from "@kodel-ai/pipeline-core";
-import { CLAUDE_CAPABILITIES, claudeSetModelRequest } from "../src/claude-sdk";
+import {
+  encodeSetEffort,
+  encodeSetModel,
+  MODEL_NAME,
+  parseSetEffort,
+  parseSetModel,
+} from "@kodel-ai/pipeline-core";
+import {
+  CLAUDE_CAPABILITIES,
+  claudeSetEffortRequest,
+  claudeSetModelRequest,
+} from "../src/claude-sdk";
 import { claudeModelsOf } from "../src/claude-stream";
 
 describe("the model of a claude session", () => {
@@ -56,6 +66,18 @@ describe("the model of a claude session", () => {
       request_id: "kodel-3",
       request: { subtype: "set_model", model: "opus" },
     });
+  });
+
+  test("mgro_effort_is_set_by_a_flag_setting_request_and_claude_declares_it", () => {
+    expect(CLAUDE_CAPABILITIES.setEffort).toBe(true);
+    expect(claudeSetEffortRequest("kodel-4", "high")).toEqual({
+      type: "control_request",
+      request_id: "kodel-4",
+      request: { subtype: "apply_flag_settings", settings: { effortLevel: "high" } },
+    });
+    // the frame carries only an effort kodel knows
+    expect(parseSetEffort(encodeSetEffort("xhigh").subarray(5))).toBe("xhigh");
+    expect(parseSetEffort(new TextEncoder().encode('{"effort":"turbo"}'))).toBeUndefined();
   });
 
   test("model_name_is_a_plain_engine_id_in_the_socket_frame", () => {

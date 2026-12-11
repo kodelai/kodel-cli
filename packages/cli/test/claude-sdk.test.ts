@@ -110,12 +110,13 @@ describe("fhxb the recorded streams of claude", () => {
     }
     expect(replay.heldBack).toBeGreaterThanOrEqual(8);
     expect(replay.whole).toBeGreaterThan(10);
-    // The capabilities: all ten keys, what the recorded streams show.
+    // The capabilities: all eleven keys, what the recorded streams show.
     expect(Object.keys(CLAUDE_CAPABILITIES).sort()).toEqual([...SDK_CAPABILITY_KEYS].sort());
     expect(CLAUDE_CAPABILITIES).toEqual({
       interrupt: true,
       steer: false,
       setModel: true,
+      setEffort: true,
       rewind: false,
       fork: false,
       compact: false,

@@ -173,6 +173,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
     spec: async (input) => {
       // the person's choice for the conversation; one value for the argv and for the sdk, so they agree
       const model = input.model;
+      const effort = input.effort;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
         args: deps.self.args,
@@ -188,6 +189,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
         mcpConfig,
         served,
         ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.resume === undefined ? {} : { resume: input.resume }),
       });
@@ -205,6 +207,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           engine: "claude",
           permissions: "dontAsk",
           ...(model === undefined ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
           prompt: input.prompt,
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),

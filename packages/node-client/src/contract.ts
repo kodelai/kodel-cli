@@ -5,6 +5,7 @@
  */
 import type {
   DependencyRef,
+  Effort,
   ExecutorSource,
   ModelChoice,
   SdkCapabilities,
@@ -622,6 +623,8 @@ export interface ManagerRef {
 export interface ManagerView extends AgentView {
   /** The model it runs with, or will continue with; none: the engine's own default. */
   model?: string;
+  /** How hard it reasons, as the model. */
+  effort?: Effort;
   /** From the first message the person sent. */
   title: string;
   started_at: number;

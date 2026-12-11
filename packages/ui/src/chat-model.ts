@@ -4,7 +4,7 @@
  */
 
 import type { AgentView } from "@kodel-ai/node-client";
-import type { ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
+import type { Effort, ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */
@@ -74,6 +74,8 @@ export interface ChatState {
   models?: ModelChoice[];
   /** The model of the next turns: a person's choice, else the one the session started with. */
   model?: string;
+  /** The effort of the next turns, as the model. */
+  effort?: Effort;
 }
 
 export const EMPTY_CHAT: ChatState = { lines: [], working: false };
@@ -104,9 +106,12 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         ...state,
         ...(e.models === undefined ? {} : { models: e.models }),
         ...(e.model === undefined ? {} : { model: e.model }),
+        ...(e.effort === undefined ? {} : { effort: e.effort }),
       };
     case "session.model":
       return { ...state, model: e.model };
+    case "session.effort":
+      return { ...state, effort: e.effort };
     case "session.status":
       return { ...state, working: e.status === "working" };
     case "turn.started":

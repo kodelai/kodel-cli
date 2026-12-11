@@ -367,11 +367,12 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 | `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
 | `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
 | `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | no | no |
+| `setEffort` | yes (`apply_flag_settings` with `effortLevel`; the levels are those `initialize` lists for each model; `--effort` at the start) | no | no |
 | `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
 | What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
 | `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |
 
-`session.started` of the feed carries all ten keys of these capabilities, and the web UI shows only what the engine
+`session.started` of the feed carries all eleven keys of these capabilities, and the web UI shows only what the engine
 has (no Interrupt without `interrupt`; with `steer` off a message sent during a turn is queued and the box says so).
 Every `yes` is shown by a recorded stream of every checked version (`fhxb_recorded_streams_replay_for_every_version`).
 Only the versions in the table were tried; another version is started all the same (D-8), and `kodel agent doctor`

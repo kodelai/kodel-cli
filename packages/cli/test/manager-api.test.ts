@@ -84,6 +84,9 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
     setModel: async (id, model) => {
       calls.push(`model ${id} ${model}`);
     },
+    setEffort: async (id, effort) => {
+      calls.push(`effort ${id} ${effort}`);
+    },
     interrupt: async (id) => {
       calls.push(`interrupt ${id}`);
       throw new ManagerError("not_running", "not running");
@@ -159,6 +162,21 @@ describe("jegn the managers API of the node (stage 4)", () => {
     expect(bodyOf(await handler.handle(request("POST", "/v1/managers/a_1/stop", cookie)))).toEqual({
       ok: true,
     });
+    // the options of the next turns: the model, the effort or both; nothing else
+    const both = request("POST", "/v1/managers/a_1/options", cookie, {
+      model: "opus",
+      effort: "high",
+    });
+    expect(bodyOf(await handler.handle(both))).toEqual({ ok: true });
+    expect(calls).toContain("model a_1 opus");
+    expect(calls).toContain("effort a_1 high");
+    expect(audit.some((line) => line.includes("set the model and effort of the manager a_1"))).toBe(
+      true,
+    );
+    for (const bad of [{}, { effort: "turbo" }, { model: "-x" }, { model: "opus", extra: 1 }]) {
+      const answer = await handler.handle(request("POST", "/v1/managers/a_1/options", cookie, bad));
+      expect([JSON.stringify(bad), answer.status]).toEqual([JSON.stringify(bad), 400]);
+    }
     // what the audit keeps is who and how long, never the words
     expect(audit.join("\n")).not.toContain("more");
     expect(audit.some((line) => line.includes("sent a message to the manager a_1"))).toBe(true);

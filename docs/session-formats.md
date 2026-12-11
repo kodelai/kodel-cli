@@ -422,8 +422,9 @@ What the folder holds besides the common files:
 - **`events.jsonl`, the feed.** One event per line, each `{"v":1,"seq":…,"ts":…,"type":…}` with the fields of its
   type, read and written through one codec (`decodeEvents`, `encodeEvent` in
   `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
-  engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
-  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person`, `wake` or `engine`; `wake` is a turn kodel began: the holder's watcher after a
+  engine, its conversation, `permissions`, `model`, `effort`, the version it reported, only for show, all eleven
+  `capabilities` and the `models` it lists, each with the `efforts` it takes), `session.model` and `session.effort`
+  (a person's choice for the next turns), `session.status`, `turn.started` (`origin`: `start`, `person`, `wake` or `engine`; `wake` is a turn kodel began: the holder's watcher after a
   decision, or the host's step to an agent it drives; `engine` is one the engine began by itself while none ran,
   claude when background work it started ends), `message.person` (the
   text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when

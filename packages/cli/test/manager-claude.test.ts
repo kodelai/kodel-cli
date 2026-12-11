@@ -206,9 +206,12 @@ describe("jegn the claude manager (stage 4)", () => {
     const none = await engine.spec(input);
     expect(none.argv).not.toContain("--model");
     expect(none.sdk?.model).toBeUndefined();
-    const set = await engine.spec({ ...input, model: "opus" });
+    const set = await engine.spec({ ...input, model: "opus", effort: "high" });
     expect(set.argv?.[(set.argv?.indexOf("--model") ?? -2) + 1]).toBe("opus");
     expect(set.sdk?.model).toBe("opus");
+    // the effort too, one value for both; the argv is read back with it
+    expect(set.argv?.[(set.argv?.indexOf("--effort") ?? -2) + 1]).toBe("high");
+    expect(set.sdk?.effort).toBe("high");
   });
 });
 

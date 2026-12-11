@@ -476,6 +476,7 @@ export function sdkWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism" | "comm
     "--permission-mode",
     input.permissions ?? "dontAsk",
     ...(input.model === undefined ? [] : ["--model", input.model]),
+    ...(input.effort === undefined ? [] : ["--effort", input.effort]),
     "--allowedTools",
     input.allowed.join(","),
     "--disallowedTools",
@@ -519,6 +520,7 @@ const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElemen
   },
   // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
   "--model": { sdk: { values: 1, only: /^[^-]/ } },
+  "--effort": { sdk: { values: 1, only: /^(minimal|low|medium|high|xhigh|max)$/ } },
   "--allowedTools": EVERY({ values: 1 }),
   "--disallowedTools": EVERY({ values: 1 }),
 };

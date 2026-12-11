@@ -12,6 +12,9 @@ import {
   type CardNote,
   cardNamesRun,
   cardNotesText,
+  EFFORTS,
+  type Effort,
+  effortOfFeed,
   isTerminalState,
   MANAGER_NODE_RULES,
   MODEL_NAME,
@@ -82,6 +85,8 @@ export interface ManagerViewData {
   capabilities: SdkCapabilities;
   /** The model it runs with (or will continue with); none: the engine's own default. */
   model?: string;
+  /** How hard it reasons, as the model. */
+  effort?: Effort;
   title: string;
   started_at: number;
   last_at: number;
@@ -129,8 +134,10 @@ export interface ManagerEngineDef {
     /** A new conversation of the engine (the id this node chose), or the one to continue. */
     sessionId?: string;
     resume?: string;
-    /** The model a person chose for the conversation; the node's default (`manager:` block) when absent. */
+    /** The model a person chose for the conversation; the engine's own default when absent. */
     model?: string;
+    /** The effort a person chose for it; the engine's own default when absent. */
+    effort?: Effort;
   }): Promise<Pick<SessionSpec, "argv" | "env" | "sdk" | "agent" | "sandbox">>;
 }
 
@@ -179,6 +186,7 @@ export interface ManagerService {
     refs?: ManagerRef[];
     engine?: string;
     model?: string;
+    effort?: Effort;
   }): Promise<ManagerViewData>;
   send(id: string, input: { text: string; refs?: ManagerRef[] }): Promise<void>;
   /**
@@ -186,6 +194,8 @@ export interface ManagerService {
    * that continues it. `bad_request` for a name that is not a model's, `not_supported` for an engine that cannot.
    */
   setModel(id: string, model: string): Promise<void>;
+  /** As `setModel`, for the effort: `not_supported` for an engine that cannot change it while it runs. */
+  setEffort(id: string, effort: Effort): Promise<void>;
   interrupt(id: string): Promise<void>;
   stop(id: string): Promise<void>;
   /**
@@ -219,6 +229,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   const titles = new Map<string, string>();
   /** The model a person chose for a conversation while none of its sessions ran, by its first session's id. */
   const chosenModels = new Map<string, string>();
+  /** The effort a person chose while none of its sessions ran, as the model. */
+  const chosenEfforts = new Map<string, Effort>();
   /**
    * Notes of cards for a conversation that sleeps, by its first session's id: they come first in the person's next
    * message (no wake-up of their own). Kept in memory: a node that restarts forgets them, and the inbox still says it.
@@ -413,6 +425,8 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   /** A choice made while it slept comes first; else what its last session ran with. */
   const modelNow = (first: string, feed: readonly SessionEvent[]): string | undefined =>
     chosenModels.get(first) ?? modelOfFeed(feed);
+  const effortNow = (first: string, feed: readonly SessionEvent[]): Effort | undefined =>
+    chosenEfforts.get(first) ?? effortOfFeed(feed);
 
   const viewOf = async (chain: SessionListEntry[]): Promise<ManagerViewData> => {
     const first = chain[0] as SessionListEntry;
@@ -430,6 +444,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       state: head.status.state,
       capabilities: capabilities ?? sdkCapabilities(),
       ...(modelNow(first.id, feed) === undefined ? {} : { model: modelNow(first.id, feed) }),
+      ...(effortNow(first.id, feed) === undefined ? {} : { effort: effortNow(first.id, feed) }),
       title: await titleOf(first),
       started_at: startedOf(first.id),
       last_at: last ?? startedOf(head.id),
@@ -485,19 +500,24 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     previous?: SessionListEntry;
     /** Notes of cards told while the conversation slept: kodel's, first in the prompt. */
     kodel?: string;
-    /** The model the person chose for a new conversation. */
+    /** The model and the effort the person chose for a new conversation. */
     model?: string;
+    effort?: Effort;
   }): Promise<StartResult> => {
     const sessionId = input.resume === undefined ? deps.uuid() : undefined;
     // A continued conversation keeps its model: the one a person chose while it slept, else the one it ran with last.
     let model: string | undefined = input.model;
+    let effort: Effort | undefined = input.effort;
     let first: string | undefined;
     if (input.previous !== undefined) {
       const chain = await chainOf(input.previous.id);
       first = chain[0]?.id;
       model = first === undefined ? undefined : chosenModels.get(first);
-      for (let i = chain.length - 1; model === undefined && i >= 0; i--) {
-        model = modelOfFeed(await feedOf((chain[i] as SessionListEntry).id));
+      effort = first === undefined ? undefined : chosenEfforts.get(first);
+      for (let i = chain.length - 1; (model === undefined || effort === undefined) && i >= 0; i--) {
+        const feed = await feedOf((chain[i] as SessionListEntry).id);
+        model ??= modelOfFeed(feed);
+        effort ??= effortOfFeed(feed);
       }
     }
     const built = await input.engine.spec({
@@ -507,8 +527,12 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(input.resume === undefined ? {} : { resume: input.resume }),
       ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
     });
-    if (first !== undefined) chosenModels.delete(first);
+    if (first !== undefined) {
+      chosenModels.delete(first);
+      chosenEfforts.delete(first);
+    }
     const spec: Omit<SessionSpec, "name"> = {
       ...built,
       cwd: deps.home,
@@ -731,9 +755,18 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       if (model !== undefined && (typeof model !== "string" || !MODEL_NAME.test(model))) {
         throw new ManagerError("bad_request", "that is not the name of a model");
       }
+      const effort = input.effort;
+      if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
+        throw new ManagerError("bad_request", "that is not an effort");
+      }
       let started: StartResult;
       try {
-        started = await launch({ engine, text, ...(model === undefined ? {} : { model }) });
+        started = await launch({
+          engine,
+          text,
+          ...(model === undefined ? {} : { model }),
+          ...(effort === undefined ? {} : { effort }),
+        });
       } catch (error) {
         if (error instanceof SessionError) {
           throw new ManagerError(
@@ -778,6 +811,32 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
         }
       }
       chosenModels.set(first, model);
+    },
+
+    async setEffort(id, effort) {
+      if (!(EFFORTS as readonly unknown[]).includes(effort))
+        throw new ManagerError("bad_request", "that is not an effort");
+      const chain = await chainOf(id);
+      const head = chain[chain.length - 1] as SessionListEntry;
+      const first = (chain[0] as SessionListEntry).id;
+      if (head.status.state === "running" && sessions.setEffort !== undefined) {
+        const feed = await feedOf(head.id);
+        const started = feed.find((e) => e.type === "session.started");
+        if (started?.type === "session.started" && !started.capabilities.setEffort) {
+          throw new ManagerError(
+            "not_supported",
+            `${head.agent?.engine ?? "this engine"} cannot change its effort`,
+          );
+        }
+        try {
+          await sessions.setEffort(head.id, effort);
+          return;
+        } catch (error) {
+          if (!(error instanceof SessionError)) throw error;
+          // gone since the list was read: kept for the session that continues it
+        }
+      }
+      chosenEfforts.set(first, effort);
     },
 
     async interrupt(id) {
