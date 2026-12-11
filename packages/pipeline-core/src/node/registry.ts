@@ -31,19 +31,44 @@ export const REGISTRY_VERSIONS = [3] as const;
 /** What a node of this build tells its record it reads (`registry` of the node record). */
 export const REGISTRY_READ_VERSION = REGISTRY_VERSION;
 
+/** The most the person's instructions to the managers hold, in bytes: they go into every session's first turn. */
+export const MANAGER_INSTRUCTIONS_BYTES = 8 * 1024;
+/** How long an idle conversation keeps its process, in seconds: a minute to a week (`IDLE_STOP_LIMITS`). */
+export const MANAGER_IDLE_STOP_S = { min: 60, max: 7 * 24 * 3_600 } as const;
+
 const managerSchema = z
   .object({
     /** The connectors of the node's catalog its manager sessions may call (TASK-YX58, `docs/connectors.md`). */
     connectors: connectorGrantsSchema.optional(),
+    /** What every manager conversation of the node is told, after kodel's rules. */
+    instructions: z
+      .string()
+      .refine((text) => new TextEncoder().encode(text).length <= MANAGER_INSTRUCTIONS_BYTES, {
+        message: `at most ${MANAGER_INSTRUCTIONS_BYTES} bytes`,
+      })
+      .optional(),
+    /** Seconds without a turn after which a conversation frees its process. */
+    idle_stop_s: z
+      .number()
+      .int()
+      .min(MANAGER_IDLE_STOP_S.min)
+      .max(MANAGER_IDLE_STOP_S.max)
+      .optional(),
+    /** Whether the holder wakes a conversation when an agent it started needs the person (on by default). */
+    wake: z.boolean().optional(),
   })
   .strict();
 
 /**
- * What the person set for the manager sessions of the node: the connectors granted. The engine and the model are chosen
- * per conversation in the window, which keeps the last choice on the device.
+ * What the person set for the manager sessions of the node: the connectors granted, the instructions every
+ * conversation is told, how long an idle one keeps its process and whether it is woken. The engine, the model and the
+ * effort are chosen per conversation in the window, which keeps the last choice on the device.
  */
 export interface ManagerConfig {
   connectors?: ConnectorGrants;
+  instructions?: string;
+  idle_stop_s?: number;
+  wake?: boolean;
 }
 
 export { PROJECT_ID_PATTERN };
@@ -291,7 +316,14 @@ const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: str
   const parsed = managerSchema.safeParse(raw);
   if (parsed.success) {
     return {
-      manager: parsed.data.connectors === undefined ? {} : { connectors: parsed.data.connectors },
+      manager: {
+        ...(parsed.data.connectors === undefined ? {} : { connectors: parsed.data.connectors }),
+        ...(parsed.data.instructions === undefined || parsed.data.instructions.trim() === ""
+          ? {}
+          : { instructions: parsed.data.instructions }),
+        ...(parsed.data.idle_stop_s === undefined ? {} : { idle_stop_s: parsed.data.idle_stop_s }),
+        ...(parsed.data.wake === undefined ? {} : { wake: parsed.data.wake }),
+      },
     };
   }
   const first = parsed.error.issues[0];

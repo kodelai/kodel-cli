@@ -182,6 +182,55 @@ describe("jegn the managers API of the node (stage 4)", () => {
     expect(audit.some((line) => line.includes("sent a message to the manager a_1"))).toBe(true);
   });
 
+  test("mgro_node_manager_settings_are_read_and_saved_and_the_audit_keeps_no_word", async () => {
+    let saved = { instructions: "", idle_stop_s: 900, wake: true };
+    const { service } = fake({
+      settings: async () => saved,
+      setSettings: async (change) => {
+        saved = {
+          instructions: change.instructions ?? saved.instructions,
+          idle_stop_s: change.idle_stop_s ?? saved.idle_stop_s,
+          wake: change.wake ?? saved.wake,
+        };
+        return saved;
+      },
+    });
+    const { handler, cookie, audit } = await node(service);
+    expect(bodyOf(await handler.handle(request("GET", "/v1/node/manager", cookie)))).toEqual({
+      ok: true,
+      settings: saved,
+    });
+    const set = await handler.handle(
+      request("POST", "/v1/node/manager", cookie, {
+        instructions: "Answer in Russian, secret-word",
+        idle_stop_s: 3600,
+        wake: false,
+      }),
+    );
+    expect(bodyOf(set)).toEqual({
+      ok: true,
+      settings: { instructions: "Answer in Russian, secret-word", idle_stop_s: 3600, wake: false },
+    });
+    expect(audit.join("\n")).not.toContain("secret-word");
+    expect(
+      audit.some((line) =>
+        /set the manager's instructions \(\d+ bytes, sha256 [0-9a-f]{12}\)/.test(line),
+      ),
+    ).toBe(true);
+    for (const bad of [
+      { idle_stop_s: 5 },
+      { wake: "no" },
+      { extra: 1 },
+      { instructions: "x".repeat(9000) },
+    ]) {
+      const answer = await handler.handle(request("POST", "/v1/node/manager", cookie, bad));
+      expect([JSON.stringify(bad).slice(0, 40), answer.status]).toEqual([
+        JSON.stringify(bad).slice(0, 40),
+        400,
+      ]);
+    }
+  });
+
   test("jegn_managers_api_codes", async () => {
     const { service } = fake();
     const { handler, cookie } = await node(service);

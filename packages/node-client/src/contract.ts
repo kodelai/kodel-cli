@@ -655,6 +655,27 @@ export interface ManagerEngine {
   models_at?: number;
 }
 
+/** What the person set for the manager conversations of the node (`GET /v1/node/manager`). */
+export interface ManagerSettingsView {
+  /** What every conversation is told after kodel's rules; `""`: none. */
+  instructions: string;
+  /** Seconds without a turn after which a conversation frees its process, as it is now. */
+  idle_stop_s: number;
+  /** The node's environment sets it (`KODEL_SESSION_IDLE_STOP_S`), whatever is saved here. */
+  idle_stop_from_env?: true;
+  /** Whether a conversation is woken when an agent it started needs the person. */
+  wake: boolean;
+  /** Why the `manager:` block of the registry is not used: nothing is saved until it is fixed. */
+  problem?: string;
+}
+
+/** A change of the manager's settings: a key left out stays; `idle_stop_s: null` goes back to the default. */
+export interface ManagerSettingsChange {
+  instructions?: string;
+  idle_stop_s?: number | null;
+  wake?: boolean;
+}
+
 // Questions about a run (the fork of the agent's session).
 
 /** Lines of the diff the question is about: where they are, what they say, and the person's note on them. */

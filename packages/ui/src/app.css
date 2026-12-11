@@ -10040,3 +10040,49 @@ body:has(.ws.phone) {
     flex-wrap: wrap;
   }
 }
+
+/* Settings → Manager (manager-settings.tsx): the engines of the node, a row each, and the instructions. */
+.ws-mgs-engines {
+  display: grid;
+}
+.ws-mgs-engine {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mgs-engine:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.ws-mgs-name {
+  display: grid;
+}
+.ws-mgs-name b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-mgs-name small {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-mgs-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.ws-mgs-why {
+  color: var(--ws-muted);
+}
+.ws-mgs-text {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.5;
+}

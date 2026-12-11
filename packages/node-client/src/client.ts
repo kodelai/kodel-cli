@@ -43,6 +43,8 @@ import type {
   MachineReadinessView,
   ManagerEngine,
   ManagerRef,
+  ManagerSettingsChange,
+  ManagerSettingsView,
   ManagerView,
   McpAccessView,
   McpTokenRights,
@@ -956,6 +958,13 @@ export function createNodeClient(options: NodeClientOptions) {
       }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** The person's settings of the node's manager conversations. */
+    managerSettings: () =>
+      call<{ settings: ManagerSettingsView }>("GET", "/v1/node/manager").then((r) => r.settings),
+    setManagerSettings: (change: ManagerSettingsChange) =>
+      call<{ settings: ManagerSettingsView }>("POST", "/v1/node/manager", change).then(
+        (r) => r.settings,
+      ),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`; the feed runs through every session of the conversation. */
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),

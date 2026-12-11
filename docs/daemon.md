@@ -77,8 +77,11 @@ again at every look, and the sandbox at every start.
 ### The `manager:` block
 
 An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
-to them (`docs/connectors.md`). The engine and the model are not in it: they are chosen per conversation in the window,
-which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
+to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
+(how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
+Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited without
+the words of the instructions). The engine, the model and the effort are not in it: they are chosen per conversation
+in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
 it is yours):
 
 ```yaml
@@ -86,6 +89,9 @@ version: 3
 manager:
   connectors:
     github: { tools: [issue_read] }
+  instructions: |
+    Answer in Russian. Start with what waits for me in etude.
+  idle_stop_s: 3600
 projects:
   - { id: etude, uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b, path: /home/me/code/etude }
 ```
@@ -115,6 +121,8 @@ POST /v1/managers/{id}/send        {text, refs?}   a message; it continues a con
 POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; kept for a continuation when none runs
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
+GET  /v1/node/manager              the person's settings of the conversations: {instructions, idle_stop_s, wake, ...}
+POST /v1/node/manager              {instructions?, idle_stop_s?: number | null, wake?}   a key left out stays
 GET  /v1/events                    also `event: managers` when the list changed
 ```
 
@@ -165,12 +173,16 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   `apply_flag_settings` with `effortLevel` for the effort; the feed says `session.model`, `session.effort`), and a
   conversation that sleeps takes them when it is continued. A continuation keeps what the conversation ran with last.
   Only engines that declare `setModel` and `setEffort` can change them while they run (claude in this build).
-- **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`
-  in the node's environment changes it, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
+- **The person's instructions.** Every new session of a conversation is told `manager.instructions` after kodel's rules,
+  as the person's standing words (`<instructions>…</instructions>`): they say how to work, never give a right a project
+  did not (the tools check the project's rights whatever a text says).
+- **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`idle_stop_s` of the block
+  changes it; `KODEL_SESSION_IDLE_STOP_S` in the node's environment wins over both, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
   and the next message continues it as above. A conversation is kept while an agent it started still works (a run that
   goes on or waits at a gate or a pause, a session in a turn), since only its holder would wake it. The window has no
   stop button; `POST /v1/managers/{id}/stop` stays for a client that wants one.
-- **Wake-up.** The holder of a conversation looks at the agents it started every 10 s and, when a gate waits or a run
+- **Wake-up.** Unless the person turned it off (`wake: false`), the holder of a conversation looks at the agents it
+  started every 10 s and, when a gate waits or a run
   ended, or a session it opened by hand finished a turn and waits for a message (`session_waiting`) or ended
   (`session_ended`), gives the manager one fixed message (the kinds only, no text of the events or the session), at most
   once in 30 s and 20 in an hour, never during a turn, and writes a line to `web/audit.log`. Each turn end of a session

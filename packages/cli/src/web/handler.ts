@@ -50,7 +50,11 @@ import {
   MODEL_NAME,
   redactText,
 } from "@kodel-ai/pipeline-core";
-import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
+import {
+  MANAGER_IDLE_STOP_S,
+  MANAGER_INSTRUCTIONS_BYTES,
+  PROJECT_ID_PATTERN,
+} from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -531,6 +535,23 @@ const startWorkerBody = z.object({
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
+/** The person's settings of the node's manager conversations: a key left out stays as it is. */
+const managerSettingsBody = z
+  .object({
+    instructions: z
+      .string()
+      .refine((text) => Buffer.byteLength(text) <= MANAGER_INSTRUCTIONS_BYTES)
+      .optional(),
+    idle_stop_s: z
+      .number()
+      .int()
+      .min(MANAGER_IDLE_STOP_S.min)
+      .max(MANAGER_IDLE_STOP_S.max)
+      .nullable()
+      .optional(),
+    wake: z.boolean().optional(),
+  })
+  .strict();
 /** The options of a manager's conversation from its next turn on: one of them or both. */
 const managerOptionsBody = z
   .object({ model: z.string().regex(MODEL_NAME).optional(), effort: effortSchema.optional() })
@@ -2428,11 +2449,14 @@ export function createHandler(options: HandlerOptions): Handler {
     device: Device,
     params: Record<string, string>,
   ): Promise<WebResponse | undefined> => {
-    if (!key.includes(" /v1/managers")) return undefined;
+    if (!key.includes(" /v1/managers") && !key.endsWith(" /v1/node/manager")) return undefined;
     const service: ManagerService | undefined = source.managers?.();
     const id = params.manager ?? "";
     const clean = <T>(value: T): T => redactAll(value, redactText);
     if (service === undefined) {
+      if (key.endsWith(" /v1/node/manager")) {
+        return fail(503, "no_manager_engine", "This node has no manager conversations.");
+      }
       return key === "GET /v1/managers/engines" || key === "GET /v1/managers"
         ? json(
             200,
@@ -2444,6 +2468,30 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/managers/engines":
           return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/node/manager": {
+          if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
+          return json(200, { ok: true, settings: await service.settings() });
+        }
+        case "POST /v1/node/manager": {
+          if (service.setSettings === undefined) return fail(404, "not_found", "No settings here.");
+          const body = parse(managerSettingsBody, request.body);
+          if (!body) return fail(400, "bad_request", "Those are not the manager's settings.");
+          const settings = await service.setSettings(body);
+          // who changed what, never the words of the instructions
+          const said =
+            body.instructions === undefined
+              ? []
+              : [
+                  `instructions (${Buffer.byteLength(body.instructions)} bytes, sha256 ${createHash("sha256").update(body.instructions).digest("hex").slice(0, 12)})`,
+                ];
+          const what = [
+            ...said,
+            ...(body.idle_stop_s === undefined ? [] : ["the sleep after idle"]),
+            ...(body.wake === undefined ? [] : [`the wake-up (${body.wake ? "on" : "off"})`]),
+          ].join(", ");
+          options.audit(`device ${device.id} set the manager's ${what || "settings"}`);
+          return json(200, { ok: true, settings });
+        }
         case "GET /v1/managers":
           return json(200, { ok: true, managers: clean(await service.list()) });
         case "POST /v1/managers": {

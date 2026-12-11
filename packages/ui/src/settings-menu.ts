@@ -38,6 +38,7 @@ export type NodeSection =
   | "devices"
   | "mcp"
   | "connectors"
+  | "manager"
   | "voice"
   | "kodel"
   | "app";
@@ -49,6 +50,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "devices", label: "Devices" },
   { id: "mcp", label: "MCP access" },
   { id: "connectors", label: "Connectors" },
+  { id: "manager", label: "Manager" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },
   { id: "app", label: "This app" },

@@ -8,6 +8,7 @@ import {
   nodeProjectFolder,
   openTaskService,
   type PipesSessionAdapter,
+  setManagerSettings,
   startManagerSession,
 } from "@kodel-ai/local";
 import { connectorToolName, type ModelChoice, redactText } from "@kodel-ai/pipeline-core";
@@ -31,7 +32,10 @@ import {
   createManagerService,
   type EngineFacts,
   type ManagerEngineDef,
+  ManagerError,
   type ManagerService,
+  type ManagerSettingsChange,
+  type ManagerSettingsData,
 } from "./manager-service";
 import { sessionIdleStopMs } from "./session-idle";
 import { findOnPath } from "./worker-launcher-session";
@@ -69,6 +73,8 @@ export interface NodeManagersDeps {
   exec: Exec;
   clock?: () => number;
   uuid(): string;
+  /** Writes the person's settings into the registry (`setManagerSettings` by default; a test keeps them in memory). */
+  saveSettings?: (change: ManagerSettingsChange) => Promise<unknown>;
   /** The profiles of the engines (the table by default); a test may leave one `managerReady`. */
   profile?: (name: string) => AgentProfile | undefined;
 }
@@ -86,6 +92,20 @@ const passedEnv = (
   if (sleep !== undefined) env[MANAGER_TEST_SLEEP_ENV] = String(sleep);
   return env;
 };
+
+/**
+ * How long an idle conversation keeps its process: `KODEL_SESSION_IDLE_STOP_S` of the node's environment when it is
+ * set (the node's own override), else the person's setting, else the default.
+ */
+export function managerIdleStopMs(
+  environment: Record<string, string | undefined>,
+  seconds: number | undefined,
+): number {
+  if (environment.KODEL_SESSION_IDLE_STOP_S !== undefined || seconds === undefined) {
+    return sessionIdleStopMs(environment);
+  }
+  return seconds * 1000;
+}
 
 /** A version as `--version` prints it. */
 const VERSION = /(?<![\d.])\d+\.\d+\.\d+(?![\d.])/;
@@ -173,6 +193,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
     spec: async (input) => {
       // the person's choice for the conversation; one value for the argv and for the sdk, so they agree
       const model = input.model;
+      const settings = (await deps.registry()).manager;
       const effort = input.effort;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
@@ -212,15 +233,20 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
           personText: input.personText,
           ...(input.kodelText === undefined ? {} : { kodelText: input.kodelText }),
           // an idle conversation frees its process; the next message continues it
-          idle_stop_ms: sessionIdleStopMs(deps.environment),
+          idle_stop_ms: managerIdleStopMs(deps.environment, settings?.idle_stop_s),
           ...(input.sessionId === undefined ? {} : { session: input.sessionId }),
           ...(input.resume === undefined ? {} : { resume: input.resume }),
-          // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4)
-          wake: {
-            argv: [deps.self.exec, ...deps.self.args, "manager-children"],
-            env: { ...passedEnv(deps.environment, deps.base) },
-            kind: "children" as const,
-          },
+          // the holder looks at the agents the conversation started and wakes the manager (stage 4, D-4),
+          // unless the person turned the wake-up off
+          ...(settings?.wake === false
+            ? {}
+            : {
+                wake: {
+                  argv: [deps.self.exec, ...deps.self.args, "manager-children"],
+                  env: { ...passedEnv(deps.environment, deps.base) },
+                  kind: "children" as const,
+                },
+              }),
         },
         agent: { engine: "claude" },
       };
@@ -256,7 +282,30 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
     },
     redact: (text) => redactText(text),
     uuid: deps.uuid,
+    instructions: async () => (await deps.registry()).manager?.instructions,
   });
+  const settings = async (): Promise<ManagerSettingsData> => {
+    const registry = await deps.registry();
+    const fromEnv = deps.environment.KODEL_SESSION_IDLE_STOP_S !== undefined;
+    return {
+      instructions: registry.manager?.instructions ?? "",
+      idle_stop_s: Math.round(
+        managerIdleStopMs(deps.environment, registry.manager?.idle_stop_s) / 1000,
+      ),
+      ...(fromEnv ? { idle_stop_from_env: true as const } : {}),
+      wake: registry.manager?.wake !== false,
+      ...(registry.managerProblem === undefined ? {} : { problem: registry.managerProblem }),
+    };
+  };
+  service.settings = settings;
+  service.setSettings = async (change: ManagerSettingsChange) => {
+    try {
+      await (deps.saveSettings ?? ((c) => setManagerSettings(deps.base, c)))(change);
+    } catch (error) {
+      throw new ManagerError("bad_request", error instanceof Error ? error.message : String(error));
+    }
+    return settings();
+  };
   const sleep = managerTestSleepFrom(deps.environment);
   return sleep === undefined ? service : withTestSleep(service, sleep);
 }
