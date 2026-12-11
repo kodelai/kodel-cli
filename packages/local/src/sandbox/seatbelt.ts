@@ -76,8 +76,10 @@ export function buildSeatbeltProfile(policy: DiskPolicy): string {
   // - `lsopen`: `open -g -j -n Evil.app` started an app from the area through launchd WITHOUT the sandbox, which
   //   wrote outside the area and listed the real home folder;
   // - the pasteboard: read whole, and people copy passwords and tokens;
-  // - Apple Events: acting as Finder (defence in depth: it needs an automation grant of TCC).
+  // - Apple Events: acting as Finder (defence in depth: it needs an automation grant of TCC);
+  // - launchd: `launchctl submit` or `bootstrap gui/<uid>` makes a job that launchd starts WITHOUT the sandbox.
   lines.push("(deny lsopen)");
+  lines.push("(deny job-creation)");
   lines.push("(deny appleevent-send)");
   lines.push('(deny mach-lookup (global-name "com.apple.pasteboard.1"))');
   lines.push("(deny network-outbound (remote unix-socket))");

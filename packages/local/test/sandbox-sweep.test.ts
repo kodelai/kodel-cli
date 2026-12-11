@@ -17,6 +17,7 @@ import {
   containerName,
   createDockerSandbox,
   detectDockerBackend,
+  privateHomeFor,
   sweepDockerContainers,
   sweepDockerEnvFiles,
   sweepPrivateHomes,
@@ -31,8 +32,9 @@ describe("TASK-M4CA sweep of the sandbox's leftovers", () => {
     const homes = join(state, "sandbox", "homes");
     const area = join(state, "..", `m4ca-area-${Date.now()}`);
     mkdirSync(area, { recursive: true });
-    const live = join(homes, "live");
-    const gone = join(homes, "gone");
+    // A home is named after its area: a marker counts only in the home of the area it names.
+    const live = privateHomeFor(state, area);
+    const gone = privateHomeFor(state, join(area, "no-such"));
     const fresh = join(homes, "fresh");
     const stale = join(homes, "stale");
     for (const dir of [live, gone, fresh, stale]) mkdirSync(dir, { recursive: true });

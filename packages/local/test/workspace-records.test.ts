@@ -81,7 +81,8 @@ describe("TASK-WS the node's record of a workspace", () => {
     expect(listWorkspaceRecords(f.base, join(f.top, "other"))).toEqual([]);
     // The record round-trips through its codec, and a record of another format is not read.
     expect(decodeWorkspaceRecord(encodeWorkspaceRecord(record as never))).toEqual(record);
-    expect(decodeWorkspaceRecord('{"v":2}')).toBeUndefined();
+    expect(() => decodeWorkspaceRecord('{"v":2}')).toThrow("upgrade kodel");
+    expect(decodeWorkspaceRecord('{"v":1}')).toBeUndefined();
   });
 
   test("tws_a_session_in_a_runs_folder_joins_its_record", async () => {
@@ -133,10 +134,10 @@ describe("TASK-WS git of a sandbox from the record", () => {
     mkdirSync(join(f.repo, ".git", "refs", "heads", "other"), { recursive: true });
     // The agent moves HEAD to a branch of another folder: the record still says which branch is the run's.
     writeFileSync(join(gitdir, "HEAD"), "ref: refs/heads/other/x\n");
-    // Positive control: going by the folder alone, the sandbox follows HEAD into the other branch's folder.
-    expect(gitAccessOf(path).write).toContain(join(f.repo, ".git", "refs", "heads", "other"));
+    // Positive control: going by the folder alone, the sandbox follows HEAD into the other branch.
+    expect(gitAccessOf(path).write).toContain(join(f.repo, ".git", "refs", "heads", "other", "x"));
     const access = gitAccessFor(f.base, path);
-    expect(access.write).toContain(join(f.repo, ".git", "refs", "heads", "kodel"));
+    expect(access.write).toContain(join(f.repo, ".git", "refs", "heads", "kodel", RUN));
     expect(access.write.some((p) => p.includes(join("refs", "heads", "other")))).toBe(false);
     expect(access.checkout).toBe(f.repo);
   });

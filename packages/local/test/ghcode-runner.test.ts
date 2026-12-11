@@ -23,6 +23,7 @@ import {
   tokenRemote,
 } from "../src";
 import { ProjectSecrets } from "../src/project-secrets";
+import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
 import { HOST_SCRIPT } from "./helpers/plugins";
 
@@ -351,8 +352,11 @@ describe("ghcode: the push", () => {
       token,
     });
     expect(https.args).toEqual([
+      ...HARDENED_GIT,
       "-c",
-      expect.stringMatching(/^core\.hooksPath=/),
+      "push.recurseSubmodules=no",
+      "-c",
+      "http.sslVerify=true",
       "-c",
       "credential.helper=",
       "-c",

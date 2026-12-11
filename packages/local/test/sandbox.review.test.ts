@@ -4,25 +4,30 @@
  * cache, the shim's environment, `reach`, `endpoint`), the git grant of a worktree, bwrap and Seatbelt hardening, the
  * sweep of private homes and containers, and the environment of a session child.
  *
- * The tests marked `test.skip` show a finding of the review that still holds; each says what to enable it with.
+ * Each test that pinned a finding of the review runs against its fix.
  */
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { connect, createServer } from "node:net";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_SANDBOX_DEFAULTS } from "@kodel-ai/pipeline-core";
+import { DOCKER_SANDBOX_DEFAULTS, WORKSPACE_RECORD_VERSION } from "@kodel-ai/pipeline-core";
 import { parseRegistry, registryText } from "@kodel-ai/pipeline-core/node";
-import { PUSH_TOKEN_ENV, pushCommand } from "../src/code-runner";
+import { PUSH_TOKEN_ENV, pushCommand, pushWithToken } from "../src/code-runner";
 import { registryFile } from "../src/node/registry-file";
 import {
   AREA_MARKER,
@@ -33,11 +38,15 @@ import {
   commandSandbox,
   containerName,
   createDockerSandbox,
+  DiskSandbox,
   type DockerRunResult,
   detectDiskBackend,
   detectDockerBackend,
   engineHomeOf,
   gitAccessOf,
+  gitAccessOfRecord,
+  gitGrantFor,
+  makeRealDir,
   NoneSandbox,
   PRIVATE_HOMES,
   privateHomeFor,
@@ -46,6 +55,7 @@ import {
   sweepDockerContainers,
   sweepDockerEnvFiles,
   sweepPrivateHomes,
+  takeLease,
 } from "../src/sandbox";
 import {
   SECRET_NAMES_ENV,
@@ -246,17 +256,37 @@ describe("review docker sandbox with a fake docker", () => {
   });
 
   test("review_docker_makes_the_container_once_and_again_after_release", async () => {
-    const d = fakeDocker();
+    // A docker that keeps what it made: `inspect` answers a container `run` made, until `rm`.
+    const running = new Map<string, string>();
+    const d = fakeDocker({
+      inspect: (name) => {
+        const cfg = running.get(name);
+        return cfg === undefined
+          ? { code: 1, stdout: "", stderr: "No such object" }
+          : { code: 0, stdout: `true ${cfg}\n`, stderr: "" };
+      },
+    });
+    const inner = d.run;
+    d.run = (args) => {
+      const answer = inner(args);
+      if (args[0] === "run") {
+        const name = args[args.indexOf("--name") + 1] as string;
+        const cfg = args.find((a) => a.startsWith("kodel.cfg="))?.slice("kodel.cfg=".length);
+        running.set(name, cfg ?? "");
+      }
+      if (args[0] === "rm") running.delete(args.at(-1) as string);
+      return answer;
+    };
     const f = dockerFixture(d);
     const spec = { argv: ["true"], cwd: f.repo, env: {}, area: f.repo };
     f.sandbox.wrap(spec);
     f.sandbox.wrap(spec);
     expect(d.of("run")).toHaveLength(1);
-    expect(d.of("inspect")).toHaveLength(1);
+    // Every start asks docker: a container removed meanwhile is made again.
+    expect(d.of("inspect")).toHaveLength(2);
     await f.sandbox.release(f.repo);
     expect(d.of("rm").some((c) => c.includes(containerName(f.repo)))).toBe(true);
     f.sandbox.wrap(spec);
-    expect(d.of("inspect")).toHaveLength(2);
     expect(d.of("run")).toHaveLength(2);
   });
 
@@ -323,8 +353,7 @@ describe("review docker sandbox with a fake docker", () => {
     }
   });
 
-  // Bug (review 2026-12-11): DockerSandbox.policyOf has no main-checkout rule, so .git/hooks and .git/config stay writable; enable with the fix
-  test.skip("review_docker_main_checkout_keeps_its_hooks_and_config_read_only", () => {
+  test("review_docker_main_checkout_keeps_its_hooks_and_config_read_only", () => {
     const d = fakeDocker();
     const f = dockerFixture(d);
     git(f.repo, "init", "-q");
@@ -334,8 +363,7 @@ describe("review docker sandbox with a fake docker", () => {
     expect(mounts).toContain(mountOf(join(f.repo, ".git", "config"), true));
   });
 
-  // Bug (review 2026-12-11): every engine's sign-in folder is mounted writable into every container; enable with the fix
-  test.skip("review_docker_mounts_only_the_sign_in_of_the_engine_it_starts", () => {
+  test("review_docker_mounts_only_the_sign_in_of_the_engine_it_starts", () => {
     const d = fakeDocker();
     const f = dockerFixture(d);
     f.sandbox.wrap({ argv: ["claude"], cwd: f.repo, env: {}, area: f.repo, engine: "claude" });
@@ -344,8 +372,7 @@ describe("review docker sandbox with a fake docker", () => {
     expect(mounts.some((m) => m.includes(engineHomeOf(f.base, "opencode")))).toBe(false);
   });
 
-  // Bug (review 2026-12-11): the `ready` cache is never checked again, so a container removed outside (sweep) is not made again until restart; enable with the fix
-  test.skip("review_docker_a_container_removed_outside_is_made_again", () => {
+  test("review_docker_a_container_removed_outside_is_made_again", () => {
     const d = fakeDocker();
     const f = dockerFixture(d);
     const spec = { argv: ["true"], cwd: f.repo, env: {}, area: f.repo };
@@ -354,6 +381,129 @@ describe("review docker sandbox with a fake docker", () => {
     f.sandbox.wrap(spec);
     expect(d.of("run")).toHaveLength(2);
   });
+
+  const cfgOf = (d: ReturnType<typeof fakeDocker>) =>
+    (d.of("run").at(-1) ?? [])
+      .find((a) => a.startsWith("kodel.cfg="))
+      ?.slice("kodel.cfg=".length) as string;
+
+  test("review_docker_a_command_runs_in_the_container_an_engine_made_and_does_not_replace_it", () => {
+    const first = fakeDocker();
+    const f = dockerFixture(first);
+    f.sandbox.wrap({ argv: ["codex"], cwd: f.repo, env: {}, area: f.repo, engine: "codex" });
+    const engineCfg = cfgOf(first);
+    const seen = fakeDocker({
+      inspect: () => ({ code: 0, stdout: `true ${engineCfg}\n`, stderr: "" }),
+    });
+    createDockerSandbox(
+      { stateBase: f.base, settings, homeDir: f.home },
+      { run: seen.run, platform: "linux", uid: 501, gid: 20 },
+    ).wrap({ argv: ["bun", "test"], cwd: f.repo, env: {}, area: f.repo });
+    expect(seen.of("rm")).toHaveLength(0);
+    expect(seen.of("run")).toHaveLength(0);
+  });
+
+  test("review_docker_keeps_its_container_when_another_run_adds_a_branch", () => {
+    const first = fakeDocker();
+    const f = dockerFixture(first);
+    committedRepo(f.repo);
+    const wt = join(f.repo, ".kodel", "worktrees", "r1");
+    git(f.repo, "worktree", "add", "-q", "-b", "kodel/r1", wt);
+    f.sandbox.wrap({ argv: ["codex"], cwd: wt, env: {}, area: wt, engine: "codex" });
+    // The other run's branch is mounted read-only in this container.
+    expect(first.mounts()).toContain(
+      mountOf(join(f.repo, ".git", "refs", "heads", "kodel"), false),
+    );
+    const label = cfgOf(first);
+    git(f.repo, "branch", "kodel/r2");
+    const seen = fakeDocker({
+      inspect: () => ({ code: 0, stdout: `true ${label}\n`, stderr: "" }),
+    });
+    const again = createDockerSandbox(
+      { stateBase: f.base, settings, homeDir: f.home },
+      { run: seen.run, platform: "linux", uid: 501, gid: 20 },
+    );
+    again.wrap({ argv: ["codex"], cwd: wt, env: {}, area: wt, engine: "codex" });
+    again.wrap({ argv: ["bun", "test"], cwd: wt, env: {}, area: wt });
+    expect(seen.of("rm")).toHaveLength(0);
+    expect(seen.of("run")).toHaveLength(0);
+  });
+
+  test("review_docker_a_container_a_session_of_another_process_holds_is_not_replaced", async () => {
+    const d = fakeDocker({
+      inspect: () => ({ code: 0, stdout: "true 000000000000\n", stderr: "" }),
+    });
+    const f = fixture();
+    const lease = { alive: () => true };
+    await takeLease(f.base, containerName(f.repo), { ...lease, pid: process.pid + 1 });
+    const sandbox = createDockerSandbox(
+      { stateBase: f.base, settings, homeDir: f.home },
+      { run: d.run, platform: "linux", uid: 501, gid: 20, lease },
+    );
+    expect(() =>
+      sandbox.wrap({ argv: ["codex"], cwd: f.repo, env: {}, area: f.repo, engine: "codex" }),
+    ).toThrow(/not replaced/);
+    expect(d.of("rm")).toHaveLength(0);
+    // This process's own lease does not hold it back.
+    const own = fixture();
+    await takeLease(own.base, containerName(own.repo), lease);
+    createDockerSandbox(
+      { stateBase: own.base, settings, homeDir: own.home },
+      { run: d.run, platform: "linux", uid: 501, gid: 20, lease },
+    ).wrap({ argv: ["codex"], cwd: own.repo, env: {}, area: own.repo, engine: "codex" });
+    expect(d.of("rm")).toHaveLength(1);
+  });
+});
+
+/** Whether a port of the loopback can be bound here (a sandbox of the test runner may refuse it). */
+const loopbackSkip = await new Promise<string | undefined>((done) => {
+  const server = createServer();
+  server.once("error", (error) => done(`the loopback cannot be bound here (${error.message})`));
+  server.listen(0, "127.0.0.1", () => server.close(() => done(undefined)));
+});
+
+describe("review docker reach", () => {
+  test.skipIf(loopbackSkip !== undefined)(
+    "review_docker_reach_relays_a_host_port_into_the_container_through_docker_exec",
+    async () => {
+      const f = fixture();
+      const argsFile = join(f.root, "args.txt");
+      // A `docker` that records how it was asked and relays as the image's node would: stdin back to stdout.
+      const docker = join(f.root, "docker");
+      writeFileSync(docker, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec cat\n`, {
+        mode: 0o755,
+      });
+      const sandbox = createDockerSandbox(
+        { stateBase: f.base, settings, homeDir: f.home },
+        { run: fakeDocker().run, platform: "linux", uid: 501, gid: 20, docker },
+      );
+      const reached = await (sandbox.reach?.(f.repo, 4321) ??
+        Promise.reject(new Error("no reach")));
+      try {
+        const echoed = await new Promise<string>((done, fail) => {
+          const socket = connect(reached.port, "127.0.0.1", () => socket.write("ping"));
+          let got = "";
+          socket.on("data", (d) => {
+            got += d.toString();
+            if (got === "ping") socket.end();
+          });
+          socket.on("close", () => done(got));
+          socket.on("error", fail);
+        });
+        expect(echoed).toBe("ping");
+        expect(readFileSync(argsFile, "utf8").split("\n").slice(0, 5)).toEqual([
+          "exec",
+          "-i",
+          containerName(f.repo),
+          "node",
+          "-e",
+        ]);
+        expect(readFileSync(argsFile, "utf8")).toContain("4321");
+      } finally {
+        reached.close();
+      }
+    },
+  );
 });
 
 describe("review docker backend detection", () => {
@@ -394,8 +544,7 @@ describe("review docker backend detection", () => {
     expect(ok.ok ? ok.warnings : []).toEqual(["the image kodel/agent:1 has no git"]);
   });
 
-  // Bug (review 2026-12-11): the probe does not look for node, which `reach` needs inside the container; enable with the fix
-  test.skip("review_docker_detect_names_an_image_without_node", () => {
+  test("review_docker_detect_names_an_image_without_node", () => {
     const calls: string[][] = [];
     const run = (args: readonly string[]): DockerRunResult => {
       calls.push([...args]);
@@ -441,8 +590,7 @@ describe("review git grant of a worktree", () => {
     expect(access.write.some((p) => p.startsWith(join(f.repo, ".git", "logs")))).toBe(false);
   });
 
-  // Bug (review 2026-12-11): the grant writes dirname(ref), so a run can rewrite the branch of another run (refs/heads/kodel/<other>); enable with the fix
-  test.skip("review_git_grant_leaves_the_branch_of_another_run_closed", () => {
+  test("review_git_grant_leaves_the_branch_of_another_run_closed", () => {
     const f = twoRuns();
     const access = gitAccessOf(f.wt1);
     const sibling = join(f.dotGit, "refs", "heads", "kodel", "r2");
@@ -451,6 +599,178 @@ describe("review git grant of a worktree", () => {
       access.write.some((w) => path === w || path.startsWith(`${w}/`));
     expect(opens(sibling)).toBe(false);
     expect(opens(siblingLog)).toBe(false);
+  });
+
+  test("review_git_grant_on_linux_opens_the_branch_folders_and_keeps_the_other_branches_read_only", () => {
+    const f = twoRuns();
+    const access = gitAccessOf(f.wt1);
+    const refs = join(f.dotGit, "refs", "heads", "kodel");
+    const logs = join(f.dotGit, "logs", "refs", "heads", "kodel");
+    // Seatbelt opens the run's own files one by one.
+    const mac = gitGrantFor(access, "darwin");
+    expect(mac.write).toContain(join(refs, "r1"));
+    expect(mac.write).toContain(join(refs, "r1.lock"));
+    expect(mac.write).toContain(join(logs, "r1"));
+    expect(mac.write).not.toContain(refs);
+    // A bind mount cannot (git renames the lock onto the ref): the folders, with every other branch read-only again.
+    const linux = gitGrantFor(access, "linux");
+    expect(linux.write).toContain(refs);
+    expect(linux.write).toContain(logs);
+    expect(linux.write).not.toContain(join(refs, "r1"));
+    expect(linux.readOnly).toContain(join(refs, "r2"));
+    expect(linux.readOnly).toContain(join(logs, "r2"));
+    expect(linux.readOnly).not.toContain(join(refs, "r1"));
+    // And so they are mounted, after the folder that holds them.
+    const policy = buildDiskPolicy({
+      platform: "linux",
+      stateBase: f.base,
+      homeDir: f.home,
+      area: f.wt1,
+      checkout: access.checkout,
+      gitWrite: linux.write,
+      readOnly: linux.readOnly,
+    });
+    const argv = buildBwrapArgv(policy, { argv: ["true"], cwd: f.wt1 });
+    const at = (flag: string, path: string) =>
+      argv.findIndex((a, i) => a === path && argv[i - 1] === flag);
+    expect(at("--bind-try", refs)).toBeGreaterThan(0);
+    expect(at("--ro-bind-try", join(refs, "r2"))).toBeGreaterThan(at("--bind-try", refs));
+  });
+
+  test("review_git_grant_on_linux_mounts_no_link_the_agent_planted_beside_its_branch", () => {
+    const f = twoRuns();
+    // On Linux the agent writes the folder of its branch: a link there must not become a mount of what it names.
+    symlinkSync(f.home, join(f.dotGit, "refs", "heads", "kodel", "planted"));
+    const linux = gitGrantFor(gitAccessOf(f.wt1), "linux");
+    expect(linux.readOnly).not.toContain(join(f.dotGit, "refs", "heads", "kodel", "planted"));
+    expect(linux.readOnly).toContain(join(f.dotGit, "refs", "heads", "kodel", "r2"));
+    const policy = buildDiskPolicy({
+      platform: "linux",
+      stateBase: f.base,
+      homeDir: f.home,
+      area: f.wt1,
+      gitWrite: linux.write,
+      readOnly: linux.readOnly,
+    });
+    expect(policy.readOnly).not.toContain(f.home);
+  });
+
+  test("review_git_grant_does_not_follow_a_ref_the_agent_replaced_with_a_link", () => {
+    const f = twoRuns();
+    const own = join(f.dotGit, "refs", "heads", "kodel", "r1");
+    // The agent may write its own ref: it makes it a link to the default branch, for the next start to open.
+    rmSync(own);
+    symlinkSync("../main", own);
+    const access = gitAccessOf(f.wt1);
+    // A file of the branch that is not a plain file closes the branch: nothing of it is opened.
+    expect(access.branch).toBeUndefined();
+    expect(access.write.some((p) => p.startsWith(join(f.dotGit, "refs")))).toBe(false);
+    expect(access.write.some((p) => p.startsWith(join(f.dotGit, "logs")))).toBe(false);
+    expect(gitGrantFor(access, "linux").write).not.toContain(join(f.dotGit, "refs", "heads"));
+  });
+
+  test("review_git_grant_never_opens_what_a_file_of_the_branch_made_a_link_names", () => {
+    const f = twoRuns();
+    const refs = join(f.dotGit, "refs", "heads", "kodel");
+    const logs = join(f.dotGit, "logs", "refs", "heads", "kodel");
+    const config = join(f.dotGit, "config");
+    const personal = join(f.home, ".zshrc");
+    writeFileSync(personal, "person\n");
+    // Seatbelt opens the run's ref, its lock and its log by name: the agent writes them, and turns them into links to
+    // what it wants opened at the next start (the main checkout's config, a file of the person).
+    for (const [file, target] of [
+      [join(refs, "r1"), join(refs, "r2")],
+      [join(refs, "r1.lock"), config],
+      [join(logs, "r1"), personal],
+    ] as const) {
+      rmSync(file, { force: true });
+      symlinkSync(target, file);
+      const access = gitAccessOf(f.wt1);
+      const grant = gitGrantFor(access, "darwin");
+      const policy = buildDiskPolicy({
+        platform: "darwin",
+        stateBase: f.base,
+        homeDir: f.home,
+        area: f.wt1,
+        checkout: access.checkout,
+        gitWrite: grant.write,
+        readOnly: grant.readOnly,
+      });
+      const profile = buildSeatbeltProfile(policy);
+      for (const named of [join(refs, "r2"), config, personal]) {
+        expect(policy.allowReadWrite).not.toContain(named);
+        expect(profile).not.toContain(`"${named}"`);
+      }
+      rmSync(file);
+      writeFileSync(file, "");
+    }
+  });
+
+  test("review_git_grant_is_not_held_by_a_fifo_the_agent_made_of_its_head", () => {
+    const f = twoRuns();
+    // The worktree's own folder is the agent's to write; every start reads its HEAD on the node's thread.
+    const head = join(f.dotGit, "worktrees", "r1", "HEAD");
+    rmSync(head);
+    execFileSync("mkfifo", [head]);
+    const paths = join(import.meta.dir, "..", "src", "sandbox", "git-paths.ts");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const { gitAccessOf } = await import(${JSON.stringify(paths)}); console.log(gitAccessOf(${JSON.stringify(f.wt1)}).branch === undefined);`,
+      ],
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    expect({ status: r.status, out: r.stdout.trim() }).toEqual({ status: 0, out: "true" });
+  });
+
+  test("review_policy_does_not_follow_a_git_grant_that_became_a_link_after_it_was_looked_at", () => {
+    const f = twoRuns();
+    const access = gitAccessOf(f.wt1);
+    const grant = gitGrantFor(access, "darwin");
+    const lock = join(f.dotGit, "refs", "heads", "kodel", "r1.lock");
+    expect(grant.write).toContain(lock);
+    // Between the look of `git-paths` and the policy, an agent of the same area makes the lock a link.
+    symlinkSync(join(f.dotGit, "config"), lock);
+    const policy = buildDiskPolicy({
+      platform: "darwin",
+      stateBase: f.base,
+      homeDir: f.home,
+      area: f.wt1,
+      gitWrite: grant.write,
+    });
+    expect(policy.allowReadWrite).toContain(lock);
+    expect(policy.allowReadWrite).not.toContain(join(f.dotGit, "config"));
+  });
+
+  test("review_git_grant_of_a_record_branch_at_the_top_of_refs_heads_opens_no_refs", () => {
+    const f = twoRuns();
+    const wt = gitAccessOf(f.wt1);
+    // The node's record names the branch; one at the top of refs/heads would share its folder with main.
+    const owner = { kind: "run" as const, runId: "r_0000000rv_0001" };
+    const top = gitAccessOfRecord({
+      v: WORKSPACE_RECORD_VERSION,
+      id: UUID,
+      project: f.repo,
+      status: "ready",
+      path: f.wt1,
+      isolation: "worktree",
+      owner,
+      users: [owner],
+      created_at: "2026-12-11T10:00:00.000Z",
+      last_activity_at: "2026-12-11T10:00:00.000Z",
+      repos: [
+        {
+          clone_path: ".",
+          branch: "refs/heads/main",
+          gitdir: join(f.dotGit, "worktrees", "r1"),
+          common_dir: f.dotGit,
+        },
+      ],
+    });
+    expect(wt.checkout).toBe(f.repo);
+    expect(top.write.some((p) => p.startsWith(join(f.dotGit, "refs")))).toBe(false);
+    expect(top.write.some((p) => p.startsWith(join(f.dotGit, "logs")))).toBe(false);
   });
 });
 
@@ -490,17 +810,15 @@ describe("review bwrap and Seatbelt hardening", () => {
     }
   });
 
-  test("review_bwrap_proc_mode_picks_a_fresh_proc_or_binds_the_hosts", () => {
+  test("review_bwrap_mounts_a_fresh_proc_and_never_the_hosts", () => {
     const f = linuxPolicy();
-    const proc = bwrapBaseArgs(f.policy, "proc");
-    expect(proc.join(" ")).toContain("--proc /proc");
-    expect(proc.join(" ")).not.toContain("--ro-bind /proc /proc");
-    const bind = bwrapBaseArgs(f.policy, "bind");
-    expect(bind.join(" ")).toContain("--ro-bind /proc /proc");
+    const args = bwrapBaseArgs(f.policy).join(" ");
+    expect(args).toContain("--proc /proc");
+    expect(args).not.toContain("--ro-bind /proc /proc");
+    expect(args).not.toContain("--bind /proc");
   });
 
-  // Bug (review 2026-12-11): bwrap shares the host's PID namespace and /proc (and has no --new-session), so /proc/<pid>/root of the node is readable; enable with the fix
-  test.skip("review_bwrap_isolates_pids_ipc_and_the_terminal", () => {
+  test("review_bwrap_isolates_pids_ipc_and_the_terminal", () => {
     const f = linuxPolicy();
     const args = bwrapBaseArgs(f.policy);
     for (const flag of ["--unshare-pid", "--unshare-ipc", "--new-session"]) {
@@ -508,8 +826,7 @@ describe("review bwrap and Seatbelt hardening", () => {
     }
   });
 
-  // Bug (review 2026-12-11): when only `--ro-bind /proc /proc` works, detect still accepts bwrap instead of failing closed; enable with the fix
-  test.skip("review_bwrap_detect_refuses_a_machine_where_only_the_hosts_proc_can_be_mounted", () => {
+  test("review_bwrap_detect_refuses_a_machine_where_only_the_hosts_proc_can_be_mounted", () => {
     const state = detectDiskBackend({
       platform: "linux",
       probe: (_cmd, args) => ({ ok: args.includes("--ro-bind"), stderr: "" }),
@@ -517,17 +834,24 @@ describe("review bwrap and Seatbelt hardening", () => {
     expect(state.ok).toBe(false);
   });
 
-  test("review_detect_on_linux_falls_back_to_bind_and_says_so", () => {
+  test("review_detect_on_linux_probes_with_the_isolation_of_a_real_start", () => {
     const tried: string[][] = [];
     const state = detectDiskBackend({
       platform: "linux",
       probe: (_cmd, args) => {
         tried.push(args);
-        return { ok: args.includes("--ro-bind"), stderr: "" };
+        // Only the second `true` is there (Alpine, busybox).
+        return { ok: args.at(-1) === "/bin/true", stderr: "" };
       },
     });
-    expect(state).toEqual({ ok: true, kind: "bwrap", platform: "linux", procMode: "bind" });
-    expect(tried.length).toBe(3);
+    expect(state).toEqual({ ok: true, kind: "bwrap", platform: "linux" });
+    expect(tried.length).toBe(2);
+    for (const args of tried) {
+      for (const flag of ["--unshare-pid", "--unshare-ipc", "--new-session", "--proc"]) {
+        expect(args).toContain(flag);
+      }
+      expect(args).not.toContain("--ro-bind");
+    }
     expect(
       detectDiskBackend({ platform: "win32", probe: () => ({ ok: true, stderr: "" }) }),
     ).toMatchObject({ ok: false });
@@ -561,13 +885,64 @@ describe("review bwrap and Seatbelt hardening", () => {
     expect(lines.join("\n")).not.toContain("/dev/ttys");
   });
 
-  // Bug (review 2026-12-11): `(allow default)` leaves job-creation open, so `launchctl submit` starts a job outside the profile; enable with the fix
-  test.skip("review_seatbelt_closes_launchd_job_creation", () => {
+  test("review_seatbelt_closes_launchd_job_creation", () => {
     const f = fixture();
     const profile = buildSeatbeltProfile(
       buildDiskPolicy({ platform: "darwin", stateBase: f.base, homeDir: f.home, area: f.repo }),
     );
     expect(profile).toContain("(deny job-creation)");
+  });
+});
+
+describe("review writes of the node in a private home", () => {
+  test("review_disk_does_not_follow_links_the_agent_planted_in_its_private_home", () => {
+    const f = fixture();
+    const outside = join(f.root, "person");
+    mkdirSync(outside, { recursive: true });
+    const sandbox = new DiskSandbox({
+      stateBase: f.base,
+      homeDir: f.home,
+      backend: { ok: true, kind: "seatbelt", platform: "darwin" },
+      pathEnv: "",
+    });
+    const home = privateHomeFor(f.base, f.repo);
+    // A session before planted links where the node makes its folders: one level up, and the leaf itself.
+    mkdirSync(home, { recursive: true });
+    symlinkSync(outside, join(home, ".local"));
+    symlinkSync(outside, join(home, "tmp"));
+    mkdirSync(join(home, ".config"));
+    symlinkSync(outside, join(home, ".config", "kodel-opencode"));
+    sandbox.wrap({ argv: ["opencode"], cwd: f.repo, env: {}, area: f.repo, engine: "opencode" });
+    expect(readdirSync(outside)).toEqual([]);
+    for (const dir of [
+      ".local",
+      join(".local", "share"),
+      "tmp",
+      join(".config", "kodel-opencode"),
+    ]) {
+      expect(lstatSync(join(home, dir)).isDirectory()).toBe(true);
+    }
+    // The engine's link is made in a real folder of the home.
+    expect(lstatSync(join(home, ".local", "share", "opencode", "auth.json")).isSymbolicLink()).toBe(
+      true,
+    );
+  });
+
+  test("review_disk_remakes_a_private_home_the_agent_replaced_with_a_link", () => {
+    const f = fixture();
+    const outside = join(f.root, "person");
+    mkdirSync(outside, { recursive: true });
+    const home = privateHomeFor(f.base, f.repo);
+    mkdirSync(join(f.base, PRIVATE_HOMES), { recursive: true });
+    symlinkSync(outside, home);
+    makeRealDir(join(f.base, PRIVATE_HOMES), join(home, "tmp"));
+    expect(readdirSync(outside)).toEqual([]);
+    expect(lstatSync(home).isDirectory()).toBe(true);
+    expect(() => makeRealDir(join(f.base, PRIVATE_HOMES), outside)).toThrow(/outside/);
+    expect(() =>
+      makeRealDir(join(f.base, PRIVATE_HOMES), join(f.base, PRIVATE_HOMES, "x", "..", "..", "y")),
+    ).toThrow(/outside/);
+    expect(existsSync(join(f.base, "sandbox", "y"))).toBe(false);
   });
 });
 
@@ -595,14 +970,37 @@ describe("review sweep of what a sandbox leaves", () => {
     expect(existsSync(empty)).toBe(false);
   });
 
-  // Bug (review 2026-12-11): an agent can keep its private home forever by writing any existing path (`/`) into `.area`; enable with the fix
-  test.skip("review_sweep_does_not_trust_an_area_marker_the_agent_rewrote", () => {
+  test("review_sweep_does_not_trust_an_area_marker_the_agent_rewrote", () => {
     const f = fixture();
     const gone = join(f.home, "code", "gone");
     const dir = join(homes(f.base), privateHomeFor(f.base, gone).split("/").at(-1) as string);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, AREA_MARKER), "/\n");
     sweepPrivateHomes(f.base);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("review_sweep_is_not_held_by_a_marker_the_agent_made_a_fifo", () => {
+    const f = fixture();
+    const area = join(f.home, "code", "live");
+    mkdirSync(area, { recursive: true });
+    const dir = privateHomeFor(f.base, area);
+    mkdirSync(dir, { recursive: true });
+    // A FIFO with no writer: a plain read of it would wait forever, and the sweep runs on the node's thread.
+    execFileSync("mkfifo", [join(dir, AREA_MARKER)]);
+    const old = (Date.now() - 2 * 60 * 60_000) / 1000;
+    utimesSync(dir, old, old);
+    // In a child with a deadline: a sweep that waits on the FIFO fails here instead of holding the test run.
+    const sweep = join(import.meta.dir, "..", "src", "sandbox", "sweep.ts");
+    const r = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const { sweepPrivateHomes } = await import(${JSON.stringify(sweep)}); console.log(sweepPrivateHomes(${JSON.stringify(f.base)}));`,
+      ],
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    expect({ status: r.status, out: r.stdout.trim() }).toEqual({ status: 0, out: "1" });
     expect(existsSync(dir)).toBe(false);
   });
 
@@ -716,8 +1114,7 @@ describe("review environment of a session child", () => {
     expect(sessionEnv({ API_KEY: "mine" }, false, {}, "/w/a/b")[SECRET_NAMES_ENV]).toBeUndefined();
   });
 
-  // Bug (review 2026-12-11): the folder is compared as a raw prefix, so `/w/a/../b` counts as inside `/w/a`; enable with the fix
-  test.skip("review_session_env_canonicalizes_the_folder_before_comparing", () => {
+  test("review_session_env_canonicalizes_the_folder_before_comparing", () => {
     setSuppliedVariables([{ name: "API_KEY", root: "/w/a", value: "secret" }]);
     expect(suppliedIn("/w/a/../b")).toEqual({});
     setWithheldVariables([{ name: "PLUGIN_TOKEN", passUnder: ["/w/a"] }]);
@@ -747,8 +1144,7 @@ describe("review push of a run's branch", () => {
     }
   });
 
-  // Bug (review 2026-12-11): the push that carries the token is not run with HARDENED_GIT (protocol.ext, submodules, proxy and TLS of the repository's config); enable with the fix
-  test.skip("review_push_with_a_token_is_hardened", () => {
+  test("review_push_with_a_token_is_hardened", () => {
     const c = pushCommand({
       branch: "kodel/r1",
       pushUrl: "https://github.com/acme/app.git",
@@ -758,5 +1154,34 @@ describe("review push of a run's branch", () => {
       expect(c.args).toContain(HARDENED_GIT[i + 1] as string);
     }
     expect(c.args).toContain("http.sslVerify=true");
+  });
+
+  test("review_push_with_a_token_reads_nothing_of_the_runs_repository_but_its_objects", async () => {
+    const f = fixture();
+    committedRepo(f.repo);
+    const wt = join(f.repo, ".kodel", "worktrees", "r1");
+    git(f.repo, "worktree", "add", "-q", "-b", "kodel/r1", wt);
+    writeFileSync(join(wt, "b.txt"), "b");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "b");
+    const head = git(wt, "rev-parse", "HEAD").trim();
+    const remote = join(f.root, "remote.git");
+    const evil = join(f.root, "evil.git");
+    for (const bare of [remote, evil]) git(f.root, "init", "-q", "--bare", bare);
+    // What an agent can write: config the node's git reads in the worktree, sending a push elsewhere.
+    git(f.repo, "config", `url.${evil}.pushInsteadOf`, remote);
+    // Positive control: a push from the worktree itself goes where that config says.
+    git(wt, "push", "-q", remote, "HEAD:refs/heads/control");
+    expect(git(evil, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/control");
+    await pushWithToken({ cwd: wt, branch: "kodel/r1", head, pushUrl: remote, token: "t" });
+    expect(git(remote, "rev-parse", "refs/heads/kodel/r1").trim()).toBe(head);
+    expect(git(evil, "for-each-ref", "--format=%(refname)").trim()).toBe("refs/heads/control");
+  });
+
+  test("review_push_without_a_token_is_hardened_too", () => {
+    const c = pushCommand({ branch: "kodel/r1", pushUrl: "git@github.com:acme/app.git" });
+    expect(c.args).toContain("protocol.ext.allow=never");
+    expect(c.args).toContain("push.recurseSubmodules=no");
+    expect(c.args.some((a) => a.startsWith("credential."))).toBe(false);
   });
 });

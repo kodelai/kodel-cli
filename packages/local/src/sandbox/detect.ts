@@ -6,14 +6,12 @@
  * `none`.
  */
 import { spawnSync } from "node:child_process";
-import type { ProcMode } from "./bwrap";
+import { BWRAP_ISOLATION } from "./bwrap";
 
 export interface DiskBackendOk {
   ok: true;
   kind: "seatbelt" | "bwrap";
   platform: "darwin" | "linux";
-  /** Linux: how `/proc` was mounted in the probe that worked. */
-  procMode?: ProcMode;
 }
 
 export interface BackendMissing {
@@ -56,9 +54,13 @@ export function defaultDetectDeps(): DetectDeps {
 /** `true` is not in the same place everywhere (Alpine, busybox: only `/bin/true`). */
 const TRUE_BINS = ["/usr/bin/true", "/bin/true"] as const;
 
-function bwrapProbeArgs(procMode: ProcMode, trueBin: string): string[] {
+/**
+ * The probe runs with the isolation of every real start: a machine where bwrap works only with the host's `/proc`
+ * (no PID namespace of its own, a container that masks `/proc`) is refused, never served with less.
+ */
+function bwrapProbeArgs(trueBin: string): string[] {
   return [
-    "--die-with-parent",
+    ...BWRAP_ISOLATION,
     "--ro-bind-try",
     "/usr",
     "/usr",
@@ -71,7 +73,8 @@ function bwrapProbeArgs(procMode: ProcMode, trueBin: string): string[] {
     "--ro-bind-try",
     "/lib64",
     "/lib64",
-    ...(procMode === "proc" ? ["--proc", "/proc"] : ["--ro-bind", "/proc", "/proc"]),
+    "--proc",
+    "/proc",
     "--dev",
     "/dev",
     "--tmpfs",
@@ -99,12 +102,10 @@ export function detectDiskBackend(deps: DetectDeps = defaultDetectDeps()): DiskB
   }
   if (deps.platform === "linux") {
     let last: ProbeResult = { ok: false, stderr: "" };
-    outer: for (const procMode of ["proc", "bind"] as const) {
-      for (const trueBin of TRUE_BINS) {
-        last = deps.probe("bwrap", bwrapProbeArgs(procMode, trueBin));
-        if (last.ok) return { ok: true, kind: "bwrap", platform: "linux", procMode };
-        if (last.missing) break outer;
-      }
+    for (const trueBin of TRUE_BINS) {
+      last = deps.probe("bwrap", bwrapProbeArgs(trueBin));
+      if (last.ok) return { ok: true, kind: "bwrap", platform: "linux" };
+      if (last.missing) break;
     }
     return {
       ok: false,
@@ -113,7 +114,7 @@ export function detectDiskBackend(deps: DetectDeps = defaultDetectDeps()): DiskB
         : `bubblewrap cannot make a sandbox (${last.stderr || "unknown error"})`,
       hint: last.missing
         ? "install it (apt install bubblewrap, dnf install bubblewrap), or set executor.sandbox.mode: none in the registry"
-        : "allow unprivileged user namespaces (sysctl kernel.unprivileged_userns_clone=1; on Ubuntu 24.04 kernel.apparmor_restrict_unprivileged_userns=0 or an AppArmor profile for bwrap), or set executor.sandbox.mode: none",
+        : "allow unprivileged user namespaces (sysctl kernel.unprivileged_userns_clone=1; on Ubuntu 24.04 kernel.apparmor_restrict_unprivileged_userns=0 or an AppArmor profile for bwrap); inside a container bwrap must be able to mount a fresh /proc; or set executor.sandbox.mode: none",
     };
   }
   return {

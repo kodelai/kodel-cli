@@ -14,7 +14,7 @@
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,6 +26,7 @@ import {
   type SandboxSpawn,
 } from "@kodel-ai/pipeline-core";
 import type { BackendMissing } from "./detect";
+import { makeRealDir } from "./disk";
 import {
   assertImageName,
   buildExecArgs,
@@ -37,19 +38,19 @@ import {
   HOST_ALIAS,
   KILL_SCRIPT,
   LABEL_CFG,
-  LABEL_OWNER,
   type Mount,
   ownerLabel,
 } from "./docker-policy";
-import { engineAccessFor, engineHomeOf, SANDBOX_ENGINES } from "./engines";
-import { gitAccessFor } from "./git-paths";
-import { type LeaseDeps, takeLease } from "./leases";
+import { engineAccessFor, SANDBOX_ENGINES } from "./engines";
+import { type GitAccess, gitAccessFor, gitGrantFor, mainCheckoutReadOnly } from "./git-paths";
+import { type LeaseDeps, liveLeases, takeLease } from "./leases";
 import {
   AREA_MARKER,
   assertSafePath,
   buildDiskPolicy,
   canonicalPath,
   type DiskPolicy,
+  PRIVATE_HOMES,
   sandboxEnvOverrides,
 } from "./policy";
 
@@ -129,7 +130,14 @@ const defaultRun =
 
 /** Without these the container is no place to work in. */
 const REQUIRED_TOOLS = ["sh", "cat", "tr", "grep", "kill", "env"];
-const OPTIONAL_TOOLS = ["git", "claude"];
+/** What an image may lack, and what is lost without it. */
+const OPTIONAL_TOOLS: Readonly<Record<string, string>> = {
+  git: "",
+  claude: "",
+  // `reach` relays a port into the container with the image's node (codex's app-server, opencode's server), and the
+  // ports of a workspace are found with it.
+  node: ": codex and opencode cannot be reached in it, nor the ports of a workspace",
+};
 
 export function detectDockerBackend(
   settings: DockerSandboxSettings,
@@ -166,7 +174,7 @@ export function detectDockerBackend(
       settings.image,
       "-c",
       `for t in ${REQUIRED_TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo MISSING:$t; done; ` +
-        `for t in ${OPTIONAL_TOOLS.join(" ")}; do command -v $t >/dev/null 2>&1 || echo OPTIONAL:$t; done`,
+        `for t in ${Object.keys(OPTIONAL_TOOLS).join(" ")}; do command -v $t >/dev/null 2>&1 || echo OPTIONAL:$t; done`,
     ],
     60_000,
   );
@@ -186,7 +194,8 @@ export function detectDockerBackend(
   }
   const warnings = lines
     .filter((l) => l.startsWith("OPTIONAL:"))
-    .map((l) => `the image ${settings.image} has no ${l.slice(9)}`);
+    .map((l) => l.slice(9))
+    .map((tool) => `the image ${settings.image} has no ${tool}${OPTIONAL_TOOLS[tool] ?? ""}`);
   return { ok: true, kind: "docker", serverVersion: version.stdout.trim(), warnings };
 }
 
@@ -223,7 +232,6 @@ class DockerSandbox implements ProcessSandbox {
   private readonly stateBase: string;
   private readonly homeDir: string;
   private readonly owner: string;
-  private readonly ready = new Set<string>();
   private gateway: string | undefined;
 
   constructor(
@@ -236,9 +244,14 @@ class DockerSandbox implements ProcessSandbox {
     this.owner = ownerLabel(this.stateBase);
   }
 
-  /** The folders of an area, as `disk` would open them (programs come from the image). */
-  private policyOf(area: string): DiskPolicy {
-    const git = gitAccessFor(this.stateBase, area);
+  /**
+   * The folders of an area, as `disk` would open them on Linux (programs come from the image): the main checkout's
+   * hooks and config kept read-only, the other runs' branches closed, and the sign-in folder of the engine started,
+   * no other engine's.
+   */
+  private policyOf(area: string, git: GitAccess, engine: string | undefined): DiskPolicy {
+    const grant = gitGrantFor(git, "linux");
+    const signIn = engineAccessFor(engine, { stateBase: this.stateBase });
     return buildDiskPolicy({
       platform: "linux",
       stateBase: this.stateBase,
@@ -246,14 +259,12 @@ class DockerSandbox implements ProcessSandbox {
       area,
       ...(git.areaReadOnly === true ? { areaReadOnly: true } : {}),
       ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
-      gitWrite: git.write,
-      readOnly: git.readOnly ?? [],
-      engine: {
-        readPaths: [],
-        writePaths: SANDBOX_ENGINES.map((e) => engineHomeOf(this.stateBase, e)),
-        links: [],
-        env: {},
-      },
+      gitWrite: grant.write,
+      // A bind mount needs its source: what is not there is not mounted (the agent cannot write a closed folder).
+      readOnly: [...mainCheckoutReadOnly(area, git), ...grant.readOnly].filter((p) =>
+        existsSync(p),
+      ),
+      engine: { readPaths: [], writePaths: signIn.writePaths, links: [], env: {} },
     });
   }
 
@@ -265,11 +276,50 @@ class DockerSandbox implements ProcessSandbox {
     ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
   }
 
-  private ensureContainer(area: string, policy: DiskPolicy): string {
+  private ids(): { uid: number; gid: number } {
+    return {
+      uid: this.deps.uid ?? process.getuid?.() ?? 1000,
+      gid: this.deps.gid ?? process.getgid?.() ?? 1000,
+    };
+  }
+
+  /**
+   * The label of a container's config: its settings and mounts, but for the other branches kept read-only in the
+   * folders of the area's branch. Those change with every run that starts; a container made before keeps working (the
+   * branch made after it stays open to it, as it would to a bubblewrap started before).
+   */
+  private cfgOf(policy: DiskPolicy, git: GitAccess): string {
+    const folders = new Set(git.branch?.folders ?? []);
+    const { uid, gid } = this.ids();
+    const stable = this.mounts(policy).filter((m) => !(m.readOnly && folders.has(dirname(m.path))));
+    return configHash(this.opts.settings, uid, gid, stable);
+  }
+
+  /** A live session of another process holds the area's container (`hold`). */
+  private heldByAnother(name: string): boolean {
+    const self = this.deps.lease?.pid ?? process.pid;
+    return liveLeases(this.stateBase, name, this.deps.lease).some((pid) => pid !== self);
+  }
+
+  /**
+   * The area's container, running with these mounts, or with a config of `alsoAccepted` (labels). Asked of docker at
+   * every start: a container removed meanwhile (the sweep, a person, a restart of docker) is made again rather than
+   * named to `exec`.
+   */
+  private ensureContainer(
+    area: string,
+    policy: DiskPolicy,
+    mounts: Mount[],
+    cfg: string,
+    alsoAccepted: string[],
+  ): string {
     const name = containerName(area);
-    if (this.ready.has(name)) return name;
-    for (const m of [...policy.allowReadWrite]) mkdirSync(m, { recursive: true, mode: 0o700 });
-    mkdirSync(policy.privateTmp, { recursive: true, mode: 0o700 });
+    const homes = join(this.stateBase, PRIVATE_HOMES);
+    makeRealDir(homes, policy.privateHome);
+    makeRealDir(homes, policy.privateTmp);
+    for (const m of policy.allowReadWrite) {
+      if (!existsSync(m)) mkdirSync(m, { recursive: true, mode: 0o700 });
+    }
     // The sweep keeps a private home whose area is there (`sweep.ts`): say which area this one is.
     try {
       writeFileSync(join(policy.privateHome, AREA_MARKER), `${policy.area}\n`, {
@@ -279,19 +329,19 @@ class DockerSandbox implements ProcessSandbox {
     } catch {
       // there already
     }
-    const uid = this.deps.uid ?? process.getuid?.() ?? 1000;
-    const gid = this.deps.gid ?? process.getgid?.() ?? 1000;
-    const mounts = this.mounts(policy);
-    const cfg = configHash(this.opts.settings, uid, gid, mounts);
+    const { uid, gid } = this.ids();
+    const accepted = new Set([cfg, ...alsoAccepted]);
     const seen = this.run(
       ["inspect", "-f", `{{.State.Running}} {{index .Config.Labels "${LABEL_CFG}"}}`, name],
       15_000,
     );
     if (seen.code === 0) {
       const [running, label] = seen.stdout.trim().split(" ");
-      if (running === "true" && label === cfg) {
-        this.ready.add(name);
-        return name;
+      if (running === "true" && label !== undefined && accepted.has(label)) return name;
+      if (running === "true" && this.heldByAnother(name)) {
+        throw new Error(
+          `sandbox docker: the container of ${area} runs with other mounts for a session that holds it; it is not replaced under that session`,
+        );
       }
       this.run(["rm", "-f", name], 30_000);
     }
@@ -304,6 +354,7 @@ class DockerSandbox implements ProcessSandbox {
         owner: this.owner,
         settings: this.opts.settings,
         mounts,
+        cfg,
       }),
       120_000,
     );
@@ -312,15 +363,27 @@ class DockerSandbox implements ProcessSandbox {
         `sandbox docker: the container of ${area} did not start (${made.stderr.trim().slice(-300)})`,
       );
     }
-    this.ready.add(name);
     return name;
   }
 
   wrap(spec: SandboxSpawn): SandboxedSpawn {
     const area = canonicalPath(assertSafePath(spec.area, "sandbox area"));
-    const policy = this.policyOf(area);
+    const git = gitAccessFor(this.stateBase, area);
+    const policy = this.policyOf(area, git, spec.engine);
     const cwd = canonicalPath(assertSafePath(spec.cwd, "cwd"));
-    const name = this.ensureContainer(area, policy);
+    // A command may run in the container an engine made in its area: that engine's own commands read its sign-in
+    // anyway, and replacing the container would stop the engine.
+    const alsoAccepted =
+      spec.engine === undefined
+        ? SANDBOX_ENGINES.map((engine) => this.cfgOf(this.policyOf(area, git, engine), git))
+        : [];
+    const name = this.ensureContainer(
+      area,
+      policy,
+      this.mounts(policy),
+      this.cfgOf(policy, git),
+      alsoAccepted,
+    );
     const execId = randomUUID();
     const engineEnv = engineAccessFor(spec.engine, { stateBase: this.stateBase }).env;
     const env = {
@@ -428,7 +491,6 @@ class DockerSandbox implements ProcessSandbox {
 
   async release(area: string): Promise<void> {
     const name = containerName(canonicalPath(assertSafePath(area, "sandbox area")));
-    this.ready.delete(name);
     this.run(["rm", "-f", name], 60_000);
   }
 
@@ -438,7 +500,6 @@ class DockerSandbox implements ProcessSandbox {
     return {
       release: () =>
         lease.end(() => {
-          this.ready.delete(name);
           this.run(["rm", "-f", name], 60_000);
         }),
     };
