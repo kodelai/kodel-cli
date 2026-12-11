@@ -57,6 +57,18 @@ export const SCOPE = [
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/model", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
+  // The voice of a conversation (`docs/voice.md`): a WebSocket, the node's only one; its Origin is checked as a write's.
+  { method: "GET", path: "/v1/managers/{manager}/voice", auth: "device" },
+  // A talk before its conversation exists: the voice's first question to the manager starts one.
+  { method: "GET", path: "/v1/voice", auth: "device" },
+  { method: "GET", path: "/v1/managers/{manager}/voice/talks", auth: "device" },
+  // The node's voice providers (`docs/voice.md`): the person's, like the node's settings; a key never goes back.
+  { method: "GET", path: "/v1/node/voice", auth: "device" },
+  { method: "POST", path: "/v1/node/voice", auth: "device" },
+  { method: "POST", path: "/v1/node/voice/{provider}", auth: "device" },
+  { method: "DELETE", path: "/v1/node/voice/{provider}", auth: "device" },
+  { method: "POST", path: "/v1/node/voice/{provider}/sample", auth: "device" },
+  { method: "POST", path: "/v1/node/voice/{provider}/models", auth: "device" },
   { method: "GET", path: "/v1/engines", auth: "device" },
   // The node's own settings and its sign-in to GitHub (`docs/daemon.md`, "Connect GitHub"): a person's, like the
   // calls below; the token never goes back.
@@ -232,6 +244,21 @@ export const STREAM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   `GET ${R}/agent/events`,
   `GET ${R}/feed/events`,
   `GET ${W}/events`,
+]);
+/** The routes taken only as a WebSocket upgrade: a page's Origin is checked on them as on a write. */
+export const UPGRADE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/managers/{manager}/voice",
+  "GET /v1/voice",
+]);
+/** The routes of the voice: answered by the node's voice (`voice/node-voice.ts`, `voice/talks.ts`). */
+export const VOICE_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/managers/{manager}/voice/talks",
+  "GET /v1/node/voice",
+  "POST /v1/node/voice",
+  "POST /v1/node/voice/{provider}",
+  "DELETE /v1/node/voice/{provider}",
+  "POST /v1/node/voice/{provider}/sample",
+  "POST /v1/node/voice/{provider}/models",
 ]);
 /** The routes taken only as a connection upgrade, by the server (`server.ts`): the tunnel of a forwarded port. */
 export const TUNNEL_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([

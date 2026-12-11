@@ -23,6 +23,7 @@ import {
 } from "./readiness-model";
 import { SectionHead, SettingsFrame } from "./settings-frame";
 import { type NodeSection, nodeSection } from "./settings-menu";
+import { VoiceSettingsSection } from "./voice-settings";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -57,6 +58,7 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
         {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
+        {section === "voice" ? <VoiceSettingsSection /> : null}
         {section === "kodel" ? <NodeUpdateSection /> : null}
         {section === "app" ? platform.nodeSettings : null}
       </div>

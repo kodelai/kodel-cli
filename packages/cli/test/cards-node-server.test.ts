@@ -15,9 +15,11 @@ import {
   CARDS_INSTRUCTIONS,
   callManagerNodeTool,
   createManagerNodeServer,
+  DEBUG_SLEEP_TOOL,
   MANAGER_NODE_TOOL_NAMES,
   type ManagerNodeDeps,
   managerNodeInstructions,
+  managerTestSleepFrom,
 } from "../src/manager-node-server";
 
 const RUN = "r_0mxaxhwbv_3och";
@@ -159,6 +161,40 @@ describe("cards: what the node's manager is told (PR 6)", () => {
       expect(described("task_list")).toContain("call show_tasks");
     } finally {
       await client.close();
+    }
+  });
+});
+
+describe("a test of slow answers", () => {
+  test("voice_manager_test_sleep_is_served_and_asked_for_only_in_the_test", async () => {
+    expect(managerTestSleepFrom({ KODEL_MANAGER_TEST_SLEEP_S: "60" })).toBe(60);
+    for (const raw of ["0", "601", "1.5", "soon", ""]) {
+      expect(managerTestSleepFrom({ KODEL_MANAGER_TEST_SLEEP_S: raw })).toBeUndefined();
+    }
+    const connect = async (over: Partial<ManagerNodeDeps>) => {
+      const server = createManagerNodeServer({ ...make().deps, ...over });
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test", version: "0.0.0" });
+      await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+      return client;
+    };
+    const plain = await connect({});
+    try {
+      expect((await plain.listTools()).tools.map((t) => t.name)).not.toContain(DEBUG_SLEEP_TOOL);
+      expect(plain.getInstructions()).not.toContain(DEBUG_SLEEP_TOOL);
+    } finally {
+      await plain.close();
+    }
+    const test = await connect({ testSleepS: 1 });
+    try {
+      expect((await test.listTools()).tools.map((t) => t.name)).toContain(DEBUG_SLEEP_TOOL);
+      expect(test.getInstructions()).toContain(`call ${DEBUG_SLEEP_TOOL} with seconds 1`);
+      const started = Date.now();
+      const result = await test.callTool({ name: DEBUG_SLEEP_TOOL, arguments: { seconds: 1 } });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(950);
+      expect(result.isError).toBe(false);
+    } finally {
+      await test.close();
     }
   });
 });

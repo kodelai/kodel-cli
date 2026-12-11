@@ -8,6 +8,7 @@ import { useClient } from "./context";
 import { type NodeData, useNodeData } from "./node-data";
 import { pairCodeOf } from "./pair-link";
 import { PLAIN_TEXT } from "./prompt";
+import { VoiceTalkProvider } from "./voice";
 import { useWide } from "./wide";
 import { Workspace } from "./workspace";
 
@@ -138,6 +139,16 @@ function NodeSource(props: { node: string | undefined; onData: (got: Got) => voi
 }
 
 export function App(props: AppProps = {}) {
+  // One voice talk per device, above the screens: it goes on when another screen opens, and ends when the window shows
+  // another node (`voice.tsx`). No key here: the frame stays the same elements through a switch of node.
+  return (
+    <VoiceTalkProvider>
+      <AppOfNode {...props} />
+    </VoiceTalkProvider>
+  );
+}
+
+function AppOfNode(props: AppProps) {
   const [got, setGot] = useState<Got | undefined>();
   const fresh = props.notice === undefined && got?.node === props.node ? got?.data : undefined;
   // What was read of this node while it answered stays while it does not (a restart after an update, the network):

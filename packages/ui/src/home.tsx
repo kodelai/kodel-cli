@@ -41,6 +41,7 @@ import { isServed } from "./projects";
 import { PromptBox } from "./prompt-box";
 import { RestartButton, SessionButton, StartButton, sessionText, useOpenSession } from "./start";
 import { clock } from "./ui";
+import { MicButton, VOICE_NEW, VoicePanel } from "./voice";
 import { useWide } from "./wide";
 import {
   type ProjectFilter,
@@ -620,6 +621,7 @@ function Composer(props: {
           sendLabel={worker ? "Create the task" : "Start a manager session"}
           hintId="ws-new-hint"
           hint={hint}
+          {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
           above={
             !worker && refs.length > 0 ? (
               <div class="ws-ctxrow" id="ws-new-refs">
@@ -874,6 +876,7 @@ export function Home(props: {
           {...(mode === "manager" && data.managers !== null ? { pick: { refs, toggle } } : {})}
         />
       </div>
+      {mode === "manager" ? <VoicePanel manager={VOICE_NEW} /> : null}
       <Composer
         data={data}
         filter={filter}

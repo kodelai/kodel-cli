@@ -57,8 +57,26 @@ import {
   type ServedConnectors,
 } from "./connector-tools";
 
+/**
+ * A test of slow answers (the late answers of the voice, `docs/voice.md`): with `KODEL_MANAGER_TEST_SLEEP_S` in the
+ * node's environment, the manager's server serves `debug_sleep` and tells the manager to call it for that many seconds
+ * before each answer. Anything but a whole number of seconds from 1 to 600 leaves it off.
+ */
+export const MANAGER_TEST_SLEEP_ENV = "KODEL_MANAGER_TEST_SLEEP_S";
+export const DEBUG_SLEEP_TOOL = "debug_sleep";
+export function managerTestSleepFrom(
+  environment: Record<string, string | undefined>,
+): number | undefined {
+  const raw = environment[MANAGER_TEST_SLEEP_ENV];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const seconds = Number(raw);
+  return Number.isInteger(seconds) && seconds >= 1 && seconds <= 600 ? seconds : undefined;
+}
+
 export interface ManagerNodeDeps {
   version: string;
+  /** The test of slow answers: the seconds `debug_sleep` is called for before each answer. */
+  testSleepS?: number;
   /** The registry as it is now: read at every call. */
   projects(): Promise<NodeProjectRef[]>;
   /** The manager host of one project (reads and the two acting tools); its keys are replaced by the rights. */
@@ -383,13 +401,18 @@ async function callTaskTool(
 
 /** The server: every manager tool with `project` added, plus `manager_projects` and the task tools. */
 export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
+  const instructions =
+    (deps.connectors?.tools.length ?? 0) === 0
+      ? managerNodeInstructions()
+      : `${managerNodeInstructions()}\n\n${connectorInstructions(deps.connectors?.tools ?? [], "manager")}`;
+  const sleepS = deps.testSleepS;
   const server = new McpServer(
     { name: "kodel", version: deps.version },
     {
       instructions:
-        (deps.connectors?.tools.length ?? 0) === 0
-          ? managerNodeInstructions()
-          : `${managerNodeInstructions()}\n\n${connectorInstructions(deps.connectors?.tools ?? [], "manager")}`,
+        sleepS === undefined
+          ? instructions
+          : `${instructions}\n\nThis node runs a test of slow answers: before you answer each message of the person, call ${DEBUG_SLEEP_TOOL} with seconds ${sleepS}, then answer as usual.`,
     },
   );
   const text = (result: ToolResult) => ({
@@ -478,5 +501,27 @@ export function createManagerNodeServer(deps: ManagerNodeDeps): McpServer {
     );
   }
   if (deps.connectors !== undefined) registerConnectorTools(server, deps.connectors);
+  if (sleepS !== undefined) {
+    server.registerTool(
+      DEBUG_SLEEP_TOOL,
+      {
+        title: "Wait (a test of slow answers)",
+        description:
+          "Wait the given number of seconds and answer. Served only in a test of slow answers; it does nothing else.",
+        inputSchema: z.object({ seconds: z.number().int().min(1).max(600) }).strict(),
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      } as never,
+      (async (args: { seconds: number }, extra: { signal: AbortSignal }) => {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, args.seconds * 1000);
+          extra.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        return text({ ok: true, slept: args.seconds });
+      }) as never,
+    );
+  }
   return server;
 }

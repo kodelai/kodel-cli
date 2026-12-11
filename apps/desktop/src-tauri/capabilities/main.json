@@ -24,6 +24,9 @@
     "allow-tray-set-waiting",
     "allow-update-check",
     "allow-update-install",
+    "allow-voice-open",
+    "allow-voice-send",
+    "allow-voice-close",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize"
   ]

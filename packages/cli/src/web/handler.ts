@@ -72,6 +72,8 @@ import type {
   Session,
 } from "../tui/session";
 import type { CardSlot, NewTaskInput, PublishedTask, TaskRow, TasksLoad } from "../tui/tasks-load";
+import type { NodeVoice } from "../voice/node-voice";
+import { TALK_LINES_SHOWN, type VoiceTalks } from "../voice/talks";
 import { LOOPBACK } from "./address";
 import type { AdminFailure, AdminResult, FilesPlan, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
@@ -104,6 +106,8 @@ import {
   SCOPE,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
+  UPGRADE_ROUTES,
+  VOICE_ROUTES,
 } from "./scope";
 import { TOKEN_PREFIX } from "./tokens";
 import type { WorkerSessions } from "./workers";
@@ -299,6 +303,10 @@ export interface HandlerOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
   connectors?: NodeConnectors;
+  /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
+  voice?: NodeVoice;
+  /** What was said with the voice of each conversation. */
+  talks?: VoiceTalks;
   /** The node runs with `--url`: opened from outside, so no TCP call to it is written as one from this machine. */
   remoteUrl?: boolean;
   /** Whether the node can work on its own; absent (the demo) the route is not found. */
@@ -625,6 +633,26 @@ const devSessionStartBody = z
       .max(AGENT_TEXT_LIMIT * 4),
   })
   .strict();
+const voiceDefaultBody = z.object({ default: z.string().max(64).nullable() }).strict();
+const voiceProviderBody = z
+  .object({
+    enabled: z.boolean().optional(),
+    model: z.string().min(1).max(100).optional(),
+    voice: z.string().min(1).max(100).optional(),
+    language: z.string().max(3).nullable().optional(),
+    limit: z.number().positive().max(1000).nullable().optional(),
+    mic: z.enum(["near", "far"]).optional(),
+    patience: z.enum(["eager", "normal", "patient"]).optional(),
+    record: z.boolean().optional(),
+    key: z.string().max(4096).optional(),
+  })
+  .strict();
+const voiceSampleBody = z
+  .object({ voice: z.string().min(1).max(100), key: z.string().max(4096).optional() })
+  .strict();
+const voiceModelsBody = z.object({ key: z.string().max(4096).optional() }).strict();
+const VOICE_PROVIDER = /^[a-z][a-z0-9-]{0,31}$/;
+
 const nodeSecretBody = z
   .object({
     name: z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/),
@@ -665,7 +693,8 @@ const SECURITY_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
-  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  // The microphone is the page's own, for the voice of a manager (`docs/voice.md`); no frame of another site gets it.
+  "permissions-policy": "camera=(), microphone=(self), geolocation=()",
 };
 
 /** Every answer names the version of the API it speaks. */
@@ -2099,7 +2128,8 @@ function projectRoutes(
  */
 export const HANDLED: ReadonlySet<RouteKey> = new Set(
   SCOPE.map(routeKey).filter(
-    (k) => !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k),
+    (k) =>
+      !STREAM_ROUTES.has(k) && !isMcpRoute(k) && !TUNNEL_ROUTES.has(k) && !UPGRADE_ROUTES.has(k),
   ),
 );
 
@@ -2497,6 +2527,13 @@ export function createHandler(options: HandlerOptions): Handler {
     }
     // A device in `Authorization` with no `Origin` is a client, not a page: no other site can make a browser send it.
     const client = bearer !== undefined && request.headers.origin === undefined;
+    // A browser sends the cookie with a WebSocket from any site and no CORS stops it: an upgrade is checked as a write.
+    if (UPGRADE_ROUTES.has(key) && !local && !client && !sameOrigin(request)) {
+      return {
+        ok: false,
+        response: fail(403, "foreign_origin", "Requests from other sites are refused."),
+      };
+    }
     if (route.method !== "GET") {
       if (!local && !client && !sameOrigin(request)) {
         return {
@@ -3000,6 +3037,95 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const voiceRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const who = callerOf(device, request);
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    if (key === "GET /v1/managers/{manager}/voice/talks") {
+      const talks = options.talks;
+      const manager = params.manager ?? "";
+      const list = options.source.managers?.();
+      if (talks === undefined || list === undefined) return json(200, { ok: true, lines: [] });
+      try {
+        await list.get(manager);
+      } catch {
+        return fail(404, "not_found", "There is no such conversation.");
+      }
+      const lines = await talks.read(manager);
+      return json(200, { ok: true, lines: lines.slice(-TALK_LINES_SHOWN) });
+    }
+    const voice = options.voice;
+    if (!voice) return fail(404, "not_found", "This node has no voice.");
+    const provider = params.provider ?? "";
+    if (params.provider !== undefined && !VOICE_PROVIDER.test(provider)) {
+      return fail(404, "voice_provider_not_found", "No such voice provider.");
+    }
+    const answer = <T extends object>(
+      r: ({ ok: true } & T) | { ok: false; status: number; code: string; message: string },
+      line?: string,
+    ) => {
+      if (!r.ok) {
+        options.audit(`${who} was refused: ${r.code} (voice${provider ? ` ${provider}` : ""})`);
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/voice":
+        return answer(await voice.settings());
+      case "POST /v1/node/voice": {
+        const body = parseStrict(voiceDefaultBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await voice.setDefault(body.default),
+          body.default === null
+            ? "cleared the default voice provider"
+            : `made ${body.default} the default voice provider`,
+        );
+      }
+      case "POST /v1/node/voice/{provider}": {
+        const body = parseStrict(voiceProviderBody, request.body);
+        if (!body) return bad();
+        const { key: newKey, ...rest } = body;
+        const by = isLocal(device) ? "local" : `device ${device.id}`;
+        const patch = Object.fromEntries(
+          Object.entries({ ...rest, ...(newKey === undefined ? {} : { key: newKey }) }).filter(
+            ([, v]) => v !== undefined,
+          ),
+        );
+        return answer(
+          await voice.save(provider, patch, by),
+          `changed the voice provider ${provider}${newKey === undefined ? "" : " and its key"}`,
+        );
+      }
+      case "DELETE /v1/node/voice/{provider}":
+        return answer(await voice.remove(provider), `removed the voice provider ${provider}`);
+      case "POST /v1/node/voice/{provider}/sample": {
+        const body = parseStrict(voiceSampleBody, request.body);
+        if (!body) return bad();
+        return answer(await voice.sample(provider, body.voice, body.key));
+      }
+      case "POST /v1/node/voice/{provider}/models": {
+        const body = parseStrict(voiceModelsBody, request.body ?? "{}");
+        if (!body) return bad();
+        return answer(await voice.models(provider, body.key));
+      }
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   const connectorRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -3193,6 +3319,7 @@ export function createHandler(options: HandlerOptions): Handler {
           return json(200, { ok: true, code: issued.code, expires_at: issued.expiresAt });
         }
       }
+      if (VOICE_ROUTES.has(key)) return await voiceRoute(key, request, device, params);
       const ofManager = await managers(key, request, device, params);
       if (ofManager) return ofManager;
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);

@@ -6,6 +6,7 @@
  *   <base>/connectors/run/<id>/             the folder a stdio connector starts in, unless its entry names one
  *   <base>/trust/connectors/<id>.json       the person's approval: the transport and the tools they saw
  *   <base>/secrets/node.json                the node's secrets, for connectors of several projects or the manager
+ *   <base>/secrets/voice.json               the keys of the node's voice providers (`docs/voice.md`)
  *
  * An agent's sandbox opens none of them. Nothing here starts a connector.
  */
@@ -46,6 +47,19 @@ export class NodeSecrets extends ProjectSecrets {
   }
   override get file(): string {
     return join(this.base, "secrets", "node.json");
+  }
+}
+
+/**
+ * The keys of the node's voice providers (`docs/voice.md`): `<base>/secrets/voice.json`, kept as the node's secrets are,
+ * but apart from them, so no connector can name one and only the voice reads them.
+ */
+export class VoiceSecrets extends ProjectSecrets {
+  constructor(base: string) {
+    super(base, "voice");
+  }
+  override get file(): string {
+    return join(this.base, "secrets", "voice.json");
   }
 }
 

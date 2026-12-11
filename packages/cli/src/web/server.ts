@@ -30,8 +30,9 @@ import {
 } from "./handler";
 import { createMcpEndpoint, createMcpGate, type McpEndpoint } from "./mcp-http";
 import type { NodeWebProject, NodeWebSource } from "./node-web";
-import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES } from "./scope";
+import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES, UPGRADE_ROUTES } from "./scope";
 import type { TokenStore } from "./tokens";
+import { acceptWebSocket, refuseUpgrade, type WsConnection, websocketKey } from "./websocket";
 
 export interface WebServerMcp {
   tokens: TokenStore;
@@ -614,6 +615,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
         await workerEvents(req, res, url, local);
         return;
       }
+      if (match.found && UPGRADE_ROUTES.has(match.key)) {
+        refuse(res, 426, "upgrade_required", "This path is served as a WebSocket.");
+        return;
+      }
       if (match.found && match.key === "GET /v1/managers/{manager}/events") {
         await managerEvents(req, res, url, local);
         return;
@@ -655,6 +660,132 @@ export function startWebServer(options: WebServerOptions): WebServer {
       res.end();
     });
   };
+  /** The voices of manager conversations that are open: a stop ends them. */
+  const voices = new Set<WsConnection>();
+  /** A WebSocket of the node's own (`UPGRADE_ROUTES`): the voice of a manager conversation (`docs/voice.md`). */
+  const voiceUpgrade = async (
+    req: IncomingMessage,
+    socket: Socket,
+    head: Buffer,
+    local: boolean,
+  ) => {
+    const url = new URL(req.url ?? "/", "http://local");
+    const match = matchRoute("GET", url.pathname);
+    if (!match.found || !UPGRADE_ROUTES.has(match.key)) {
+      socket.destroy();
+      return;
+    }
+    const say = (status: number, code: string, message: string) =>
+      refuseUpgrade(socket, status, JSON.stringify({ ok: false, code, message }));
+    const key = websocketKey(req);
+    if (key === undefined) {
+      say(426, "upgrade_required", "This path is served as a WebSocket.");
+      return;
+    }
+    const request = requestOf(req, url, local);
+    const passed = await handler.gate(request);
+    if (!passed.ok) {
+      refuseUpgrade(socket, passed.response.status, String(passed.response.body));
+      return;
+    }
+    const managers = source.managers?.();
+    const voice = source.voice?.();
+    if (managers === undefined || voice === undefined) {
+      say(503, "no_voice", "This node has no voice.");
+      return;
+    }
+    const active = await voice.active();
+    if (!active.ok) {
+      say(503, "no_voice", active.message);
+      return;
+    }
+    // `GET /v1/voice` opens a talk before its conversation exists: the first question to the manager starts one.
+    const id = passed.params.manager;
+    if (id !== undefined) {
+      try {
+        await managers.get(id);
+      } catch {
+        say(404, "not_found", "There is no such conversation.");
+        return;
+      }
+    }
+    const { relayVoice, voiceTools } = await import("../voice/relay");
+    const { talkContext } = await import("../voice/talks");
+    const { settings } = active.voice;
+    const talks = source.talks?.();
+    const earlier =
+      talks === undefined || id === undefined ? [] : await talks.read(id).catch(() => []);
+    const recorder = settings.record
+      ? await (await import("../voice/recorder"))
+          .openVoiceRecorder({ root: voice.recordings, manager: id ?? "new", redact: redactText })
+          .catch(() => undefined)
+      : undefined;
+    const ws = acceptWebSocket(socket, key, head);
+    voices.add(ws);
+    ws.onClose(() => voices.delete(ws));
+    const read = async (path: string) => {
+      const answer = await handler.handle({ ...request, path, query: new URLSearchParams() });
+      return {
+        status: answer.status,
+        body:
+          typeof answer.body === "string" ? answer.body : Buffer.from(answer.body).toString("utf8"),
+      };
+    };
+    const talkId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    // The conversation of the talk, and what it said before it had one: written down once it has.
+    let bound = id;
+    const unbound: import("@kodel-ai/node-client").VoiceTalkLine[] = [];
+    const bind = (to: string) => {
+      if (bound !== undefined) return;
+      bound = to;
+      for (const line of unbound.splice(0)) void talks?.append(to, line).catch(() => undefined);
+      if (ws.open) ws.sendText(JSON.stringify({ type: "manager", id: to }));
+    };
+    await relayVoice({
+      ws,
+      engine: active.voice.engine,
+      tools: voiceTools({
+        conversation: () => bound,
+        managers,
+        read,
+        start: async (question) => (await managers.start({ text: question })).id,
+        bind,
+      }),
+      onPage: (event) => {
+        // The person started a conversation by writing while the talk had none: the talk goes on in it.
+        if (event.type !== "bind" || typeof event.id !== "string" || bound !== undefined) return;
+        const asked = event.id;
+        void managers.get(asked).then(
+          () => bind(asked),
+          () => undefined,
+        );
+      },
+      redact: redactText,
+      provider: active.voice.provider,
+      ...(settings.language === undefined ? {} : { language: settings.language }),
+      ...(settings.limit === undefined ? {} : { limit: settings.limit }),
+      context: talkContext(earlier),
+      ...(talks === undefined
+        ? {}
+        : {
+            talk: {
+              id: talkId,
+              write: (line) => {
+                if (bound === undefined) unbound.push(line);
+                else void talks.append(bound, line).catch(() => undefined);
+              },
+            },
+          }),
+      ...(recorder === undefined ? {} : { recorder }),
+    });
+  };
+  const upgradeOf = (local: boolean) => (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    if (closing) {
+      socket.destroy();
+      return;
+    }
+    void voiceUpgrade(req, socket, head, local).catch(() => socket.destroy());
+  };
   // Every open socket, so a stop can end the ones `closeAllConnections` leaves (under Bun, a stream whose
   // client went away keeps its socket, and `server.close` never calls back).
   const sockets = new Set<Socket>();
@@ -669,10 +800,25 @@ export function startWebServer(options: WebServerOptions): WebServer {
     return one;
   };
   const server = made(false);
-  // A connection upgrade is a forwarded port's (a WebSocket of the program), or the tunnel of one a client opens to
-  // reach it from another machine; the node's other routes take none.
+  // A connection upgrade is a forwarded port's (a WebSocket of the program), the tunnel of one a client opens to
+  // reach it from another machine, or the voice of a manager conversation; the node's other routes take none.
+  const nodeUpgrade = upgradeOf(false);
   server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
     const forward = forwardIdOfHost(req.headers.host);
+    if (forward === undefined) {
+      const asked = matchRoute(
+        req.method ?? "GET",
+        new URL(req.url ?? "/", "http://local").pathname,
+      );
+      if (asked.found && UPGRADE_ROUTES.has(asked.key)) {
+        if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
+          socket.destroy();
+          return;
+        }
+        nodeUpgrade(req, socket, head);
+        return;
+      }
+    }
     if (closing || options.forwards === undefined) {
       socket.destroy();
       return;
@@ -684,6 +830,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     void tunnel(req, socket, head).catch(() => socket.destroy());
   });
   const localServer = made(true);
+  localServer.on("upgrade", upgradeOf(true));
 
   /**
    * The tunnel of a forwarded port (`GET /v1/projects/{id}/forwards/{forward}/tunnel`, an upgrade): a paired device's
@@ -780,6 +927,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
+      for (const ws of [...voices]) ws.close(1001, "the node is stopping");
       for (const res of [...agentStreams.keys()]) endAgent(res);
       const until = Date.now() + drainMs;
       const drained = (async () => {

@@ -433,6 +433,11 @@ without a screen knowing it runs in the app.
 - **`forward_tunnel(id, project, forward)`**: the port of this machine's loopback that leads to a forwarded port of a
   workspace on the remote node `id`, through the node's tunnel route with the device's credential
   (`src/node/tunnel.rs`, `docs/workspaces.md`, "Ports"). Ids are checked before a path is made of them.
+- **`voice_open(path, channel)`, `voice_send(id, text | audio)`, `voice_close(id)`**: the voice of a manager
+  conversation (`docs/voice.md`, "In the desktop app"). Rust opens the node's WebSocket on `/v1/voice` or
+  `/v1/managers/{manager}/voice` only, over the socket or with the remote node's credential, and carries it: the node's
+  messages come on the channel (text, base64 speech, one `closed` last), the window's go with `send` (at most 256 KiB).
+  Two voices at most; a page that loads again ends them (`src/node/voice.rs`, `src/node/voice-socket.ts`).
 - **`open_external(url)`**: opens the address in the default browser through the system's own opener, given the
   address as one argument with no shell (`/usr/bin/open` on macOS, `xdg-open` on Linux, `rundll32
   url.dll,FileProtocolHandler` on Windows). It opens only an `https:` or `http:` address with a host and no user name
@@ -700,7 +705,8 @@ then needs all of these (it fails when one is missing):
 The certificate goes into a keychain of the job's own. `prepare-kodel.ts` then signs every Mach-O file of the bundled
 kodel (`bin/node`, node-pty's `pty.node` and `spawn-helper`) with the hardened runtime, a timestamp and the
 entitlements of `src-tauri/entitlements/kodel-node.plist` (V8's JIT, its unsigned executable memory, native modules);
-Tauri signs the app around them and notarizes it. Without the secrets the app is built unsigned and the notes say how
+Tauri signs the app around them, with the app's own entitlements (`src-tauri/entitlements/app.plist`: the microphone,
+for the voice), and notarizes it. Without the secrets the app is built unsigned and the notes say how
 to open it the first time. To try the signing path locally without a certificate: `APPLE_SIGNING_IDENTITY=- bun run
 build -- --config <a file from release.ts config>` signs ad hoc (no timestamp, no notarization), and
 `codesign -d --entitlements - Kodel.app/Contents/Resources/kodel/bin/node` shows the entitlements.

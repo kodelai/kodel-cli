@@ -3191,6 +3191,611 @@ body:has(.ws) {
   color: var(--ws-muted);
 }
 
+/* The voice of the node's managers in its settings (voice-settings.tsx): one card a provider. */
+.ws-vs .ws-cfg-head {
+  position: relative;
+}
+.ws-vs-add {
+  position: relative;
+}
+.ws-vs-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 240px;
+  display: grid;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+}
+.ws-vs-menu.to-right {
+  right: 0;
+}
+.ws-vs-menu.to-left {
+  left: 0;
+}
+.ws-vs-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-vs-menu button:hover:not(:disabled) {
+  background: var(--ws-hover);
+}
+.ws-vs-menu button:disabled {
+  cursor: default;
+  color: var(--ws-muted);
+}
+.ws-vs-menu small {
+  flex: none;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.ws-vs-empty {
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ws-vs-cards {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.ws-vs-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-vs-folded {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-vs-folded:hover {
+  border-color: var(--ws-faint);
+}
+.ws-vs-chev {
+  color: var(--ws-muted);
+  font-size: 16px;
+}
+.ws-vs-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ws-vs-top b,
+.ws-vs-folded b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-vs .ws-cn-badge.t-fail {
+  color: var(--ws-fail);
+}
+.ws-vs-tag {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-vs-problem {
+  margin: 0;
+}
+.ws-vs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.ws-vs-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.ws-vs-lab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-vs-link {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--ws-muted);
+  text-decoration: underline;
+}
+.ws-vs-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-vs-pair > .ws-picker,
+.ws-vs-pair > .ws-ap-input {
+  flex: 1;
+  min-width: 0;
+}
+.ws-vs-field .ws-picker,
+.ws-vs-field .ws-picker-btn,
+.ws-vs-field .ws-ap-input,
+.ws-vs-default .ws-picker,
+.ws-vs-default .ws-picker-btn {
+  display: flex;
+  width: 100%;
+}
+.ws-vs-default .ws-srow-val > .ws-picker {
+  flex: 1;
+}
+.ws-vs-unit {
+  color: var(--ws-muted);
+  font-size: 14px;
+}
+.ws-vs-play {
+  flex: none;
+  min-width: 30px;
+}
+.ws-vs-mask {
+  color: var(--ws-muted);
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+.ws-vs-err {
+  font-size: 12.5px;
+}
+.ws-vs-more {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--ws-line);
+  background: none;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-vs-groups {
+  display: grid;
+  gap: 10px;
+}
+.ws-vs-group {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+}
+.ws-vs-group-h {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+.ws-vs-switchrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-vs-hint {
+  margin: 0;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ws-vs-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-btn.ws-vs-remove {
+  color: var(--ws-fail);
+  border-color: var(--ws-fail);
+}
+.ws-btn.ws-vs-danger,
+.ws-btn.ws-vs-danger:hover {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: #fff;
+}
+.ws-vs-default,
+.ws-vs-device {
+  border-bottom: 0;
+}
+@media (max-width: 640px) {
+  .ws-vs-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The microphone in a manager's message field (voice.tsx), and what it says when voice is not set up. */
+.ws-mic {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-ink);
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.ws-mic:hover {
+  border-color: var(--ws-faint);
+}
+.ws-mic.on {
+  background: var(--ws-done);
+  border-color: var(--ws-done);
+  color: #fff;
+}
+.ws-mic.off {
+  background: var(--ws-bg);
+  border-color: var(--ws-line-2);
+  color: var(--ws-faint);
+}
+.ws-mic svg {
+  width: 15px;
+  height: 15px;
+}
+.ws-mic-pop {
+  position: absolute;
+  right: -8px;
+  bottom: calc(100% + 10px);
+  z-index: 30;
+  width: 280px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.ws-mic-pop p {
+  margin: 0;
+  color: var(--ws-muted);
+}
+.ws-mic-pop-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-mic-pop-acts .ws-btn:last-child {
+  margin-left: auto;
+  border-color: transparent;
+  color: var(--ws-muted);
+}
+/* A message the voice passed to the manager. */
+.ws-msg-from {
+  display: block;
+  font-size: 11px;
+  color: var(--ws-muted);
+  margin-bottom: 2px;
+}
+
+/* The talk with the voice (voice.tsx): a panel between the feed and the message field, that moves the feed up. */
+.ws-vp-wrap {
+  flex: none;
+  padding: 8px 20px 0;
+}
+.ws-vp,
+.ws-vp-strip {
+  max-width: 760px;
+  margin: 0 auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 14px;
+  background: var(--ws-bg);
+}
+.ws-vp {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ws-vp-grip {
+  flex: none;
+  height: 12px;
+  display: grid;
+  place-items: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.ws-vp-grip::after {
+  content: "";
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ws-line-2);
+}
+.ws-vp-grip:hover::after,
+.ws-vp-grip:focus-visible::after {
+  background: var(--ws-faint);
+}
+.ws-vp-grip:focus-visible {
+  outline: none;
+}
+.ws-vp-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 6px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.ws-vp-head b {
+  color: var(--ws-ink);
+}
+.ws-vp-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  padding: 0;
+  cursor: pointer;
+}
+.ws-vp-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.ws-vp-icon:hover {
+  background: var(--ws-hover);
+}
+.ws-vp-icon:hover {
+  color: var(--ws-ink);
+}
+.ws-vp-feed {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.ws-vp-person {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--ws-sunk);
+  border-radius: 12px;
+  padding: 6px 10px;
+  white-space: pre-wrap;
+}
+.ws-vp-voice {
+  align-self: flex-start;
+  max-width: 90%;
+  white-space: pre-wrap;
+}
+.ws-vp-cut {
+  color: var(--ws-muted);
+}
+.ws-vp-cut em {
+  font-size: 12px;
+}
+.ws-vp-live {
+  color: var(--ws-muted);
+  font-style: italic;
+}
+.ws-vp-person.ws-vp-live {
+  background: none;
+}
+.ws-vp-tool {
+  align-self: flex-start;
+  max-width: 100%;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ws-vp-tool summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ws-vp-tool summary::-webkit-details-marker {
+  display: none;
+}
+.ws-vp-tool b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-vp-tool.t-failed b {
+  color: var(--ws-fail);
+}
+.ws-vp-tool p {
+  margin: 6px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-vp-sep {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-vp-sep::before,
+.ws-vp-sep::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-vp-empty {
+  margin: auto;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.ws-vp-ctl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--ws-line);
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.ws-vp-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 10px;
+  font-size: 13px;
+}
+.ws-vp-orb {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+  transition:
+    background 0.2s,
+    box-shadow 0.2s;
+}
+.ws-vp-orb.s-listening {
+  background: var(--ws-done);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ws-done) 20%, transparent);
+}
+.ws-vp-orb.s-speaking,
+.ws-vp-orb.s-asking,
+.ws-vp-orb.s-checking {
+  background: var(--ws-run);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ws-run) 20%, transparent);
+}
+.ws-vp-orb.s-paused,
+.ws-vp-orb.s-muted {
+  background: var(--ws-wait);
+}
+.ws-vp-orb.s-error {
+  background: var(--ws-fail);
+}
+.ws-vp-orb.s-connecting,
+.ws-vp-orb.s-asking,
+.ws-vp-orb.s-checking {
+  animation: ws-vp-pulse 1.2s ease-in-out infinite;
+}
+@keyframes ws-vp-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-vp-orb {
+    animation: none !important;
+  }
+}
+.ws-vp-state {
+  font-weight: 600;
+  color: var(--ws-ink);
+  white-space: nowrap;
+}
+.ws-vp-meta {
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ws-vp-rec {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ws-fail);
+}
+.ws-vp-rec::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-fail);
+}
+.ws-vp-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+}
+.ws-vp-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.ws-vp-btn[aria-pressed="true"] {
+  background: var(--ws-wait);
+  border-color: var(--ws-wait);
+  color: #fff;
+}
+.ws-vp-btn.end {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: #fff;
+}
+.ws-vp-ban {
+  margin: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--ws-wait);
+  border-radius: 10px;
+  background: var(--ws-wait-soft);
+  font-size: 13px;
+  display: grid;
+  gap: 8px;
+}
+.ws-vp-ban.bad {
+  border-color: var(--ws-fail);
+  background: color-mix(in srgb, var(--ws-fail) 10%, var(--ws-bg));
+}
+.ws-vp-ban-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Acting on a task from the workspace (start.tsx): the buttons on a card and in a task's window. */
 .ws-btn {
   border: 1px solid var(--ws-line-2);
@@ -9029,4 +9634,52 @@ body:has(.ws.phone) {
   color: var(--ws-ink);
   font-size: 22px;
   text-decoration: none;
+}
+
+/* The microphone's box in the message field, and a talk's mark on its conversation in the side list (voice.tsx). */
+.ws-mic-box {
+  position: relative;
+  display: inline-flex;
+}
+.ws-voice-mark {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--ws-done);
+  font-variant-numeric: tabular-nums;
+}
+
+/* How loud the person is, beside the state of a talk (voice.tsx): bars that follow the microphone. */
+.ws-vp-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  flex: none;
+}
+.ws-vp-meter i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ws-faint);
+  transition: height 0.06s linear;
+}
+.ws-vp-meter.on i {
+  background: var(--ws-done);
+}
+.ws-vp-orb {
+  transform-origin: center;
+}
+/* A conversation with earlier talks: the first press opens them, the next one talks (voice.tsx, MicButton). */
+.ws-mic.earlier::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ws-wait);
+  box-shadow: 0 0 0 2px var(--ws-bg);
 }

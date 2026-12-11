@@ -31,6 +31,7 @@ import {
   suppliedValuesOf,
   trustPluginSource,
   untrustPluginSource,
+  VoiceSecrets,
   withheldRulesOf,
 } from "@kodel-ai/local";
 import { KodelError, setKnownSecrets } from "@kodel-ai/pipeline-core";
@@ -180,9 +181,12 @@ export async function refreshWithheldVariables(
   const github = await readGitHubCredential(base).catch(() => undefined);
   // And so are the node's own secrets, which its connectors read (docs/connectors.md).
   const node = await new NodeSecrets(base).values().catch(() => []);
+  // And the keys of its voice providers (docs/voice.md).
+  const voice = await new VoiceSecrets(base).values().catch(() => []);
   setKnownSecrets([
     ...(await secretValuesOf(places)),
     ...node,
+    ...voice,
     ...(github === undefined ? [] : [github.token]),
   ]);
 }

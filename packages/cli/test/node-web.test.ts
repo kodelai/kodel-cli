@@ -48,6 +48,7 @@ import {
   SCOPE,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
+  UPGRADE_ROUTES,
 } from "../src/web/scope";
 import { type McpToken, TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
@@ -441,6 +442,15 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/managers/{manager}/interrupt device",
       "POST /v1/managers/{manager}/model device",
       "POST /v1/managers/{manager}/stop device",
+      "GET /v1/managers/{manager}/voice device",
+      "GET /v1/voice device",
+      "GET /v1/managers/{manager}/voice/talks device",
+      "GET /v1/node/voice device",
+      "POST /v1/node/voice device",
+      "POST /v1/node/voice/{provider} device",
+      "DELETE /v1/node/voice/{provider} device",
+      "POST /v1/node/voice/{provider}/sample device",
+      "POST /v1/node/voice/{provider}/models device",
       "GET /v1/engines device",
       "GET /v1/node/settings device",
       "POST /v1/node/settings device",
@@ -583,6 +593,7 @@ describe("jegn the node's /v1 API", () => {
         STREAM_ROUTES.has(key),
         isMcpRoute(key),
         TUNNEL_ROUTES.has(key),
+        UPGRADE_ROUTES.has(key),
       ];
       expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
     }

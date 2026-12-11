@@ -7,6 +7,7 @@ import {
   notify,
   pickFolder,
 } from "./bridge.ts";
+import { IpcVoiceSocket } from "./node/voice-socket.ts";
 
 /** At most `max` characters (code points, as the Rust side counts them), ending in "…" when cut. */
 export function clip(text: string, max: number): string {
@@ -66,6 +67,14 @@ export function desktopPlatform(warn: Warn = (m) => console.warn(m)): Platform {
         warn(`pickFolder: ${error.code}: ${error.message}`);
         return undefined;
       }
+    },
+    // The voice of a manager: Rust opens the node's WebSocket and carries it (`src-tauri/src/node/voice.rs`).
+    voiceSocket: (path) => new IpcVoiceSocket(path),
+    micHelp: {
+      blocked:
+        "Kodel may not use the microphone: allow it in System Settings, Privacy & Security, Microphone, then try again.",
+      unavailable:
+        "This app cannot use a microphone on this system yet: talk to the manager from the node's web page in a browser.",
     },
     // `openInTerminal` is not offered yet, so the screens show no control for it.
   };

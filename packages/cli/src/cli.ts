@@ -1892,7 +1892,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
     const place = sessionPlace(managerPlaceInput(base));
-    const { createManagerNodeServer } = await import("./manager-node-server");
+    const { createManagerNodeServer, managerTestSleepFrom } = await import("./manager-node-server");
     const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
     let own: ReturnType<typeof findOwnManagerSession> | undefined;
     const refusal = (): string | undefined => {
@@ -1953,8 +1953,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
       );
     }
+    const testSleepS = managerTestSleepFrom(process.env);
     const server = createManagerNodeServer({
       ...(connectors === undefined ? {} : { connectors }),
+      ...(testSleepS === undefined ? {} : { testSleepS }),
       version: pkg.version,
       projects: async () =>
         (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
@@ -2832,6 +2834,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 uuid: randomUUID,
               });
             }
+            // The voice of manager conversations (`docs/voice.md`): the providers the person sets up in the window.
+            const { createNodeVoice } = await import("./voice/node-voice");
+            const { voiceTalks } = await import("./voice/talks");
+            const voice = await createNodeVoice({
+              base,
+              secretsChanged: async () =>
+                (await import("./web/plugins")).refreshWithheldVariables(base, environment),
+            });
+            const talks = voiceTalks(base, redactText);
             // The plugins developed on the node and the sessions that develop them (TASK-YX58).
             let pluginDev: import("./web/plugin-dev").NodePluginDev | undefined;
             if (platform !== "win32") {
@@ -2911,6 +2922,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 platform,
                 environment,
                 projects: () => readinessProjects(base),
+                voice: async () => {
+                  const r = await voice.settings();
+                  const { voiceReadiness } = await import("./voice/node-voice");
+                  return voiceReadiness(r.ok ? r.settings : undefined);
+                },
               }),
               plugins: nodePlugins({
                 base,
@@ -2920,6 +2936,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                     (p) => p.id === id,
                   )?.path,
               }),
+              voice,
+              talks,
               connectors: nodeConnectors({
                 base,
                 env: environment,
@@ -2958,8 +2976,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   ...(selfUpdate === undefined
                     ? {}
                     : { self_update: { channel: selfUpdate.channel } }),
+                  ...(() => {
+                    const shown = managers === undefined ? undefined : voice.summary();
+                    return shown === undefined ? {} : { voice: shown };
+                  })(),
                 }),
                 managers: () => managers,
+                voice: () => voice,
+                talks: () => talks,
                 pluginDev: () => pluginDev,
                 // The add and the remove are refused until the node is made (`adminOnceReady`).
                 settle: (id, want) =>

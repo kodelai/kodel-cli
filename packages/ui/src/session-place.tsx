@@ -13,6 +13,7 @@ import { writeDraft } from "./draft-store";
 import { COMPOSER_DRAFT, Home } from "./home";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
+import { useVoiceTalk } from "./voice";
 import { WorkerScreen } from "./worker";
 import { type ProjectFilter, type WsRoute, workerHash } from "./workspace-model";
 
@@ -31,6 +32,7 @@ export function SessionPlace(props: {
   filter: ProjectFilter;
 }) {
   const api = useClient();
+  const voice = useVoiceTalk();
   const { route, data } = props;
   const [started, setStarted] = useState<Started | undefined>();
   // Back at the start of a session (the person went there): what was started here is a session like any other now.
@@ -49,6 +51,8 @@ export function SessionPlace(props: {
       .startManager(text, [...refs], engine)
       .then((manager) => {
         writeDraft(COMPOSER_DRAFT, undefined);
+        // A talk opened here before the conversation goes on in it.
+        voice?.bind(manager.id);
         setStarted({ kind: "manager", id: manager.id, text });
         location.hash = `#/manager/${encodeURIComponent(manager.id)}`;
       })

@@ -82,6 +82,10 @@ export interface NodeWebSource {
   node(): NodeInfo;
   /** The conversations with a manager of the node; absent where the node has none (a fixed source, a platform without sessions). */
   managers?(): ManagerService | undefined;
+  /** The voice of manager conversations (`docs/voice.md`): its providers and settings; absent for `--demo`. */
+  voice?(): import("../voice/node-voice").NodeVoice | undefined;
+  /** What was said with the voice of each conversation (`voice/talks.ts`). */
+  talks?(): import("../voice/talks").VoiceTalks | undefined;
   /** The plugins developed on the node and their sessions (TASK-YX58); absent where the node has none. */
   pluginDev?(): import("./plugin-dev").NodePluginDev | undefined;
   /**
@@ -151,6 +155,9 @@ export interface NodeWebOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58). Absent for `--demo`: those routes are then not found. */
   connectors?: NodeConnectors;
+  /** The node's voice providers (`docs/voice.md`). Absent for `--demo`: those routes are then not found. */
+  voice?: import("../voice/node-voice").NodeVoice;
+  talks?: import("../voice/talks").VoiceTalks;
   /** Whether the node can work on its own (`GET /v1/node/readiness`). Absent for `--demo`: the route is then not found. */
   readiness?: { check(): Promise<NodeReadiness> };
   /** Pauses the queue of the node or of a project (`POST /v1/node/autostart`, `/v1/projects/{id}/autostart`). Absent for `--demo`. */
@@ -283,6 +290,8 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.admin === undefined ? {} : { admin: options.admin }),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
     ...(options.connectors === undefined ? {} : { connectors: options.connectors }),
+    ...(options.voice === undefined ? {} : { voice: options.voice }),
+    ...(options.talks === undefined ? {} : { talks: options.talks }),
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),

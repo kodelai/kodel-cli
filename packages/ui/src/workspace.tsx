@@ -60,6 +60,7 @@ import { TaskPanel } from "./task-panel";
 import { TasksTab } from "./tasks";
 import { ThemeButton } from "./theme";
 import { Toast } from "./ui";
+import { VoiceMark } from "./voice";
 import { WorkspacePanel } from "./where";
 import {
   WORKSPACE_WINDOW_EVENT,
@@ -527,6 +528,7 @@ function Sessions(props: {
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
           <span class="ws-t">{manager.title}</span>
+          <VoiceMark manager={manager.id} />
         </a>
       ))}
       {column.work.length > 0 ? (

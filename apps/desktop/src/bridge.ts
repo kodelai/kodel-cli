@@ -136,6 +136,30 @@ export function nodeStreamClose(id: number): Promise<void> {
   return call<void>("node_stream_close", { id });
 }
 
+/** What the node's voice sends on its channel (`src-tauri/src/node/voice.rs`): text as it is, speech as base64. */
+export type VoiceMessage =
+  | { kind: "text"; text: string }
+  | { kind: "audio"; data: string }
+  | { kind: "closed"; code: number };
+
+/** Opens the voice of a manager conversation on the node the window shows; resolves with its id once it is open. */
+export function voiceOpen(path: string, channel: Channel<VoiceMessage>): Promise<number> {
+  return call<number>("voice_open", { path, channel });
+}
+
+/** Sends text or base64 audio on an open voice. */
+export function voiceSend(
+  id: number,
+  message: { text: string } | { audio: string },
+): Promise<void> {
+  return call<void>("voice_send", { id, ...message });
+}
+
+/** Ends a voice; ending one that is not open is no error. */
+export function voiceClose(id: number): Promise<void> {
+  return call<void>("voice_close", { id });
+}
+
 /** The id of this machine's node. */
 export const LOCAL_NODE = "local";
 
