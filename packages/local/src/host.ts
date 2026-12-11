@@ -212,6 +212,7 @@ import {
   builtinReviewerCommand,
   copyOfTree,
   DEFAULT_REVIEW_TIMEOUT_S,
+  engineOfClient,
   extractReport,
   MAX_REVIEW_OUTPUT_BYTES,
   MAX_REVIEW_PATCH_BYTES,
@@ -1056,6 +1057,8 @@ export class LocalHost {
       workspace?: StartWorkspace;
       /** Who the transport says is calling. */
       caller?: Caller;
+      /** The coding agent that will drive the run, when the starter knows it; else the caller's client name says. */
+      driverEngine?: string;
       /** What the agent was given when it connected, for the `engine` record. */
       surface?: ServedSurface;
       /** How the run is started, as the path of the call sets it; written to `run_started` as it is, bounded and redacted. */
@@ -1064,6 +1067,24 @@ export class LocalHost {
   ): Promise<{ run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir }> {
     const registry = this.engine.registry ?? defaultRegistry();
     const { history } = options;
+    // The engine of a check of kind agent that names none is the one that drives the run (D-6); a start that
+    // cannot tell which it is is refused before anything is made (D-10), naming the checks.
+    const driverEngine = options.driverEngine ?? engineOfClient(options.caller?.name);
+    if (driverEngine === undefined) {
+      const unnamed = this.spec.nodes.flatMap((n) =>
+        n.checks.flatMap((c, i) =>
+          c.kind === "agent" && typeof c.params.engine !== "string"
+            ? [`${n.slug}/agent#${i + 1}`]
+            : [],
+        ),
+      );
+      if (unnamed.length > 0) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the reviewer of ${unnamed.join(", ")} is the engine that drives the run, and this client (${options.caller?.name || "unnamed"}) is not one kodel starts (claude, codex, opencode): give each of these checks an engine:`,
+        );
+      }
+    }
     const needsDiffGit = this.spec.nodes.some((n) =>
       n.checks.some((c) => registry.check(c.kind)?.baseline?.(c.params)),
     );
@@ -1212,6 +1233,7 @@ export class LocalHost {
             ? {}
             : { pipelineFile: this.options.pipelineFile }),
           ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
+          ...(driverEngine === undefined ? {} : { driverEngine }),
           ...(history === undefined ? {} : { history }),
           ...(executor === undefined
             ? {}

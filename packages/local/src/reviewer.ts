@@ -19,6 +19,19 @@ export const REVIEWER_ENGINES = ["claude", "codex", "opencode"] as const;
 export type ReviewerEngine = (typeof REVIEWER_ENGINES)[number];
 
 export const DEFAULT_REVIEW_TIMEOUT_S = 1_800;
+
+/**
+ * The coding agent behind an MCP client, by the name the client gives itself (`claude-code`, `codex-mcp-client`,
+ * `opencode`), or `undefined` for one kodel does not know. The name is the client's own word: it only picks one of
+ * the engines kodel starts itself, never a command (D-14).
+ */
+export function engineOfClient(name: string | undefined): ReviewerEngine | undefined {
+  const lower = name?.toLowerCase() ?? "";
+  if (lower.includes("opencode")) return "opencode";
+  if (lower.includes("codex")) return "codex";
+  if (lower.includes("claude")) return "claude";
+  return undefined;
+}
 /** The longest prompt a reviewer is given; a longer one (a huge patch carried over) is a broken round. */
 export const MAX_REVIEW_PROMPT_BYTES = 256 * 1024;
 /** The longest patch put next to the copy for the reviewer to read. */

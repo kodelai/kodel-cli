@@ -246,6 +246,44 @@ describe("TASK-F8Y4 the reviewer on the local host", () => {
   });
 });
 
+describe("TASK-F8Y4 the engine of the run", () => {
+  const unnamed = (source: string) => source.replace("        engine: claude\n", "");
+
+  test("key_check_engine_defaults_to_the_run_engine", async () => {
+    const source = unnamed(PIPELINE());
+    const spec = parsePipeline(source, { registry: localRegistry() });
+    const make = (seen: string[]) =>
+      new LocalHost(spec, {
+        root: dir,
+        heartbeatMs: 0,
+        integrityDir: join(tmp, "integrity"),
+        source,
+        runCommand: async (command: string) => {
+          seen.push(command);
+          return ok(report([]));
+        },
+      });
+    // the client's own name picks the engine
+    const seen: string[] = [];
+    const { run } = await make(seen).start("by codex", {
+      caller: { name: "codex-mcp-client", version: "1" },
+    });
+    expect((await run.state()).driverEngine).toBe("codex");
+    await handIn(run, 1);
+    expect(seen[0]).toContain("codex exec");
+    // the starter that launches the agent says which it is, over the client's name
+    const named = await make([]).start("by the daemon", {
+      caller: { name: "kodel-daemon", version: "1" },
+      driverEngine: "opencode",
+    });
+    expect((await named.run.state()).driverEngine).toBe("opencode");
+    // a client kodel does not start: the start is refused, naming the check
+    await expect(
+      make([]).start("by another client", { caller: { name: "cursor", version: "1" } }),
+    ).rejects.toThrow(/impl\/agent#1 .*give each of these checks an engine/);
+  });
+});
+
 describe("TASK-F8Y4 reviewer parts", () => {
   test("extractReport reads the engines' envelopes", () => {
     const body = { completeness: "complete", rows: [{ a: 1 }] };
