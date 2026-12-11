@@ -3560,6 +3560,12 @@ export class LocalRun {
     if (found === undefined) {
       throw new KodelError("INVALID_ARGUMENTS", "no such forward in this run's workspace");
     }
+    if (found.created_via !== "agent") {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `the forward of port ${found.port} was opened by a person: only a person closes it`,
+      );
+    }
     return portOf((await closeForward(stateBase, found.id)) ?? found);
   }
 

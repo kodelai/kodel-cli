@@ -1,7 +1,14 @@
 // TASK-WS: taking a workspace away by its record, by a person and by the node's sweep; `ws:<id>` names its copy.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseWorkspaceId, workspaceIdOf } from "@kodel-ai/pipeline-core";
@@ -14,8 +21,10 @@ import {
 } from "../src/workspace-lifecycle";
 import {
   createWorkspaceRecord,
+  joinWorkspace,
   readWorkspaceRecord,
   updateWorkspaceRecord,
+  workspaceOfFolder,
 } from "../src/workspace-records";
 import { localWorkspaces } from "../src/workspaces";
 import { GitWorktreeProvider } from "../src/worktree";
@@ -143,6 +152,137 @@ describe("TASK-WS taking a workspace away", () => {
       () => new Date(0),
     );
     expect(await sweepWorkspaces(g.base, f.repo, { liveUsers: async () => [] })).toEqual([]);
+  });
+});
+
+describe("review taking a workspace and taking it away do not cross", () => {
+  test("review_a_workspace_joined_while_its_users_were_asked_is_not_taken_away", async () => {
+    const f = await fixture();
+    // The sweep asks who works there; a new run joins it in between.
+    const result = await removeWorkspace(f.base, f.id, {
+      liveUsers: async () => {
+        await joinWorkspace(f.base, f.id, { kind: "run", runId: "r_0000000cc_0001" });
+        return [];
+      },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "in_use",
+      users: [{ kind: "run", runId: "r_0000000cc_0001" }],
+    });
+    expect(existsSync(f.made.path)).toBe(true);
+    expect(readWorkspaceRecord(f.base, f.id)?.status).toBe("ready");
+    // A person's --force does not wait for that.
+    const forced = await removeWorkspace(f.base, f.id, {
+      force: true,
+      liveUsers: async () => {
+        await joinWorkspace(f.base, f.id, { kind: "run", runId: "r_0000000dd_0001" });
+        return [];
+      },
+    });
+    expect(forced.ok).toBe(true);
+  });
+
+  test("review_a_workspace_joined_after_the_sweep_found_it_idle_is_kept", async () => {
+    const f = await fixture();
+    let asked = 0;
+    // A run starts in it after the sweep listed it as idle, before the run counts as live anywhere.
+    const removed = await sweepWorkspaces(f.base, f.repo, {
+      liveUsers: async () => {
+        asked += 1;
+        if (asked === 1) {
+          await joinWorkspace(f.base, f.id, { kind: "run", runId: "r_0000000cc_0001" });
+        }
+        return [];
+      },
+      now: () => Date.now() + 2 * WEEK,
+    });
+    expect(removed).toEqual([]);
+    expect(existsSync(f.made.path)).toBe(true);
+    expect(readWorkspaceRecord(f.base, f.id)?.status).toBe("ready");
+  });
+
+  test("review_a_workspace_being_taken_away_is_not_joined", async () => {
+    const f = await fixture();
+    for (const status of ["deleting", "failed", "preparing", "deleted"] as const) {
+      await updateWorkspaceRecord(f.base, f.id, (r) => ({ ...r, status }));
+      expect(
+        await joinWorkspace(f.base, f.id, { kind: "run", runId: "r_0000000cc_0001" }),
+        status,
+      ).toBeUndefined();
+    }
+    expect(readWorkspaceRecord(f.base, f.id)?.users).toEqual([{ kind: "run", runId: RUN }]);
+    // One a run took after it was found free is not taken again.
+    await updateWorkspaceRecord(f.base, f.id, (r) => ({ ...r, status: "ready" }));
+    const asFound = readWorkspaceRecord(f.base, f.id);
+    await joinWorkspace(f.base, f.id, { kind: "run", runId: "r_0000000cc_0001" });
+    expect(
+      await joinWorkspace(
+        f.base,
+        f.id,
+        { kind: "run", runId: "r_0000000dd_0001" },
+        undefined,
+        asFound,
+      ),
+    ).toBeUndefined();
+    // A session that joined since is not a run: it works beside the run.
+    const again = readWorkspaceRecord(f.base, f.id);
+    await joinWorkspace(f.base, f.id, { kind: "session", wid: "wabcd1234" });
+    expect(
+      await joinWorkspace(
+        f.base,
+        f.id,
+        { kind: "run", runId: "r_0000000dd_0001" },
+        undefined,
+        again,
+      ),
+    ).toBeDefined();
+  });
+
+  test("review_a_task_s_workspace_being_taken_away_is_not_reused", async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "tws-reuse-")));
+    const base = join(top, "state");
+    const repo = join(top, "repo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "one");
+    const provider = new GitWorktreeProvider(repo, DEFAULT_WORKTREE, { stateBase: base });
+    const free = { busy: async () => false };
+    const first = await provider.prepare({ runId: RUN, task: "KDL-1", reuse: free });
+    const second = await provider.prepare({
+      runId: "r_0000000bb_0002",
+      task: "KDL-1",
+      reuse: free,
+    });
+    expect(second?.workspace).toBe(first?.workspace as string);
+    // The sweep marked it: the next run of the task gets a workspace of its own.
+    await updateWorkspaceRecord(base, first?.workspace as string, (r) => ({
+      ...r,
+      status: "deleting",
+    }));
+    const third = await provider.prepare({ runId: "r_0000000bb_0003", task: "KDL-1", reuse: free });
+    expect(third?.created).toBe(true);
+    expect(third?.workspace).not.toBe(first?.workspace as string);
+    expect(readWorkspaceRecord(base, first?.workspace as string)?.users).not.toContainEqual({
+      kind: "run",
+      runId: "r_0000000bb_0003",
+    });
+  });
+
+  test("review_a_folder_whose_record_this_kodel_cannot_read_is_not_taken_for_one_without", async () => {
+    const f = await fixture();
+    const text = readFileSync(join(f.base, "workspaces", `${f.id}.json`), "utf8");
+    writeFileSync(join(f.base, "workspaces", `${f.id}.json`), text.replace('"v": 1', '"v": 2'));
+    expect(() => workspaceOfFolder(f.base, f.made.path)).toThrow("upgrade kodel");
+    // A folder no such record holds is answered as before.
+    expect(workspaceOfFolder(f.base, f.repo)).toBeUndefined();
+    writeFileSync(
+      join(f.base, "workspaces", `${f.id}.json`),
+      text.replace('"isolation": "worktree"', '"isolation": "x"'),
+    );
+    expect(() => workspaceOfFolder(f.base, f.made.path)).toThrow("cannot be read");
   });
 });
 

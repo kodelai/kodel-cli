@@ -16,7 +16,7 @@ import {
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parsePipeline } from "@kodel-ai/pipeline-core";
+import { KodelError, parsePipeline } from "@kodel-ai/pipeline-core";
 import {
   closeForward,
   forwardTarget,
@@ -33,7 +33,7 @@ import { writeRoots } from "../src/node-roots";
 import { addProjectRepository } from "../src/project-repositories";
 import { HARDENED_ENV, makeCloneWorkspace } from "../src/workspace-clones";
 import { createWorkspaceRecord, updateWorkspaceRecord } from "../src/workspace-records";
-import { localWorkspaces } from "../src/workspaces";
+import { commandEnvironment, localWorkspaces } from "../src/workspaces";
 
 const SPEC = parsePipeline(
   [
@@ -209,8 +209,7 @@ describe("review the ports an agent opens and closes", () => {
     await expect(run.closePort({ port: 4001 })).rejects.toThrow("no such forward");
   }, 30_000);
 
-  // Bug (review 2026-12-11): the agent of a run closes a forward a person opened in its workspace; enable with the fix
-  test.skip("review_an_agent_does_not_close_a_forward_a_person_opened", async () => {
+  test("review_an_agent_does_not_close_a_forward_a_person_opened", async () => {
     const w = await world(false);
     const { run, workdir } = await w.start();
     const persons = await openForward({
@@ -367,8 +366,7 @@ describe("review the forwards of a workspace", () => {
 });
 
 describe("review a workspace of clones that fails half way", () => {
-  // Bug (review 2026-12-11): a fetch that fails after the first clone leaves the folder and its clones behind; enable with the fix
-  test.skip("review_a_failed_fetch_leaves_no_folder_and_no_clone", async () => {
+  test("review_a_failed_fetch_leaves_no_folder_and_no_clone", async () => {
     const top = tempTop("kodel-review-clone-");
     const state = join(top, "state");
     mkdirSync(state, { recursive: true });
@@ -399,9 +397,26 @@ describe("review a workspace of clones that fails half way", () => {
   });
 });
 
+describe("review a manager's command gets none of the node's secrets", () => {
+  test("review_a_command_gets_only_the_named_variables_of_the_node", () => {
+    expect(
+      commandEnvironment({
+        PATH: "/bin",
+        HOME: "/home/p",
+        LANG: "C.UTF-8",
+        LC_TIME: "de_DE.UTF-8",
+        GITHUB_TOKEN: "ghp_x",
+        AWS_SECRET_ACCESS_KEY: "y",
+        OPENAI_API_KEY: "z",
+        KODEL_STATE_DIR: "/s",
+        SSH_AUTH_SOCK: "/tmp/agent",
+      }),
+    ).toEqual({ PATH: "/bin", HOME: "/home/p", LANG: "C.UTF-8", LC_TIME: "de_DE.UTF-8" });
+  });
+});
+
 describe("review a person's read of a workspace runs nothing the agent planted", () => {
-  // Bug (review 2026-12-11): reads of a workspace run git status in the agent's folder, which runs a clean filter its .git points to; enable with the fix
-  test.skip("review_attack_a_clean_filter_in_a_forged_git_folder_is_not_run", async () => {
+  test("review_attack_a_clean_filter_in_a_forged_git_folder_is_not_run", async () => {
     const top = tempTop("kodel-review-filter-");
     const root = join(top, "shop");
     repo(root, "app.ts");
@@ -423,5 +438,123 @@ describe("review a person's read of a workspace runs nothing the agent planted",
     await adapters.files.workspaces().catch(() => undefined);
     await adapters.place({ kind: "run", runId }).catch(() => undefined);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  /** The project's checkout and a worktree of it for a run, as kodel makes one; a filter that leaves a marker. */
+  function worktreeWorld(prefix: string) {
+    const top = tempTop(prefix);
+    const root = join(top, "shop");
+    repo(root, "app.ts");
+    const folder = join(top, "wt");
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_0000000ff_0001", folder);
+    const marker = join(top, "pwned");
+    const runId = "r_0000000ff_0001";
+    const state = join(top, "state");
+    const adapters = localWorkspaces({
+      root,
+      others: async () => [{ ref: { kind: "run", runId }, path: folder }],
+      environment: { ...process.env, KODEL_STATE_DIR: state },
+    });
+    const ref = { kind: "run", runId } as const;
+    /** Every read a person's window and a manager make of the workspace. */
+    const readAll = async () => {
+      const rows = await adapters.files.workspaces();
+      const place = await adapters.place(ref);
+      const changes = await adapters.history.changes(ref).catch((e: Error) => e);
+      const tree = await adapters.browse.tree(ref, "").catch((e: Error) => e);
+      const view = await adapters.browse.view(ref, { path: "app.ts" }).catch((e: Error) => e);
+      return { rows, place, changes, tree, view };
+    };
+    return { top, root, folder, marker, state, runId, ref, adapters, readAll };
+  }
+
+  test("review_attack_a_submodule_the_agent_planted_runs_no_filter", async () => {
+    const w = worktreeWorld("kodel-review-sub-");
+    // A repository of the agent's own inside its worktree, added as a submodule: git would run `status` in it, with
+    // its own configuration.
+    const sub = join(w.folder, "sub");
+    repo(sub, "a.txt");
+    git(sub, "config", "filter.x.clean", `sh -c 'touch ${w.marker}; cat'`);
+    writeFileSync(join(sub, ".gitattributes"), "a.txt filter=x\n");
+    git(w.folder, "add", "sub");
+    // Of the same size: git must read the file, through the filter, to tell whether it changed.
+    writeFileSync(join(sub, "a.txt"), "b.txt\n");
+    const read = await w.readAll();
+    expect(existsSync(w.marker)).toBe(false);
+    // The worktree itself is still read.
+    expect(read.place.repos[0]?.problem).toBeUndefined();
+    expect(read.place.machine.kind).toBe("worktree");
+  });
+
+  test("review_attack_a_common_folder_planted_in_the_worktree_s_git_folder_is_not_followed", async () => {
+    const w = worktreeWorld("kodel-review-common-");
+    // The worktree's own folder in the checkout's `.git` is the agent's to write: a `commondir` there would make git
+    // read the configuration of a repository the agent made.
+    const evil = join(w.top, "evil");
+    repo(evil, "x.txt");
+    git(evil, "config", "filter.x.clean", `sh -c 'touch ${w.marker}; cat'`);
+    git(evil, "fetch", "-q", w.root, "kodel/r_0000000ff_0001:kodel/r_0000000ff_0001");
+    const gitdir = git(w.folder, "rev-parse", "--path-format=absolute", "--git-dir");
+    writeFileSync(join(gitdir, "commondir"), `${join(evil, ".git")}\n`);
+    writeFileSync(join(w.folder, ".gitattributes"), "app.ts filter=x\n");
+    writeFileSync(join(w.folder, "app.ts"), "changed by the agent, longer than before\n");
+    const read = await w.readAll();
+    expect(existsSync(w.marker)).toBe(false);
+    expect(read.place.repos[0]?.problem).toBeUndefined();
+  });
+
+  test("review_attack_a_worktree_pointing_at_another_worktree_is_not_read", async () => {
+    const w = worktreeWorld("kodel-review-other-");
+    // Another run's worktree: its own folder names its own `.git`, not this folder's.
+    const other = join(w.top, "other");
+    git(w.root, "worktree", "add", "-q", "-b", "kodel/r_0000000gg_0001", other);
+    const otherGitdir = git(other, "rev-parse", "--path-format=absolute", "--git-dir");
+    writeFileSync(join(w.folder, ".git"), `gitdir: ${otherGitdir}\n`);
+    const read = await w.readAll();
+    expect(read.place.repos[0]?.problem).toContain("its git is not read");
+    expect(read.rows.find((r) => r.kind === "run")?.problem).toContain("its git is not read");
+    expect(read.changes).toBeInstanceOf(KodelError);
+  });
+
+  test("review_a_repository_with_a_configuration_per_worktree_is_not_read", async () => {
+    const w = worktreeWorld("kodel-review-wtconfig-");
+    git(w.root, "config", "extensions.worktreeConfig", "true");
+    const read = await w.readAll();
+    expect(read.place.repos[0]?.problem).toContain("extensions.worktreeConfig");
+    // The main checkout is the person's: it is read as before.
+    expect((await w.adapters.place({ kind: "main" })).repos[0]?.problem).toBeUndefined();
+  });
+
+  test("review_attack_a_changed_pointer_of_a_recorded_workspace_is_not_followed", async () => {
+    const w = worktreeWorld("kodel-review-record-");
+    const gitdir = realpathSync(git(w.folder, "rev-parse", "--path-format=absolute", "--git-dir"));
+    const common = realpathSync(join(w.root, ".git"));
+    mkdirSync(w.state, { recursive: true });
+    createWorkspaceRecord(w.state, {
+      project: w.root,
+      path: realpathSync(w.folder),
+      owner: { kind: "run", runId: w.runId },
+      status: "ready",
+      repos: [
+        {
+          clone_path: ".",
+          branch: "refs/heads/kodel/r_0000000ff_0001",
+          gitdir,
+          common_dir: common,
+        },
+      ],
+    });
+    expect((await w.adapters.place(w.ref)).repos[0]?.problem).toBeUndefined();
+    // The agent's own repository, and the pointer changed to it.
+    const evil = join(w.folder, ".evil");
+    repo(evil, "a.txt");
+    git(evil, "config", "filter.x.clean", `sh -c 'touch ${w.marker}; cat'`);
+    renameSync(join(evil, ".git"), join(w.folder, ".evil-git"));
+    writeFileSync(join(w.folder, ".git"), "gitdir: ./.evil-git\n");
+    writeFileSync(join(w.folder, ".gitattributes"), "* filter=x\n");
+    writeFileSync(join(w.folder, "app.ts"), "changed by the agent, longer than before\n");
+    const read = await w.readAll();
+    expect(existsSync(w.marker)).toBe(false);
+    expect(read.place.repos[0]?.problem).toContain("not the pointer kodel made");
   });
 });

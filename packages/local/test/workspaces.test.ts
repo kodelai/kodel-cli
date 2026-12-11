@@ -74,7 +74,8 @@ const adapters = () =>
     environment: {
       PATH: process.env.PATH,
       KODEL_ENGINE: "x",
-      KODEL_STATE_DIR: "/x",
+      // A real folder: the sandbox of a command keeps its private home under the state base.
+      KODEL_STATE_DIR: join(top, "state"),
       HOME: process.env.HOME,
     },
   });

@@ -4,13 +4,20 @@
  *
  * Every path an argument names is resolved on the disk, links included, and refused when it lands outside the
  * workspace's root or on a secret file (`SECRET_PATH_GLOBS`). Git runs with the hardened configuration of `git.ts`,
- * never with an external diff or a text conversion, and every command is bounded in time and in output.
+ * never with an external diff, a text conversion, a hook or a submodule, and every command is bounded in time and in
+ * output.
+ *
+ * The folder of a run or a session is the agent's to write, its `.git` too. Git reads its configuration from the folder
+ * `.git` names, and `status` and a diff against the files run the clean filters that configuration defines, as the
+ * person. So git never finds its folders on its own there: they are the ones the node's record of the workspace names,
+ * or a worktree of the project's own repository that points back at the folder, and they are given to git
+ * (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`). Anything else is not read with git at all.
  */
 
 import { spawn } from "node:child_process";
 import { lstat, open, readdir, readFile, stat } from "node:fs/promises";
 import { hostname, platform, release, userInfo } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ProcessSandbox, WorkspaceRecord } from "@kodel-ai/pipeline-core";
 import {
   type ChangeCode,
@@ -58,7 +65,7 @@ import {
   workspacePath,
 } from "@kodel-ai/pipeline-core";
 import { runCommand } from "./command";
-import { git, SAFE_CONFIG } from "./git";
+import { git, NO_HOOKS, SAFE_CONFIG } from "./git";
 import { realPath } from "./real-path";
 import { commandSandbox } from "./sandbox";
 import { resolveBase } from "./storage-paths";
@@ -165,29 +172,128 @@ const posix = (path: string): string => path.split(sep).join("/");
 const CHECK_IGNORE_BATCH = 500;
 const EXCLUDES = SECRET_PATH_GLOBS.map((glob) => `:(top,exclude,glob)${glob}`);
 
-/** The environment of a command: the given one without the engine's own variables. */
+/**
+ * What of the node's environment a command a manager runs gets: where programs are, who and where it runs, its
+ * language and terminal. Nothing else: the node's environment may hold its tokens, and the command is an agent's.
+ */
+const COMMAND_ENV = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LANGUAGE",
+  "TERM",
+  "TZ",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+]);
+
+/** The locale's own variables (`LC_ALL`, `LC_CTYPE`, ...), of the same kind as `LANG`. */
+const LOCALE_ENV = /^LC_[A-Z]+$/;
+
+/** The environment of a command: the given one's names of `COMMAND_ENV` and the locale, never the engine's own. */
 export function commandEnvironment(
   environment: Record<string, string | undefined>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(environment)) {
-    if (value === undefined || key.toUpperCase().startsWith("KODEL_")) continue;
+    const name = key.toUpperCase();
+    if (value === undefined || !(COMMAND_ENV.has(name) || LOCALE_ENV.test(name))) continue;
     out[key] = value;
   }
   return out;
 }
 
+/** How git is run in one working copy: the folder it starts in, and the environment that names its git folders. */
+interface GitAt {
+  cwd: string;
+  env: Record<string, string>;
+}
+
+/** Git as the workspace adapters run it, or why a folder's git is not read. */
+type GitOf = { at: GitAt; problem?: undefined } | { at?: undefined; problem: string };
+
+const QUIET: Record<string, string> = { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
+
+/** Every git read of a workspace: no hook, and no submodule entered (git would use the submodule's own config there). */
+const READ_CONFIG = ["-c", "submodule.recurse=false", ...NO_HOOKS];
+
+/** The diff options of every diff and status: what a repository could make git run, off. */
+const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"];
+
+const lstatOf = (path: string) => lstat(path).catch(() => undefined);
+const realOf = (path: string) => realPath(path).catch(() => undefined);
+
+/** The folder a `.git` file names (`gitdir: <path>`), resolved; none for a link, a folder or anything else. */
+async function gitFilePointer(dotGit: string): Promise<string | undefined> {
+  const info = await lstatOf(dotGit);
+  if (info === undefined || !info.isFile() || info.size > 4_096) return undefined;
+  const text = await readFile(dotGit, "utf8").catch(() => "");
+  const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+  if (pointer === undefined) return undefined;
+  return realOf(isAbsolute(pointer) ? pointer : resolve(dirname(dotGit), pointer));
+}
+
+/**
+ * Whether git reads a configuration per worktree in this repository (`extensions.worktreeConfig` of its own config, read
+ * as git reads it): that file lies in the worktree's git folder, which the agent of the worktree writes. `undefined`
+ * when git cannot tell (a file it cannot read or parse, a git that did not answer): the folder is then not read.
+ */
+async function configPerWorktree(
+  commonDir: string,
+  timeoutMs: number,
+): Promise<boolean | undefined> {
+  try {
+    const out = await gitBounded(
+      [
+        "config",
+        "--file",
+        join(commonDir, "config"),
+        "--bool",
+        "--get",
+        "extensions.worktreeconfig",
+      ],
+      // Its folders given, so git finds none on its own from inside a folder the agent may write (a clone's `.git`).
+      { cwd: commonDir, env: { GIT_DIR: commonDir, GIT_COMMON_DIR: commonDir } },
+      4_096,
+      timeoutMs,
+    );
+    if (out.code === 1 && out.stdout.trim() === "") return false;
+    if (out.code !== 0) return undefined;
+    return out.stdout.trim() === "true";
+  } catch {
+    return undefined;
+  }
+}
+
+/** The nearest folder from `folder` up that holds a `.git` of any kind: where git would find its repository. */
+async function nearestGitTop(folder: string): Promise<string | undefined> {
+  let dir = folder;
+  for (;;) {
+    if ((await lstatOf(join(dir, ".git"))) !== undefined) return dir;
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
 /** Run git and keep at most `maxBytes` of its output; stop it there. Exit 1 with no output is "nothing found". */
 function gitBounded(
   args: string[],
-  cwd: string,
+  at: GitAt,
   maxBytes: number,
   timeoutMs: number,
 ): Promise<{ stdout: string; cut: boolean; code: number | null; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...SAFE_CONFIG, ...args], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+    const child = spawn("git", [...SAFE_CONFIG, ...READ_CONFIG, ...args], {
+      cwd: at.cwd,
+      env: { ...process.env, ...QUIET, ...at.env },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -245,15 +351,134 @@ const gitFailed = (what: string, stderr: string): KodelError =>
 
 export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   const timeoutMs = deps.gitTimeoutMs ?? GIT_TIMEOUT_MS;
-  const quiet = { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };
-  const gitText = async (args: string[], cwd: string): Promise<string> =>
-    (await git(args, cwd, quiet, undefined, timeoutMs)).stdout;
-  const gitMaybe = async (args: string[], cwd: string): Promise<string | undefined> => {
+  const gitText = async (args: string[], at: GitAt): Promise<string> =>
+    (await git([...READ_CONFIG, ...args], at.cwd, { ...QUIET, ...at.env }, undefined, timeoutMs))
+      .stdout;
+  const gitMaybe = async (args: string[], at: GitAt): Promise<string | undefined> => {
     try {
-      return (await gitText(args, cwd)).trim();
+      return (await gitText(args, at)).trim();
     } catch {
       return undefined;
     }
+  };
+  /** The main checkout is the person's: git finds its own folders there. */
+  const mainAt = (): GitAt => ({ cwd: deps.root, env: {} });
+  const stateBase = (): string | undefined => {
+    try {
+      return resolveBase(deps.environment ?? process.env);
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * Git of the folder of a run or a session (or a folder in it), with its git folders given to git: those of the node's
+   * record of the workspace when it has one, else those of a worktree of the main checkout's repository whose own
+   * folder points back here. A `.git` that leads anywhere else is not read: the agent may have made it.
+   */
+  const pinnedGit = async (folder: string): Promise<GitOf> => {
+    const refused = (why: string): GitOf => ({ problem: `its git is not read: ${why}` });
+    const pin = async (gitdir: string, common: string, top: string): Promise<GitOf> => {
+      const perWorktree = await configPerWorktree(common, timeoutMs);
+      if (perWorktree === undefined)
+        return refused("the repository's configuration cannot be read");
+      if (perWorktree) {
+        return refused(
+          "the repository keeps a configuration per worktree (extensions.worktreeConfig), which the agent can write",
+        );
+      }
+      return {
+        at: {
+          cwd: folder,
+          env: { GIT_DIR: gitdir, GIT_COMMON_DIR: common, GIT_WORK_TREE: top },
+        },
+      };
+    };
+    const base = stateBase();
+    let record: WorkspaceRecord | undefined;
+    try {
+      record = base === undefined ? undefined : workspaceOfFolder(base, folder);
+    } catch {
+      return refused("the node's records of workspaces cannot be read");
+    }
+    if (record?.isolation === "worktree") {
+      const repo = record.repos.find((r) => r.clone_path === ".");
+      if (repo === undefined) return refused("the node's record of it names no repository");
+      const gitdir = await gitFilePointer(join(record.path, ".git"));
+      if (
+        gitdir === undefined ||
+        comparable(gitdir) !== comparable(repo.gitdir) ||
+        comparable(dirname(dirname(repo.gitdir))) !== comparable(repo.common_dir)
+      ) {
+        return refused(".git is not the pointer kodel made for this workspace");
+      }
+      return pin(repo.gitdir, repo.common_dir, record.path);
+    }
+    if (record?.isolation === "clone") {
+      const repo = record.repos.find(
+        (r) => !/[\\/]/.test(r.clone_path) && isInside(join(record.path, r.clone_path), folder),
+      );
+      // The root of a workspace of clones is no repository: each clone in it is one.
+      if (repo === undefined || repo.clone_path === "." || repo.clone_path === "..") {
+        return { problem: "not a git repository" };
+      }
+      const dir = join(record.path, repo.clone_path);
+      const info = await lstatOf(join(dir, ".git"));
+      const real = await realOf(join(dir, ".git"));
+      if (
+        info?.isDirectory() !== true ||
+        real === undefined ||
+        comparable(real) !== comparable(repo.gitdir) ||
+        comparable(repo.gitdir) !== comparable(repo.common_dir)
+      ) {
+        return refused(".git is not the folder kodel made for this clone");
+      }
+      return pin(repo.gitdir, repo.common_dir, dir);
+    }
+    const top = await nearestGitTop(folder);
+    if (top === undefined) return { problem: "not a git repository" };
+    const mainTop = await gitMaybe(["rev-parse", "--show-toplevel"], mainAt());
+    const mainReal = mainTop === undefined || mainTop === "" ? undefined : await realOf(mainTop);
+    // A run or a session that works in the main checkout itself.
+    if (mainReal !== undefined && comparable(mainReal) === comparable(top)) {
+      return { at: { cwd: folder, env: {} } };
+    }
+    const commonOut = await gitMaybe(
+      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      mainAt(),
+    );
+    const common =
+      commonOut === undefined || commonOut === "" ? undefined : await realOf(commonOut);
+    if (common === undefined) return refused("the project's checkout is not a git repository");
+    const dotGit = join(top, ".git");
+    const gitdir = await gitFilePointer(dotGit);
+    if (
+      gitdir === undefined ||
+      comparable(dirname(gitdir)) !== comparable(join(common, "worktrees"))
+    ) {
+      return refused(".git does not lead to a worktree of the project's repository");
+    }
+    // The back pointer git keeps in the worktree's folder: another worktree's folder names its own `.git`.
+    const back = await readFile(join(gitdir, "gitdir"), "utf8").catch(() => undefined);
+    const backReal = back === undefined ? undefined : await realOf(back.trim());
+    const dotReal = await realOf(dotGit);
+    if (
+      backReal === undefined ||
+      dotReal === undefined ||
+      comparable(backReal) !== comparable(dotReal)
+    ) {
+      return refused("the worktree git keeps for it belongs to another folder");
+    }
+    return pin(gitdir, common, top);
+  };
+
+  /** Git of a workspace's folder (or a folder in it), or why it is not read: not a repository, or not one kodel made. */
+  const gitOf = async (ref: WorkspaceRef, folder: string): Promise<GitOf> => {
+    const found = ref.kind === "main" ? { at: { cwd: folder, env: {} } } : await pinnedGit(folder);
+    if (found.at === undefined) return found;
+    return (await gitMaybe(["rev-parse", "--is-inside-work-tree"], found.at)) === "true"
+      ? found
+      : { problem: "not a git repository" };
   };
 
   /** The folder of a workspace, real; `UNKNOWN_WORKSPACE` for one that is not there. */
@@ -287,9 +512,6 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       );
     }
   };
-
-  const isRepo = async (cwd: string): Promise<boolean> =>
-    (await gitMaybe(["rev-parse", "--is-inside-work-tree"], cwd)) === "true";
 
   /** A path of the workspace on the disk, links resolved, inside and not secret. */
   const resolveInside = async (base: string, rel: string): Promise<string> => {
@@ -338,11 +560,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
 
   /** The files of a workspace under a folder, as git sees them when it is a repository. */
   const listed = async (
+    ref: WorkspaceRef,
     base: string,
     rel: string,
   ): Promise<{ files: string[]; gitignore: boolean; cut: boolean }> => {
     if (rel !== "") await resolveInside(base, rel);
-    if (await isRepo(base)) {
+    const { at } = await gitOf(ref, base);
+    if (at !== undefined) {
       const out = await gitBounded(
         [
           "ls-files",
@@ -353,7 +577,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           "--",
           rel === "" ? "." : rel,
         ],
-        base,
+        at,
         64 * 1024 * 1024,
         timeoutMs,
       );
@@ -366,13 +590,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   };
 
   /** What a workspace is compared with: the upstream of the main checkout, the main checkout's branch for the others. */
-  const baseOf = async (ref: WorkspaceRef, cwd: string): Promise<string | undefined> => {
+  const baseOf = async (ref: WorkspaceRef, at: GitAt): Promise<string | undefined> => {
     if (ref.kind === "main") {
-      return gitMaybe(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd);
+      return gitMaybe(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], at);
     }
-    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], deps.root);
+    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], mainAt());
     if (branch === undefined || branch === "") return undefined;
-    return branch === "HEAD" ? gitMaybe(["rev-parse", "HEAD"], deps.root) : branch;
+    return branch === "HEAD" ? gitMaybe(["rev-parse", "HEAD"], mainAt()) : branch;
   };
 
   const numstat = (text: string): DiffFileRow[] =>
@@ -388,18 +612,16 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       })
       .filter((row) => secretPathReason(row.path) === undefined);
 
-  const untrackedOf = async (cwd: string, rel: string): Promise<string[]> => {
+  const untrackedOf = async (at: GitAt, rel: string): Promise<string[]> => {
     const out = await gitMaybe(
       ["ls-files", "--others", "--exclude-standard", "--", rel === "" ? "." : rel],
-      cwd,
+      at,
     );
     return (out ?? "")
       .split("\n")
       .filter((p) => p !== "" && secretPathReason(p) === undefined)
       .slice(0, WORKSPACE_LIMITS.files.default);
   };
-
-  const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"];
 
   const files: WorkspaceFiles = {
     async workspaces(): Promise<WorkspaceRow[]> {
@@ -423,20 +645,21 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           rows.push({ ...row, problem: error instanceof Error ? error.message : String(error) });
           continue;
         }
-        if (!(await isRepo(cwd))) {
-          rows.push({ ...row, problem: "not a git repository" });
+        const { at, problem } = await gitOf(location.ref, cwd);
+        if (at === undefined) {
+          rows.push({ ...row, problem });
           continue;
         }
-        const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+        const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], at);
         if (branch !== undefined && branch !== "HEAD") row.branch = branch;
-        const status = await gitMaybe(["status", "--porcelain"], cwd);
+        const status = await gitMaybe(["status", "--porcelain", "--ignore-submodules=all"], at);
         if (status !== undefined) row.dirty = status !== "";
-        const base = await baseOf(location.ref, cwd);
+        const base = await baseOf(location.ref, at);
         if (base !== undefined && base !== "") {
           row.base = base;
           const counts = await gitMaybe(
             ["rev-list", "--left-right", "--count", `${base}...HEAD`, "--"],
-            cwd,
+            at,
           );
           const [behind, ahead] = (counts ?? "").split(/\s+/).map(Number);
           if (Number.isFinite(behind) && Number.isFinite(ahead)) {
@@ -451,7 +674,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
 
     async list(ref, input: FileListInput): Promise<FileListData> {
       const { path: base } = await folderOf(ref);
-      const found = await listed(base, input.path);
+      const found = await listed(ref, base, input.path);
       const glob = input.glob === undefined ? undefined : globToRegExp(input.glob);
       let hidden = 0;
       const kept: string[] = [];
@@ -525,7 +748,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     async search(ref, input: FileSearchInput): Promise<FileSearchData> {
       const { path: base } = await folderOf(ref);
       if (input.path !== "") await resolveInside(base, input.path);
-      if (!(await isRepo(base))) return searchWalk(base, input);
+      const { at } = await gitOf(ref, base);
+      if (at === undefined) return searchWalk(base, input);
       const prefix = input.path === "" ? "" : `${input.path}/`;
       const spec =
         input.glob === undefined
@@ -549,7 +773,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           spec,
           ...EXCLUDES,
         ],
-        base,
+        at,
         GREP_MAX_BYTES,
         timeoutMs,
       );
@@ -640,7 +864,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   const gitRepoOf = async (
     ref: WorkspaceRef,
     repo: string | undefined,
-  ): Promise<{ cwd: string; base?: string }> => {
+  ): Promise<{ at: GitAt; base?: string }> => {
     const { path } = await folderOf(ref);
     const clones = clonesAt(path);
     if (clones !== undefined) {
@@ -655,13 +879,14 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         );
       }
       const cwd = await realPath(join(path, one.clone_path)).catch(() => undefined);
-      if (cwd === undefined || dirname(cwd) !== path || !(await isRepo(cwd))) {
+      const found = cwd === undefined || dirname(cwd) !== path ? undefined : await gitOf(ref, cwd);
+      if (found?.at === undefined) {
         throw new KodelError(
           "GIT_REQUIRED",
-          `the clone ${one.clone_path} of workspace ${workspaceIdOf(ref)} is gone or is not a git repository`,
+          `the clone ${one.clone_path} of workspace ${workspaceIdOf(ref)} is gone or is not a git repository${found?.problem === undefined ? "" : ` (${found.problem})`}`,
         );
       }
-      return { cwd, ...(one.base_commit === undefined ? {} : { base: one.base_commit }) };
+      return { at: found.at, ...(one.base_commit === undefined ? {} : { base: one.base_commit }) };
     }
     if (repo !== undefined) {
       throw new KodelError(
@@ -669,20 +894,22 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         `workspace ${workspaceIdOf(ref)} is one repository: leave out \`repo\``,
       );
     }
-    if (!(await isRepo(path))) {
+    const { at, problem } = await gitOf(ref, path);
+    if (at === undefined) {
       throw new KodelError(
         "GIT_REQUIRED",
-        `workspace ${workspaceIdOf(ref)} is not a git repository`,
+        problem === "not a git repository"
+          ? `workspace ${workspaceIdOf(ref)} is not a git repository`
+          : `workspace ${workspaceIdOf(ref)}: ${problem}`,
       );
     }
-    return { cwd: path };
+    return { at };
   };
-  const repoOf = async (ref: WorkspaceRef): Promise<string> =>
-    (await gitRepoOf(ref, undefined)).cwd;
+  const repoOf = async (ref: WorkspaceRef): Promise<GitAt> => (await gitRepoOf(ref, undefined)).at;
 
   const gitApi: WorkspaceGit = {
     async log(ref, input): Promise<GitLogData> {
-      const { cwd } = await gitRepoOf(ref, input.repo);
+      const { at } = await gitRepoOf(ref, input.repo);
       const rev = input.ref ?? "HEAD";
       const out = await gitBounded(
         [
@@ -694,7 +921,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           rev,
           "--",
         ],
-        cwd,
+        at,
         4 * 1024 * 1024,
         timeoutMs,
       );
@@ -715,7 +942,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
 
     async diff(ref, input: GitDiffInput): Promise<GitDiffData> {
-      const { cwd, base: cloneBase } = await gitRepoOf(ref, input.repo);
+      const { at, base: cloneBase } = await gitRepoOf(ref, input.repo);
       if (input.path !== "") {
         const secret = secretPathReason(input.path);
         if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
@@ -730,14 +957,14 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         sides = ["HEAD"];
         compared = "HEAD";
       } else {
-        const base = input.repo === undefined ? await baseOf(ref, cwd) : cloneBase;
+        const base = input.repo === undefined ? await baseOf(ref, at) : cloneBase;
         if (base === undefined || base === "") {
           throw new KodelError(
             "INVALID_ARGUMENTS",
             `workspace ${workspaceIdOf(ref)} has no base to compare with (no upstream): use against: refs`,
           );
         }
-        const mergeBase = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+        const mergeBase = await gitMaybe(["merge-base", base, "HEAD"], at);
         if (mergeBase === undefined || mergeBase === "") {
           throw new KodelError(
             "INVALID_ARGUMENTS",
@@ -749,14 +976,14 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       }
       const stat = await gitBounded(
         ["diff", ...DIFF_FLAGS, "--numstat", "--end-of-options", ...sides, "--", ...spec],
-        cwd,
+        at,
         4 * 1024 * 1024,
         timeoutMs,
       );
       if (stat.code !== 0) throw gitFailed("diff", stat.stderr);
       const text = await gitBounded(
         ["diff", ...DIFF_FLAGS, "--end-of-options", ...sides, "--", ...spec],
-        cwd,
+        at,
         WORKSPACE_LIMITS.diffBytes,
         timeoutMs,
       );
@@ -764,14 +991,14 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       return {
         compared,
         files: numstat(stat.stdout),
-        ...(input.against === "refs" ? {} : { untracked: await untrackedOf(cwd, input.path) }),
+        ...(input.against === "refs" ? {} : { untracked: await untrackedOf(at, input.path) }),
         diff: text.stdout,
         truncated: text.cut,
       };
     },
 
     async show(ref, input): Promise<GitShowData> {
-      const { cwd } = await gitRepoOf(ref, input.repo);
+      const { at } = await gitRepoOf(ref, input.repo);
       const head = await gitBounded(
         [
           "show",
@@ -782,7 +1009,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           input.commit,
           "--",
         ],
-        cwd,
+        at,
         256 * 1024,
         timeoutMs,
       );
@@ -791,13 +1018,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       const spec = [".", ...EXCLUDES];
       const stat = await gitBounded(
         ["show", ...DIFF_FLAGS, "--numstat", "--format=", "--end-of-options", sha, "--", ...spec],
-        cwd,
+        at,
         4 * 1024 * 1024,
         timeoutMs,
       );
       const text = await gitBounded(
         ["show", ...DIFF_FLAGS, "--format=", "--end-of-options", sha, "--", ...spec],
-        cwd,
+        at,
         WORKSPACE_LIMITS.diffBytes,
         timeoutMs,
       );
@@ -851,28 +1078,39 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   };
 
   /** The repository of a workspace's folder: its branch, its base and how far it went from there. */
-  const repoAt = async (ref: WorkspaceRef, cwd: string): Promise<WorkspaceRepo> => {
+  const repoAt = async (
+    ref: WorkspaceRef,
+    cwd: string,
+  ): Promise<{ repo: WorkspaceRepo; at?: GitAt }> => {
     const name = deps.repoName ?? basename(deps.root);
-    if (!(await isRepo(cwd))) {
-      return { name, path: "", branch: null, uncommitted: 0, problem: "not a git repository" };
+    const { at, problem } = await gitOf(ref, cwd);
+    if (at === undefined) {
+      return { repo: { name, path: "", branch: null, uncommitted: 0, problem } };
     }
+    return { repo: await repoFacts(ref, at, name), at };
+  };
+
+  const repoFacts = async (ref: WorkspaceRef, at: GitAt, name: string): Promise<WorkspaceRepo> => {
     const repo: WorkspaceRepo = { name, path: "", branch: null, uncommitted: 0 };
-    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+    const branch = await gitMaybe(["rev-parse", "--abbrev-ref", "HEAD"], at);
     if (branch !== undefined && branch !== "" && branch !== "HEAD") repo.branch = branch;
-    const head = await gitMaybe(["rev-parse", "--short", "HEAD"], cwd);
+    const head = await gitMaybe(["rev-parse", "--short", "HEAD"], at);
     if (head !== undefined && head !== "") repo.head = head;
-    const status = await gitMaybe(["status", "--porcelain", "--", ".", ...EXCLUDES], cwd);
+    const status = await gitMaybe(
+      ["status", "--porcelain", "--ignore-submodules=all", "--", ".", ...EXCLUDES],
+      at,
+    );
     repo.uncommitted = (status ?? "").split("\n").filter((line) => line.trim() !== "").length;
-    const base = await baseOf(ref, cwd);
+    const base = await baseOf(ref, at);
     if (base === undefined || base === "") return repo;
-    const fork = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+    const fork = await gitMaybe(["merge-base", base, "HEAD"], at);
     repo.base = {
       ref: base,
       ...(fork === undefined || fork === "" ? {} : { commit: fork.slice(0, 7) }),
     };
     const counts = await gitMaybe(
       ["rev-list", "--left-right", "--count", `${base}...HEAD`, "--"],
-      cwd,
+      at,
     );
     const [behind, ahead] = (counts ?? "").split(/\s+/).map(Number);
     if (Number.isFinite(behind) && Number.isFinite(ahead)) {
@@ -883,7 +1121,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       // From the fork to the files as they are: what the work changed, committed or not (untracked files left out).
       const stat = await gitMaybe(
         ["diff", ...DIFF_FLAGS, "--numstat", fork, "--", ".", ...EXCLUDES],
-        cwd,
+        at,
       );
       if (stat !== undefined) {
         const rows = numstat(stat);
@@ -898,27 +1136,27 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
   };
 
   /** Whether a folder is a linked worktree: its git folder is not the common one. */
-  const isWorktree = async (cwd: string): Promise<boolean> => {
+  const isWorktree = async (at: GitAt): Promise<boolean> => {
     const dirs = await gitMaybe(
       ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-      cwd,
+      at,
     );
     const [own, common] = (dirs ?? "").split("\n");
     return own !== undefined && common !== undefined && own !== "" && own !== common;
   };
 
   /** What a workspace is compared with: the fork from its base, or HEAD where there is no base. */
-  const forkOf = async (ref: WorkspaceRef, cwd: string): Promise<string> => {
-    const base = await baseOf(ref, cwd);
+  const forkOf = async (ref: WorkspaceRef, at: GitAt): Promise<string> => {
+    const base = await baseOf(ref, at);
     if (base !== undefined && base !== "") {
-      const fork = await gitMaybe(["merge-base", base, "HEAD"], cwd);
+      const fork = await gitMaybe(["merge-base", base, "HEAD"], at);
       if (fork !== undefined && fork !== "") return fork;
     }
     return "HEAD";
   };
 
   /** The full name of a commit given by its hex name; a blob or a tree is refused, or `git show` prints it whole. */
-  const commitNameOf = async (raw: string, cwd: string): Promise<string> => {
+  const commitNameOf = async (raw: string, at: GitAt): Promise<string> => {
     const notCommit = () =>
       new KodelError(
         "INVALID_ARGUMENTS",
@@ -927,7 +1165,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     if (!SHA.test(raw)) throw notCommit();
     const full = await gitMaybe(
       ["rev-parse", "--verify", "--quiet", "--end-of-options", `${raw}^{commit}`],
-      cwd,
+      at,
     );
     if (full === undefined || full === "") throw notCommit();
     return full;
@@ -935,12 +1173,12 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
 
   /** The files the work changed, from the fork to the files as they are; untracked ones as `?`. */
   const changesOf = async (ref: WorkspaceRef): Promise<ChangesData> => {
-    const cwd = await repoOf(ref);
-    const against = await forkOf(ref, cwd);
+    const at = await repoOf(ref);
+    const against = await forkOf(ref, at);
     const spec = ["--", ".", ...EXCLUDES];
     const names = await gitBounded(
       ["diff", ...DIFF_FLAGS, "--no-renames", "--name-status", "-z", against, ...spec],
-      cwd,
+      at,
       4 * 1024 * 1024,
       timeoutMs,
     );
@@ -950,7 +1188,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         (
           await gitBounded(
             ["diff", ...DIFF_FLAGS, "--no-renames", "--numstat", against, ...spec],
-            cwd,
+            at,
             4 * 1024 * 1024,
             timeoutMs,
           )
@@ -958,7 +1196,12 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       ).map((row) => [row.path, row]),
     );
     const dirty = new Set(
-      ((await gitMaybe(["diff", "--name-only", "--no-renames", "HEAD", ...spec], cwd)) ?? "")
+      (
+        (await gitMaybe(
+          ["diff", ...DIFF_FLAGS, "--name-only", "--no-renames", "HEAD", ...spec],
+          at,
+        )) ?? ""
+      )
         .split("\n")
         .filter((p) => p !== ""),
     );
@@ -980,7 +1223,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     }
     const untracked = await gitBounded(
       ["ls-files", "-z", "--others", "--exclude-standard", "--", "."],
-      cwd,
+      at,
       4 * 1024 * 1024,
       timeoutMs,
     );
@@ -1025,7 +1268,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       // What git ignores is left out (`node_modules`, builds); a folder outside git shows everything.
       let ignored = 0;
       let entries = kept;
-      if (await isRepo(base)) {
+      const { at } = await gitOf(ref, base);
+      if (at !== undefined) {
         // A folder with its slash: a pattern such as `build/` names folders only.
         const pathOf = (e: TreeEntry) =>
           `${rel === "" ? e.name : `${rel}/${e.name}`}${e.kind === "dir" ? "/" : ""}`;
@@ -1037,7 +1281,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           const batch = paths.slice(i, i + CHECK_IGNORE_BATCH);
           const out = await gitBounded(
             ["check-ignore", "--", ...batch],
-            base,
+            at,
             4 * 1024 * 1024,
             timeoutMs,
           );
@@ -1091,20 +1335,20 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       if (secret !== undefined) throw new KodelError("PATH_REFUSED", secret);
       // The path is one file, never a pattern: `*` would name every changed file, a secret one too.
       const spec = [`:(literal)${rel}`, ...EXCLUDES];
-      const repo = await isRepo(base);
+      const { at } = await gitOf(ref, base);
       if (input.sha !== undefined) {
-        if (!repo)
+        if (at === undefined)
           throw new KodelError(
             "GIT_REQUIRED",
             `workspace ${workspaceIdOf(ref)} is not a git repository`,
           );
-        const sha = await commitNameOf(input.sha, base);
-        const parent = await gitMaybe(["rev-parse", "--verify", "--quiet", `${sha}^1`], base);
+        const sha = await commitNameOf(input.sha, at);
+        const parent = await gitMaybe(["rev-parse", "--verify", "--quiet", `${sha}^1`], at);
         const args =
           parent === undefined || parent === ""
             ? ["show", ...DIFF_FLAGS, WHOLE, "--format=", "--end-of-options", sha, "--", ...spec]
             : ["diff", ...DIFF_FLAGS, WHOLE, "--end-of-options", parent, sha, "--", ...spec];
-        const out = await gitBounded(args, base, VIEW_BYTES, timeoutMs);
+        const out = await gitBounded(args, at, VIEW_BYTES, timeoutMs);
         if (out.code !== 0) throw gitFailed("diff", out.stderr);
         if (out.stdout === "") return { kind: "missing" };
         if (/^Binary files /m.test(out.stdout)) return { kind: "binary", bytes: 0 };
@@ -1130,8 +1374,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           await sniff.close();
         }
       }
-      if (repo) {
-        const against = await forkOf(ref, base);
+      if (at !== undefined) {
+        const against = await forkOf(ref, at);
         const out = await gitBounded(
           [
             "diff",
@@ -1143,7 +1387,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
             "--",
             ...spec,
           ],
-          base,
+          at,
           VIEW_BYTES,
           timeoutMs,
         );
@@ -1153,11 +1397,15 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
       if (real === undefined) return { kind: "missing" };
       // Unchanged, or new to git: the whole text, all context or all added.
       const tracked =
-        repo &&
-        (await gitMaybe(["ls-files", "--error-unmatch", "--", `:(literal)${rel}`], base)) !==
+        at !== undefined &&
+        (await gitMaybe(["ls-files", "--error-unmatch", "--", `:(literal)${rel}`], at)) !==
           undefined;
       const text = await readFile(real, "utf8");
-      return { kind: "text", text: wholeFileDiff(rel, text, repo && !tracked), truncated: false };
+      return {
+        kind: "text",
+        text: wholeFileDiff(rel, text, at !== undefined && !tracked),
+        truncated: false,
+      };
     },
   };
 
@@ -1176,10 +1424,10 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     };
   };
   /** The commits made on the branch after its fork (at most the first thousand). */
-  const ownOf = async (ref: WorkspaceRef, cwd: string): Promise<Set<string>> => {
-    const against = await forkOf(ref, cwd);
+  const ownOf = async (ref: WorkspaceRef, git: GitAt): Promise<Set<string>> => {
+    const against = await forkOf(ref, git);
     if (against === "HEAD") return new Set();
-    const out = await gitMaybe(["rev-list", "--max-count=1000", `${against}..HEAD`], cwd);
+    const out = await gitMaybe(["rev-list", "--max-count=1000", `${against}..HEAD`], git);
     return new Set((out ?? "").split("\n").filter((s) => s !== ""));
   };
 
@@ -1187,7 +1435,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     changes: changesOf,
 
     async log(ref, input): Promise<LogPage> {
-      const cwd = await repoOf(ref);
+      const repo = await repoOf(ref);
       const limit = Math.max(1, Math.min(input.limit, LOG_PAGE.max));
       const skip = Math.max(0, Math.min(input.skip, 100_000));
       const out = await gitBounded(
@@ -1200,13 +1448,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           "HEAD",
           "--",
         ],
-        cwd,
+        repo,
         4 * 1024 * 1024,
         timeoutMs,
       );
       // A branch with no commit yet has no log: an empty page.
       if (out.code !== 0) return { commits: [], more: false };
-      const own = await ownOf(ref, cwd);
+      const own = await ownOf(ref, repo);
       const commits = out.stdout
         .split("\x1e")
         .map((record) => record.replace(/^\n/, ""))
@@ -1216,8 +1464,8 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     },
 
     async show(ref, raw): Promise<CommitDetail> {
-      const cwd = await repoOf(ref);
-      const sha = await commitNameOf(raw, cwd);
+      const repo = await repoOf(ref);
+      const sha = await commitNameOf(raw, repo);
       const head = await gitBounded(
         [
           "show",
@@ -1228,7 +1476,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
           sha,
           "--",
         ],
-        cwd,
+        repo,
         256 * 1024,
         timeoutMs,
       );
@@ -1236,7 +1484,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         throw new KodelError("INVALID_ARGUMENTS", `there is no commit ${sha} here`);
       // Six fields, then the message, which may hold anything.
       const fields = head.stdout.split("\x1f");
-      const view = commitOf(fields.slice(0, 6).join("\x1f"), await ownOf(ref, cwd));
+      const view = commitOf(fields.slice(0, 6).join("\x1f"), await ownOf(ref, repo));
       const body = fields.slice(6).join("\x1f").trim();
       const parent = view.parents[0];
       const stat = await gitBounded(
@@ -1263,7 +1511,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
               ".",
               ...EXCLUDES,
             ],
-        cwd,
+        repo,
         4 * 1024 * 1024,
         timeoutMs,
       );
@@ -1287,7 +1535,7 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
     if (clones !== undefined) {
       const repos: WorkspaceRepo[] = [];
       for (const r of clones.repos) {
-        const one = await repoAt(ref, join(cwd, r.clone_path));
+        const { repo: one } = await repoAt(ref, join(cwd, r.clone_path));
         const { base: _base, ahead: _ahead, behind: _behind, ...rest } = one;
         repos.push({ ...rest, name: r.clone_path, path: r.clone_path });
       }
@@ -1304,13 +1552,13 @@ export function localWorkspaces(deps: LocalWorkspacesDeps): LocalWorkspaces {
         capabilities: { files: "read", git: true, terminal: false },
       };
     }
-    const repo = await repoAt(ref, cwd);
+    const { repo, at } = await repoAt(ref, cwd);
     const kind =
-      repo.problem !== undefined
+      at === undefined
         ? "folder"
         : ref.kind === "main"
           ? "checkout"
-          : (await isWorktree(cwd))
+          : (await isWorktree(at))
             ? "worktree"
             : "checkout";
     // A session that works in the worktree of an open run says so: it is that run's copy, not one of its own.

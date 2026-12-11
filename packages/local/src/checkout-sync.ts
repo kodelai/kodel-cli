@@ -92,10 +92,13 @@ export async function syncCheckout(root: string, branch: string): Promise<Checko
     const target = await revision(root, remote);
     if (target === undefined) return { kind: "failed" };
     if (head === target) return { kind: "up_to_date" };
-    // Untracked files do not stop it; a merge that would overwrite one refuses on its own.
-    const status = await git(["status", "--porcelain", "--untracked-files=no"], root).catch(
-      () => undefined,
-    );
+    // Untracked files do not stop it; a merge that would overwrite one refuses on its own. A submodule is not entered:
+    // git would run `status` there with the submodule's own configuration, which an agent may have written.
+    const status = await git(
+      ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"],
+      root,
+      { GIT_OPTIONAL_LOCKS: "0" },
+    ).catch(() => undefined);
     if (status === undefined) return { kind: "failed" };
     if (status.stdout.trim() !== "") return { kind: "changes" };
     if (head !== undefined) {

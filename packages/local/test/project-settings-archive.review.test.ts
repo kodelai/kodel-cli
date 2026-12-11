@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -33,6 +34,7 @@ import {
   readProjectSettings,
   sessionPlace,
   settingsStamp,
+  updateProjectSettings,
   writeProjectSettings,
 } from "../src";
 import { addProjectRepository } from "../src/project-repositories";
@@ -152,6 +154,28 @@ describe("review the settings of a project are written by one at a time", () => 
     expect(settings.project?.repositories.map((r) => r.name).sort()).toEqual(
       ["widgets", ...names].sort(),
     );
+  });
+
+  test("review_changes_of_the_settings_at_once_are_all_kept", async () => {
+    const root = await checkout("source");
+    const env = envOf("state");
+    await ensureProjectIdentity(root, env);
+    const home = await projectHome(root, env);
+    const before = (await readProjectSettings(home)).agents.max_runs;
+    // Each writer reads, waits a moment, and writes back what it read with one more.
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        updateProjectSettings(home, async (current) => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return {
+            ...current,
+            agents: { ...current.agents, max_runs: current.agents.max_runs + 1 },
+          };
+        }),
+      ),
+    );
+    expect((await readProjectSettings(home)).agents.max_runs).toBe(before + 5);
+    expect(await exists(`${home.file}.lock`)).toBe(false);
   });
 
   test("review_a_live_lock_of_another_writer_refuses_with_state_locked_and_is_left", async () => {
@@ -288,8 +312,7 @@ describe("review the archive of a project", () => {
     expect(await exists(join(withSession, ".kodel", "runs"))).toBe(false);
   });
 
-  // Bug (review 2026-12-11): a write that fails half way leaves the settings written, and the place is taken for a retry; enable with the fix
-  test.skip("review_an_import_that_fails_half_way_leaves_nothing_behind", async () => {
+  test("review_an_import_that_fails_half_way_leaves_nothing_behind", async () => {
     const { root, env } = await sourceProject();
     const bytes = await exportProjectArchive({ root, env });
     const target = await checkout("target");
@@ -303,8 +326,30 @@ describe("review the archive of a project", () => {
     expect(await exists(join(target, ".kodel", "runs"))).toBe(false);
   });
 
-  // Bug (review 2026-12-11): import writes through a link in the checkout's .kodel, outside the project; enable with the fix
-  test.skip("review_import_never_writes_through_a_link_in_the_checkout", async () => {
+  test("review_an_import_whose_write_fails_takes_away_what_it_wrote", async () => {
+    if (process.getuid?.() === 0) return; // root writes into a folder of mode 0500 all the same
+    const { root, env } = await sourceProject();
+    const bytes = await exportProjectArchive({ root, env });
+    const target = await checkout("target");
+    const targetEnv = envOf("state-b");
+    // The session folder is a folder, but one nobody may write in: the checks pass, the writes before it are made.
+    const dir = sessionPlace({ base: join(top, "state-b"), root: target }).dir;
+    await mkdir(dir, { recursive: true });
+    await chmod(dir, 0o500);
+    try {
+      await expect(importProjectArchive(bytes, { root: target, env: targetEnv })).rejects.toThrow();
+    } finally {
+      await chmod(dir, 0o700);
+    }
+    expect(await exists((await projectHome(target, targetEnv)).file)).toBe(false);
+    expect(await exists(join(target, ".kodel", "runs"))).toBe(false);
+    expect(await readdir(dir)).toEqual([]);
+    // Nothing is left that takes the place: once the folder can be written, the same archive goes in.
+    const placed = await importProjectArchive(bytes, { root: target, env: targetEnv });
+    expect(placed.written).toBeGreaterThan(0);
+  });
+
+  test("review_import_never_writes_through_a_link_in_the_checkout", async () => {
     const { root, env } = await sourceProject();
     const bytes = await exportProjectArchive({ root, env });
     const target = await checkout("target");
@@ -319,8 +364,7 @@ describe("review the archive of a project", () => {
     expect(await readdir(outside)).toEqual([]);
   });
 
-  // Bug (review 2026-12-11): the pipelines the node keeps (pipelines.store: home) are not archived; enable with the fix
-  test.skip("review_the_archive_holds_the_pipelines_the_node_keeps", async () => {
+  test("review_the_archive_holds_the_pipelines_the_node_keeps", async () => {
     const { root, env } = await sourceProject();
     const home = await projectHome(root, env);
     const settings = await readProjectSettings(home);
@@ -331,8 +375,7 @@ describe("review the archive of a project", () => {
     expect(archive.sections.pipelines.some((e) => e.path.endsWith("onnode.yaml"))).toBe(true);
   });
 
-  // Bug (review 2026-12-11): import is refused when tasks.store is project and the clone has its committed tasks; enable with the fix
-  test.skip("review_import_takes_a_project_whose_tasks_are_in_the_repository", async () => {
+  test("review_import_takes_a_project_whose_tasks_are_in_the_repository", async () => {
     const task = { ".kodel/tasks/WID-1.yaml": "key: WID-1\ntitle: Do it\n" };
     const root = await checkout("source", task);
     const env = envOf("state-a");

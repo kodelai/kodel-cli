@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, unlink, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { KodelError, newProjectIdentity, type ProjectIdentity } from "@kodel-ai/pipeline-core";
+import type { ProjectSettings } from "@kodel-ai/pipeline-core/node";
 import { git } from "./git";
 import {
   type ProjectHome,
@@ -95,6 +96,19 @@ export async function withSettingsLock<T>(home: ProjectHome, work: () => Promise
   } finally {
     await unlink(lock).catch(() => undefined);
   }
+}
+
+/**
+ * Reads, changes and writes the settings of a project as one step under the settings' lock (`withSettingsLock`): what
+ * another writer changed in between is never written over. Every read-change-write of the settings goes through it.
+ */
+export async function updateProjectSettings(
+  home: ProjectHome,
+  change: (current: ProjectSettings) => ProjectSettings | Promise<ProjectSettings>,
+): Promise<ProjectSettings> {
+  return withSettingsLock(home, async () =>
+    writeProjectSettings(home, await change(await readProjectSettings(home))),
+  );
 }
 
 /** The identity of a project when its settings hold one; never makes it. */
