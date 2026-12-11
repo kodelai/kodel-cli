@@ -36,6 +36,7 @@ import {
   QUOTE_MAX,
   quoteOf,
   type ReviewDraft,
+  type ReviewFiles,
   reasonWith,
   removalOf,
   reviewArtifactsOf,
@@ -95,7 +96,8 @@ describe("t_review a selection maps to the lines of the source", () => {
     const rows = FAKE_PLAN.split("\n").map((l, i) => row("add", l, undefined, i + 1));
     const blocks = markdownBlocksOf(linesOf(rows));
     const heading = blocks[0];
-    const list = blocks.find((b) => b.block.kind === "list");
+    // The last item of the list of "What changes" (an item is a block of its own).
+    const list = blocks.find((b) => b.block.kind === "list" && b.from === 9);
     if (!heading || !list) throw new Error("expected the plan's blocks");
     const block = (b: { from: number; to: number }) =>
       part({ "data-src-from": String(b.from), "data-src-to": String(b.to) });
@@ -407,9 +409,13 @@ describe("run_feed what a review shows", () => {
       ...FAKE_PLAN.split("\n").map((l, i) => row("add", l, undefined, i + 1)),
     ];
     const blocks = markdownBlocksOf(linesOf(rows));
-    const list = blocks.find((b) => b.block.kind === "list");
-    // The list of "What changes" is lines 7-9 of the plan.
-    expect(list).toMatchObject({ from: 7, to: 9, added: true });
+    const list = blocks.filter((b) => b.block.kind === "list").slice(0, 3);
+    // The list of "What changes" is lines 7-9 of the plan: an item a line, each a block of its own.
+    expect(list.map((b) => [b.from, b.to, b.added])).toEqual([
+      [7, 7, true],
+      [8, 8, true],
+      [9, 9, true],
+    ]);
     expect(FAKE_PLAN.split("\n")[6]).toStartWith("- The codes");
     expect(blocks[0]).toMatchObject({ from: 1, to: 1 });
     // Lines numbered from a diff of a changed file keep the file's numbers.
@@ -422,6 +428,31 @@ describe("run_feed what a review shows", () => {
     expect(markdownBlocksOf(changed).map((b) => [b.from, b.to, b.added])).toEqual([
       [1, 1, false],
       [2, 2, true],
+    ]);
+  });
+
+  test("review_a_list_item_is_its_own_place_to_comment", () => {
+    const lines = linesOf([
+      row("hunk", "@@"),
+      row("ctx", "- one", 1, 1),
+      row("ctx", "  more of one", 2, 2),
+      row("add", "- two", undefined, 3),
+      row("ctx", "", 3, 4),
+      row("ctx", "3. third", 4, 5),
+      row("ctx", "4. fourth", 5, 6),
+    ]);
+    const blocks = markdownBlocksOf(lines);
+    // An item over two lines is one place; only the item that changed is marked.
+    expect(blocks.map((b) => [b.from, b.to, b.added])).toEqual([
+      [1, 2, false],
+      [3, 3, true],
+      [5, 5, false],
+      [6, 6, false],
+    ]);
+    expect(blocks[0]?.block).toMatchObject({ kind: "list", items: ["one more of one"] });
+    // An ordered list keeps the numbers of its source.
+    expect(blocks.slice(2).map((b) => (b.block.kind === "list" ? b.block.start : 0))).toEqual([
+      3, 4,
     ]);
   });
 
@@ -623,12 +654,9 @@ describe("run_feed the fake node receives a review", () => {
 });
 
 describe("an attachment at a gate is shown against the person's look before", () => {
-  const changed = (since?: { node: string; attempt: number }) => ({
+  const changed = (since?: { node: string; attempt: number }): ReviewFiles => ({
     ...(since ? { since: { ...since, label: since.node } } : {}),
-    files: [
-      { path: "src/cart.js", status: "modified" as const },
-      { path: "old.js", status: "modified" as const, earlier: true },
-    ],
+    files: [{ path: "src/cart.js" }, { path: "old.js", earlier: true }],
   });
   test("t45_gate_attachment_counts_from_the_gate_before_else_from_this_visit", () => {
     const gate = { slug: "plan-approval", attempt: 2 };

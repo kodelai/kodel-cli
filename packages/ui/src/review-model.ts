@@ -18,7 +18,7 @@ import {
   type RunStep,
   type RunView,
 } from "@kodel-ai/run-feed";
-import { type Block, blocksOf } from "./md";
+import { type Block, blocksOf, LIST } from "./md";
 
 /**
  * One comment of a review: on lines of a file (`from`/`to`) or on the file as a whole, with the text the person
@@ -571,13 +571,41 @@ export interface SourceBlock {
 
 /** A Markdown file drawn block by block: a comment on a block is a comment on its lines of the source. */
 export function markdownBlocksOf(lines: readonly FileLine[]): SourceBlock[] {
-  return blocksOf(lines.map((l) => l.text).join("\n")).map((block) => {
-    const own = lines.slice(block.from, block.to + 1);
+  return blocksOf(lines.map((l) => l.text).join("\n"))
+    .flatMap((block): Block[] => (block.kind === "list" ? itemsOf(block, lines) : [block]))
+    .map((block) => {
+      const own = lines.slice(block.from, block.to + 1);
+      return {
+        block,
+        from: own[0]?.n ?? block.from + 1,
+        to: own.at(-1)?.n ?? block.to + 1,
+        added: own.some((l) => l.added),
+      };
+    });
+}
+
+/**
+ * A list as one block per item, each over its own lines, so a comment, a mark and a change are of the item, as in
+ * the source. An ordered list keeps its numbers. A list whose items cannot be told by their lines stays whole.
+ */
+function itemsOf(
+  list: Extract<Block, { kind: "list" }>,
+  lines: readonly FileLine[],
+): Extract<Block, { kind: "list" }>[] {
+  const starts: number[] = [];
+  for (let i = list.from; i <= list.to; i++) if (LIST.test(lines[i]?.text ?? "")) starts.push(i);
+  if (starts.length !== list.items.length) return [list];
+  return list.items.map((text, k) => {
+    const from = starts[k] ?? list.from;
+    let to = (starts[k + 1] ?? list.to + 1) - 1;
+    while (to > from && (lines[to]?.text ?? "").trim() === "") to--;
     return {
-      block,
-      from: own[0]?.n ?? block.from + 1,
-      to: own.at(-1)?.n ?? block.to + 1,
-      added: own.some((l) => l.added),
+      kind: "list",
+      ordered: list.ordered,
+      items: [text],
+      ...(list.ordered ? { start: Number(LIST.exec(lines[from]?.text ?? "")?.[2] ?? k + 1) } : {}),
+      from,
+      to,
     };
   });
 }
