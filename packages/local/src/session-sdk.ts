@@ -1252,7 +1252,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
               if (typeof value === "string") return done(value).text;
               if (Array.isArray(value)) return value.map(scrub);
               if (typeof value === "object" && value !== null) {
-                return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)]));
+                // A key is text the agent chose as much as a value is: a secret may be put in either.
+                return Object.fromEntries(
+                  Object.entries(value).map(([k, v]) => [done(k).text, scrub(v)]),
+                );
               }
               return value;
             };

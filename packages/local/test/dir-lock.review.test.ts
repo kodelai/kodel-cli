@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,8 +98,7 @@ describe("review dir-lock", () => {
     expect(existsSync(lock)).toBe(false);
   });
 
-  // Bug (review 2026-12-11): the wait is Atomics.wait on the main thread, so a holder in the same process can never finish; enable with the fix
-  test.skip("review_dir_lock_a_second_caller_in_the_same_process_waits_for_the_first_to_finish", async () => {
+  test("review_dir_lock_a_second_caller_in_the_same_process_waits_for_the_first_to_finish", async () => {
     const order: string[] = [];
     const first = withDirLock(lock, async () => {
       order.push("first:start");
@@ -109,8 +116,7 @@ describe("review dir-lock", () => {
     expect(order).toEqual(["first:start", "first:end", "second"]);
   });
 
-  // Bug (review 2026-12-11): the old holder's finally removes the lock a stale-lock breaker took since; enable with the fix
-  test.skip("review_dir_lock_the_old_holder_does_not_remove_the_lock_of_the_one_that_broke_it", async () => {
+  test("review_dir_lock_the_old_holder_does_not_remove_the_lock_of_the_one_that_broke_it", async () => {
     const releaseFirst = deferred();
     const releaseSecond = deferred();
     const first = withDirLock(lock, () => releaseFirst.promise);
@@ -125,5 +131,37 @@ describe("review dir-lock", () => {
     expect(existsSync(lock)).toBe(true);
     releaseSecond.resolve();
     await second;
+  });
+
+  test("review_dir_lock_a_holder_does_not_remove_a_lock_another_process_took_after_breaking_it", async () => {
+    await withDirLock(lock, () => {
+      // Another process judged this lock stale, broke it and took the folder with its own token.
+      rmSync(lock, { recursive: true, force: true });
+      mkdirSync(lock);
+      writeFileSync(join(lock, "owner"), "999999:other");
+    });
+    expect(existsSync(lock)).toBe(true);
+    expect(readFileSync(join(lock, "owner"), "utf8")).toBe("999999:other");
+  });
+
+  test("review_dir_lock_a_live_holder_keeps_its_lock_fresh", async () => {
+    await withDirLock(
+      lock,
+      async () => {
+        utimesSync(lock, new Date(0), new Date(0));
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        expect(statSync(lock).mtimeMs).toBeGreaterThan(0);
+      },
+      { staleMs: 40 },
+    );
+  });
+
+  test("review_dir_lock_a_caller_of_the_same_process_times_out_in_the_queue", async () => {
+    const release = deferred();
+    const first = withDirLock(lock, () => release.promise);
+    await expect(withDirLock(lock, () => "never", { waitMs: 30 })).rejects.toThrow("held too long");
+    release.resolve();
+    await first;
+    expect(await withDirLock(lock, () => "after")).toBe("after");
   });
 });

@@ -101,8 +101,7 @@ describe("review pipeline versions", () => {
     expect(await readFile(indexPath("dev"), "utf8")).toBe("{not json");
   });
 
-  // Bug (review 2026-12-11): the entries of versions.json are not validated, so a bad `n` makes the next number "91"; enable with the fix
-  test.skip("review_pipeline_versions_an_index_with_entries_of_the_wrong_shape_is_refused", async () => {
+  test("review_pipeline_versions_an_index_with_entries_of_the_wrong_shape_is_refused", async () => {
     await writeIndex("dev", JSON.stringify({ v: 1, versions: [{ n: "9" }] }));
     await expect(pipelineVersions(folder, "dev")).rejects.toThrow();
   });
@@ -134,8 +133,7 @@ describe("review pipeline versions", () => {
     expect(files.some((f) => f.includes(".tmp-"))).toBe(false);
   });
 
-  // Bug (review 2026-12-11): two saves at once both read the same index and write the same `<n>.yaml`, one version is lost; enable with the fix
-  test.skip("review_pipeline_versions_two_saves_at_once_keep_two_versions", async () => {
+  test("review_pipeline_versions_two_saves_at_once_keep_two_versions", async () => {
     await Promise.all([
       recordPipelineVersion(folder, "dev", { text: "one", by: "person", at: 1 }),
       recordPipelineVersion(folder, "dev", { text: "two", by: "person", at: 2 }),
@@ -149,8 +147,7 @@ describe("review pipeline versions", () => {
     expect(texts).toEqual(["one", "two"]);
   });
 
-  // Bug (review 2026-12-11): the name of a pipeline is not checked, so `..` reads a `<n>.yaml` outside the versions folder; enable with the fix
-  test.skip("review_pipeline_versions_a_name_that_leaves_the_folder_reads_nothing", async () => {
+  test("review_pipeline_versions_a_name_that_leaves_the_folder_reads_nothing", async () => {
     await mkdir(join(folder, "secret"), { recursive: true });
     await writeFile(join(folder, "secret", "1.yaml"), "not a version");
     expect(await pipelineVersionText(folder, "../secret", 1)).toBeUndefined();

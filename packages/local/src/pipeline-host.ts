@@ -80,6 +80,7 @@ import {
   pipelineVersions,
   recordPipelineVersion,
   type VersionAuthor,
+  withPipelineLock,
 } from "./pipeline-store";
 import { resolveBase, type StoragePlace, samePlace } from "./storage-paths";
 import {
@@ -684,6 +685,18 @@ export class LocalPipelineHost implements PipelineHost {
     name: string,
     expectedHash: string,
   ): Promise<{ ok: true; path: string; kind: "new" | "change" } | { ok: false; message: string }> {
+    const named = proposalNameProblem(name);
+    if (named !== undefined) return { ok: false, message: named };
+    // A save of the same pipeline in another window or process must not slip between the check and the write.
+    return withPipelineLock((await this.pipelinePlace()).folder, name, () =>
+      this.acceptPipelineProposalLocked(name, expectedHash),
+    );
+  }
+
+  private async acceptPipelineProposalLocked(
+    name: string,
+    expectedHash: string,
+  ): Promise<{ ok: true; path: string; kind: "new" | "change" } | { ok: false; message: string }> {
     const view = await this.pipelineProposal(name);
     if (!view) return { ok: false, message: `no proposal of a pipeline named "${name}" waits` };
     if (view.hash !== expectedHash) {
@@ -791,6 +804,19 @@ export class LocalPipelineHost implements PipelineHost {
     if (named !== undefined) return { ok: false, code: "invalid", message: named };
     const engineRefusal = this.engineRefusal(spec);
     if (engineRefusal) return { ok: false, code: "refused", message: engineRefusal.message };
+    // Two saves of one pipeline (two windows, or a save and an accept) must not both pass the check of `baseHash`.
+    return withPipelineLock((await this.pipelinePlace()).folder, spec.name, () =>
+      this.saveParsedPipeline(spec, input),
+    );
+  }
+
+  private async saveParsedPipeline(
+    spec: PipelineSpec,
+    input: { yaml: string; baseHash?: string; summary?: string },
+  ): Promise<
+    | { ok: true; name: string; file: string; kind: "new" | "change"; hash: string }
+    | { ok: false; code: "invalid" | "conflict" | "exists" | "refused"; message: string }
+  > {
     const { loaded, problems } = await this.load();
     const existing = loaded.find((l) => l.spec.name === spec.name);
     const dir = await this.dir();

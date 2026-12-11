@@ -122,6 +122,22 @@ describe("pe1 a person saves a pipeline", () => {
     expect(await readFile(join(place.dir, "dev.yaml"), "utf8")).toBe(pipeline("dev"));
   });
 
+  test("pe1_two_saves_from_one_text_at_once_write_one_and_refuse_the_other", async () => {
+    await host().savePipeline({ yaml: pipeline("dev") });
+    const base = hashSource(pipeline("dev"));
+    const answers = await Promise.all([
+      host().savePipeline({ yaml: pipeline("dev", "first"), baseHash: base }),
+      host().savePipeline({ yaml: pipeline("dev", "second"), baseHash: base }),
+    ]);
+    expect(answers.filter((a) => a.ok)).toHaveLength(1);
+    expect(answers.filter((a) => !a.ok)).toMatchObject([{ ok: false, code: "conflict" }]);
+    const place = await host().pipelinePlace();
+    const written = await readFile(join(place.dir, "dev.yaml"), "utf8");
+    expect([pipeline("dev", "first"), pipeline("dev", "second")]).toContain(written);
+    // One save, one version after the first.
+    expect((await host().pipelineVersions("dev")).map((v) => v.n)).toEqual([1, 2]);
+  });
+
   test("pe1_a_pipeline_the_engine_does_not_read_is_not_written", async () => {
     const bad = await host().savePipeline({
       yaml: pipeline("dev").replace("kind: agent", "kind: agnet"),

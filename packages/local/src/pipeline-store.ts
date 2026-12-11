@@ -12,7 +12,10 @@
 import { createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { proposalNameProblem } from "@kodel-ai/pipeline-core";
 import type { PipelineStore } from "@kodel-ai/pipeline-core/node";
+import { z } from "zod";
+import { withDirLock } from "./dir-lock";
 import { nodeProjectOfFolder } from "./node-roots";
 import { nodeHome, type ProjectHome, projectHome, readProjectSettings } from "./project-settings";
 
@@ -119,29 +122,76 @@ export const MAX_PIPELINE_VERSIONS = 200;
 
 export const textHash = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-const versionsDir = (folder: string, name: string) => join(folder, VERSIONS_DIR, name);
+const INDEX_V = 1;
 
-/** The versions of a pipeline, oldest first; none when nothing was saved here. */
-export async function pipelineVersions(folder: string, name: string): Promise<PipelineVersion[]> {
+const versionSchema = z
+  .object({
+    n: z.number().int().positive(),
+    at: z.number().finite(),
+    by: z.enum(["person", "agent", "before"]),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+    summary: z.string().optional(),
+  })
+  .strict();
+
+const indexSchema = z
+  .object({
+    v: z.literal(INDEX_V),
+    versions: z.array(versionSchema),
+  })
+  .strict()
+  .refine((index) => index.versions.every((v, i, all) => i === 0 || v.n > (all[i - 1]?.n ?? 0)), {
+    message: "the numbers of the versions do not rise",
+  });
+
+/**
+ * The folder of a pipeline's versions. A name is kept only when it is a pipeline's file name (the rule of a save and of
+ * a proposal), so no name leaves the folder of the versions.
+ */
+function versionsDir(folder: string, name: string): string | undefined {
+  return proposalNameProblem(name) === undefined ? join(folder, VERSIONS_DIR, name) : undefined;
+}
+
+async function readVersions(dir: string): Promise<PipelineVersion[]> {
+  const path = join(dir, INDEX);
   let text: string;
   try {
-    text = await readFile(join(versionsDir(folder, name), INDEX), "utf8");
+    text = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  const raw: unknown = JSON.parse(text);
-  if (
-    typeof raw !== "object" ||
-    raw === null ||
-    (raw as { v?: unknown }).v !== 1 ||
-    !Array.isArray((raw as { versions?: unknown }).versions)
-  ) {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`${path}: cannot read the list of versions (not JSON)`);
+  }
+  const v = typeof raw === "object" && raw !== null ? (raw as { v?: unknown }).v : undefined;
+  if (typeof v === "number" && Number.isInteger(v) && v > INDEX_V) {
     throw new Error(
-      `${join(versionsDir(folder, name), INDEX)}: not a list of versions this kodel reads`,
+      `${path}: not a list of versions this kodel reads: it was written by a newer kodel (v ${v}); upgrade kodel`,
     );
   }
-  return (raw as { versions: PipelineVersion[] }).versions;
+  const parsed = indexSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `${path}: not a list of versions this kodel reads (${parsed.error.issues[0]?.message ?? "invalid"})`,
+    );
+  }
+  return parsed.data.versions.map((version) => ({
+    n: version.n,
+    at: version.at,
+    by: version.by,
+    hash: version.hash,
+    ...(version.summary === undefined ? {} : { summary: version.summary }),
+  }));
+}
+
+/** The versions of a pipeline, oldest first; none when nothing was saved here. */
+export async function pipelineVersions(folder: string, name: string): Promise<PipelineVersion[]> {
+  const dir = versionsDir(folder, name);
+  return dir === undefined ? [] : readVersions(dir);
 }
 
 /** The text of one version, or undefined when it is not kept. */
@@ -150,8 +200,24 @@ export async function pipelineVersionText(
   name: string,
   n: number,
 ): Promise<string | undefined> {
-  if (!Number.isInteger(n) || n < 1) return undefined;
-  return readFile(join(versionsDir(folder, name), `${n}.yaml`), "utf8").catch(() => undefined);
+  const dir = versionsDir(folder, name);
+  if (dir === undefined || !Number.isInteger(n) || n < 1) return undefined;
+  return readFile(join(dir, `${n}.yaml`), "utf8").catch(() => undefined);
+}
+
+/**
+ * Work on one pipeline under a lock its writers share across the node's processes: a save or an accept reads the file
+ * it replaces and checks it against what the person saw, so the check and the write must not interleave with another.
+ */
+export async function withPipelineLock<T>(
+  folder: string,
+  name: string,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const problem = proposalNameProblem(name);
+  if (problem !== undefined) throw new Error(problem);
+  await ownFolder(join(folder, VERSIONS_DIR));
+  return withDirLock(join(folder, VERSIONS_DIR, `${name}.save.lock`), fn);
 }
 
 /** Write a file through a temporary one and a rename, so a reader never sees half of it. */
@@ -188,32 +254,36 @@ export async function recordPipelineVersion(
   input: { text: string; by: VersionAuthor; at: number; summary?: string; before?: string },
 ): Promise<PipelineVersion> {
   const dir = versionsDir(folder, name);
+  if (dir === undefined) throw new Error(proposalNameProblem(name));
   await ownFolder(dir);
-  const versions = await pipelineVersions(folder, name);
-  const add = async (
-    text: string,
-    by: VersionAuthor,
-    summary?: string,
-  ): Promise<PipelineVersion> => {
-    const version: PipelineVersion = {
-      n: (versions.at(-1)?.n ?? 0) + 1,
-      at: input.at,
-      by,
-      hash: textHash(text),
-      ...(summary === undefined ? {} : { summary }),
+  // Two saves at once would read one list and both write its next number: the read and the writes are one step.
+  return withDirLock(`${dir}.lock`, async () => {
+    const versions = await readVersions(dir);
+    const add = async (
+      text: string,
+      by: VersionAuthor,
+      summary?: string,
+    ): Promise<PipelineVersion> => {
+      const version: PipelineVersion = {
+        n: (versions.at(-1)?.n ?? 0) + 1,
+        at: input.at,
+        by,
+        hash: textHash(text),
+        ...(summary === undefined ? {} : { summary }),
+      };
+      await writeAtomic(join(dir, `${version.n}.yaml`), text);
+      versions.push(version);
+      return version;
     };
-    await writeAtomic(join(dir, `${version.n}.yaml`), text);
-    versions.push(version);
-    return version;
-  };
-  if (input.before !== undefined && versions.at(-1)?.hash !== textHash(input.before)) {
-    await add(input.before, "before");
-  }
-  const made = await add(input.text, input.by, input.summary);
-  const dropped = versions.splice(0, Math.max(0, versions.length - MAX_PIPELINE_VERSIONS));
-  await writeAtomic(join(dir, INDEX), `${JSON.stringify({ v: 1, versions }, null, 1)}\n`);
-  for (const old of dropped) await rm(join(dir, `${old.n}.yaml`), { force: true });
-  return made;
+    if (input.before !== undefined && versions.at(-1)?.hash !== textHash(input.before)) {
+      await add(input.before, "before");
+    }
+    const made = await add(input.text, input.by, input.summary);
+    const dropped = versions.splice(0, Math.max(0, versions.length - MAX_PIPELINE_VERSIONS));
+    await writeAtomic(join(dir, INDEX), `${JSON.stringify({ v: INDEX_V, versions }, null, 1)}\n`);
+    for (const old of dropped) await rm(join(dir, `${old.n}.yaml`), { force: true });
+    return made;
+  });
 }
 
 /** Write a pipeline file into the place: its folder made when missing, the file replaced at once. */
