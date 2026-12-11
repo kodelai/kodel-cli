@@ -93,8 +93,9 @@ function decode(text: string): TokenFile {
       ) {
         return [];
       }
-      // A token kept before it had rights: the narrower reading of its `readOnly` (only what it sees, or everything).
-      const rights = cleanRights(r.rights) ?? (r.readOnly === false ? "all" : []);
+      // A token kept before it had rights only sees, whatever its `readOnly` said: what it could do then was bounded by
+      // each project's `decisions.agent`, which no longer applies to a token, so the person widens it in the window.
+      const rights = cleanRights(r.rights) ?? [];
       return [
         {
           id: r.id,

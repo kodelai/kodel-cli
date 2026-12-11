@@ -381,7 +381,8 @@ Everything is in the window: **Settings → MCP access** of the node.
 - **Tokens**, one card each: its name, its projects, what it may do, **Edit** and **Revoke**. **New token** asks
   three things: a name, the projects (all of them, the ones added later included, or the ones you tick) and what it
   may do. The token is shown **once**, right after it is made, with the lines of every engine filled in. Only its
-  hash is kept (`web/tokens.json`).
+  hash is kept (`web/tokens.json`). A token made before tokens had groups only sees, whatever it could do before:
+  widen it with **Edit**.
 
 What a token may do is **Everything** by default: every tool of the node's manager, and the tools a new kodel adds,
 without asking again. **Only what I choose** gives groups, in the words of the window:

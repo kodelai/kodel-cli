@@ -41,6 +41,7 @@ import {
   nodeProjectFolder,
   openTaskService,
   type ProjectRoot,
+  projectStamp,
   proposePlugin,
   readNodeRecord,
   readPluginProposal,
@@ -1882,7 +1883,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     /** The manager session the server serves, for the journal of connector calls and the proposals; none over HTTP. */
     session?: string;
   }): Promise<
-    Omit<import("./manager-node-server").ManagerNodeDeps, "refusal" | "session" | "showCard">
+    Omit<import("./manager-node-server").ManagerNodeDeps, "refusal" | "session" | "showCard"> & {
+      /** The connectors' tools as granted now, through the same gateway: a long-lived node lists them per session. */
+      connectorsNow?: () => Promise<ServedConnectors | undefined>;
+    }
   > {
     const { base, environment } = input;
     type ProjectParts = {
@@ -1890,39 +1894,36 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       tasks: TaskService | undefined;
       pipeline: import("./manager-node-server").ProjectPipeline;
     };
-    const parts = new Map<string, Promise<ProjectParts>>();
-    const partsOf = (entry: { id: string; path: string }): Promise<ProjectParts> => {
-      const key = `${entry.id}\0${entry.path}`;
-      let found = parts.get(key);
-      if (found === undefined) {
+    // Kept per project, and built again when its config or its settings change (AC-22): a node runs for days.
+    const { stampedCache } = await import("./stamped-cache");
+    const partsOf = stampedCache<{ id: string; path: string }, ProjectParts>({
+      key: (entry) => `${entry.id}\0${entry.path}`,
+      stamp: (entry) => projectStamp(entry.path, base),
+      build: async (entry) => {
         const scope = scopeOfEntry({ id: entry.id, path: entry.path });
-        found = (async () => {
-          const made = await projectMcp(await scope.project(), {
-            role: "manager",
-            readOnly: false,
-            decisions: true,
-            // Every decision tool is built: the node's server says who may call one (the config or a token).
-            allDecisions: true,
-            waitHint: false,
-            noEngine: true,
-            noDialog: true,
-            toolSet: toolSetFor("manager", false),
-            scope,
-          });
-          const { managerPipeline } = await import("./mcp-server");
-          return {
-            host: (made.options.manager ?? {}) as ManagerHost,
-            tasks: made.tasks,
-            pipeline: managerPipeline(made.host, pkg.version, made.options),
-          };
-        })();
-        found.catch(() => parts.delete(key));
-        parts.set(key, found);
-      }
-      return found;
-    };
+        const made = await projectMcp(await scope.project(), {
+          role: "manager",
+          readOnly: false,
+          decisions: true,
+          // Every decision tool is built: the node's server says who may call one (the config or a token).
+          allDecisions: true,
+          waitHint: false,
+          noEngine: true,
+          noDialog: true,
+          toolSet: toolSetFor("manager", false),
+          scope,
+        });
+        const { managerPipeline } = await import("./mcp-server");
+        return {
+          host: (made.options.manager ?? {}) as ManagerHost,
+          tasks: made.tasks,
+          pipeline: managerPipeline(made.host, pkg.version, made.options),
+        };
+      },
+    });
     // TASK-YX58: the connectors granted to the node's manager, called through the same gateway as a worker's.
     let connectors: ServedConnectors | undefined;
+    let connectorsNow: (() => Promise<ServedConnectors | undefined>) | undefined;
     try {
       const { managerConnectorSource, ConnectorGateway } = await import("@kodel-ai/local");
       const manager = managerConnectorSource(base, environment);
@@ -1937,6 +1938,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         ...(input.session === undefined ? {} : { session: input.session }),
       });
       connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
+      const kept = connectors;
+      connectorsNow = async () => ({
+        gateway,
+        tools: await gateway.tools(AbortSignal.timeout(30_000)).catch(() => kept.tools),
+      });
     } catch (error) {
       env.err(
         `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
@@ -1944,6 +1950,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     }
     return {
       ...(connectors === undefined ? {} : { connectors }),
+      ...(connectorsNow === undefined ? {} : { connectorsNow }),
       version: pkg.version,
       projects: async () =>
         (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
@@ -2000,7 +2007,8 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     };
     // Finds the session this server serves, for the records of its calls.
     refusal();
-    const shared = await managerNodeDeps({
+    // A stdio server lives as long as its session: the connectors it found at start are the ones it lists.
+    const { connectorsNow: _, ...shared } = await managerNodeDeps({
       base,
       environment,
       ...(own?.ok ? { session: own.session.id } : {}),
@@ -2973,8 +2981,12 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 return {
                   serverFor: async (token) => {
                     const { createManagerNodeServer } = await import("./manager-node-server");
+                    const { connectorsNow, ...shared } = await deps();
+                    // A connector granted or taken away since the node started is listed as it is now.
+                    const connectors = (await connectorsNow?.()) ?? shared.connectors;
                     return createManagerNodeServer({
-                      ...(await deps()),
+                      ...shared,
+                      ...(connectors === undefined ? {} : { connectors }),
                       // The token is the right to call; there is no holder to be alive.
                       refusal: () => undefined,
                       token,
@@ -2984,7 +2996,9 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                     const { MANAGER_NODE_TOOL_NAMES, rightOfTool } = await import(
                       "./manager-node-server"
                     );
-                    const connectorTools = (await deps()).connectors?.tools ?? [];
+                    const shared = await deps();
+                    const connectorTools =
+                      (await shared.connectorsNow?.())?.tools ?? shared.connectors?.tools ?? [];
                     return {
                       tools: [
                         ...MANAGER_NODE_TOOL_NAMES.flatMap((name) => {

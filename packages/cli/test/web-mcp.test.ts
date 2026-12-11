@@ -70,7 +70,7 @@ describe("tokens", () => {
     const list = await new TokenStore(dir).list();
     expect(list.map((t) => [t.name, t.rights, t.projects])).toEqual([
       ["phone", [], "all"],
-      ["laptop", "all", "all"],
+      ["laptop", [], "all"],
       ["odd", [], "all"],
     ]);
   });
