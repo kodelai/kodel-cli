@@ -6,6 +6,7 @@
 import type {
   DependencyRef,
   ExecutorSource,
+  ModelChoice,
   SdkCapabilities,
   SessionState,
   TaskState,
@@ -619,6 +620,8 @@ export interface ManagerRef {
  * conversation, the state of the last), and what the history shows of it.
  */
 export interface ManagerView extends AgentView {
+  /** The model it runs with, or will continue with; none: the engine's own default. */
+  model?: string;
   /** From the first message the person sent. */
   title: string;
   started_at: number;
@@ -626,10 +629,27 @@ export interface ManagerView extends AgentView {
   last_at: number;
 }
 
-/** An engine a manager conversation can be started with on this node (`GET /v1/managers/engines`). */
+/**
+ * An engine kodel can run a manager on, as this node has it (`GET /v1/managers/engines`): every one kodel knows, ready
+ * or not, with what the node knows of its program and the models it lists.
+ */
 export interface ManagerEngine {
   name: string;
+  /** The first one ready: where a conversation starts when the window names no engine. */
   default?: true;
+  /** A conversation can start on it now. */
+  ready: boolean;
+  /** Why it cannot, in kodel's words. */
+  why?: string;
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  signed_in: "yes" | "no" | "unknown";
+  /** The models it lists, with the efforts each takes and the one it starts with; absent until it said them. */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
 }
 
 // Questions about a run (the fork of the agent's session).

@@ -509,6 +509,7 @@ const managerStartBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
   engine: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(128).optional(),
 });
 const managerSendBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
@@ -2445,6 +2446,7 @@ export function createHandler(options: HandlerOptions): Handler {
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
             ...(body.engine === undefined ? {} : { engine: body.engine }),
+            ...(body.model === undefined ? {} : { model: body.model }),
           });
           options.audit(
             `device ${device.id} started a conversation with a manager (${body.text.length} characters)`,

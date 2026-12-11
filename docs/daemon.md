@@ -76,20 +76,21 @@ again at every look, and the sandbox at every start.
 
 ### The `manager:` block
 
-An optional block says which model each engine uses for a manager conversation (below). `kodel project add|rm|serve`
-keep the block word for word (a wrong one too: it is yours):
+An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
+to them (`docs/connectors.md`). The engine and the model are not in it: they are chosen per conversation in the window,
+which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
+it is yours):
 
 ```yaml
 version: 3
 manager:
-  engines:
-    claude:   { model: opus }                          # optional; the engine's own default without it
-    opencode: { model: anthropic/claude-sonnet-5-5 }   # opencode needs it
+  connectors:
+    github: { tools: [issue_read] }
 projects:
   - { id: etude, uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b, path: /home/me/code/etude }
 ```
 
-A mistake inside the block (an unknown key, a model that is not `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`) switches
+A mistake inside the block (an unknown key; `engines`, which an earlier build read, is named with what to do) switches
 only the managers off: the projects go on, and the reason is in `kodel daemon status`
 and in the answer of `POST /v1/managers`. A build that reads only version 1 refuses a version-2 file with "upgrade
 kodel". A running node of such a build would stay on the last registry it read and ignore what you change, so the
@@ -105,9 +106,9 @@ engine's own protocol (`worker: sdk`, see `docs/engines.md`), that reads the tas
 node and acts in each with the rights of the manager of that project. The window starts, reads and continues them:
 
 ```
-GET  /v1/managers/engines          the engines a conversation can be started with: [{name, default?}]
+GET  /v1/managers/engines          every engine kodel can run a manager on, ready or not (below)
 GET  /v1/managers                  the conversations, finished ones too
-POST /v1/managers                  {text, refs?: [{project, task}], engine?}   start one
+POST /v1/managers                  {text, refs?: [{project, task}], engine?, model?}   start one
 GET  /v1/managers/{id}             one conversation
 GET  /v1/managers/{id}/events      server-sent events through every session of the conversation, id: <session>:<seq>
 POST /v1/managers/{id}/send        {text, refs?}   a message; it continues a conversation that is over
@@ -148,7 +149,16 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   with a recap of what was said (the person's and the manager's words, at most 24 KiB, as quoted history). Two
   messages at once make one new session. If the engine cannot run now (the program is gone, no sign-in, no model for
   opencode), `send` says `no_manager_engine` and the history stays readable.
-- **Engine and model.** The engine is chosen when a conversation starts (`engine`); the model can be changed at any
+- **The engines.** `GET /v1/managers/engines` lists each engine kodel knows (claude, codex, opencode) as this node has
+  it: `ready` (a conversation can start on it) or `why` not, whether its program is `installed`, its `version` and
+  whether it is `signed_in` (`yes`, `no`, `unknown`), and the `models` it lists, each with the `efforts` it takes and
+  `default` on the one the engine starts with when it is given none. The models come from the newest `session.started`
+  of a conversation on that engine, else from asking the engine itself without a turn (claude: its manager's program,
+  with no server and no tool, answers `initialize` and is ended; no message is sent, no token spent). A list is kept a
+  day, or until the program's version changes; a failed ask is not repeated within a minute. `default` marks the first
+  ready engine, claude first: where a conversation starts when the window names none.
+- **Engine and model.** The engine is chosen when a conversation starts (`engine`), and so may be its model (`model`;
+  none: the engine's own default); the window keeps the last choice on the device. The model can be changed at any
   time (`/model`): a session that runs takes it from its next turn (claude: the `set_model` request of its protocol,
   with the models its `initialize` names, which the feed's `session.started` lists), and a conversation that sleeps
   takes it when it is continued. A continuation keeps the model the conversation ran with last. Only engines that

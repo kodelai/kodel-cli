@@ -4,7 +4,7 @@
  */
 
 import type { AgentView } from "@kodel-ai/node-client";
-import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import type { ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */
@@ -71,7 +71,7 @@ export interface ChatState {
   working: boolean;
   limits?: { name: string; used: number }[];
   /** The models the engine offers to switch to, as its latest session said them. */
-  models?: { id: string; label: string; description?: string }[];
+  models?: ModelChoice[];
   /** The model of the next turns: a person's choice, else the one the session started with. */
   model?: string;
 }

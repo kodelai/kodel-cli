@@ -114,8 +114,25 @@ const tokens = z
   })
   .strict();
 
-/** A model the engine offers to switch to: its id, how it is shown, and a line about it. */
-const modelChoice = z.object({ id: label, label: label, description: text.optional() }).strict();
+/** How hard a model reasons, as the engines name the levels (claude: `low`…`max`; codex: `minimal`…`xhigh`). */
+export const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const effortSchema = z.enum(EFFORTS);
+
+/**
+ * A model the engine offers: its id, how it is shown, a line about it, the efforts it takes (none: it takes no effort)
+ * and whether it is the one the engine starts with when it is given none.
+ */
+const modelChoice = z
+  .object({
+    id: label,
+    label: label,
+    description: text.optional(),
+    efforts: z.array(effortSchema).max(EFFORTS.length).optional(),
+    default: z.literal(true).optional(),
+  })
+  .strict();
+export type ModelChoice = z.infer<typeof modelChoice>;
 
 const usageWindow = z
   .object({

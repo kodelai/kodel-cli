@@ -10,11 +10,12 @@ import {
   type PipesSessionAdapter,
   startManagerSession,
 } from "@kodel-ai/local";
-import { connectorToolName, redactText } from "@kodel-ai/pipeline-core";
+import { connectorToolName, type ModelChoice, redactText } from "@kodel-ai/pipeline-core";
 import type { ManagerConfig, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { AgentProfile } from "./agent-profiles";
 import { agentProfile } from "./agent-profiles";
 import type { Exec } from "./claude-worker";
+import { probeClaudeModels } from "./engine-models-probe";
 import {
   claudeManagerArgv,
   claudeManagerArgvProblem,
@@ -28,6 +29,7 @@ import {
 } from "./manager-node-server";
 import {
   createManagerService,
+  type EngineFacts,
   type ManagerEngineDef,
   type ManagerService,
 } from "./manager-service";
@@ -85,12 +87,74 @@ const passedEnv = (
   return env;
 };
 
+/** A version as `--version` prints it. */
+const VERSION = /(?<![\d.])\d+\.\d+\.\d+(?![\d.])/;
+const VERSION_TIMEOUT_MS = 10_000;
+
+/** What the node knows of an engine's program: on its PATH, the version it prints, signed in. Only for showing. */
+async function engineFacts(
+  name: string,
+  deps: NodeManagersDeps,
+  profile: AgentProfile | undefined,
+): Promise<EngineFacts> {
+  const program = profile?.program ?? name;
+  if ((await findOnPath(program, deps.environment)) === undefined) {
+    return { installed: false, signed_in: "unknown" };
+  }
+  let version: string | undefined;
+  try {
+    const printed = await deps.exec(program, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS });
+    version = VERSION.exec(printed.stdout)?.[0];
+  } catch {
+    version = undefined;
+  }
+  let signedIn: EngineFacts["signed_in"] = "unknown";
+  if (profile !== undefined && profile.signIn === undefined) {
+    const probe = await profile.authProbe(deps.exec, deps.clock ?? Date.now).catch(() => undefined);
+    if (probe?.known === true) signedIn = probe.loggedIn ? "yes" : "no";
+  }
+  return { installed: true, ...(version === undefined ? {} : { version }), signed_in: signedIn };
+}
+
+/**
+ * An engine kodel knows but cannot run a manager on yet (its closure is not built, `docs/engines.md`): listed so the
+ * window says what is on the node and why it is not offered, never started.
+ */
+export function pendingManagerEngine(name: string, deps: NodeManagersDeps): ManagerEngineDef {
+  const profile = (deps.profile ?? agentProfile)(name);
+  return {
+    name,
+    unavailable: async () => `a manager on ${name} is not part of this kodel yet`,
+    facts: () => engineFacts(name, deps, profile),
+    spec: async () => {
+      throw new Error(`a manager on ${name} is not part of this kodel yet`);
+    },
+  };
+}
+
 /** The engine definition of claude: closed to the manager server's tools, no built-in tool. */
 export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
   const profile = (deps.profile ?? agentProfile)("claude");
   const clock = deps.clock ?? Date.now;
   return {
     name: "claude",
+    facts: () => engineFacts("claude", deps, profile),
+    // the manager's own program with no server and no tool, asked `initialize` only
+    models: async (): Promise<ModelChoice[] | undefined> => {
+      const argv = claudeManagerArgv({
+        mcpConfig: JSON.stringify({ mcpServers: {} }),
+        served: [],
+        sessionId: deps.uuid(),
+      });
+      return probeClaudeModels({
+        argv,
+        env: {
+          ...passedEnv(deps.environment, deps.base),
+          ...(profile?.env(deps.environment) ?? {}),
+        },
+        cwd: ensureManagerHome(deps.base),
+      });
+    },
     unavailable: async () => {
       if (profile === undefined || profile.managerReady !== true) {
         return "a real run of the manager on claude is not recorded yet (docs/engines.md)";
@@ -107,8 +171,8 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
       return undefined;
     },
     spec: async (input) => {
-      // the person's choice in the manager: block; one value for the argv and for the sdk, so they agree
-      const model = input.model ?? (await deps.registry()).manager?.engines.claude?.model;
+      // the person's choice for the conversation; one value for the argv and for the sdk, so they agree
+      const model = input.model;
       const mcpConfig = claudeManagerMcpConfig({
         exec: deps.self.exec,
         args: deps.self.args,
@@ -165,10 +229,11 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
 export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const home = ensureManagerHome(deps.base);
   const claude = claudeManagerEngine(deps);
+  const pending = ["codex", "opencode"].map((name) => pendingManagerEngine(name, deps));
   const service = createManagerService({
     sessions: deps.sessions,
     home,
-    engines: [claude],
+    engines: [claude, ...pending],
     startNew: (sessions, spec) => startManagerSession(sessions, spec),
     projects: async () => (await deps.registry()).projects.map(({ id }) => ({ id })),
     taskExists: async (project, key) => {

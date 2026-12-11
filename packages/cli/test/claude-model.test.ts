@@ -14,8 +14,38 @@ describe("the model of a claude session", () => {
         "opus",
       ]),
     ).toEqual([
-      { id: "default", label: "Default (recommended)", description: "Opus 5.5" },
+      { id: "default", label: "Default (recommended)", description: "Opus 5.5", default: true },
       { id: "sonnet", label: "Sonnet 5.5" },
+    ]);
+  });
+
+  test("mgro_model_list_carries_the_efforts_each_model_takes", () => {
+    expect(
+      claudeModelsOf([
+        // as claude 2.1.335 answers it: the levels only where it says it takes effort, kodel's order, known ones only
+        {
+          value: "opus",
+          displayName: "Opus",
+          supportsEffort: true,
+          supportedEffortLevels: ["max", "low", "high", "turbo", "medium", "xhigh"],
+        },
+        {
+          value: "haiku",
+          displayName: "Haiku",
+          supportsEffort: false,
+          supportedEffortLevels: ["low"],
+        },
+        {
+          value: "sonnet",
+          displayName: "Sonnet",
+          supportsEffort: true,
+          supportedEffortLevels: "high",
+        },
+      ]),
+    ).toEqual([
+      { id: "opus", label: "Opus", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "haiku", label: "Haiku" },
+      { id: "sonnet", label: "Sonnet" },
     ]);
   });
 

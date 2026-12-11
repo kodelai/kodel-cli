@@ -28,7 +28,7 @@ import {
   type PermissionRequest,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { type ModelChoice, type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
 import { type ClaudeItem, parseClaudeLine, toolArgument } from "./claude-stream";
 
 export const CLAUDE_ENGINE = "claude";
@@ -386,9 +386,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // A pipe that closes under a write is claude going: its exit says so.
     stdin.on("error", () => {});
 
-    let settle:
-      | ((version?: string, models?: { id: string; label: string; description?: string }[]) => void)
-      | undefined;
+    let settle: ((version?: string, models?: ModelChoice[]) => void) | undefined;
     let fail: ((error: Error) => void) | undefined;
     const initializeId = `kodel-${++requests}`;
     const reader = new ClaudeStreamReader(

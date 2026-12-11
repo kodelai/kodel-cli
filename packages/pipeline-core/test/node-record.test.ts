@@ -210,30 +210,20 @@ describe("jegn the registry of the node", () => {
 });
 
 describe("jegn the manager block of the registry (stage 4)", () => {
-  const block =
-    "manager:\n  engines:\n    claude: { model: opus }\n    opencode: { model: anthropic/claude-sonnet-5-5 }\n";
+  const block = "manager:\n  connectors:\n    echo: { tools: [echo] }\n";
   const projects =
     "projects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-00000000000b\n    path: /a\n";
 
   test("jegn_registry_manager_block_is_read_and_a_fault_switches_off_only_the_managers", () => {
     const ok = parseRegistry(parse(`version: 3\n${block}${projects}`));
-    expect(ok.manager).toEqual({
-      engines: { claude: { model: "opus" }, opencode: { model: "anthropic/claude-sonnet-5-5" } },
-    });
+    expect(ok.manager).toEqual({ connectors: { echo: { tools: ["echo"] } } });
     expect(ok.managerProblem).toBeUndefined();
     expect(parseRegistry(parse(`version: 3\n${projects}`)).manager).toBeUndefined();
     const bad: [string, string][] = [
+      // the model is chosen per conversation now: the old key is named, with what to do
       [
-        `version: 3\nmanager:\n  engines:\n    claude: { mdl: x }\n${projects}`,
-        "manager.engines.claude",
-      ],
-      [
-        `version: 3\nmanager:\n  engines:\n    claude: { model: "-x" }\n${projects}`,
-        "manager.engines.claude.model",
-      ],
-      [
-        `version: 3\nmanager:\n  engines:\n    Claude: { model: x }\n${projects}`,
-        "manager.engines",
+        `version: 3\nmanager:\n  engines:\n    claude: { model: opus }\n${projects}`,
+        "manager.engines: no longer read; remove it",
       ],
       [`version: 3\nmanager:\n  extra: 1\n${projects}`, "manager"],
     ];

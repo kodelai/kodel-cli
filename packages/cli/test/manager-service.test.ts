@@ -193,7 +193,9 @@ describe("jegn manager conversations (stage 4)", () => {
   test("jegn_manager_start_has_a_title_an_engine_a_name_and_one_conversation_each", async () => {
     const fake = new Fake();
     const service = make(fake);
-    expect(await service.engines()).toEqual([{ name: "claude", default: true }]);
+    expect(await service.engines()).toEqual([
+      { name: "claude", default: true, ready: true, installed: true, signed_in: "unknown" },
+    ]);
     const one = await service.start({ text: "What waits for me in sk-ABC123 projects?" });
     const two = await service.start({ text: "Second" });
     expect(one).toMatchObject({ name: "km-1", engine: "claude", state: "running", mode: "sdk" });
@@ -211,7 +213,10 @@ describe("jegn manager conversations (stage 4)", () => {
     const none = make(fake, {
       engines: [engine({ unavailable: async () => "no program claude on the PATH" })],
     });
-    expect(await none.engines()).toEqual([]);
+    // listed, not ready, with the reason
+    expect((await none.engines()).map((e) => [e.name, e.ready, e.why])).toEqual([
+      ["claude", false, "no program claude on the PATH"],
+    ]);
     await expect(none.start({ text: "hi" })).rejects.toMatchObject({
       code: "no_manager_engine",
       message: expect.stringContaining("no program claude"),
@@ -525,5 +530,118 @@ describe("cards notes: the node tells the manager that showed the card", () => {
     (fake.rows.get([...fake.rows.keys()].at(-1) as string) as Row).state = "exited";
     await service.send(one.id, { text: "and then?" });
     expect((fake.started[2] as SessionSpec).sdk?.kodelText).toBeUndefined();
+  });
+});
+
+describe("mgro the engines of the node and the model of a conversation", () => {
+  const OPUS = { id: "opus", label: "Opus", efforts: ["low" as const, "high" as const] };
+
+  test("mgro_engines_lists_every_engine_with_its_facts_and_why_one_is_not_ready", async () => {
+    const service = make(new Fake(), {
+      engines: [
+        engine({
+          facts: async () => ({ installed: true, version: "2.1.335", signed_in: "yes" }),
+          models: async () => [OPUS],
+        }),
+        engine({
+          name: "codex",
+          unavailable: async () => "a manager on codex is not part of this kodel yet",
+          facts: async () => ({ installed: false, signed_in: "unknown" }),
+          models: async () => {
+            throw new Error("an engine that is not ready is never asked");
+          },
+        }),
+      ],
+    });
+    const listed = await service.engines();
+    expect(listed).toEqual([
+      {
+        name: "claude",
+        default: true,
+        ready: true,
+        installed: true,
+        version: "2.1.335",
+        signed_in: "yes",
+        models: [OPUS],
+        models_at: expect.any(Number),
+      },
+      {
+        name: "codex",
+        ready: false,
+        why: "a manager on codex is not part of this kodel yet",
+        installed: false,
+        signed_in: "unknown",
+      },
+    ]);
+    // a ready one is never the default when it cannot start, and a start on one that is not ready is refused
+    await expect(service.start({ text: "hi", engine: "codex" })).rejects.toMatchObject({
+      code: "no_manager_engine",
+    });
+  });
+
+  test("mgro_models_are_asked_once_a_minute_at_most_and_kept_a_day", async () => {
+    let clock = 1_000_000;
+    let asked = 0;
+    const service = make(new Fake(), {
+      now: () => clock,
+      engines: [
+        engine({
+          facts: async () => ({ installed: true, version: "1.0.0", signed_in: "yes" }),
+          models: async () => {
+            asked += 1;
+            return asked === 1 ? undefined : [OPUS];
+          },
+        }),
+      ],
+    });
+    // the first ask gave nothing: within the minute it is not asked again
+    expect((await service.engines())[0]?.models).toBeUndefined();
+    clock += 61_000;
+    expect((await service.engines())[0]?.models).toEqual([OPUS]);
+    expect(asked).toBe(2);
+    // a known list is used for a day
+    clock += 60 * 60_000;
+    await service.engines();
+    expect(asked).toBe(2);
+    clock += 24 * 60 * 60_000;
+    await service.engines();
+    expect(asked).toBe(3);
+  });
+
+  test("mgro_a_session_that_started_tells_the_models_of_its_engine", async () => {
+    const fake = new Fake();
+    let asked = 0;
+    const service = make(fake, {
+      engines: [
+        engine({
+          models: async () => {
+            asked += 1;
+            return undefined;
+          },
+        }),
+      ],
+    });
+    const view = await service.start({ text: "hi" });
+    const row = fake.rows.get(view.id);
+    const started = row?.feed.find((e) => e.type === "session.started");
+    if (started?.type === "session.started") started.models = [OPUS];
+    await service.get(view.id);
+    // the engines are cached for a minute; a node asked later sees the session's list without a probe
+    const later = make(fake);
+    await later.list();
+    expect((await later.engines())[0]?.models).toEqual([OPUS]);
+    expect(asked).toBe(1);
+  });
+
+  test("mgro_a_conversation_starts_on_the_model_the_person_picked", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const view = await service.start({ text: "hi", model: "opus" });
+    expect(fake.started[0]?.sdk?.model).toBe("opus");
+    // the view says it, as the feed's session.started would after the start
+    expect(view.model).toBeUndefined();
+    await expect(service.start({ text: "hi", model: "-x" })).rejects.toMatchObject({
+      code: "bad_request",
+    });
   });
 });

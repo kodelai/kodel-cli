@@ -63,14 +63,18 @@ const request = (
 const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; calls: string[] } => {
   const calls: string[] = [];
   const service: ManagerService = {
-    engines: async () => [{ name: "claude", default: true }],
+    engines: async () => [
+      { name: "claude", default: true, ready: true, installed: true, signed_in: "yes" },
+    ],
     list: async () => [view({ title: `token ${KEY}` })],
     get: async (id) => {
       if (id === "a_none") throw new ManagerError("not_found", "no conversation");
       return view();
     },
     start: async (input) => {
-      calls.push(`start ${input.text} ${input.engine ?? "-"} ${input.refs?.length ?? 0}`);
+      calls.push(
+        `start ${input.text} ${input.engine ?? "-"} ${input.model ?? "-"} ${input.refs?.length ?? 0}`,
+      );
       return view();
     },
     send: async (id, input) => {
@@ -119,7 +123,10 @@ describe("jegn the managers API of the node (stage 4)", () => {
     const { handler, cookie, audit } = await node(service);
     const engines = await handler.handle(request("GET", "/v1/managers/engines", cookie));
     expect(engines.status).toBe(200);
-    expect(bodyOf(engines)).toEqual({ ok: true, engines: [{ name: "claude", default: true }] });
+    expect(bodyOf(engines)).toEqual({
+      ok: true,
+      engines: [{ name: "claude", default: true, ready: true, installed: true, signed_in: "yes" }],
+    });
     const list = bodyOf(await handler.handle(request("GET", "/v1/managers", cookie)));
     expect(list.ok).toBe(true);
     expect((list.managers as { title: string }[])[0]?.title).not.toContain(KEY);
@@ -127,6 +134,7 @@ describe("jegn the managers API of the node (stage 4)", () => {
       request("POST", "/v1/managers", cookie, {
         text: "hi",
         engine: "claude",
+        model: "opus",
         refs: [{ project: "p", task: "T-1" }],
       }),
     );
@@ -134,7 +142,7 @@ describe("jegn the managers API of the node (stage 4)", () => {
       ok: true,
       manager: { id: "a_0mxabcdef_x1y2", name: "km-1" },
     });
-    expect(calls).toContain("start hi claude 1");
+    expect(calls).toContain("start hi claude opus 1");
     expect(
       bodyOf(await handler.handle(request("GET", "/v1/managers/a_0mxabcdef_x1y2", cookie))),
     ).toMatchObject({

@@ -930,17 +930,21 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
-    /** The engines a conversation can be started with; empty when this node has none (`startManager` says why). */
+    /** Every engine kodel can run a manager on, ready or not (`ready`, `why`); `startManager` takes a ready one. */
     managerEngines: () =>
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
-    /** Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks one of `managerEngines()`. */
-    startManager: (text: string, refs: ManagerRef[] = [], engine?: string) =>
+    /**
+     * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
+     * `managerEngines()`, `model` one of its models (none: the engine's own default).
+     */
+    startManager: (text: string, refs: ManagerRef[] = [], engine?: string, model?: string) =>
       call<{ manager: ManagerView }>("POST", "/v1/managers", {
         text,
         refs,
         ...(engine === undefined ? {} : { engine }),
+        ...(model === undefined ? {} : { model }),
       }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),

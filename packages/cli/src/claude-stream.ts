@@ -6,7 +6,13 @@
  * the agent wrote goes through the redaction rules and `plain` before it is a line, and the screen
  * neutralizes it once more when it draws.
  */
-import { type RedactRule, redactText } from "@kodel-ai/pipeline-core";
+import {
+  EFFORTS,
+  type Effort,
+  type ModelChoice,
+  type RedactRule,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import { plain } from "./plain";
 
 /** How many digest lines the card shows. */
@@ -96,8 +102,8 @@ export type ClaudeItem =
       requestId?: string;
       ok: boolean;
       version?: string;
-      /** The models `initialize` names (`value`, `displayName`, `description`), at most 64. */
-      models?: { id: string; label: string; description?: string }[];
+      /** The models `initialize` names (`value`, `displayName`, `description`, the effort levels), at most 64. */
+      models?: ModelChoice[];
     }
   /** Work claude left running in the background (a subagent, a command), and its end; `ambient` work is left out. */
   | { kind: "task"; task: string; taskKind: string; description?: string }
@@ -476,13 +482,20 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
   return out;
 }
 
-/** The models of claude's answer to `initialize`: each with a string `value`; its name and its line when it has them. */
-export function claudeModelsOf(
-  raw: unknown[],
-): { id: string; label: string; description?: string }[] {
-  const out: { id: string; label: string; description?: string }[] = [];
+/**
+ * The models of claude's answer to `initialize`: each with a string `value`; its name, its line and the effort levels it
+ * takes when it has them.
+ */
+export function claudeModelsOf(raw: unknown[]): ModelChoice[] {
+  const out: ModelChoice[] = [];
   for (const item of raw.slice(0, 64)) {
     if (!isObject(item) || typeof item.value !== "string" || item.value === "") continue;
+    // The levels it takes, those kodel knows, in kodel's order; a model that takes none says so with `supportsEffort`.
+    const levels: unknown[] =
+      item.supportsEffort === true && Array.isArray(item.supportedEffortLevels)
+        ? item.supportedEffortLevels
+        : [];
+    const efforts = EFFORTS.filter((e: Effort) => levels.includes(e));
     out.push({
       id: item.value,
       label:
@@ -492,6 +505,9 @@ export function claudeModelsOf(
       ...(typeof item.description === "string" && item.description !== ""
         ? { description: item.description }
         : {}),
+      ...(efforts.length === 0 ? {} : { efforts }),
+      // claude's own entry for the model it starts with when it is given none
+      ...(item.value === "default" ? { default: true as const } : {}),
     });
   }
   return out;

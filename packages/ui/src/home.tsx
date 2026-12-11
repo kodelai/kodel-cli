@@ -720,9 +720,10 @@ function useManagerEngines(
   });
   useEffect(() => {
     if (!supported) return;
+    // the node lists every engine kodel knows; only a ready one starts a conversation
     api
       .managerEngines()
-      .then(setEngines)
+      .then((all) => setEngines(all.filter((e) => e.ready)))
       .catch(() => setEngines([]));
   }, [supported]);
   const engine = engines?.some((e) => e.name === picked)

@@ -15,6 +15,7 @@ import {
   isTerminalState,
   MANAGER_NODE_RULES,
   MODEL_NAME,
+  type ModelChoice,
   modelOfFeed,
   type SdkCapabilities,
   type SessionAdapter,
@@ -33,6 +34,10 @@ export const MANAGER_REFS_LIMIT = 20;
 /** The most a recap carries, in bytes: the latest words of the conversation. */
 export const RECAP_BYTES = 24 * 1024;
 export const ENGINES_CACHE_MS = 60_000;
+/** How long the models an engine listed are taken as its list, unless its version changed. */
+export const MODELS_TTL_MS = 24 * 60 * 60_000;
+/** The least time between two asks of an engine for its models (a probe starts its program). */
+export const MODELS_PROBE_GAP_MS = 60_000;
 const TITLE_CHARS = 80;
 const TASK_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -75,14 +80,35 @@ export interface ManagerViewData {
   engine: string;
   state: SessionState | "unknown";
   capabilities: SdkCapabilities;
+  /** The model it runs with (or will continue with); none: the engine's own default. */
+  model?: string;
   title: string;
   started_at: number;
   last_at: number;
 }
 
-export interface ManagerEngineChoice {
+/** What the node knows of an engine's program, whatever its manager is. */
+export interface EngineFacts {
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  signed_in: "yes" | "no" | "unknown";
+}
+
+/** An engine kodel can run a manager on, as `GET /v1/managers/engines` lists it (`ManagerEngine` of the contract). */
+export interface ManagerEngineChoice extends EngineFacts {
   name: string;
+  /** The first one ready: where a conversation starts when the window names no engine. */
   default?: true;
+  /** A conversation can start on it now. */
+  ready: boolean;
+  /** Why it cannot, in kodel's words. */
+  why?: string;
+  /** The models it lists, with the efforts each takes; absent until it said them. */
+  models?: ModelChoice[];
+  /** When it said them. */
+  models_at?: number;
 }
 
 /** One engine a manager can run on; the claude one is `claudeManagerEngine`. */
@@ -90,6 +116,10 @@ export interface ManagerEngineDef {
   name: string;
   /** Why this engine cannot start a manager now (program, sign-in, model), or nothing. */
   unavailable(): Promise<string | undefined>;
+  /** Its program: found, its version, signed in. Absent: nothing is known (a test's engine). */
+  facts?(): Promise<EngineFacts>;
+  /** The models it lists, asked without a turn (no tokens spent); nothing when it cannot say. */
+  models?(): Promise<ModelChoice[] | undefined>;
   /** What starts a session: the argv, the environment and what drives the engine. */
   spec(input: {
     prompt: string;
@@ -143,7 +173,13 @@ export interface ManagerService {
   engines(): Promise<ManagerEngineChoice[]>;
   list(): Promise<ManagerViewData[]>;
   get(id: string): Promise<ManagerViewData>;
-  start(input: { text: string; refs?: ManagerRef[]; engine?: string }): Promise<ManagerViewData>;
+  /** `model`: the person's choice for this conversation; none, the engine's own default. */
+  start(input: {
+    text: string;
+    refs?: ManagerRef[];
+    engine?: string;
+    model?: string;
+  }): Promise<ManagerViewData>;
   send(id: string, input: { text: string; refs?: ManagerRef[] }): Promise<void>;
   /**
    * The model of the conversation from its next turn on: told to its session when one runs, else kept for the session
@@ -191,21 +227,71 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
   /** The conversation a card was found in, by the card's event id (a card stays in its conversation). */
   const cardHomes = new Map<string, string>();
 
+  /** The models each engine listed, by engine: from a probe, or a `session.started` of one of its sessions. */
+  const listedModels = new Map<string, { models: ModelChoice[]; at: number; version?: string }>();
+  const probedAt = new Map<string, number>();
+  const noteModels = (engine: string, models: ModelChoice[], version?: string): void => {
+    if (models.length === 0) return;
+    listedModels.set(engine, { models, at: now(), ...(version === undefined ? {} : { version }) });
+  };
+  /** The models of an engine, asked again when none are known, they are old, or its program changed version. */
+  const modelsOf = async (
+    engine: ManagerEngineDef,
+    version: string | undefined,
+  ): Promise<{ models: ModelChoice[]; at: number } | undefined> => {
+    const known = listedModels.get(engine.name);
+    const fresh =
+      known !== undefined &&
+      now() - known.at < MODELS_TTL_MS &&
+      (version === undefined || known.version === undefined || known.version === version);
+    if (fresh || engine.models === undefined) return known;
+    if (now() - (probedAt.get(engine.name) ?? -Infinity) < MODELS_PROBE_GAP_MS) return known;
+    probedAt.set(engine.name, now());
+    const models = await engine.models().catch(() => undefined);
+    if (models !== undefined) noteModels(engine.name, models, version);
+    return listedModels.get(engine.name);
+  };
+
   const refreshEngines = async (): Promise<ManagerEngineChoice[]> => {
     if (now() - enginesAt < ENGINES_CACHE_MS && enginesAt !== 0) return enginesKnown;
     const checked = await Promise.all(
-      deps.engines.map(async (engine) => ({
-        name: engine.name,
-        why: await engine.unavailable().catch((error: unknown) => String(error)),
-      })),
+      deps.engines.map(async (engine): Promise<ManagerEngineChoice> => {
+        const why = await engine.unavailable().catch((error: unknown) => String(error));
+        const facts: EngineFacts = (await engine.facts?.().catch(() => undefined)) ?? {
+          installed: why === undefined,
+          signed_in: "unknown",
+        };
+        // Only an engine that can run a manager is asked: the probe is its manager's own program.
+        const listed = why === undefined ? await modelsOf(engine, facts.version) : undefined;
+        return {
+          name: engine.name,
+          ready: why === undefined,
+          ...(why === undefined ? {} : { why }),
+          ...facts,
+          ...(listed === undefined ? {} : { models: listed.models, models_at: listed.at }),
+        };
+      }),
     );
     reasons.clear();
-    const usable = checked.filter((one) => one.why === undefined).map((one) => one.name);
     for (const one of checked) if (one.why !== undefined) reasons.set(one.name, one.why);
+    const usable = checked.filter((one) => one.ready).map((one) => one.name);
     const chosen = usable.includes("claude") ? "claude" : [...usable].sort()[0];
-    enginesKnown = [...usable]
-      .sort((a, b) => (a === "claude" ? -1 : b === "claude" ? 1 : a < b ? -1 : 1))
-      .map((name) => (name === chosen ? { name, default: true as const } : { name }));
+    // claude first, then by name; the ready ones before the others
+    enginesKnown = checked
+      .sort((a, b) =>
+        a.ready !== b.ready
+          ? a.ready
+            ? -1
+            : 1
+          : a.name === "claude"
+            ? -1
+            : b.name === "claude"
+              ? 1
+              : a.name < b.name
+                ? -1
+                : 1,
+      )
+      .map((one) => (one.name === chosen ? { ...one, default: true as const } : one));
     enginesAt = now();
     return enginesKnown;
   };
@@ -256,11 +342,25 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
 
   // ── reading the conversations
   const feedOf = async (id: string, from = 0): Promise<SessionEvent[]> => {
+    let feed: SessionEvent[];
     try {
-      return (await sessions.feed?.(id, from)) ?? [];
+      feed = (await sessions.feed?.(id, from)) ?? [];
     } catch {
       return [];
     }
+    // A session that started says the models its engine lists: the newest one read is the engine's list.
+    for (const event of feed) {
+      if (event.type !== "session.started" || event.models === undefined) continue;
+      const known = listedModels.get(event.engine);
+      if (known === undefined || known.at < event.ts) {
+        listedModels.set(event.engine, {
+          models: event.models,
+          at: event.ts,
+          ...(event.engineVersion === undefined ? {} : { version: event.engineVersion }),
+        });
+      }
+    }
+    return feed;
   };
 
   /** The conversations: each a chain from its first session to the one that holds the name. */
@@ -310,6 +410,10 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     return Number.isFinite(base) ? base : 0;
   };
 
+  /** A choice made while it slept comes first; else what its last session ran with. */
+  const modelNow = (first: string, feed: readonly SessionEvent[]): string | undefined =>
+    chosenModels.get(first) ?? modelOfFeed(feed);
+
   const viewOf = async (chain: SessionListEntry[]): Promise<ManagerViewData> => {
     const first = chain[0] as SessionListEntry;
     const head = chain[chain.length - 1] as SessionListEntry;
@@ -325,6 +429,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
       engine: head.agent?.engine ?? first.agent?.engine ?? "unknown",
       state: head.status.state,
       capabilities: capabilities ?? sdkCapabilities(),
+      ...(modelNow(first.id, feed) === undefined ? {} : { model: modelNow(first.id, feed) }),
       title: await titleOf(first),
       started_at: startedOf(first.id),
       last_at: last ?? startedOf(head.id),
@@ -380,10 +485,12 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     previous?: SessionListEntry;
     /** Notes of cards told while the conversation slept: kodel's, first in the prompt. */
     kodel?: string;
+    /** The model the person chose for a new conversation. */
+    model?: string;
   }): Promise<StartResult> => {
     const sessionId = input.resume === undefined ? deps.uuid() : undefined;
     // A continued conversation keeps its model: the one a person chose while it slept, else the one it ran with last.
-    let model: string | undefined;
+    let model: string | undefined = input.model;
     let first: string | undefined;
     if (input.previous !== undefined) {
       const chain = await chainOf(input.previous.id);
@@ -618,11 +725,15 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
         wanted === undefined
           ? available.find((one) => one.default === true)
           : available.find((one) => one.name === wanted);
-      const engine = chosen === undefined ? undefined : engineDef(chosen.name);
+      const engine = chosen?.ready === true ? engineDef(chosen.name) : undefined;
       if (engine === undefined) throw noEngine();
+      const model = input.model;
+      if (model !== undefined && (typeof model !== "string" || !MODEL_NAME.test(model))) {
+        throw new ManagerError("bad_request", "that is not the name of a model");
+      }
       let started: StartResult;
       try {
-        started = await launch({ engine, text });
+        started = await launch({ engine, text, ...(model === undefined ? {} : { model }) });
       } catch (error) {
         if (error instanceof SessionError) {
           throw new ManagerError(

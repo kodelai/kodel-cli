@@ -21,7 +21,7 @@ import {
   type EngineStart,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import { type ModelChoice, type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
 
 export type FakeEngineStep =
   /** Streamed text of the turn's message. */
@@ -67,7 +67,7 @@ export interface FakeEngineScript {
   engineVersion?: string;
   capabilities?: Partial<SdkCapabilities>;
   /** The models it offers (with `capabilities.setModel`). */
-  models?: { id: string; label: string; description?: string }[];
+  models?: ModelChoice[];
   /** One per turn, in order. */
   turns?: FakeEngineTurn[];
   /** Every turn past `turns`; by default a call of kodel and a short message. */

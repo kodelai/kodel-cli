@@ -123,7 +123,17 @@ interface FakeManager {
 }
 
 /** The engines the fake node starts a manager with: claude by default, and codex. */
-export const FAKE_MANAGER_ENGINES = [{ name: "claude", default: true }, { name: "codex" }];
+export const FAKE_MANAGER_ENGINES = [
+  { name: "claude", default: true, ready: true, installed: true, signed_in: "yes" },
+  { name: "codex", ready: true, installed: true, signed_in: "yes" },
+  {
+    name: "opencode",
+    ready: false,
+    why: "a manager on opencode is not part of this kodel yet",
+    installed: false,
+    signed_in: "unknown",
+  },
+];
 
 /** What the fake manager answers: the words of the message it was sent, and the tasks put into its context. */
 /** A session started by hand as the fake keeps it: a manager's, with the project and the task it works on. */
@@ -887,7 +897,7 @@ export async function startFakeNode(options: FakeNodeOptions = {}): Promise<Fake
         | { text?: string; refs?: { project: string; task: string }[]; engine?: string }
         | undefined;
       const engine = body?.engine ?? "claude";
-      if (!FAKE_MANAGER_ENGINES.some((e) => e.name === engine)) {
+      if (!FAKE_MANAGER_ENGINES.some((e) => e.name === engine && e.ready)) {
         return fail(400, "bad_request", `No engine ${engine} on this node.`);
       }
       if (!body?.text?.trim()) return fail(400, "bad_request", "A manager needs a first message.");

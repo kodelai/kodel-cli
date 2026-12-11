@@ -537,7 +537,8 @@ Engine steps run on macOS and Linux only.
 A conversation with a manager (`docs/daemon.md`) runs on an engine you choose per conversation among those the node
 offers (`GET /v1/managers/engines`). An engine is offered only when its closure is built, **a real run of its scenario
 (start, a call of the node's manager tool, a stop, a continuation) is recorded here**, its program is on the node's PATH
-and its sign-in is not known to be missing. The model comes from the `manager:` block of `projects.yaml`.
+and its sign-in is not known to be missing. The model is the conversation's (`POST /v1/managers {model}`); the
+engines that are not offered are listed all the same, with the reason (`GET /v1/managers/engines`, `docs/daemon.md`).
 
 | Engine | Closure | Offered |
 | --- | --- | --- |

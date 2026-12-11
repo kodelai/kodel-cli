@@ -49,6 +49,7 @@ import {
   FRAME,
   type Frame,
   isFeedEvent,
+  type ModelChoice,
   type NativeLaunch,
   type ProcessSandbox,
   parseCardNote,
@@ -182,7 +183,7 @@ export interface EngineReady {
   /** Only for showing (D-8). */
   engineVersion?: string;
   /** The models a person may switch to (an engine that declares `setModel` and names them). */
-  models?: { id: string; label: string; description?: string }[];
+  models?: ModelChoice[];
 }
 
 export interface EngineSession {

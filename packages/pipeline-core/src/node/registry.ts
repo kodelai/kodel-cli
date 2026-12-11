@@ -10,7 +10,6 @@ import { stringify } from "yaml";
 import { z } from "zod";
 import { type ConnectorGrants, connectorGrantsSchema } from "../connector-catalog";
 import { KodelError } from "../errors";
-import { MANAGER_MODEL_ID } from "../model-id";
 import { UUID_PATTERN } from "../project";
 import {
   DOCKER_SANDBOX_DEFAULTS,
@@ -32,21 +31,18 @@ export const REGISTRY_VERSIONS = [3] as const;
 /** What a node of this build tells its record it reads (`registry` of the node record). */
 export const REGISTRY_READ_VERSION = REGISTRY_VERSION;
 
-/** The name of an engine in the `manager:` block: the shape of the names of `engines` profiles. */
-export const MANAGER_ENGINE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-
-const managerEngineSchema = z.object({ model: z.string().regex(MANAGER_MODEL_ID) }).strict();
 const managerSchema = z
   .object({
-    engines: z.record(z.string().regex(MANAGER_ENGINE_NAME), managerEngineSchema).default({}),
     /** The connectors of the node's catalog its manager sessions may call (TASK-YX58, `docs/connectors.md`). */
     connectors: connectorGrantsSchema.optional(),
   })
   .strict();
 
-/** What the person set for the manager sessions of the node: the model of each engine, the connectors granted. */
+/**
+ * What the person set for the manager sessions of the node: the connectors granted. The engine and the model are chosen
+ * per conversation in the window, which keeps the last choice on the device.
+ */
 export interface ManagerConfig {
-  engines: Record<string, { model: string }>;
   connectors?: ConnectorGrants;
 }
 
@@ -295,13 +291,20 @@ const managerBlock = (raw: unknown): { manager: ManagerConfig } | { problem: str
   const parsed = managerSchema.safeParse(raw);
   if (parsed.success) {
     return {
-      manager: {
-        engines: parsed.data.engines,
-        ...(parsed.data.connectors === undefined ? {} : { connectors: parsed.data.connectors }),
-      },
+      manager: parsed.data.connectors === undefined ? {} : { connectors: parsed.data.connectors },
     };
   }
   const first = parsed.error.issues[0];
+  if (
+    first?.code === "unrecognized_keys" &&
+    first.path.length === 0 &&
+    first.keys.includes("engines")
+  ) {
+    return {
+      problem:
+        "manager.engines: no longer read; remove it (a conversation's engine and model are chosen under its message field)",
+    };
+  }
   if (first?.code === "unrecognized_keys") {
     const at = where(["manager", ...first.path]);
     return { problem: `${first.keys.map((key) => `${at}.${key}`).join(", ")}: unknown key` };

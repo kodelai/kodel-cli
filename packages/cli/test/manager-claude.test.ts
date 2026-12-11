@@ -199,21 +199,14 @@ describe("jegn the claude manager (stage 4)", () => {
     expect(Object.keys(slow.env ?? {}).some((name) => name.startsWith("KODEL_"))).toBe(false);
   });
 
-  test("jegn_claude_manager_model_comes_from_the_manager_block_to_argv_and_sdk", async () => {
+  test("jegn_claude_manager_model_is_the_conversations_choice_in_argv_and_sdk", async () => {
     const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
     const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
-    const none = await claudeManagerEngine(engineDeps({ profile: () => ready })).spec(input);
+    const engine = claudeManagerEngine(engineDeps({ profile: () => ready }));
+    const none = await engine.spec(input);
     expect(none.argv).not.toContain("--model");
     expect(none.sdk?.model).toBeUndefined();
-    const set = await claudeManagerEngine(
-      engineDeps({
-        profile: () => ready,
-        registry: async () => ({
-          projects: [],
-          manager: { engines: { claude: { model: "opus" } } },
-        }),
-      }),
-    ).spec(input);
+    const set = await engine.spec({ ...input, model: "opus" });
     expect(set.argv?.[(set.argv?.indexOf("--model") ?? -2) + 1]).toBe("opus");
     expect(set.sdk?.model).toBe("opus");
   });
