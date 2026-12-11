@@ -8,6 +8,7 @@
 import type { ReadinessGroup, ReadinessItem, ReadinessState } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
+import { McpAccessSection } from "./mcp-access";
 import { NodeSettingsSection } from "./node-settings";
 import { NodeUpdateSection } from "./node-update";
 import {
@@ -57,6 +58,7 @@ export function ReadinessScreen(props: { section?: string; project?: string; pro
         {section === "github" ? <NodeSettingsSection part="github" /> : null}
         {section === "folder" ? <NodeSettingsSection part="folder" /> : null}
         {section === "devices" ? <PairDevice /> : null}
+        {section === "mcp" ? <McpAccessSection /> : null}
         {section === "connectors" ? <NodeSettingsSection part="connectors" /> : null}
         {section === "voice" ? <VoiceSettingsSection /> : null}
         {section === "kodel" ? <NodeUpdateSection /> : null}

@@ -36,6 +36,7 @@ export type NodeSection =
   | "github"
   | "folder"
   | "devices"
+  | "mcp"
   | "connectors"
   | "voice"
   | "kodel"
@@ -46,6 +47,7 @@ export const NODE_SECTIONS: MenuItem<NodeSection>[] = [
   { id: "github", label: "GitHub" },
   { id: "folder", label: "Projects folder" },
   { id: "devices", label: "Devices" },
+  { id: "mcp", label: "MCP access" },
   { id: "connectors", label: "Connectors" },
   { id: "voice", label: "Voice" },
   { id: "kodel", label: "Kodel" },

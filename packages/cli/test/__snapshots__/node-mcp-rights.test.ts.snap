@@ -1,0 +1,78 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`mcpa: the rights of a token over the node's manager mcpa_the_catalog_of_groups_as_it_is 1`] = `
+{
+  "cancel": [
+    "manager_cancel_run",
+  ],
+  "code": [
+    "manager_file_read",
+    "manager_file_search",
+    "manager_files",
+    "manager_git_diff",
+    "manager_git_log",
+    "manager_git_show",
+    "manager_workspaces",
+  ],
+  "commands": [
+    "manager_run_command",
+  ],
+  "exec": [
+    "manager_exec",
+  ],
+  "gates": [
+    "pipeline_accept_change",
+    "pipeline_decide_gate",
+  ],
+  "local only": [
+    "show_gate",
+    "show_inbox",
+    "show_plugin_proposal",
+    "show_run",
+    "show_task",
+    "show_tasks",
+  ],
+  "propose": [
+    "manager_propose_plugin",
+    "pipeline_propose_change",
+  ],
+  "see": [
+    "history_agent_log",
+    "history_run_details",
+    "history_runs",
+    "history_stats",
+    "manager_agent_log",
+    "manager_agents",
+    "manager_gate_changes",
+    "manager_inbox",
+    "manager_projects",
+    "manager_run_report",
+    "manager_serve_status",
+    "manager_session_log",
+    "manager_sessions",
+    "manager_watch",
+    "pipeline_attachment_list",
+    "pipeline_attachment_read",
+    "pipeline_docs",
+    "pipeline_list",
+    "pipeline_resolve",
+    "task_get",
+    "task_list",
+    "task_schema",
+  ],
+  "start": [
+    "manager_session_send",
+    "manager_session_start",
+    "manager_start_task",
+  ],
+  "stop": [
+    "manager_session_stop",
+    "manager_stop_agent",
+  ],
+  "tasks": [
+    "task_create",
+    "task_publish",
+    "task_update",
+  ],
+}
+`;

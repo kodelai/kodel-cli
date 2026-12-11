@@ -43,6 +43,9 @@ import type {
   ManagerEngine,
   ManagerRef,
   ManagerView,
+  McpAccessView,
+  McpTokenRights,
+  McpTokenView,
   Me,
   NewTaskInput,
   NodeConnectorView,
@@ -581,6 +584,27 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}/plugins/${encodeURIComponent(plugin)}/untrust`,
         {},
       ),
+    /** The node's MCP access: whether `/v1/node/mcp` is served, its address, the groups a token may allow, the tokens. */
+    mcpAccess: () =>
+      call<{ access: McpAccessView }>("GET", "/v1/node/mcp-access").then((r) => r.access),
+    setMcpAccess: (enabled: boolean) =>
+      call<{ access: McpAccessView }>("POST", "/v1/node/mcp-access", { enabled }).then(
+        (r) => r.access,
+      ),
+    /** A token for one MCP client; its secret comes back here once and never again. */
+    addMcpToken: (input: { name: string; rights: McpTokenRights; projects: "all" | string[] }) =>
+      call<{ token: string; info: McpTokenView }>("POST", "/v1/node/mcp-tokens", input),
+    updateMcpToken: (
+      id: string,
+      change: { name?: string; rights?: McpTokenRights; projects?: "all" | string[] },
+    ) =>
+      call<{ info: McpTokenView }>(
+        "POST",
+        `/v1/node/mcp-tokens/${encodeURIComponent(id)}`,
+        change,
+      ).then((r) => r.info),
+    revokeMcpToken: (id: string) =>
+      call<{ revoked: string }>("DELETE", `/v1/node/mcp-tokens/${encodeURIComponent(id)}`, {}),
     /** The node's catalog of MCP connectors (TASK-YX58): entries, secrets by name, approvals. */
     connectors: () =>
       call<{ connectors: NodeConnectorView[] }>("GET", "/v1/node/connectors").then(

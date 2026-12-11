@@ -9,7 +9,6 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
 import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
 import { plain } from "../plain";
@@ -28,8 +27,8 @@ import {
 } from "./ask";
 import { type Device, DeviceStore } from "./devices";
 import type { WebApi } from "./handler";
-import { MCP_PATH } from "./mcp-http";
-import { type McpToken, TokenStore } from "./tokens";
+import { NODE_MCP_PATH } from "./mcp-http";
+import { type McpToken, type TokenAccess, TokenStore } from "./tokens";
 
 export const DEFAULT_PORT = 4317;
 
@@ -407,16 +406,24 @@ export function formatDevices(list: Device[]): string {
 export async function tokenAddCommand(
   io: WebIo,
   base: string,
-  input: { name: string; readOnly: boolean },
+  input: { name: string } & TokenAccess,
 ): Promise<void> {
   const dir = webDir(base);
   const { token, info } = await new TokenStore(dir).add(input);
   const address = (await rememberedAddress(dir)) ?? "http://<this machine>:4317";
   io.out(
-    `Token ${info.id} for "${plain(info.name)}" (manager${info.readOnly ? ", read-only" : ""}). It is shown once:\n\n  ${token}\n\n` +
-      `Claude Code on the other machine (<project> is the id of a registered project):\n\n  claude mcp add --transport http kodel ${address}/v1/projects/<project>/mcp --header "Authorization: Bearer ${token}"\n\n` +
-      `While one project is registered, ${address}${MCP_PATH} serves it too. The node serves it when started with --mcp. Revoke it with: kodel web token revoke ${info.id}\n`,
+    `Token ${info.id} for "${plain(info.name)}" (${accessLine(info)}). It is shown once:\n\n  ${token}\n\n` +
+      `Claude Code on the other machine:\n\n  claude mcp add --transport http --scope user kodel ${address}${NODE_MCP_PATH} --header "Authorization: Bearer ${token}"\n\n` +
+      `The node serves it while MCP access is on (its window, or kodel daemon run --mcp). Revoke it with: kodel web token revoke ${info.id}\n`,
   );
+}
+
+/** What a token allows, in one line. */
+export function accessLine(t: TokenAccess): string {
+  const rights =
+    t.rights === "all" ? "everything" : ["see", ...t.rights.filter((r) => r !== "see")].join(", ");
+  const projects = t.projects === "all" ? "every project" : t.projects.join(", ");
+  return `${rights}; ${projects}`;
 }
 
 export function formatTokens(list: McpToken[]): string {
@@ -425,10 +432,7 @@ export function formatTokens(list: McpToken[]): string {
   return `${list
     .map(
       (t) =>
-        `${t.id}  ${plain(t.name)}  ${t.readOnly ? "read-only" : "manager"}  made ${when(t.createdAt)}${t.lastUsedAt === undefined ? "" : `  used ${when(t.lastUsedAt)}`}`,
+        `${t.id}  ${plain(t.name)}  ${plain(accessLine(t))}  made ${when(t.createdAt)}${t.lastUsedAt === undefined ? "" : `  used ${when(t.lastUsedAt)}`}`,
     )
     .join("\n")}\n`;
 }
-
-/** What the node builds a project's MCP server with: a new manager server for one session of a token. */
-export type ProjectMcp = (token: McpToken) => Promise<McpServer>;

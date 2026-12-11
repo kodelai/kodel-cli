@@ -111,7 +111,7 @@ is journaled as made by an agent through a manager (`decided_by: agent`, `decide
 serve` resumes the run's worker after it as after a person's decision. (A decision an agent makes where the run
 is worked is followed by that agent itself, so the daemon does not resume a worker for it; that did not change.)
 
-The manager's endpoint over HTTP (`--mcp`, `docs/web.md`) is not served on the node's unix socket: a token is not taken there, and every
+The node's MCP endpoint (`/v1/node/mcp`, `docs/web.md`) is not served on the node's unix socket: a token is not taken there, and every
 MCP path answers 401 (`docs/daemon.md`, "Local sign-in"). An agent is told never to use that socket.
 
 A gate of a run that keeps attachments is approved only with the `attachments_fingerprint` of what the person was
@@ -124,12 +124,28 @@ the attachments as they are now in `details`, and on a manager that refusal serv
 
 ## Over HTTP
 
-`kodel daemon run --mcp` serves the manager role at `/v1/projects/<id>/mcp` of each registered project (and at
-`/mcp` while one project is registered) to a client on another machine that carries a token (`kodel web token
-add`; `--read-only` for a token that is served only the tools that write nothing). The node gives the role from
-the token; the client does not choose it. The token is checked before the project is looked up, a session sees
-only the project of its address, and such a server never shows a decision dialog, whatever `decisions.dialog`
-says. The role, the `mcp` block and `--read-only` apply as above; a client there is never a worker (`docs/web.md`).
+The node serves the manager of **every** project at one address, `/v1/node/mcp`, to an MCP client anywhere that
+carries a token (`docs/web.md`, "MCP access"). The server is the node's manager server (`manager-node-server.ts`):
+every tool takes `project`, `manager_projects` lists the projects the token sees, and a client works no run. The token
+is the right to call, in place of a live manager session; what it allows is set by the person in the window for that
+token, read again at every call:
+
+- its **groups** (`packages/pipeline-core/src/mcp-rights.ts`), or everything, the tools a new kodel adds included.
+  Every tool of the node's manager belongs to one group: the manager's own descriptors carry it as a required field
+  (`ManagerToolDescriptor.right`), the others are named in `MCP_TOOL_RIGHTS`, and a test walks every tool the server
+  lists and fails on one without a group; a snapshot of the catalog shows in a review what a group turns on. A tool
+  outside the token's groups is not listed, and a call of one is refused with `NOT_ALLOWED`; `force` is a group of
+  its own. For a token the groups replace `decisions.agent`;
+- its **projects**, or every one: a project it does not see answers `UNKNOWN_PROJECT`.
+
+Such a server never shows a decision dialog and no card (`show_*`): a client over HTTP has no feed. It serves the
+connectors granted to the node's manager only as far as the token allows (a group `connector:<id>` each). The node's
+unix socket takes no token: every MCP path answers 401 there (`docs/daemon.md`, "Local sign-in").
+
+The node's manager server also serves, with `project`, the history (`history_*`), the pipelines (`pipeline_list`,
+`pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change`), the attachments and the three decision tools
+(`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`). On the node's own machine (a manager
+session) those decisions follow `decisions.agent` as committed, as the acting tools do.
 
 ## The `mcp` block
 
@@ -258,7 +274,7 @@ there and writes nothing. It has three consumers, and each makes a source of its
 - `manager_inbox`, which is one full look of the same source: the inbox and the events are built from one set of
   facts, so they agree over one disk (except where one sees the processes and the other does not, below).
 
-A manager on another machine (`kodel daemon run --mcp`) has the two tools and no command to start; events over HTTP are
+A manager on another machine (`/v1/node/mcp`) has the two tools and no command to start; events over HTTP are
 TASK-7PJ3.
 
 ### What wakes a manager, and what does not

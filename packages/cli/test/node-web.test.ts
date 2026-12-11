@@ -25,8 +25,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
 import { runCli } from "../src/cli";
+import type { ManagerNodeToken } from "../src/manager-node-server";
 import type { GateDetail, Session } from "../src/tui/session";
 import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
 import type { AgentStream } from "../src/web/agent";
@@ -40,17 +40,24 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
-import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
+import {
+  listenError,
+  type NodeProjectView,
+  type NodeWebOptions,
+  PortTaken,
+  startNodeWeb,
+} from "../src/web/node-web";
 import {
   ADMIN_ROUTES,
   isMcpRoute,
+  MCP_ACCESS_ROUTES,
   routeKey,
   SCOPE,
   STREAM_ROUTES,
   TUNNEL_ROUTES,
   UPGRADE_ROUTES,
 } from "../src/web/scope";
-import { type McpToken, TokenStore } from "../src/web/tokens";
+import { TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
 let dir: string;
@@ -383,8 +390,8 @@ describe("jegn the node's /v1 API", () => {
     const done: string[] = [];
     const { handler, cookie } = await paired([{ id: "a", api: await wordyApi("a", "x", done) }]);
     const tokens = new TokenStore(join(dir, "web"));
-    const full = (await tokens.add({ name: "laptop", readOnly: false })).token;
-    const reader = (await tokens.add({ name: "phone", readOnly: true })).token;
+    const full = (await tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+    const reader = (await tokens.add({ name: "phone", rights: ["see"], projects: "all" })).token;
     const pathOf = (pattern: string) =>
       pattern.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
     const writes = SCOPE.filter((r) => r.method !== "GET" && r.auth === "device");
@@ -577,12 +584,14 @@ describe("jegn the node's /v1 API", () => {
       "POST /v1/projects/{id}/tasks/{key}/publish device",
       "POST /v1/projects/{id}/tasks/{key}/approve device",
       "POST /v1/projects/{id}/tasks/{key}/start device",
-      "POST /v1/projects/{id}/mcp token",
-      "GET /v1/projects/{id}/mcp token",
-      "DELETE /v1/projects/{id}/mcp token",
-      "POST /mcp token",
-      "GET /mcp token",
-      "DELETE /mcp token",
+      "GET /v1/node/mcp-access device",
+      "POST /v1/node/mcp-access device",
+      "POST /v1/node/mcp-tokens device",
+      "POST /v1/node/mcp-tokens/{token} device",
+      "DELETE /v1/node/mcp-tokens/{token} device",
+      "POST /v1/node/mcp token",
+      "GET /v1/node/mcp token",
+      "DELETE /v1/node/mcp token",
     ];
     expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
     // Every route is served by the handler, a stream, an MCP endpoint or a tunnel, and nothing else is.
@@ -642,6 +651,11 @@ describe("jegn the node's /v1 API", () => {
     }
     for (const route of SCOPE) {
       const path: string = route.path;
+      // The tokens of MCP clients are made in the window (a paired device is the person): those paths and no others.
+      if (MCP_ACCESS_ROUTES.has(routeKey(route))) {
+        expect(route.auth).toBe("device");
+        continue;
+      }
       expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
       // Redeeming a code, and a code made by a paired device for another one (TASK-PSBC): nothing else pairs.
       if (path.includes("pair")) {
@@ -786,13 +800,19 @@ describe("jegn the node's /v1 API", () => {
 
 const silent = { out: () => undefined, err: () => undefined, interactive: false };
 
-async function node(projects: FakeProject[], mcp: boolean, views?: () => NodeProjectView[]) {
+async function node(
+  projects: FakeProject[],
+  mcp: boolean,
+  views?: () => NodeProjectView[],
+  managerMcp?: NodeWebOptions["managerMcp"],
+) {
   const web = await startNodeWeb(silent, {
     source: sourceOf(projects, views),
     base: dir,
     host: "127.0.0.1",
     port: 0,
     mcp,
+    ...(managerMcp === undefined ? {} : { managerMcp }),
     pollMs: 30,
     keepAliveMs: 60_000,
     assets: ASSETS,
@@ -803,22 +823,16 @@ async function node(projects: FakeProject[], mcp: boolean, views?: () => NodePro
   return { web, cookie: `${COOKIE}=${credential}`, tokens: new TokenStore(join(dir, "web")) };
 }
 
-/** A fake manager server of a project: who it serves, and the runs of that project only. */
-const fakeMcp =
-  (project: string, runs: string[], slow?: Promise<void>) =>
-  async (token: McpToken): Promise<McpServer> => {
+/** A fake manager server of the node: what its token allows, and a slow call when asked. */
+const fakeNodeMcp = (slow?: Promise<void>): NonNullable<NodeWebOptions["managerMcp"]> => ({
+  catalog: async () => ({ tools: [{ name: "whoami", right: "see" }], connectors: [] }),
+  serverFor: async (token: ManagerNodeToken): Promise<McpServer> => {
+    const everything = token.snapshot.rights === "all";
     const server = new McpServer({ name: "kodel", version: "test" });
     server.registerTool("whoami", { description: "who" }, async () => ({
-      content: [{ type: "text", text: `${project} ${token.readOnly ? "read-only" : "manager"}` }],
+      content: [{ type: "text", text: everything ? "everything" : "limited" }],
     }));
-    server.registerTool(
-      "run",
-      { description: "a run", inputSchema: { run_id: z.string() } },
-      async ({ run_id }) => ({
-        content: [{ type: "text", text: runs.includes(run_id) ? `found ${run_id}` : "not found" }],
-      }),
-    );
-    if (!token.readOnly) {
+    if (everything) {
       server.registerTool("act", { description: "acts" }, async () => ({
         content: [{ type: "text", text: "acted" }],
       }));
@@ -830,7 +844,8 @@ const fakeMcp =
       });
     }
     return server;
-  };
+  },
+});
 
 const connect = async (url: string, token: string) => {
   const client = new Client({ name: "test", version: "1" });
@@ -1201,89 +1216,128 @@ describe("rwsp where a run works, over the node's /v1 API", () => {
 
 describe("jegn the node's web server on a socket", () => {
   portTest(
-    "jegn_mcp_http_is_opt_in_and_the_nodes",
+    "mcpa_mcp_access_is_one_endpoint_the_person_switches",
     async () => {
-      // Without --mcp there is no endpoint, a token or not.
-      const off = await node([{ id: "a", api: await wordyApi("a", "x") }], false);
-      try {
-        const { token } = await off.tokens.add({ name: "laptop", readOnly: false });
-        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
-          expect(
-            (await post(`${off.web.url}${path}`, { authorization: `Bearer ${token}` })).status,
-          ).toBe(404);
-        }
-      } finally {
-        await off.web.close(100);
-      }
-      const two = await node(
-        [
-          { id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) },
-          { id: "b", api: await wordyApi("b", "y"), mcp: fakeMcp("b", ["r_b"]) },
-        ],
-        true,
+      const n = await node(
+        [{ id: "a", api: await wordyApi("a", "x") }],
+        false,
+        undefined,
+        fakeNodeMcp(),
       );
       try {
-        const full = (await two.tokens.add({ name: "laptop", readOnly: false })).token;
-        const reader = (await two.tokens.add({ name: "phone", readOnly: true })).token;
-        const base = two.web.url;
-        // The token is checked before the project is looked for.
-        expect((await post(`${base}/v1/projects/nope/mcp`, {})).status).toBe(401);
+        const full = (await n.tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+        const reader = (await n.tokens.add({ name: "phone", rights: ["see"], projects: "all" }))
+          .token;
+        const base = n.web.url;
+        const endpoint = `${base}/v1/node/mcp`;
+        // Off (no --mcp, never switched): not found, a token or not.
+        expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
+        // The person switches it on from the window.
+        const on = await fetch(`${base}/v1/node/mcp-access`, {
+          method: "POST",
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          body: JSON.stringify({ enabled: true }),
+        });
+        expect(on.status).toBe(200);
         expect(
-          (await post(`${base}/v1/projects/nope/mcp`, { authorization: `Bearer ${full}` })).status,
-        ).toBe(404);
-        // Two projects: `/mcp` names none of them.
-        expect((await post(`${base}/mcp`, { authorization: `Bearer ${full}` })).status).toBe(404);
-        const a = await connect(`${base}/v1/projects/a/mcp`, full);
-        expect((await a.listTools()).tools.map((t) => t.name).sort()).toEqual([
-          "act",
-          "run",
-          "whoami",
-        ]);
-        expect(textOf(await a.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_a" } }))).toBe(
-          "found r_a",
-        );
-        // A session at A knows no run of B.
-        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_b" } }))).toBe(
-          "not found",
-        );
-        await a.close();
-        const ro = await connect(`${base}/v1/projects/b/mcp`, reader);
-        expect((await ro.listTools()).tools.map((t) => t.name).sort()).toEqual(["run", "whoami"]);
-        expect(textOf(await ro.callTool({ name: "whoami", arguments: {} }))).toBe("b read-only");
-        await ro.close();
-        // A page of another site is refused before anything.
+          ((await on.json()) as { access: { enabled: boolean; url: string } }).access,
+        ).toMatchObject({
+          enabled: true,
+          url: endpoint,
+        });
+        // A token is needed, and a page of another site is refused.
+        expect((await post(endpoint, {})).status).toBe(401);
         expect(
           (
-            await post(`${base}/v1/projects/a/mcp`, {
+            await post(endpoint, {
               authorization: `Bearer ${full}`,
               origin: "https://evil.example",
             })
           ).status,
         ).toBe(403);
-        // The node's paths for a person do not take a token.
-        expect(
-          (await fetch(`${base}/v1/projects`, { headers: { authorization: `Bearer ${full}` } }))
-            .status,
-        ).toBe(401);
+        const a = await connect(endpoint, full);
+        expect((await a.listTools()).tools.map((t) => t.name).sort()).toEqual(["act", "whoami"]);
+        expect(textOf(await a.callTool({ name: "whoami", arguments: {} }))).toBe("everything");
+        await a.close();
+        const ro = await connect(endpoint, reader);
+        expect((await ro.listTools()).tools.map((t) => t.name)).toEqual(["whoami"]);
+        await ro.close();
+        // The addresses of a project are gone.
+        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
+          expect((await post(`${base}${path}`, { authorization: `Bearer ${full}` })).status).toBe(
+            404,
+          );
+        }
+        // A token opens nothing of a person's: neither the pages nor its own tokens.
+        for (const path of ["/v1/projects", "/v1/node/mcp-access"]) {
+          expect(
+            (await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${full}` } }))
+              .status,
+          ).toBe(401);
+        }
+        // Off again: the endpoint is gone at the next call.
+        await fetch(`${base}/v1/node/mcp-access`, {
+          method: "POST",
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          body: JSON.stringify({ enabled: false }),
+        });
+        expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
       } finally {
-        await two.web.close(100);
-      }
-      const one = await node(
-        [{ id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) }],
-        true,
-      );
-      try {
-        const full = (await one.tokens.add({ name: "laptop", readOnly: false })).token;
-        const client = await connect(`${one.web.url}/mcp`, full);
-        expect(textOf(await client.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-        await client.close();
-      } finally {
-        await one.web.close(100);
+        await n.web.close(100);
       }
     },
     30_000,
   );
+
+  portTest("mcpa_the_window_makes_changes_and_revokes_tokens", async () => {
+    const n = await node(
+      [{ id: "a", api: await wordyApi("a", "x") }],
+      true,
+      undefined,
+      fakeNodeMcp(),
+    );
+    try {
+      const base = n.web.url;
+      const call = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}`, {
+          method,
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      const made = await call("POST", "/v1/node/mcp-tokens", {
+        name: "MacBook",
+        rights: "all",
+        projects: "all",
+      });
+      expect(made.status).toBe(200);
+      const { token, info } = (await made.json()) as { token: string; info: { id: string } };
+      expect(token.startsWith("kodel_")).toBe(true);
+      // The secret is shown once: the list has the token, never its secret.
+      const view = await (await call("GET", "/v1/node/mcp-access")).text();
+      expect(view).toContain(info.id);
+      expect(view).not.toContain(token);
+      expect(view).toContain("See runs and tasks");
+      // A group that does not exist is refused, and nothing changes.
+      expect(
+        (await call("POST", `/v1/node/mcp-tokens/${info.id}`, { rights: ["root"] })).status,
+      ).toBe(400);
+      const changed = await call("POST", `/v1/node/mcp-tokens/${info.id}`, {
+        rights: ["tasks"],
+        projects: ["a"],
+      });
+      expect(((await changed.json()) as { info: unknown }).info).toMatchObject({
+        rights: ["tasks"],
+        projects: ["a"],
+      });
+      expect((await call("DELETE", `/v1/node/mcp-tokens/${info.id}`)).status).toBe(200);
+      expect((await call("DELETE", `/v1/node/mcp-tokens/${info.id}`)).status).toBe(404);
+      expect((await post(`${base}/v1/node/mcp`, { authorization: `Bearer ${token}` })).status).toBe(
+        401,
+      );
+    } finally {
+      await n.web.close(100);
+    }
+  });
 
   portTest("jegn_unregistered_project_is_not_served (retire)", async () => {
     let closed = 0;
@@ -1303,10 +1357,8 @@ describe("jegn the node's web server on a socket", () => {
           },
         }) as unknown as AgentStream,
     };
-    const n = await node([{ id: "a", api, mcp: fakeMcp("a", ["r_1"]) }], true);
+    const n = await node([{ id: "a", api }], false);
     try {
-      const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
-      const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
       const stream = await fetch(`${n.web.url}${at("a", "/runs/r_1/agent/events")}`, {
         headers: { cookie: n.cookie },
       });
@@ -1314,13 +1366,9 @@ describe("jegn the node's web server on a socket", () => {
         "event: agent",
       );
       await n.web.retireProject("a", 200);
-      // The project's stream ends, and its session takes no call: the client connects again.
+      // The project's stream ends.
       expect((await readUntil(stream, () => false, 3_000)).ended).toBe(true);
       expect(closed).toBe(1);
-      await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
-      const again = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
-      expect(textOf(await again.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-      await again.close();
     } finally {
       await n.web.close(100);
     }
@@ -1369,17 +1417,11 @@ describe("jegn the node's web server on a socket", () => {
           ? new Promise((r) => setTimeout(() => r({ kind: "running" } as GateDetail), 150))
           : new Promise(() => undefined),
     };
-    const n = await node([{ id: "a", api, mcp: fakeMcp("a", [], slow) }], true);
-    const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
-    // A rebuilt project: the call in flight is answered, then its sessions end.
-    const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
+    const n = await node([{ id: "a", api }], true, undefined, fakeNodeMcp(slow));
+    const full = (await n.tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+    // An MCP call in flight is answered before the stop ends its session.
+    const client = await connect(`${n.web.url}/v1/node/mcp`, full);
     const call = client.callTool({ name: "slow", arguments: {} });
-    await new Promise((r) => setTimeout(r, 50));
-    const retired = n.web.retireProject("a", 2_000);
-    setTimeout(release, 100);
-    expect(textOf(await call)).toBe("slow done");
-    await retired;
-    await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
 
     // A stop: the same, for the page's calls and its streams.
     const events = await fetch(`${n.web.url}/v1/events`, { headers: { cookie: n.cookie } });
@@ -1390,8 +1432,10 @@ describe("jegn the node's web server on a socket", () => {
     const hung = fetch(`${n.web.url}${at("a", "/runs/r_hang")}`, { headers: { cookie: n.cookie } });
     await new Promise((r) => setTimeout(r, 50));
     const started = Date.now();
+    setTimeout(release, 100);
     await n.web.close(400);
     expect(Date.now() - started).toBeLessThan(3_000);
+    expect(textOf(await call)).toBe("slow done");
     expect((await answered).status).toBe(200);
     const cut = await hung;
     expect(cut.status).toBe(503);
@@ -1439,7 +1483,11 @@ describe("jegn the node's web server on a socket", () => {
         git("commit", "-q", "-m", "initial");
         const state = join(dir, "state");
         const full = (
-          await new TokenStore(join(state, "web")).add({ name: "laptop", readOnly: false })
+          await new TokenStore(join(state, "web")).add({
+            name: "laptop",
+            rights: "all",
+            projects: "all",
+          })
         ).token;
         expect(
           await runCli(["--root", root, "project", "add"], {
@@ -1484,7 +1532,7 @@ describe("jegn the node's web server on a socket", () => {
         const base = await new Promise<string>((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
           const look = setInterval(() => {
-            const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
+            const m = /MCP \(the node's manager\): (\S+)\/v1\/node\/mcp/.exec(out);
             if (m?.[1]) {
               clearTimeout(timer);
               clearInterval(look);
@@ -1503,13 +1551,16 @@ describe("jegn the node's web server on a socket", () => {
           return { action: "decline" };
         });
         await client.connect(
-          new StreamableHTTPClientTransport(new URL(`${base}/v1/projects/project/mcp`), {
+          new StreamableHTTPClientTransport(new URL(`${base}/v1/node/mcp`), {
             requestInit: { headers: { authorization: `Bearer ${full}` } },
           }),
         );
         const tools = (await client.listTools()).tools.map((t) => t.name);
         expect(tools).toContain("manager_inbox");
-        const inbox = await client.callTool({ name: "manager_inbox", arguments: {} });
+        const inbox = await client.callTool({
+          name: "manager_inbox",
+          arguments: { project: "project" },
+        });
         expect(JSON.stringify(inbox.content)).toContain(run.runId);
         await client.close();
         expect(asked).toEqual([]);

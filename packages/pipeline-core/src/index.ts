@@ -24,6 +24,7 @@ export * from "./hook-normalizers";
 export * from "./hooks";
 export * from "./manager-node";
 export * from "./manager-view";
+export * from "./mcp-rights";
 export * from "./model-match";
 export * from "./monitor";
 export * from "./monitor-agents";

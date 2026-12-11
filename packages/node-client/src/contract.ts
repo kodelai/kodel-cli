@@ -1163,6 +1163,41 @@ export interface ConnectorEntryView {
   tools?: { allow: string[] };
 }
 
+/** What a token of an MCP client may do: everything (and what a new kodel adds), or these groups. */
+export type McpTokenRights = "all" | string[];
+
+/** A token of an MCP client, as the node lists it: never its secret. */
+export interface McpTokenView {
+  id: string;
+  name: string;
+  rights: McpTokenRights;
+  projects: "all" | string[];
+  createdAt: number;
+  lastUsedAt?: number;
+}
+
+/** A group of what a token may do, with the tools it turns on as the node has them. */
+export interface McpRightView {
+  id: string;
+  label: string;
+  description: string;
+  /** Every token has it. */
+  always?: true;
+  /** Rarely given: under "More". */
+  more?: true;
+  warning?: string;
+  tools: string[];
+}
+
+/** The node's MCP access (`GET /v1/node/mcp-access`). */
+export interface McpAccessView {
+  enabled: boolean;
+  /** The address a client connects to. */
+  url?: string;
+  rights: McpRightView[];
+  tokens: McpTokenView[];
+}
+
 /** A connector of the node's catalog (`GET /v1/node/connectors`). */
 export interface NodeConnectorView {
   id: string;
