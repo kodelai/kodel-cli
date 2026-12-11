@@ -591,6 +591,13 @@ describe("the place is never built by hand", () => {
       { file: "packages/node-client/src/client.ts", contains: "${projectApi()}/runs" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/runs" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/proposals/" },
+      { file: "packages/node-client/src/client.ts", contains: "/v1/node/plugins/proposals/" },
+      { file: "packages/node-client/src/contract-check.ts", contains: "${project}/runs" },
+      // The node's own folder of proposed plugins (TASK-YX58), not a project's `.kodel/proposals`.
+      {
+        file: "packages/local/src/plugins/proposals.ts",
+        contains: 'join(base, "plugins", "proposals")',
+      },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

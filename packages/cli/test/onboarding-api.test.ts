@@ -487,7 +487,8 @@ describe("onboard who reaches the six", () => {
     const n = await node();
     for (const path of ["/v1/projects/nope", "/v1/projects/nope/settings"]) {
       const method = path === "/v1/projects/nope" ? "DELETE" : "POST";
-      const body = { tasks: { store: "home" } };
+      // A DELETE says what goes by its address alone; only the settings carry a body.
+      const body = method === "DELETE" ? undefined : { tasks: { store: "home" } };
       // A remote device is the person: an unknown id is looked up in the registry and is not there.
       const remote = await n.handler.handle(
         req(method, path, { body, cookie: n.cookie, peer: "192.168.1.9" }),

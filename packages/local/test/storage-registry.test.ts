@@ -92,6 +92,11 @@ const ROWS: Record<string, { touches: boolean; args: (runId: string) => Record<s
       touches: true,
       args: () => ({ pipeline: DEMO.replace("name: demo", "name: other"), summary: "s" }),
     },
+    // A plugin is proposed to the node (TASK-YX58), not written in the project's store.
+    pipeline_propose_plugin: {
+      touches: false,
+      args: () => ({ kind: "tools", idea: "an idea", why: "a reason" }),
+    },
   };
 
 async function connect(host: LocalPipelineHost) {

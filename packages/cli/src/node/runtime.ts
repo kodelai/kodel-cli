@@ -5,7 +5,6 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import { realpathSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import {
   createCheckoutSyncer,
   createHostDriver,
@@ -20,6 +19,7 @@ import {
   projectHome,
   readAgentLimits,
   readProjectSettings,
+  realPath,
   resolveBase,
   type ServeRecordHandle,
   type ServeSlotsPort,
@@ -294,7 +294,7 @@ export async function openProjectRuntime<S extends RuntimeScope>(
         };
         // A list that cannot be read keeps every workspace: nothing is taken away on a guess.
         const known = await occupants();
-        return await sweepWorkspaces(resolveBase(input.environment), await realpath(root), {
+        return await sweepWorkspaces(resolveBase(input.environment), await realPath(root), {
           liveUsers: async (record) => liveUsersAmong(record, known),
         });
       } catch (error) {

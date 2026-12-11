@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
+import { appendFile, mkdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -48,6 +48,7 @@ import {
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
+  realPath,
   removeProject,
   removeProjectRepository,
   removeWorkspace,
@@ -1014,7 +1015,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const worktrees = async () => {
       // A project of several repositories gives its sessions a workspace of clones too (TASK-WS).
       const identity = await readProjectIdentity(root, environment).catch(() => undefined);
-      const clones = clonesOf(identity, await realpath(root));
+      const clones = clonesOf(identity, await realPath(root));
       return new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
         stateBase: resolveBase(environment),
         env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
@@ -3423,7 +3424,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .option("--json", "the records as JSON")
     .action(async (opts: { all?: boolean; json?: boolean }) => {
       const base = resolveBase(env.environment ?? process.env);
-      const project = opts.all === true ? undefined : await realpath((await locateFromCwd()).root);
+      const project = opts.all === true ? undefined : await realPath((await locateFromCwd()).root);
       const found = listWorkspaceRecords(base, project).filter((w) => w.status !== "deleted");
       if (opts.json === true) {
         env.out(`${JSON.stringify(found, null, 2)}\n`);

@@ -153,6 +153,8 @@ describe("the serve block of the config (T-44)", () => {
       "worker_note",
       "agent_stopped",
       "manager_command",
+      "repo_added",
+      "repo_requested",
     ]);
   });
 });
